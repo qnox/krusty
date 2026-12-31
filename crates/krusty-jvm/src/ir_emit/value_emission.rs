@@ -357,6 +357,17 @@ impl super::Emitter<'_> {
                             ctor_params.is_none(),
                         );
                         let base_parameter_count = field_tys.len();
+                        if let Some(target) = (!default_parameters.is_empty())
+                            .then(|| self.ir.construction_target(e))
+                            .flatten()
+                        {
+                            super::constructor_defaults::box_entry_parameters(
+                                self.ir,
+                                (*internal, target.ordinal),
+                                *default_prefix_count as usize,
+                                &mut field_tys,
+                            );
+                        }
                         let source_parameter_count = base_parameter_count
                             .checked_sub(*default_prefix_count as usize)
                             .expect("constructor default prefix exceeds its parameters");

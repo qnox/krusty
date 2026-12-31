@@ -152,6 +152,11 @@ pub struct IrModuleConstructor {
     /// The constructed classifier's type parameters, those it captures from enclosing classifiers
     /// included, with their complete bounds. `parameters` erase with these records.
     pub owner_type_parameters: Box<[IrCallableTypeParameter]>,
+    /// The constructor's place in its class, as [`super::IrConstructorTarget::ordinal`] names it.
+    pub ordinal: u32,
+    /// The positions in `parameters` that declare a default value. A target's default-argument
+    /// entry may take those in another representation than the constructor itself does.
+    pub default_parameters: Box<[usize]>,
 }
 
 /// The module constructors a file names: what each construction selected, and the record of
@@ -161,6 +166,14 @@ pub struct IrModuleConstructions {
     /// Construction `ExprId` → the checked constructor declaration it selected.
     pub selected: crate::fx_hash::HashMap<super::ExprId, crate::fir::DeclarationId>,
     pub records: crate::fx_hash::HashMap<crate::fir::DeclarationId, IrModuleConstructor>,
+    /// The module constructors a superclass or `this(...)` delegation of this file selected while
+    /// leaving arguments out. Their records are published like a construction's.
+    pub delegated: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    /// The parameters a constructor's default-argument entry takes boxed, as
+    /// [`super::IrFile::default_stub_boxed_params`] is for a function: keyed by the constructed
+    /// class and the constructor's ordinal, at positions among its declared parameters. It covers
+    /// the constructors this file declares and those of other files that it calls.
+    pub stub_boxed_params: crate::fx_hash::HashMap<(TypeName, u32), Vec<(usize, crate::types::Ty)>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,6 +218,8 @@ impl InheritedFacts for IrModuleConstructions {
         let Self {
             selected,
             records: _,
+            delegated: _,
+            stub_boxed_params: _,
         } = self;
         selected.inherit(source, target);
     }
@@ -213,6 +228,8 @@ impl InheritedFacts for IrModuleConstructions {
         let Self {
             selected,
             records: _,
+            delegated: _,
+            stub_boxed_params: _,
         } = self;
         selected.relocate(source, target);
     }

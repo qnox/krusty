@@ -2192,7 +2192,7 @@ fn emit_class(
                 ir,
                 constructor_defaults::ConstructorDefaultStub {
                     owner: &fq_name,
-                    owner_identity: c.fq_name,
+                    constructor: (c.fq_name, 0),
                     facade,
                     prefix: prefix_params,
                     logical_prefix_count: prefix_count,
@@ -2837,7 +2837,7 @@ fn emit_enum_class(
             ir,
             constructor_defaults::ConstructorDefaultStub {
                 owner: &fq,
-                owner_identity: c.fq_name,
+                constructor: (c.fq_name, 0),
                 facade,
                 prefix: &[Ty::String, Ty::Int],
                 logical_prefix_count: 0,

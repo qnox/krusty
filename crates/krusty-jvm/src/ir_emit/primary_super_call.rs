@@ -63,6 +63,13 @@ impl Emitter<'_> {
         }
         if !super_defaults.is_empty() {
             super_param_tys = jvm_tys(&super_ctor_params);
+            let ordinal = c.super_ctor.ordinal;
+            super::constructor_defaults::box_entry_parameters(
+                self.ir,
+                (c.superclass, ordinal),
+                crate::value_classes::constructor_entry_prefix(self.ir, c.superclass, ordinal),
+                &mut super_param_tys,
+            );
             let super_prefix_count = self.ir.class_id_by_name(c.superclass).map_or(0, |id| {
                 self.ir.classes[id as usize].constructor_prefix_count as usize
             });

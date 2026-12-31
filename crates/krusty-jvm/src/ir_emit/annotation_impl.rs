@@ -369,7 +369,7 @@ pub(super) fn emit_annotation_impl_class(
                 ir,
                 constructor_defaults::ConstructorDefaultStub {
                     owner: &fq,
-                    owner_identity: c.fq_name,
+                    constructor: (c.fq_name, 0),
                     facade,
                     prefix: &[],
                     logical_prefix_count: 0,

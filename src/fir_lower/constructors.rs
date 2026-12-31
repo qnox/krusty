@@ -567,6 +567,9 @@ pub(super) fn finalize_constructors(
                         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
                     let target = module_constructor_target(index, callable.declaration)
                         .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
+                    ir.module_constructions
+                        .delegated
+                        .insert(callable.declaration);
                     let parameters = signature
                         .parameters
                         .iter()
@@ -859,6 +862,7 @@ fn push_no_arg_constructors(index: &ResolvedModuleIndex, ir: &mut IrFile) {
         let (target, target_params, external_target) = match superclass_constructor {
             crate::fir::NoArgSuperConstructor::Declared(constructor) => {
                 let constructor = index.realized_declaration(constructor);
+                ir.module_constructions.delegated.insert(constructor);
                 (
                     module_constructor_target(index, constructor)
                         .expect("a selected source constructor has a published header"),
