@@ -7,6 +7,11 @@ package. A program built with krusty Native links the C runtime in `crates/krust
 so the notices marked "in built Native programs" also apply to what you distribute from such a
 program: pass them on with it.
 
+The Rust crates a release binary links are not listed here. Each compiler and language server
+archive carries `THIRD_PARTY_DEPENDENCY_NOTICES.md`, which `scripts/dependency-notices.py` writes
+for that binary and target when the archive is packaged. The website serves three fonts under the
+SIL Open Font License 1.1 and publishes their licenses at `/font-licenses.txt`.
+
 `scripts/check-third-party-notices.py` (run by CI) fails when a source file carries an outside
 copyright or SPDX line, or a `Third-party:` marker, and its path is missing from this file.
 
