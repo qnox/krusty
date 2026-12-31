@@ -688,7 +688,6 @@ compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/listS
 compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/simple.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/throw.kt
 compiler/testData/diagnostics/tests/privateInFile/visibility.kt
-compiler/testData/diagnostics/tests/problems/definitelyNotNullAndOriginalType.kt
 compiler/testData/diagnostics/tests/problems/kt14687.kt
 compiler/testData/diagnostics/tests/problems/kt4597.kt
 compiler/testData/diagnostics/tests/problems/kt49700.kt
