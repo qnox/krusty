@@ -169,11 +169,16 @@ impl Checker<'_> {
                 self.record_unnarrowed_read(operand, unnarrowed);
             }
         }
-        if [0, 1].iter().any(|&side| self.compares_as_box(original[side], actual[side])) {
+        if [0, 1]
+            .iter()
+            .any(|&side| self.compares_as_box(original[side], actual[side]))
+        {
             self.equality_plans.boxed.insert(equality);
         }
         if classified != actual {
-            self.equality_plans.operand_types.insert(equality, classified);
+            self.equality_plans
+                .operand_types
+                .insert(equality, classified);
         }
         self.check_equality_operands(scope, equality, operator, actual, original, narrowed)
     }

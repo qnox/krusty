@@ -33,7 +33,8 @@ impl Checker<'_> {
                     ty = inner;
                 }
                 TyKind::TyParam(identity, _) | TyKind::Var(identity, _) => {
-                    let Some(&bound) = self.declared_tparam_bounds(identity.as_str()).first() else {
+                    let Some(&bound) = self.declared_tparam_bounds(identity.as_str()).first()
+                    else {
                         return false;
                     };
                     if visited.contains(&bound) {
