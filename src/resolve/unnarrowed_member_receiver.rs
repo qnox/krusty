@@ -275,10 +275,13 @@ impl Checker<'_> {
         expected: Ty,
     ) -> Ty {
         let recorded = self.recorded_expression_type_for_expected(scope, value, value_ty, expected);
+        // Branches cast to an unrelated type join to their declared type, which the written
+        // value already has: their cast types alone would join to less.
         self.unnarrowed_reads
             .conditional_flow_types
             .get(&value)
             .copied()
+            .filter(|&flow| self.receiver_is_assignable(flow, expected))
             .unwrap_or(recorded)
     }
 

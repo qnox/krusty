@@ -64,6 +64,29 @@ fun branches(x: Throwable, y: Throwable, first: Boolean): Throwable {
     return attempted
 }
 
+fun nullableLeft(x: Throwable?, y: Throwable): Throwable {
+    x as Named?
+    return x ?: y
+}
+
+fun bothCast(x: Throwable, y: Throwable, f: Int): Throwable {
+    x as Named
+    val r =
+        when (f) {
+            1 -> y
+            2 -> x
+            else -> x
+        }
+    return r
+}
+
+fun assigned(x: Throwable, y: Throwable, f: Boolean): Throwable {
+    x as Named
+    var r = y
+    r = if (f) x else y
+    return r
+}
+
 class NamedError : RuntimeException("named"), Named
 
 fun box(): String {
@@ -78,5 +101,9 @@ fun box(): String {
         chain(named, null, null).message + stored(named, null, ok).message +
             branches(named, ok, true).message
     if (joined != "namedOnamed") return joined
+    val refused =
+        nullableLeft(null, ok).message + nullableLeft(named, ok).message +
+            bothCast(named, ok, 2).message + assigned(named, ok, true).message
+    if (refused != "Onamednamednamed") return refused
     return if (result == "OKKOnamed") "OK" else result
 }

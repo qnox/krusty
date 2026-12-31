@@ -143,6 +143,12 @@ impl Checker<'_> {
                     },
                     e,
                 );
+                // A left operand cast to an unrelated nullable type joined at its declared type,
+                // which the null test reads with no cast.
+                if lt0.is_nullable() && !self.explicit_receiver_intersection(scope, lhs).is_empty()
+                {
+                    self.record_unnarrowed_argument(scope, lhs, lt0, Ty::nullable(joined));
+                }
                 // A constant fallback takes the type the join adapted it to (`n ?: if (c) 0 else 1`
                 // is `Long`), so the literals under it are that type's constants.
                 let adapted = conditional_branch::adapted_branch_types(
