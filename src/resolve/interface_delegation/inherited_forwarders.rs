@@ -16,9 +16,10 @@ use crate::resolve::override_plans;
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TypeName};
 
+use super::super::abstract_obligations::normalized_property_result;
 use super::{
-    applied_function_result, applied_property_receiver, applied_property_signature,
-    delegated_function_declaration, delegated_property_declaration, PropertySlotRole,
+    applied_function_result, applied_property_signature, delegated_function_declaration,
+    delegated_property_declaration, PropertySlotRole,
 };
 
 /// The forwarders `classifier` inherits as implementations of members its superclass does not
@@ -317,24 +318,29 @@ impl Selection<'_> {
         });
     }
 
-    /// As [`Self::function_implements`]: one receiver, the same contexts, and a type the
-    /// obligation's readers accept, or exactly its own where it can be written.
+    /// As [`Self::function_implements`]: one override slot, and a type the obligation's readers
+    /// accept, or exactly its own where it can be written.
     fn property_implements(
         &self,
         declaration: &ResolvedDelegatedPropertyDeclaration,
         name: &str,
         obligation: &PropertyInfo,
     ) -> bool {
-        let signature = |property: &PropertyInfo| {
-            let (contexts, ty) =
-                applied_property_signature(self.source, self.index, self.root, property)?;
-            let receiver = applied_property_receiver(self.source, self.index, self.root, property);
-            Some((contexts, receiver, ty))
+        let declared = |property: &PropertyInfo| {
+            applied_property_signature(self.source, self.index, self.root, property)
+                .map(|(_, ty)| ty)
         };
-        let Some((contexts, receiver, wanted)) = signature(obligation) else {
+        let Some(wanted) = declared(obligation) else {
             return false;
         };
-        let equivalent = |left, right| override_plans::equivalent(self.source, left, right);
+        let refines = |(property, ty): (&PropertyInfo, Ty),
+                       (other, wanted): (&PropertyInfo, Ty)| {
+            crate::symbol_resolver::resolution_subtype(
+                self.source,
+                normalized_property_result(property, ty),
+                normalized_property_result(other, wanted),
+            )
+        };
         self.applied(declaration.owner)
             .into_iter()
             .flat_map(|applied| {
@@ -344,23 +350,16 @@ impl Selection<'_> {
                 override_plans::property_declaration(self.index, property)
                     .is_some_and(|declared| declared.target == declaration.target)
             })
-            .filter_map(|property| signature(&property))
-            .any(|(own_contexts, own_receiver, forwarded)| {
-                own_contexts.len() == contexts.len()
-                    && own_contexts
-                        .iter()
-                        .zip(&contexts)
-                        .all(|(&left, &right)| equivalent(left, right))
-                    && match (own_receiver, receiver) {
-                        (Some(left), Some(right)) => equivalent(left, right),
-                        (None, None) => true,
-                        _ => false,
-                    }
-                    && if obligation.setter.is_some() {
-                        equivalent(forwarded, wanted)
-                    } else {
-                        crate::symbol_resolver::resolution_subtype(self.source, forwarded, wanted)
-                    }
+            .any(|property| {
+                crate::symbol_resolver::property_override_input_slots_match(
+                    self.source,
+                    obligation,
+                    &property,
+                ) && declared(&property).is_some_and(|forwarded| {
+                    refines((&property, forwarded), (obligation, wanted))
+                        && (obligation.setter.is_none()
+                            || refines((obligation, wanted), (&property, forwarded)))
+                })
             })
     }
 }

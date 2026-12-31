@@ -296,10 +296,10 @@ fn normalized_property_slot_type(property: &PropertyInfo, ty: Ty) -> Ty {
     )
 }
 
-/// One property result under alpha-normalized declaration variables. Unlike a slot input, its
+/// `property`'s result `ty` under alpha-normalized declaration variables. Unlike a slot input, its
 /// complete declaration-owned bound remains part of the semantic type: both the primary bound and
 /// additional `where` bounds may supply the subtype proof that selects the covariant result.
-fn normalized_property_result_type(property: &PropertyInfo) -> Ty {
+pub(super) fn normalized_property_result(property: &PropertyInfo, ty: Ty) -> Ty {
     let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
     let signature = property.getter.generic_sig.as_deref();
     let bounds = property
@@ -322,7 +322,7 @@ fn normalized_property_result_type(property: &PropertyInfo) -> Ty {
         })
         .collect::<crate::fx_hash::HashMap<_, _>>();
     crate::types::ty_canonicalize_params(
-        crate::types::ty_with_transitive_param_bounds(property.ty, &bounds),
+        crate::types::ty_with_transitive_param_bounds(ty, &bounds),
         &property.formals,
     )
 }
@@ -683,8 +683,8 @@ fn unimplemented_abstract_members_in_source(
                     |candidate, other| {
                         crate::symbol_resolver::resolution_subtype(
                             source,
-                            normalized_property_result_type(candidate),
-                            normalized_property_result_type(other),
+                            normalized_property_result(candidate, candidate.ty),
+                            normalized_property_result(other, other.ty),
                         )
                     },
                 );
@@ -835,11 +835,11 @@ fn declared_property(
     let obligation_identity =
         crate::symbol_resolver::property_declaration_identity(exact_obligation);
     let obligation_key = property_key(exact_obligation);
-    let obligation_result = normalized_property_result_type(exact_obligation);
+    let obligation_result = normalized_property_result(exact_obligation, exact_obligation.ty);
     let same_slot_and_result = |property: &PropertyInfo| {
         property_key(property) == obligation_key
             && crate::assignable::same_declaration_shape(
-                normalized_property_result_type(property),
+                normalized_property_result(property, property.ty),
                 obligation_result,
             )
     };
