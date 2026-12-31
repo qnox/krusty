@@ -22,7 +22,6 @@ inaccessibleTypeInArray.kt
 inline/noFakeVariableForInlineOnlyFun.kt
 inlineClasses/boxingForNonLocalAndLabeledReturnsOfInlineClasses.kt
 inlineClasses/equalsIsCalledByInlineClass.kt
-inlineClasses/noManglingForFunctionsWithJvmName.kt
 inlineClasses/resultApiDoesntCallSpecializedEquals.kt
 inlineClasses/toStringOfReferenceInlineClassValue.kt
 innerClasses/kt27936.kt
