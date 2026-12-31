@@ -18,6 +18,22 @@ fun <T : Long> wide(x: T) = when (x) { 1L -> "one"; else -> "other" }
 fun <T : Comparable<T>> recursive(x: T) = when (x) { "s" -> "s"; else -> "other" }
 fun <T : Any, U : T> throughAnotherParameter(x: U, y: Int) = when (x) { y -> "y"; else -> "other" }
 fun <T : Base> parameterCondition(x: Base, t: T) = when (x) { t -> "t"; else -> "other" }
+// Several constants are compared one after another, never dispatched through a switch.
+fun <T : String?> nullableStrings(x: T) = when (x) { "a" -> 1; "b", "c" -> 2; else -> 3 }
+fun <T : String> strings(x: T) = when (x) { "a" -> 1; "b" -> 2; "c" -> 4; else -> 3 }
+fun <T : Int> ints(x: T) = when (x) { 1 -> 1; 2, 3 -> 2; 7 -> 4; else -> 3 }
+fun <T : Char> chars(x: T) = when (x) { 'a' -> 1; 'b' -> 2; else -> 3 }
+fun <T : Int> statement(x: T, out: StringBuilder) {
+    when (x) { 1 -> out.append("1"); 2 -> out.append("2") }
+}
+
+fun statements(): String {
+    val out = StringBuilder()
+    statement(1, out)
+    statement(2, out)
+    statement(3, out)
+    return out.toString()
+}
 
 fun box(): String {
     val sub = Sub()
@@ -33,8 +49,14 @@ fun box(): String {
         recursive("s"), recursive(2),
         throughAnotherParameter<Any, Int>(1, 1),
         parameterCondition(sub, sub),
+        nullableStrings<String?>(null), nullableStrings<String?>("c"),
+        strings("c"), strings("d"),
+        ints(3), ints(7),
+        chars('b'), chars('z'),
+        statements(),
     ).joinToString()
     val expected = "one, other, two, null, one, s, null, other, sub, other, " +
-        "one, other, A, other, one, other, one, other, s, other, y, t"
+        "one, other, A, other, one, other, one, other, s, other, y, t, " +
+        "3, 2, 4, 3, 2, 4, 2, 3, 12"
     return if (got == expected) "OK" else "fail: $got"
 }
