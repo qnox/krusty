@@ -494,12 +494,6 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 .iter()
                 .any(|use_| use_.file.ir.class_id_by_name(object.classifier).is_some())
                 && !redeclared.contains(&object.classifier)
-                && !support_state
-                    .materialized_classes
-                    .contains_key(&object.classifier)
-                && !support_state
-                    .materializing_classes
-                    .contains_key(&object.classifier)
         })
         .collect::<Vec<_>>();
     let mut boxed_arrays: Vec<crate::types::TypeName> = Vec::new();
@@ -633,8 +627,17 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         let mut root_objects: Vec<_> = if requires_intrinsic_link {
             Vec::new()
         } else {
+            // The intrinsic support unit above may have materialized an object the source also reads.
             root_objects
                 .iter()
+                .filter(|object| {
+                    !support_state
+                        .materialized_classes
+                        .contains_key(&object.classifier)
+                        && !support_state
+                            .materializing_classes
+                            .contains_key(&object.classifier)
+                })
                 .cloned()
                 .chain(bound_companions.into_iter().filter(|companion| {
                     !root_objects
