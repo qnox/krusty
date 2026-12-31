@@ -2036,6 +2036,13 @@ pub(crate) fn external_callable_identity(
             (Some(SemanticCallableOwner::Classifier(_)), true, None) => {
                 return Err("a member call without its receiver".into());
             }
+            // A Java static method: its class names it, and the call has no receiver.
+            (Some(SemanticCallableOwner::Classifier(declaring_class)), false, _)
+                if realization.kind == ExternalCallableKind::TopLevel =>
+            {
+                let class = class_name(*declaring_class);
+                (class.package, class.classes, None)
+            }
             _ => return Err("a call to a dependency of unknown owner".into()),
         };
     let formals: &[crate::types::TyParamName] = callable
