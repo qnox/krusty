@@ -109,6 +109,8 @@ pub const SERIALIZABLE_FQ: &str = "kotlinx/serialization/Serializable";
 pub const KSERIALIZER_FQ: &str = "kotlinx/serialization/KSerializer";
 /// `@kotlinx.serialization.Transient`: the property is not a serial element.
 const TRANSIENT_FQ: &str = "kotlinx/serialization/Transient";
+/// `@kotlinx.serialization.Required`: a property's element is required despite its default.
+const REQUIRED_FQ: &str = "kotlinx/serialization/Required";
 pub(crate) const GENERATED_SERIALIZER_FQ: &str =
     "kotlinx/serialization/internal/GeneratedSerializer";
 

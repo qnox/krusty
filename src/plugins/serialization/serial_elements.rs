@@ -316,7 +316,7 @@ impl SerialElements {
                 name,
                 ty,
                 serializer_ty,
-                optional: super::property_default::checked_default(ir, class, field).is_some(),
+                optional: super::property_default::omissible_default(ir, class, field).is_some(),
             });
         }
         wire
