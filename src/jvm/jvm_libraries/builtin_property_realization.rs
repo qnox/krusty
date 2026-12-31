@@ -140,7 +140,8 @@ impl JvmLibraries {
         if self.is_classfile_subtype(declaring, mapping.physical_owner) {
             return None;
         }
-        self.classifier_record(declaring)?
+        let record = self.classifier_record(declaring)?;
+        let mut function = record
             .declared_callables
             .get(&mapping.physical_name)?
             .functions()
@@ -150,7 +151,48 @@ impl JvmLibraries {
                     && function.callable.params.is_empty()
                     && function.callable.descriptor == mapping.descriptor
             })
-            .cloned()
+            .cloned()?;
+        // The superclass states the result over its own type parameters; `owner` supplies their
+        // arguments.
+        let view = self.superclass_application(owner, declaring)?;
+        if let Some(signature) = function.generic_sig.as_mut() {
+            signature.ret = crate::assignable::applied_supertype_templates(
+                &record.type_parameters,
+                &[signature.ret],
+                view,
+            )[0];
+        }
+        Some(function)
+    }
+
+    /// The application of `ancestor`, a superclass of the Java class `owner`, over `owner`'s own
+    /// type parameters.
+    fn superclass_application(&self, owner: TypeName, ancestor: TypeName) -> Option<Ty> {
+        let class = self.cp.find_name(owner)?;
+        let superclass = class.super_class?;
+        let stated = self
+            .java_class_signature(&class, self.java_nullness_scope(&class))
+            .and_then(|(_, _, supertypes)| {
+                supertypes
+                    .into_iter()
+                    .find(|supertype| supertype.obj_internal() == Some(superclass))
+            });
+        let mut view =
+            self.java_raw_occurrences(stated.unwrap_or_else(|| Ty::obj_name(superclass)));
+        let mut current = superclass;
+        while current != ancestor {
+            let record = self.classifier_record(current)?;
+            let superclass = self.cp.find_name(current)?.super_class?;
+            view = crate::assignable::applied_supertype_templates(
+                &record.type_parameters,
+                &record.supertype_templates,
+                view,
+            )
+            .into_iter()
+            .find(|supertype| supertype.obj_internal() == Some(superclass))?;
+            current = superclass;
+        }
+        Some(view)
     }
 
     /// Whether the classfile `class` is `ancestor` or names it among its transitive supertypes.
