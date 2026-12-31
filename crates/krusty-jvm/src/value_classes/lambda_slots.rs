@@ -3,7 +3,8 @@
 
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::IrFile;
-use krusty::types::{Ty, TypeName};
+use krusty::types::{Ty, TyKind, TypeName};
+use krusty::value_classes::UnderlyingTypes as Under;
 
 /// The suspend lambdas that become `SuspendLambda` classes: each one a plain function value with a
 /// class site, not SAM converted and not an argument an inline call's splice consumes. kotlinc
@@ -60,4 +61,16 @@ pub(super) fn lambda_sam_params(
 ) -> Option<&[Ty]> {
     let (params, _) = signatures.get(&fid)?;
     (params.len() == total_params.saturating_sub(own_from as usize)).then_some(params.as_slice())
+}
+
+/// Whether a lambda class's `invoke` parameter is a flexible value class (`V!`) over a carrier that
+/// cannot hold null, which `invoke` takes as the box, as it does `V?`.
+pub(super) fn flexible_boxed_parameter(parameter: &Ty, under: &Under) -> bool {
+    matches!(parameter.kind(), TyKind::PlatformNullable(_))
+        && parameter
+            .non_null()
+            .obj_internal()
+            .is_some_and(|classifier| {
+                under.contains_key(&classifier) && super::nullable_is_boxed(classifier, under)
+            })
 }

@@ -743,7 +743,11 @@ fn emit_sam_bridge(
         } else if let (false, Some(krusty::fir::ResolvedParameterIdentity::Unnamed { ordinal })) =
             (omits_unnamed, target.parameter_identities.get(index))
         {
-            locals.push((format!("p{ordinal}"), type_descriptor(slot_ty), slot));
+            locals.push((
+                crate::parameter_names::unnamed_bridge_parameter(*ordinal as u32),
+                type_descriptor(slot_ty),
+                slot,
+            ));
         } else if target.suspend && index == target.parameter_identities.len() {
             // The continuation slot a suspend interface method gains in its CPS form.
             locals.push(("$completion".to_string(), type_descriptor(slot_ty), slot));
