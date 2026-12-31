@@ -29,6 +29,14 @@ struct LambdaInput {
     position: LambdaInputPosition,
 }
 
+/// What a selected call gives the inputs of one of its function parameters.
+pub(in crate::resolve) struct FunctionInputMarks {
+    has_receiver: bool,
+    context_count: usize,
+    /// One per input of the function type, in its order.
+    pub(in crate::resolve) marks: Vec<TypeEnhancement>,
+}
+
 /// A member selected on a lambda's receiver without writing it.
 #[derive(Clone, Copy)]
 struct ImplicitReceiverUse {
@@ -40,13 +48,15 @@ struct ImplicitReceiverUse {
 pub(super) struct EnhancedLambdaInputs {
     reads: HashMap<ExprId, LambdaInput>,
     receiver_uses: HashMap<ExprId, ImplicitReceiverUse>,
+    /// Reads of a property through one of `reads`, answered when asked for.
+    properties: HashMap<ExprId, ResolvedCall>,
     /// Each lambda written as a call argument, with its call, by the lambda's span.
     arguments: OnceCell<HashMap<Span, (ExprId, ExprId)>>,
 }
 
 impl Checker<'_> {
-    /// Record that `read` reads `local`, a lambda parameter of a flexible type that data flow has
-    /// not proven present.
+    /// Record that `read` reads `local`, a lambda parameter, unless it is of a flexible type that
+    /// data flow has proven present.
     pub(in crate::resolve) fn record_lambda_input_read(
         &mut self,
         read: ExprId,
@@ -62,7 +72,8 @@ impl Checker<'_> {
             _ => None,
         });
         match input {
-            Some(input) if local.ty.is_platform_nullable() && !proven_present => {
+            // Its own type need not be flexible: the mark may sit on a type argument.
+            Some(input) if !(local.ty.is_platform_nullable() && proven_present) => {
                 self.enhanced_locals.lambda_inputs.reads.insert(read, input);
             }
             _ => {
@@ -136,7 +147,40 @@ impl Checker<'_> {
     /// Whether `read` reads a lambda parameter or receiver, whose marks are known only once the lambda's call
     /// is committed.
     pub(in crate::resolve) fn reads_lambda_input(&self, read: ExprId) -> bool {
-        self.enhanced_locals.lambda_inputs.reads.contains_key(&read)
+        let inputs = &self.enhanced_locals.lambda_inputs;
+        inputs.reads.contains_key(&read) || inputs.properties.contains_key(&read)
+    }
+
+    /// Defer a property read through a lambda input, whose marks are not known yet, or one that
+    /// writes no receiver, which may be a lambda's. Returns whether it is deferred.
+    pub(in crate::resolve) fn defer_lambda_input_property(
+        &mut self,
+        read: ExprId,
+        receiver: Option<ExprId>,
+        property: &ResolvedCall,
+    ) -> bool {
+        let deferred = match receiver {
+            Some(receiver) => self.reads_lambda_input(receiver),
+            None => true,
+        };
+        let properties = &mut self.enhanced_locals.lambda_inputs.properties;
+        if deferred {
+            properties.insert(read, property.clone());
+        } else {
+            properties.remove(&read);
+        }
+        deferred
+    }
+
+    /// The marks of a property read deferred by [`Self::defer_lambda_input_property`].
+    pub(in crate::resolve) fn lambda_input_property_enhancement(
+        &self,
+        read: ExprId,
+    ) -> Option<TypeEnhancement> {
+        let property = self.enhanced_locals.lambda_inputs.properties.get(&read)?;
+        self.call_result_enhancement(property, self.receiver_marks(read), None)
+            .warns_on_use()
+            .then(|| TypeEnhancement::NONE.with_use_warning(true))
     }
 
     /// The marks of the lambda input `read` reads, `None` when it reads none.
@@ -148,14 +192,56 @@ impl Checker<'_> {
         Some(self.committed_input_marks(input).unwrap_or_default())
     }
 
+    /// The type and marks of the receiver `expression` selects on. One that is not written is a
+    /// lambda's receiver, recorded as this expression's use of it.
+    pub(super) fn receiver_marks(&self, expression: ExprId) -> Option<(Ty, TypeEnhancement)> {
+        if let Some(receiver) = self.checked_call_receiver(expression) {
+            let ty = self.expr_types[receiver.0 as usize];
+            let marks = self.value_enhancement(receiver);
+            return Some(
+                if matches!(self.file.expr(expression), Expr::SafeCall { .. }) {
+                    (ty.non_null(), marks.proven_present())
+                } else {
+                    (ty, marks)
+                },
+            );
+        }
+        let used = self
+            .enhanced_locals
+            .lambda_inputs
+            .receiver_uses
+            .get(&expression)?;
+        let marks = self.committed_input_marks(used.input).unwrap_or_default();
+        Some((used.ty, marks))
+    }
+
     fn committed_input_marks(&self, input: LambdaInput) -> Option<TypeEnhancement> {
         let &(call, lambda) = self.lambda_arguments().get(&input.lambda)?;
+        let inputs = self.committed_function_inputs(call, lambda)?;
+        let position = match input.position {
+            LambdaInputPosition::Receiver if inputs.has_receiver => inputs.context_count,
+            LambdaInputPosition::Receiver => return None,
+            LambdaInputPosition::Parameter(slot) => {
+                inputs.context_count + usize::from(inputs.has_receiver) + slot as usize
+            }
+        };
+        inputs.marks.into_iter().nth(position)
+    }
+
+    /// The marks the committed `call` gives each input of the function type that takes its
+    /// `argument`, context parameters and receiver included, `None` when the parameter is not
+    /// declared as a function type.
+    pub(in crate::resolve) fn committed_function_inputs(
+        &self,
+        call: ExprId,
+        argument: ExprId,
+    ) -> Option<FunctionInputMarks> {
         let selected = self.resolved_calls.get(&call)?;
         let arguments = self.resolved_call_arg_slots.get(&call)?;
         let parameter = arguments
             .argument_bindings
             .iter()
-            .find(|binding| binding.argument == lambda)?
+            .find(|binding| binding.argument == argument)?
             .parameter;
         let target = selected.selected_result_target();
         // A member's parameters as declared still name its class's type parameters.
@@ -170,30 +256,7 @@ impl Checker<'_> {
         let TyKind::Fun(function) = parameters.get(parameter)?.non_null().kind() else {
             return None;
         };
-        let position = match input.position {
-            LambdaInputPosition::Receiver if function.has_receiver => function.context_count,
-            LambdaInputPosition::Receiver => return None,
-            LambdaInputPosition::Parameter(slot) => {
-                function.context_count + usize::from(function.has_receiver) + slot as usize
-            }
-        };
-        let declared = *function.params.get(position)?;
-        // A receiver that is not written is the outer lambda's, recorded as this call's use.
-        let receiver = match self.checked_call_receiver(call) {
-            Some(receiver) => Some((
-                self.expr_types[receiver.0 as usize],
-                self.value_enhancement(receiver),
-            )),
-            None => self
-                .enhanced_locals
-                .lambda_inputs
-                .receiver_uses
-                .get(&call)
-                .map(|used| {
-                    let marks = self.committed_input_marks(used.input).unwrap_or_default();
-                    (used.ty, marks)
-                }),
-        };
+        let receiver = self.receiver_marks(call);
         let mut bindings = HashMap::default();
         if let (
             Some(DispatchBinding::Explicit(owner) | DispatchBinding::Implicit { owner, .. }),
@@ -207,6 +270,8 @@ impl Checker<'_> {
             let values = arguments
                 .argument_bindings
                 .iter()
+                // What an argument takes does not say what the call gives it.
+                .filter(|binding| binding.argument != argument)
                 .filter_map(|binding| {
                     let declared = *signature.params.get(binding.parameter)?;
                     let declared = if binding.vararg_element {
@@ -223,7 +288,17 @@ impl Checker<'_> {
                 .map(|((actual, marks), declared)| (declared, actual, marks));
             bindings.extend(self.operand_parameter_marks(&signature.formals, receiver, &values));
         }
-        Some(TypeEnhancement::NONE.substitute(declared, &|name| bindings.get(name).cloned()))
+        Some(FunctionInputMarks {
+            has_receiver: function.has_receiver,
+            context_count: function.context_count,
+            marks: function
+                .params
+                .iter()
+                .map(|&declared| {
+                    TypeEnhancement::NONE.substitute(declared, &|name| bindings.get(name).cloned())
+                })
+                .collect(),
+        })
     }
 
     fn lambda_arguments(&self) -> &HashMap<Span, (ExprId, ExprId)> {

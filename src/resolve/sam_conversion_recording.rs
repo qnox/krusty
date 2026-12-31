@@ -243,9 +243,13 @@ impl Checker<'_> {
             operand_view
         };
         self.set(*argument, published);
+        let operand = self
+            .sam_operand_conversion(scope, *argument, published, &selected.signature)
+            .map(|conversion| (*argument, conversion));
         self.expr_lowers.insert(
             call,
             ExprLowering::SamConstructor {
+                operand,
                 result: selected.result,
                 sam: Box::new(selected.signature),
                 source_suspend,
@@ -465,7 +469,9 @@ impl Checker<'_> {
             );
             return None;
         };
+        let operand = self.sam_operand_conversion(scope, argument, nominal, &sam);
         Some(ResolvedSamConversion {
+            operand,
             source_suspend,
             signature: sam,
         })

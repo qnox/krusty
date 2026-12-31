@@ -106,6 +106,8 @@ pub struct FirSamConversion {
     /// is the selected interface method: a non-suspend value adapted to a suspend method keeps its
     /// own `FunctionN`.
     pub source_suspend: bool,
+    /// The function-value conversion the value takes before the interface wraps it.
+    pub operand: Option<FirSamOperandConversion>,
     /// The selected declaration requires the object-method dispatch path, not an ordinary slot.
     pub requires_object_dispatch: bool,
     /// The converted type applies an intersection type as an argument.
@@ -132,6 +134,16 @@ pub struct FirSamMethodFrame {
     pub method: Option<FirSamMethod>,
     pub parameters: Box<[ResolvedTy]>,
     pub result: ResolvedTy,
+}
+
+/// A function-value conversion applied to the value a SAM conversion wraps, with the fields of
+/// [`FirConversionKind::FunctionValue`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FirSamOperandConversion {
+    pub from: ResolvedTy,
+    pub to: ResolvedTy,
+    pub ordinal: u32,
+    pub keeps_null: bool,
 }
 
 /// One type parameter a functional interface declares, with every declared upper bound.
