@@ -176,6 +176,8 @@ pub(super) struct ModuleCallSignature<'a> {
     pub(super) type_parameters: &'a [krusty::ir::IrCallableTypeParameter],
     pub(super) result: &'a Ty,
     pub(super) suspend: bool,
+    /// `@JvmName` writes the name.
+    pub(super) written: bool,
 }
 
 /// Where a same-module callable is declared, and whether the call reaches its `$default` form.
@@ -200,6 +202,7 @@ pub(super) fn module_call_jvm_name(
         type_parameters,
         result,
         suspend,
+        written,
     } = signature;
     let ModuleCallOwner {
         value_class_member: owner_is_value_class_member,
@@ -232,7 +235,9 @@ pub(super) fn module_call_jvm_name(
     for &(index, replacement) in &replacements {
         mangling_parameters[index] = replacement;
     }
-    let mangled = if owner_is_value_class_member {
+    let mangled = if written && !owner_is_value_class_member {
+        base.to_owned()
+    } else if owner_is_value_class_member {
         vc_member_impl_name(base, &mangling_parameters, result, under, suspend)
     } else {
         vc_mangle_once(
@@ -250,6 +255,33 @@ pub(super) fn module_call_jvm_name(
         mangled
     };
     (name, replacements)
+}
+
+/// How a file declares the function [`declared_jvm_name`] names.
+pub(super) struct DeclaredShape {
+    /// A property accessor already named from its declared signature, before it gained the carrier.
+    pub(super) accessor: bool,
+    /// Realized statically over a value class's carrier: an instance member, or a block member,
+    /// which takes the same `-impl` name without gaining the carrier.
+    pub(super) over_carrier: bool,
+    /// A top-level function, whose value-class result does not mangle it.
+    pub(super) file_class: bool,
+    pub(super) suspend: bool,
+}
+
+/// The JVM name the declaring file gives a function `name` with this declared signature.
+pub(super) fn declared_jvm_name(
+    (name, params, ret): (&str, &[Ty], &Ty),
+    under: &(impl ValueClassNames + ?Sized),
+    shape: DeclaredShape,
+) -> String {
+    if shape.accessor {
+        name.to_owned()
+    } else if shape.over_carrier {
+        vc_member_impl_name(name, params, ret, under, shape.suspend)
+    } else {
+        vc_mangle(name, params, ret, under, shape.file_class, shape.suspend)
+    }
 }
 
 /// kotlinc's name for a function whose JVM signature mentions a value class: `base-<hash>` (a
@@ -398,6 +430,7 @@ mod tests {
                 type_parameters: &type_parameters,
                 result: &Ty::Unit,
                 suspend: false,
+                written: false,
             },
             super::ModuleCallOwner {
                 value_class_member: false,

@@ -13,6 +13,21 @@ use krusty::fir::ResolvedInheritedDefault;
 use krusty::ir::{IrFile, IrModuleCallable};
 use krusty::types::{Ty, TypeName};
 
+/// Whether `@JvmName` writes `callable`'s JVM name, which value-class mangling then leaves alone.
+pub(super) fn writes_jvm_name(callable: &IrModuleCallable) -> bool {
+    callable
+        .annotations
+        .iter()
+        .any(|annotation| annotation.identity == krusty::types::wk::jvm_name())
+}
+
+/// The same for a function this file declares.
+pub(super) fn declares_jvm_name(annotations: &krusty::ir::DeclarationAnnotations) -> bool {
+    annotations
+        .applications()
+        .any(|annotation| annotation.internal == krusty::types::wk::jvm_name())
+}
+
 /// kotlinc's JVM name for the member: `base`, with the value-class hash when its declared
 /// signature mentions a value class, spelled as the declaring file spells it.
 pub(crate) fn module_member_jvm_name(
@@ -38,6 +53,7 @@ pub(crate) fn module_member_default_stub_name(
             type_parameters: &callable.type_parameters,
             result: &callable.result,
             suspend: callable.is_suspend(),
+            written: writes_jvm_name(callable),
         },
         ModuleCallOwner {
             value_class_member: callable

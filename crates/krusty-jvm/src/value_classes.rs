@@ -730,34 +730,23 @@ pub(crate) fn lower_value_classes(
             // metadata.
             let lower_value_member = vc_member && !f.is_static;
             let is_suspend = suspend_fids.contains(&(fid as u32));
-            let mangled = if realized_members.accessors.contains_key(&(fid as u32)) {
-                // Already named from its declared accessor signature, before it gained the carrier.
-                source_name.clone()
-            } else if lower_value_member || block_members.contains(&(fid as u32)) {
-                // A block member takes the same `-impl` name as an instance member realized over
-                // the carrier, without gaining the carrier.
-                vc_member_impl_name(
-                    &source_name,
-                    &orig_params[fid],
-                    &orig_rets[fid],
-                    &callable_under,
-                    is_suspend,
-                )
-            } else {
-                vc_mangle(
-                    &source_name,
-                    &orig_params[fid],
-                    &orig_rets[fid],
-                    &callable_under,
-                    is_file_class,
-                    is_suspend,
-                )
-            };
+            let mangled = member_names::declared_jvm_name(
+                (&source_name, &orig_params[fid], &orig_rets[fid]),
+                &callable_under,
+                member_names::DeclaredShape {
+                    accessor: realized_members.accessors.contains_key(&(fid as u32)),
+                    over_carrier: lower_value_member || block_members.contains(&(fid as u32)),
+                    file_class: is_file_class,
+                    suspend: is_suspend,
+                },
+            );
+            // A written `@JvmName` is the JVM name. The mangling still spells the locals named
+            // after the function.
+            let written = ir
+                .function_annotations
+                .get(&(fid as u32))
+                .is_some_and(module_members::declares_jvm_name);
             if mangled != source_name {
-                if let Some(owner) = f.dispatch_receiver {
-                    let key = (owner, source_name.clone(), orig_params[fid].len());
-                    mangle_map.insert(key, mangled.clone());
-                }
                 if let Some(suffix) = mangled
                     .strip_prefix(&source_name)
                     .filter(|_| !vc_member && !property_accessors.contains(&(fid as u32)))
@@ -765,8 +754,14 @@ pub(crate) fn lower_value_classes(
                     ir.value_class_mangle_suffixes
                         .insert(fid as u32, suffix.to_owned());
                 }
-                f.name = mangled;
-                renamed_functions.insert(fid as u32);
+                if !written || lower_value_member {
+                    if let Some(owner) = f.dispatch_receiver {
+                        let key = (owner, source_name.clone(), orig_params[fid].len());
+                        mangle_map.insert(key, mangled.clone());
+                    }
+                    f.name = mangled;
+                    renamed_functions.insert(fid as u32);
+                }
             }
             // The carrier takes `this`'s slot zero, which keeps its value-class identity so
             // boundaries box `this` as `X`; a computed accessor is already static from synthesis.
@@ -1042,6 +1037,7 @@ pub(crate) fn lower_value_classes(
                     owner,
                     name,
                     params: Some((params, ret)),
+                    module_target,
                     target,
                     ..
                 } = &mut **call_callee
@@ -1073,10 +1069,12 @@ pub(crate) fn lower_value_classes(
                             .entry(id)
                             .or_insert_with(|| params.clone().into_boxed_slice());
                     }
-                    let mangled =
-                        vc_mangle_once(name, params, ret, &callable_under, false, is_suspend);
-                    if &mangled != name {
-                        *name = mangled;
+                    let written = module_target
+                        .and_then(|target| ir.referenced_module_callables.get(&target))
+                        .is_some_and(module_members::writes_jvm_name);
+                    if !written {
+                        *name =
+                            vc_mangle_once(name, params, ret, &callable_under, false, is_suspend);
                     }
                     for p in params.iter_mut() {
                         *p = erase(p, &under);

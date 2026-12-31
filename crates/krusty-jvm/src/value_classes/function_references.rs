@@ -129,6 +129,8 @@ fn realize_reference(
                     fr.declaration_suspend,
                 )
             }
+            // A name already recorded is one `@JvmName` wrote for the declaration.
+            None if fr.reflection_name.is_some() => reflection_base.to_string(),
             None => vc_mangle(
                 reflection_base,
                 &target_decl_params,
