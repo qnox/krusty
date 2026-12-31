@@ -265,7 +265,7 @@ fn apply_alias_expansion(
     // An alias of a function type alias has no classifier to fold into the name map, so the
     // spelling can resolve to an alias declaration instead of the target. A classifier alias
     // folds to its target, and a declaration an `actual typealias` shares stays the `expect` one.
-    let placeholder = matches!(alias.expansion.non_null().kind(), TyKind::Fun(_))
+    let placeholder = matches!(alias.expansion.non_null().kind(), crate::types::TyKind::Fun(_))
         && classes.is_source_alias(resolved);
     if alias.target != resolved && !placeholder {
         return base;
