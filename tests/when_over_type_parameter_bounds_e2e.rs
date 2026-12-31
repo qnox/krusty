@@ -55,3 +55,24 @@ fun <T> nullBoundFirst(x: T): Int where T : S?, T : M = when (x) { A -> 1; B -> 
         ]
     );
 }
+
+#[test]
+fn a_builtin_value_must_fit_every_bound() {
+    const SRC: &str = "sealed interface S\n\
+fun <T> a(x: T): Int where T : Any, T : S = when (x) { \"s\" -> 1; else -> 2 }\n\
+fun <T> b(x: T): Int where T : S, T : Any = when (x) { \"s\" -> 1; else -> 2 }\n\
+fun <T> c(x: T): Int where T : Number, T : Comparable<T> = when (x) { \"s\" -> 1; else -> 2 }\n\
+fun <T> e(x: T): Int where T : CharSequence, T : Comparable<T> = when (x) { 1 -> 1; else -> 2 }\n";
+    let jdk = common::jdk_modules();
+    let diagnostics =
+        common::front_end_diagnostics(SRC, &[common::stdlib_jar()], Some(jdk.as_path()));
+    assert_eq!(
+        diagnostics,
+        [
+            "when condition type 'String' is not comparable to subject 'T'",
+            "when condition type 'String' is not comparable to subject 'T'",
+            "when condition type 'String' is not comparable to subject 'T'",
+            "when condition type 'Int' is not comparable to subject 'T'",
+        ]
+    );
+}
