@@ -234,7 +234,7 @@ impl BodyLowering<'_, '_, '_> {
             };
             let kept_in_frame = uses
                 .iter()
-                .all(|&(read, reader)| use_cannot_keep(self.file.ir, reader, read, class));
+                .all(|&(read, reader)| use_cannot_keep(self.file.ir, reader, read, class, false));
             if kept_in_frame {
                 constructions.insert(construction);
             }
@@ -366,10 +366,15 @@ fn parameter_never_escapes(
     ir: &krusty::ir::IrFile,
     function: krusty::ir::FunId,
     position: usize,
+    across_suspension: bool,
 ) -> bool {
-    ir.function_flow(function)
-        .and_then(|flow| flow.params.get(position))
-        .is_some_and(|flow| flow.escape == krusty::ir::Escape::Never)
+    ir.function_flow(function).is_some_and(|flow| {
+        (across_suspension || !flow.suspends)
+            && flow
+                .params
+                .get(position)
+                .is_some_and(|param| param.escape == krusty::ir::Escape::Never)
+    })
 }
 
 /// The lambdas in `body` passed directly as an argument that a direct call's callee never keeps,
@@ -402,7 +407,7 @@ fn stack_lambda_arguments(ir: &krusty::ir::IrFile, body: ExprId) -> HashSet<Expr
                                 if !captures.is_empty()
                                     && !ir.suspend_funs.contains(impl_fn)
                         ) && args.iter().filter(|&&other| other == argument).count() == 1
-                            && parameter_never_escapes(ir, *function, position)
+                            && parameter_never_escapes(ir, *function, position, false)
                         {
                             lambdas.insert(argument);
                         }
@@ -417,15 +422,19 @@ fn stack_lambda_arguments(ir: &krusty::ir::IrFile, body: ExprId) -> HashSet<Expr
 
 /// Whether `reader`, the node that holds the local read `read`, cannot keep an object of `class`:
 /// a field access, or one argument of a direct call whose parameter never escapes.
+///
+/// A call to a suspend function ends only after the caller's frame is gone, so a stack slot may not
+/// be passed to one; `across_suspension` says the object lives in the caller's machine, which stays.
 pub(super) fn use_cannot_keep(
     ir: &krusty::ir::IrFile,
     reader: ExprId,
     read: ExprId,
     class: ClassId,
+    across_suspension: bool,
 ) -> bool {
     use krusty::ir::Callee;
     let never = |function: krusty::ir::FunId, position: usize| {
-        parameter_never_escapes(ir, function, position)
+        parameter_never_escapes(ir, function, position, across_suspension)
     };
     match ir.expr(reader) {
         IrExpr::GetField { receiver, .. } => *receiver == read,

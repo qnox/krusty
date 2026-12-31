@@ -54,6 +54,10 @@ impl ParamFlow {
 pub struct FunctionFlow {
     /// The physical parameters, the dispatch receiver first when the function has one.
     pub params: Vec<ParamFlow>,
+    /// Whether the function is a suspend function. The flow of its parameters holds for the whole
+    /// of its execution, suspensions included, so a caller may keep an argument alive across the
+    /// call only where its own storage survives a suspension.
+    pub suspends: bool,
 }
 
 impl IrFile {
@@ -70,7 +74,7 @@ impl IrFile {
         let mut sites: HashMap<FunId, Sites> = HashMap::default();
         for (index, function) in self.functions.iter().enumerate() {
             let function_id = index as FunId;
-            if function.body.is_none() || suspend.contains(&function_id) {
+            if function.body.is_none() {
                 continue;
             }
             sites.insert(function_id, Sites::collect(self, function_id));
@@ -98,7 +102,10 @@ impl IrFile {
             }
         }
         for (function, params) in flows {
-            self.function_facts.get_mut(function).flow = Some(FunctionFlow { params });
+            self.function_facts.get_mut(function).flow = Some(FunctionFlow {
+                params,
+                suspends: suspend.contains(&function),
+            });
         }
     }
 
@@ -289,6 +296,11 @@ impl Sites {
                     None => ParamFlow::UNKNOWN,
                 }
             }
+            // The entry of a suspend function constructs its machine from the parameters; the
+            // machine's fields hold them for the rest of the call.
+            IrExpr::New { internal, args, .. } => {
+                self.machine_parameter(ir, known, *internal, args, value, depth)
+            }
             IrExpr::MethodCall {
                 class,
                 index,
@@ -329,6 +341,81 @@ impl Sites {
             }
             _ => ParamFlow::UNKNOWN,
         }
+    }
+}
+
+impl Sites {
+    /// What the machine `internal` built from `args` does with the parameter `value`, which it
+    /// stores in one field: the reads of that field in the machine's `invokeSuspend`, which are
+    /// all its code. A machine with another body of its own, or one that stores the field again,
+    /// is not understood.
+    fn machine_parameter(
+        &self,
+        ir: &IrFile,
+        known: &HashMap<FunId, Vec<ParamFlow>>,
+        internal: crate::types::TypeName,
+        args: &[ExprId],
+        value: ExprId,
+        depth: u32,
+    ) -> ParamFlow {
+        let Some(class) = ir.class_id_by_name(internal) else {
+            return ParamFlow::UNKNOWN;
+        };
+        let declaration = &ir.classes[class as usize];
+        let Some(position) = args.iter().position(|&arg| arg == value) else {
+            return ParamFlow::UNKNOWN;
+        };
+        let stored = declaration.ctor_args.get(position);
+        let (Some(field), true) = (
+            stored.and_then(|argument| argument.field_index),
+            stored.is_some_and(|argument| argument.is_field),
+        ) else {
+            return ParamFlow::UNKNOWN;
+        };
+        let machine_of_function = declaration.is_compiler_generated
+            && matches!(
+                declaration.enclosure,
+                Some(crate::ir::IrEnclosure::Function(_))
+            );
+        let runs: Vec<FunId> = declaration
+            .methods
+            .iter()
+            .copied()
+            .filter(|&method| ir.functions[method as usize].body.is_some())
+            .collect();
+        if !machine_of_function
+            || args.iter().filter(|&&arg| arg == value).count() != 1
+            || runs.is_empty()
+            || runs
+                .iter()
+                .any(|&method| !ir.function_facts.get(method).machine_method)
+        {
+            return ParamFlow::UNKNOWN;
+        }
+        let is_this = |receiver: ExprId| matches!(ir.expr(receiver), IrExpr::GetValue(0));
+        let mut flow = ParamFlow::NOTHING;
+        for run in runs {
+            let inner = Sites::collect(ir, run);
+            let stored_again = inner.parents.values().flatten().any(|&holder| {
+                matches!(
+                    ir.expr(holder),
+                    IrExpr::SetField { class: owner, index, .. } if *owner == class && *index == field
+                )
+            });
+            if stored_again || inner.reassigned.contains(&0) {
+                return ParamFlow::UNKNOWN;
+            }
+            for &read in inner.parents.keys() {
+                if matches!(
+                    ir.expr(read),
+                    IrExpr::GetField { receiver, class: owner, index }
+                        if *owner == class && *index == field && is_this(*receiver)
+                ) {
+                    flow.join(inner.classify(ir, known, read, depth + 1));
+                }
+            }
+        }
+        flow
     }
 }
 
