@@ -79,11 +79,17 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether subject and condition values can be compared with Kotlin equality: some bound of
-    /// the one is comparable with some bound of the other.
+    /// Whether subject and condition values can be compared with Kotlin equality. A value of a
+    /// type parameter has all of its bounds, so a builtin scalar or `String` must be comparable
+    /// with every one of them. Any other classifier need only be comparable with one: kotlinc
+    /// accepts an object that implements just some of the interfaces bounding the parameter.
     pub(super) fn when_values_comparable(&self, subject: Ty, condition: Ty) -> bool {
         let conditions = self.when_subject_bounds(condition);
-        self.when_subject_bounds(subject).iter().any(|subject| {
+        let builtin = conditions.iter().any(|condition| {
+            let condition = condition.non_null();
+            condition.is_builtin_scalar() || condition == Ty::String
+        });
+        let comparable = |subject: &Ty| {
             let subject = subject.non_null();
             conditions.iter().any(|condition| {
                 let condition = condition.non_null();
@@ -91,6 +97,12 @@ impl Checker<'_> {
                     || Ty::promote(subject, condition).is_some()
                     || self.when_objs_comparable(subject, condition)
             })
-        })
+        };
+        let subjects = self.when_subject_bounds(subject);
+        if builtin {
+            subjects.iter().all(comparable)
+        } else {
+            subjects.iter().any(comparable)
+        }
     }
 }
