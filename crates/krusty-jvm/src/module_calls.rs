@@ -918,6 +918,9 @@ pub(super) fn realize_super_calls(
         ir.call_declared_params
             .entry(raw as ExprId)
             .or_insert_with(|| params.clone().into_boxed_slice());
+        // Its declared result likewise: a value class whose carrier is `Any` is told apart from a
+        // generic result only by that declaration.
+        ir.call_declared_ret.entry(raw as ExprId).or_insert(ret);
         // The current-module declaration a realized call keeps as its source. A dependency
         // declaration whose ordinary descriptor is not a legal nonvirtual entry (a legacy
         // interface body) names its holder: realize the selected declaration there, as a

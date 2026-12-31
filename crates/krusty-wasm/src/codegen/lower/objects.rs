@@ -1799,6 +1799,19 @@ impl Body<'_> {
             })
     }
 
+    /// The structure of `ty`, a value class of this program, whose instances are objects of its
+    /// own class.
+    pub(super) fn boxed_value_class_structure(&self, ty: Ty) -> Option<u32> {
+        let TyKind::Obj(name, _) = ty.non_null().kind() else {
+            return None;
+        };
+        self.classifiers
+            .classifier(name)
+            .is_some_and(|fact| fact.source && fact.value_underlying.is_some())
+            .then(|| self.class_structure(ty.non_null()).ok().flatten())
+            .flatten()
+    }
+
     /// The library classifier `ty` names, which no file of the program declares and which has no
     /// structure of its own to test: a library interface, or a library class whose instances are
     /// the program's classes below it and the builtin values below it (`Number`, `StringBuilder`).
