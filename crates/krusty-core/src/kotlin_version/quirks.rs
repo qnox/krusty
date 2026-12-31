@@ -934,9 +934,9 @@ quirks! {
     /// back answers the same box (`===`). krusty's Native runtime keeps the numbers of an
     /// `ArrayList<Int>` in a primitive array and boxes the one element a read answers, so a box
     /// that was added is not the box that comes back. Kotlin promises nothing about the identity
-    /// of a boxed number.
+    /// of a boxed number. kotlinc-native 2.4.21 allocates a second box here.
     NativeListKeepsBoxedInts {
-        since: None,
+        since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: NativeRuntime,
         platforms: [Native],
