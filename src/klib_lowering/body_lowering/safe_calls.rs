@@ -332,7 +332,7 @@ impl BodyLowering<'_> {
             return None;
         }
         match NullProvenRead::from_read(self.arena, read) {
-            proof @ Some(NullProvenRead::Field { .. } | NullProvenRead::Getter { .. }) => proof,
+            proof @ Some(NullProvenRead::Field { .. }) => proof,
             // The shared cell of a `lateinit` local: the test is kotlinc's, whose failure is the
             // uninitialized-access exception, so the `else` reads what that check let through.
             proof @ Some(NullProvenRead::Accessor { .. })
