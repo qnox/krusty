@@ -279,6 +279,19 @@ impl Emitter<'_> {
                     }
                     return;
                 }
+                // A discarded `x!! as Any` checks nothing past the assertion.
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::Cast | krusty::ir::IrTypeOp::CastNonNull,
+                    arg,
+                    type_operand,
+                    ..
+                } if matches!(self.ir.expr(*arg), IrExpr::NotNullAssert { .. })
+                    && krusty::jvm::physical_type::ir_ty_to_jvm(type_operand)
+                        == Ty::obj("java/lang/Object") =>
+                {
+                    self.emit_discarding(*arg, code);
+                    return;
+                }
                 // The unnamed implicit check reads its temporary and consumes it: there is no
                 // duplicate to discard (`aload; invokestatic checkNotNull`).
                 IrExpr::NotNullAssert {
@@ -367,9 +380,14 @@ impl Emitter<'_> {
                     && !self.machine_suspensions.contains_key(&expression)
                     && self.transformed_result(expression).is_none()
         );
-        if discarded_erased_invocation {
+        // A discarded `!!` checks the reference the call left and pops it: narrowing it to the
+        // substituted type exists only for a consumer.
+        let discarded_assertion = matches!(node, IrExpr::NotNullAssert { .. })
+            && self.transformed_result(expression).is_none();
+        if discarded_erased_invocation || discarded_assertion {
             self.erased_results.insert(expression);
         }
+        let height = code.stack_height();
         let suspension = self.machine_before(expression, code);
         self.open_transformed_suspension(expression, code);
         self.emit_value_node_after_operand_marks(expression, node, code);
@@ -408,6 +426,15 @@ impl Emitter<'_> {
                 ..
             }
         ) && self.value_ty(expression) == krusty::types::Ty::Nothing;
+        // An unread assertion leaves whatever reference it checked, not its substituted type.
+        if discarded_assertion {
+            match code.stack_height() - height {
+                2 => code.pop2(),
+                1 => code.pop(),
+                _ => {}
+            }
+            return;
+        }
         discard(
             if discarded_erased_invocation || discarded_nothing_cast {
                 krusty::types::Ty::obj("java/lang/Object")
@@ -420,6 +447,26 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// The call beneath the coercions that read its erased result at the substituted type, or
+    /// `value` where it is no such read.
+    pub(super) fn unread_call_result(&self, mut value: u32) -> u32 {
+        while let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(value)
+        {
+            if !self.is_call_result_boundary(value, *arg)
+                || self.diverges(*arg)
+                || self.transformed_result(*arg).is_some()
+            {
+                break;
+            }
+            value = *arg;
+        }
+        value
+    }
+
     fn is_discarded_boolean_expression(&self, expression: u32) -> bool {
         if self.machine_suspensions.contains_key(&expression) {
             return false;
