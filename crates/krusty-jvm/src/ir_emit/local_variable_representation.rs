@@ -525,8 +525,13 @@ impl Emitter<'_> {
                 emitter.enter_unassigned_value(index, slot_ty, false)
             }
         };
+        let after_initializer = initializer
+            .is_some_and(|value| self.copied_local_follows_spliced_lambda(declaration, value));
         let entered = reused.or_else(|| {
-            (!chained_receiver && !delayed_chain_link && (!holds_operand || holds_evaluation))
+            (!chained_receiver
+                && !delayed_chain_link
+                && !after_initializer
+                && (!holds_operand || holds_evaluation))
                 .then(|| enter_slot(self))
         });
 
@@ -609,6 +614,31 @@ impl Emitter<'_> {
         self.slots.insert(index, (slot, slot_ty));
         // A `lateinit` declaration emits no store, but its lexical debug lifetime still starts here.
         self.open_declared_local(declaration, slot, slot_ty, code);
+    }
+
+    /// Whether `declaration` is a local of a copied inline body whose initializer runs a spliced
+    /// lambda of the caller. kotlinc's inliner lays that lambda's locals from the first slot the
+    /// copied body has stored so far, so they share the slot the local takes once it is stored.
+    fn copied_local_follows_spliced_lambda(&self, declaration: ExprId, value: ExprId) -> bool {
+        self.ir.inline_copy_provenance(declaration).is_some() && self.runs_spliced_lambda(value)
+    }
+
+    /// Whether evaluating `expression` enters a spliced lambda's frame outside any inline
+    /// function's frame, which lays out its own locals above the ones already declared.
+    fn runs_spliced_lambda(&self, expression: ExprId) -> bool {
+        if let IrExpr::Block { stmts, .. } = self.ir.expr(expression) {
+            if self.opens_spliced_lambda_frame(stmts) {
+                return true;
+            }
+            if self.opens_function_frame(expression) {
+                return false;
+            }
+        }
+        let mut found = false;
+        krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+            found = found || self.runs_spliced_lambda(child);
+        });
+        found
     }
 
     /// The receiver temporaries a folded safe call's `initializer` declares, the chain's previous

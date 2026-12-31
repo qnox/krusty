@@ -1121,7 +1121,7 @@ impl Emitter<'_> {
     }
 
     /// Whether `block` opens an inline function's frame: it is that call's expansion.
-    fn opens_function_frame(&self, block: u32) -> bool {
+    pub(super) fn opens_function_frame(&self, block: u32) -> bool {
         let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
             return false;
         };
