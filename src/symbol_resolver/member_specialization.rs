@@ -305,7 +305,7 @@ fn specialize_member_type_with_unbound(
             let narrows_projection = matches!(policy.occurrences, Occurrences::Written)
                 && !bound.upper_bound_admits_null();
             let adjusted = |binding: Ty| {
-                if bound.upper_bound_admits_null() {
+                if crate::types::binding_satisfies_bound(binding, bound) {
                     binding
                 } else {
                     // `S & Any` takes the argument's own `& Any` (`T` becomes `T & Any`).
@@ -594,6 +594,7 @@ fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypePa
                         if specialized_bound.is_platform_nullable()
                 )
                 && match type_parameters {
+                    // `J<T>` implemented by `K<T>` spans `(T & Any)..T?` as any other binding.
                     BoundTypeParameters::Rigid => specialized.is_reference(),
                     // A Java type variable is a reference. An explicit primitive argument is
                     // that variable's boxed platform type (`Box.create<Int>()` is `Box<Int!>!`),

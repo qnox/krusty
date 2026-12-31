@@ -370,8 +370,14 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
     }
     // A type parameter's semantic identity is its key. The carried bound is constraint metadata and
     // may be normalized differently while a generic call is instantiated (`Any` versus `Any?`).
+    // The same holds of `T & Any`: a recursive bound (`T : Comparable<T & Any>?`) carries the
+    // parameter's bound unrolled to different depths.
+    let faces = match (sub.kind(), sup.kind()) {
+        (TyKind::DefinitelyNotNull(a), TyKind::DefinitelyNotNull(b)) => (a, b),
+        _ => (sub, sup),
+    };
     if matches!(
-        (sub.kind(), sup.kind()),
+        (faces.0.kind(), faces.1.kind()),
         (TyKind::TyParam(a, _), TyKind::TyParam(b, _)) | (TyKind::Var(a, _), TyKind::Var(b, _))
             if a == b
     ) {
@@ -418,6 +424,10 @@ fn assignable_inner(cx: &TypeRelation<'_>, oracle: &dyn TypeOracle, sub: Ty, sup
     // the parameter itself and is non-null. A shared classifier bound is not that proof, since
     // `<T : CharSequence, S : T?>` does not make `T` a subtype of `S & Any`.
     if let TyKind::DefinitelyNotNull(original) = sup.kind() {
+        // A flexible source may be read at its non-null lower bound.
+        if let TyKind::PlatformNullable(inner) = sub.kind() {
+            return assignable_inner(cx, oracle, inner.marked_definitely_not_null(), sup);
+        }
         return assignable_inner(cx, oracle, sub, original)
             && assignable_inner(cx, oracle, sub, Ty::obj("kotlin/Any"));
     }
@@ -966,15 +976,15 @@ fn flexible_parameter_against_non_null_face(flexible: Ty, other: Ty) -> bool {
     let (TyKind::TyParam(name, _) | TyKind::Var(name, _)) = parameter.kind() else {
         return false;
     };
-    let other = match other.kind() {
-        TyKind::DefinitelyNotNull(wrapped) => wrapped,
-        _ => other,
+    let (is_dnn, other) = match other.kind() {
+        TyKind::DefinitelyNotNull(wrapped) => (true, wrapped),
+        _ => (false, other),
     };
     matches!(
         other.kind(),
         TyKind::TyParam(other_name, _) | TyKind::Var(other_name, _) if other_name == name
     ) && parameter.upper_bound_admits_null()
-        && !other.upper_bound_admits_null()
+        && (is_dnn || !other.upper_bound_admits_null())
 }
 
 /// Whether a bound chain admits `null`, or `None` where it ends at a flexible platform type.
@@ -1078,7 +1088,7 @@ fn same_flexible_type_with(comparison: ShapeComparison<'_>, left: Ty, right: Ty)
 /// carries.
 fn names_parameter_either_way(name: crate::types::TyParamName, ty: Ty) -> bool {
     let parameter = match ty.kind() {
-        TyKind::Nullable(inner) => inner,
+        TyKind::Nullable(inner) | TyKind::DefinitelyNotNull(inner) => inner,
         _ => ty,
     };
     matches!(parameter.kind(), TyKind::TyParam(other, _) | TyKind::Var(other, _) if other == name)
@@ -1091,6 +1101,7 @@ fn flexible_bound_matches(comparison: ShapeComparison<'_>, inner: Ty, other: Ty)
     let upper = platform_shape_upper_bound(comparison.oracle.platform_flexible_upper_bound(inner));
     same_type_argument_with(comparison, other, inner)
         || same_type_argument_with(comparison, other, inner.definitely_non_null())
+        || same_type_argument_with(comparison, other, inner.marked_definitely_not_null())
         || same_type_argument_with(comparison, other, Ty::nullable(inner))
         || (upper != inner
             && (same_type_argument_with(comparison, other, upper)

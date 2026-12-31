@@ -115,6 +115,8 @@ struct KThread {
     /* Outside every callback: only object slots remain roots, never the old callback stack. */
     bool dormant;
     struct KThreadObjectSlot *object_slots;
+    /* Singleton initializers this thread is inside: it does not hand over the lock at a poll. */
+    uint32_t initializer_depth;
 };
 
 /* The roots a collection finds outside its own stack, which `krusty_threads.c` knows and
@@ -128,6 +130,8 @@ size_t kt_current_thread_name(char *name);
 
 /* The thread that holds the mutator lock, or NULL while every thread is in foreign code. */
 extern KThread *kt_running;
+void kt_initializer_enter(void);
+void kt_initializer_leave(void);
 
 /* `kotlin.native.processUnhandledException`: run the program's hook on `thrown`, and end the process
    on the exception the hook raises. */
