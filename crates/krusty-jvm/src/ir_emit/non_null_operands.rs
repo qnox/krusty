@@ -143,6 +143,24 @@ impl Emitter<'_> {
         result
     }
 
+    /// kotlinc's `isDefinitelyNotNull`: a construction, a class object, a `!!`, or a `val` that
+    /// holds one. It reads the lowered operand alone, so a literal or a parameter does not count.
+    pub(super) fn definitely_non_null(&self, expression: u32) -> bool {
+        match self.ir.expr(expression) {
+            IrExpr::New { .. } | IrExpr::ClassConst { .. } | IrExpr::NotNullAssert { .. } => true,
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.definitely_non_null(*arg),
+            IrExpr::GetValue(value) => matches!(
+                self.value_stores.values(*value),
+                Some([store]) if store.adapted && self.definitely_non_null(store.value)
+            ),
+            _ => false,
+        }
+    }
+
     fn semantic_value_non_null(
         &self,
         value: u32,
