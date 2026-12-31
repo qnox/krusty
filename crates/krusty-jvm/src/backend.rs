@@ -425,6 +425,7 @@ fn run_backend_passes_after_plugins(
             ir,
             classpath,
             classifiers,
+            classifiers.module(),
             &crate::internal_names::MangledMembers::plan(ir, module_name, facade),
         )?,
         abstract_overrides,
