@@ -125,6 +125,49 @@ impl DependencyCallableSignature<'_> {
                 .is_some_and(|class| class.matches("kotlinx/cinterop/CPointer"))
     }
 
+    /// `kotlin.native.internal.findAssociatedObject`, which `KClass.findAssociatedObject` of the
+    /// stdlib calls: `internal fun KClass<*>.findAssociatedObject(keyClass: KClass<*>): Any?`. The
+    /// stdlib body reads a class's type information through its own `KClass` implementation, so a
+    /// target that builds its classes differently answers the lookup itself.
+    pub fn is_associated_object_lookup(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        let is_class = |ty: &Ty| {
+            !ty.is_nullable()
+                && ty
+                    .nominal_classifier()
+                    .is_some_and(|class| class.matches("kotlin/reflect/KClass"))
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlin/native/internal"))
+            && self.name == "findAssociatedObject"
+            && self.kind == ExternalCallableKind::Extension
+            && matches!(self.parameters, [receiver, key] if is_class(receiver) && is_class(key))
+            && self.result == Ty::nullable(Ty::obj_name(crate::types::wk::any()))
+            && signature.package().segments() == ["kotlin", "native", "internal"]
+            && signature.declaration().segments() == ["findAssociatedObject"]
+    }
+
+    /// `operator fun <P1, …, R> CPointer<CFunction<(P1, …) -> R>>.invoke(…): R`, which a
+    /// Kotlin/Native build answers with an indirect C call through the pointer's address. Every
+    /// arity is its own declaration; each takes the pointer as its extension receiver.
+    pub fn is_c_function_invoke(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "invoke"
+            && self.kind == ExternalCallableKind::Extension
+            && self.parameters.first().is_some_and(|receiver| {
+                !receiver.is_nullable()
+                    && receiver
+                        .nominal_classifier()
+                        .is_some_and(|class| class.matches("kotlinx/cinterop/CPointer"))
+            })
+            && signature.package().segments() == ["kotlinx", "cinterop"]
+            && signature.declaration().segments() == ["invoke"]
+    }
+
     /// `kotlinx.cinterop.typeOf<T>(): CVariable.Type`, which a Kotlin/Native build answers with
     /// the companion object of `T`.
     pub fn is_cvariable_type_of(self) -> bool {

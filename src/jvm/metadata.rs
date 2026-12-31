@@ -995,14 +995,14 @@ fn build_generic_sig(
 }
 
 /// A JVM method signature carried by Kotlin metadata: method name + descriptor as one fact.
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct MetaJvmMethodSig {
     pub name: String,
     pub desc: String,
 }
 
 /// A property's JVM backing-field signature carried by Kotlin metadata: field name + descriptor.
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct MetaJvmFieldSig {
     pub name: String,
     pub desc: String,
@@ -1012,7 +1012,7 @@ pub struct MetaJvmFieldSig {
 /// `jvm_name` + `jvm_desc` are only the exact key of its platform realization. Ordinary classes use
 /// `<init>` while value classes use the static `constructor-impl`; consumers must not recover that
 /// representation choice from the classifier kind.
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct MetaConstructor {
     pub params: ParamList,
     pub jvm_name: &'static str,
@@ -1081,7 +1081,7 @@ impl MetaProp {
 /// class-parse time; the member declarations stay packed in [`Self::members`] until a lookup asks
 /// for them. A plain-Java class (no `@Metadata`) is the `Default` (all projections empty) —
 /// consumers need not distinguish the sources.
-#[derive(Clone, Debug, Default)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, Default)]
 pub struct KotlinMeta {
     /// `Class.flags` visibility for a Kotlin class (`None` for plain Java classes and package facades).
     /// JVM access flags cannot represent Kotlin `internal`, so classifier access must prefer this fact.

@@ -1019,14 +1019,7 @@ fn extract_file_stub_inventory(
                 initialization_order: None,
                 kind: DeclarationKind::Accessor,
                 visibility: setter.visibility.unwrap_or(property.visibility),
-                // A written `private set` is the setter's own visibility, which an override's
-                // inherited property visibility never replaces.
-                flags: DeclarationFlags::default()
-                    .with(DeclarationFlags::INLINE, setter.is_inline)
-                    .with(
-                        DeclarationFlags::HAS_VISIBILITY_MODIFIER,
-                        setter.visibility.is_some(),
-                    ),
+                flags: flags::setter_flags(setter.is_inline, setter.visibility.is_some()),
             });
         }
     }
