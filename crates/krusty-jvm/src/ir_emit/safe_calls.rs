@@ -24,9 +24,6 @@ pub(super) struct SafeCallChainState {
     /// kotlinc declares it before the selector is evaluated, so the selector's own temporaries sit
     /// above it.
     selector_result_holds: HashMap<u32, (u32, Ty)>,
-    /// The declarations of the temporaries of the later links of folded elvis chains, found on
-    /// first use.
-    elvis_chain_links: std::cell::OnceCell<HashSet<u32>>,
 }
 
 impl SafeCallChainState {
@@ -69,10 +66,6 @@ impl SafeCallChainState {
 
     pub(super) fn take_selector_result_hold(&mut self, guard: u32) -> Option<(u32, Ty)> {
         self.selector_result_holds.remove(&guard)
-    }
-
-    pub(super) fn elvis_chain_links(&self, find: impl FnOnce() -> HashSet<u32>) -> &HashSet<u32> {
-        self.elvis_chain_links.get_or_init(find)
     }
 
     pub(super) fn mark_member(&mut self, block: u32) {
