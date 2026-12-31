@@ -10,7 +10,7 @@ use super::body_tree::{
 };
 use super::ir_tables::{
     lattice, symbol, IrTables, ParameterNames, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL, FIELD_SYMBOL,
-    FUNCTION_SYMBOL, RETURNABLE_BLOCK_SYMBOL, VALUE_PARAMETER_SYMBOL,
+    FUNCTION_SYMBOL, PROPERTY_SYMBOL, RETURNABLE_BLOCK_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::IrConst;
@@ -417,6 +417,15 @@ impl<'t> BodyEncoder<'t> {
                     operation.field_varint(6, u64::from(self.tables.string(origin)));
                 }
                 41
+            }
+            BodyKind::DelegatedPropertyReference { property, getter } => {
+                let signature = self.tables.public_signature(property);
+                operation.field_varint(2, symbol(signature, PROPERTY_SYMBOL));
+                let getter = self.local_function(body, getter);
+                operation.field_message(3, &getter);
+                let origin = self.tables.string("PROPERTY_REFERENCE_FOR_DELEGATE");
+                operation.field_varint(5, u64::from(origin));
+                42
             }
             BodyKind::LambdaReturn { lambda, value } => {
                 operation.field_varint(1, self.lambdas[lambda]);

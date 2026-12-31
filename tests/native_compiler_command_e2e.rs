@@ -844,6 +844,22 @@ fn expect_box_through_written_library(program: &str) {
     }
     let modules = krusty::conformance::split_modules(program)
         .expect("the program is a valid // MODULE: graph");
+    // The JVM and kotlinc decide the answer first: both modules are one program there, each file
+    // compiled as its own file.
+    let files = modules
+        .iter()
+        .flat_map(|module| {
+            module
+                .files
+                .iter()
+                .map(|(name, text)| (format!("{}_{name}", module.name), text.as_str()))
+        })
+        .collect::<Vec<_>>();
+    let whole = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), *text))
+        .collect::<Vec<_>>();
+    common::expect_box_ok_files_with_stdlib(&whole, "writtenLibraryProgram");
     let [library, user] = modules.as_slice() else {
         panic!("the program is a library and its user");
     };
@@ -925,6 +941,25 @@ fn a_library_whose_functions_use_lambdas_with_a_receiver_is_written_and_runs() {
         }
     }
     expect_box_through_written_library(LAMBDAS_WITH_RECEIVERS);
+}
+
+/// A library whose classes declare delegated properties, one of them overriding an interface's
+/// property and subclassed by the consumer, is written and its consumer runs it.
+const DELEGATED_PROPERTIES: &str =
+    include_str!("box_regressions/multimodule/DependencyWritesDelegatedProperties.kt");
+
+#[test]
+fn a_library_with_delegated_properties_is_written_and_runs() {
+    if native_compiler_available() {
+        // kotlinc-native builds and runs the same whole program first.
+        if let Some(oracle) = common::kotlin_native_multimodule_outcome(DELEGATED_PROPERTIES) {
+            assert_eq!(
+                oracle,
+                common::NativeModulesOutcome::Answer("OK".to_string())
+            );
+        }
+    }
+    expect_box_through_written_library(DELEGATED_PROPERTIES);
 }
 
 /// A library compiled against another records it in its manifest's `depends`, so a consumer

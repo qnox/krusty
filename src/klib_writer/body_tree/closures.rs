@@ -150,6 +150,115 @@ impl Translation<'_> {
         })
     }
 
+    /// The `KProperty1` a delegated member property hands its delegate: Kotlin IR writes it as a
+    /// rich property reference to the property, whose getter is a local function reading the
+    /// property through its accessor.
+    pub(super) fn delegated_property_reference(
+        &mut self,
+        property: crate::fir::PropertyId,
+        function_type: Ty,
+    ) -> Option<BodyExprId> {
+        let TyKind::Fun(shape) = function_type.kind() else {
+            return None;
+        };
+        let [owner] = shape.params.as_slice() else {
+            return None;
+        };
+        let (owner, value) = (*owner, shape.ret);
+        if !self.supported(owner) || !self.supported(value) {
+            return None;
+        }
+        let getter = self.property_accessor(property, false)?;
+        let CallTarget::Accessor(accessor) = &getter else {
+            return None;
+        };
+        let signature = accessor.property().clone();
+        let name = member_property_name(self.scope.ir, property)?;
+        let id = self.next_lambda;
+        self.next_lambda += 1;
+        let parameter = self.push(
+            owner,
+            BodyKind::GetValue(super::ValueRef::LambdaParameter {
+                lambda: id,
+                index: 0,
+            }),
+        )?;
+        let read = self.push(value, call(getter.clone(), vec![parameter], None))?;
+        let returned = self.push(
+            Ty::Nothing,
+            BodyKind::LambdaReturn {
+                lambda: id,
+                value: read,
+            },
+        )?;
+        let class =
+            KlibPublicIdSignature::classifier(crate::types::TypeName::from("kotlin/Function1"));
+        let reference = Ty::obj_args_name(
+            crate::types::TypeName::from("kotlin/reflect/KProperty1"),
+            &[owner, value],
+        );
+        self.push(
+            reference,
+            BodyKind::DelegatedPropertyReference {
+                property: signature,
+                getter: Box::new(BodyLambda {
+                    id,
+                    name,
+                    extension_receiver: false,
+                    parameters: vec![("p0".to_owned(), owner)],
+                    parameter_names: Vec::new(),
+                    result: value,
+                    statements: vec![super::BodyStatement::Expression(returned)],
+                    overridden: class.member_function("invoke", "invoke(1:0){}"),
+                    reflection_target: Some(getter),
+                    origin: None,
+                    suspend: false,
+                }),
+            },
+        )
+    }
+
+    /// The read of the `$delegate` field of a delegated member property of `class`.
+    pub(super) fn delegate_field_read(
+        &mut self,
+        receiver: ExprId,
+        class: crate::ir::ClassId,
+        index: u32,
+    ) -> Option<BodyExprId> {
+        let ir = self.scope.ir;
+        let owner = ir.classes.get(class as usize)?;
+        let at = owner
+            .properties
+            .iter()
+            .position(|property| property.delegate_field == Some(index))?;
+        let id = ir
+            .local_property_layouts
+            .iter()
+            .find_map(|(id, layout)| match layout {
+                crate::ir::IrLocalPropertyLayout::Member {
+                    owner: layout_owner,
+                    property: layout_at,
+                    ..
+                } if *layout_owner == owner.fq_name && *layout_at as usize == at => Some(*id),
+                _ => None,
+            })?;
+        let CallTarget::Accessor(accessor) = self.property_accessor(id, false)? else {
+            return None;
+        };
+        let ty = owner.fields.get(index as usize)?.ty;
+        if !self.supported(ty) {
+            return None;
+        }
+        let receiver = self.expr(receiver)?;
+        self.push(
+            ty,
+            BodyKind::GetField {
+                property: accessor.property().clone(),
+                receiver: Some(receiver),
+            },
+        )
+    }
+
     pub(super) fn local_function(&mut self, found: LocalFunction) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         let function = ir.functions.get(found.implementation as usize)?;
@@ -575,4 +684,21 @@ pub(super) fn shared_box_member(member: SharedBoxMember) -> Option<CallTarget> {
             accessor_signature(container, &property, Accessor::Setter { value: &element }).ok()?,
         ),
     })
+}
+
+/// The name of the member property `property` of a class of this file.
+fn member_property_name(
+    ir: &crate::ir::IrFile,
+    property: crate::fir::PropertyId,
+) -> Option<String> {
+    let crate::ir::IrLocalPropertyLayout::Member {
+        owner,
+        property: at,
+        ..
+    } = ir.local_property_layouts.get(&property)?
+    else {
+        return None;
+    };
+    let class = ir.classes.iter().find(|class| class.fq_name == *owner)?;
+    Some(class.properties.get(*at as usize)?.name.clone())
 }
