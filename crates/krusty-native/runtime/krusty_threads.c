@@ -806,10 +806,14 @@ KThread *kt_window_of_caller(void) {
 }
 
 void kt_job_window_close(KThread *window) {
-    /* A call that raised stays locked, so the job may end without its window. */
-    if (window != NULL && window->released) {
-        kt_window_close(window);
+    if (window == NULL) {
+        return;
     }
+    /* Every bracket gives the lock back on every path, so a job ends in the window it began in. */
+    if (!window->released) {
+        KT_FAIL("krusty: a job ended holding the lock\n");
+    }
+    kt_window_close(window);
 }
 
 void kt_world_stop(void) {

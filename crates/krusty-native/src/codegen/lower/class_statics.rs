@@ -143,79 +143,83 @@ impl<'a> FileLowering<'a> {
             };
             let signature = self.signature_of(&[], Ty::Unit)?;
             self.emit_function(function, signature, Ty::Unit, &name, &mut |body, _| {
-                let retry = body.retry_point();
-                body.check_failed_class_initialization(class)?;
-                let flag_address = body.data_address(flag);
-                let state = body
-                    .builder
-                    .ins()
-                    .load(types::I8, trusted(), flag_address, 0);
-                let run = body.builder.create_block();
-                let done = body.builder.create_block();
-                let skip = if let Some(before_flag) = before_flag {
-                    // A read during the first phase can re-enter the class activation sequence.
-                    // Let the outer activation finish that phase before running later statics.
-                    let address = body.data_address(before_flag);
-                    let before = body.builder.ins().load(types::I8, trusted(), address, 0);
-                    let unfinished =
+                body.guarding_initializer(&mut |body, retry| {
+                    body.check_failed_class_initialization(class)?;
+                    let flag_address = body.data_address(flag);
+                    let state = body
+                        .builder
+                        .ins()
+                        .load(types::I8, trusted(), flag_address, 0);
+                    let run = body.builder.create_block();
+                    let done = body.builder.create_block();
+                    let skip = if let Some(before_flag) = before_flag {
+                        // A read during the first phase can re-enter the class activation sequence.
+                        // Let the outer activation finish that phase before running later statics.
+                        let address = body.data_address(before_flag);
+                        let before = body.builder.ins().load(types::I8, trusted(), address, 0);
+                        let unfinished = body.builder.ins().icmp_imm_s(
+                            IntCC::NotEqual,
+                            before,
+                            STATICS_COMPLETE,
+                        );
+                        let started = body.builder.ins().icmp_imm_s(IntCC::NotEqual, state, 0);
+                        body.builder.ins().bor(started, unfinished)
+                    } else {
+                        body.builder.ins().icmp_imm_s(
+                            IntCC::UnsignedGreaterThanOrEqual,
+                            state,
+                            STATICS_STARTED,
+                        )
+                    };
+                    let settled = body.builder.create_block();
+                    body.builder.ins().brif(skip, settled, &[], run, &[]);
+                    body.continue_in(settled);
+                    let key = body.data_address(flag);
+                    body.settled_initializer(key, done, retry)?;
+
+                    body.continue_in(run);
+                    body.run_locked(retry)?;
+                    if phase == StaticsPhase::BeforeCompanion {
+                        body.root_class_static_storage(class)?;
+                    }
+                    let flag_address = body.data_address(flag);
+                    body.guard_class_initialization(class, flag_address, &mut |body| {
+                        // Published inside the guard, so a thread that reads it waits.
+                        let started = body.builder.ins().iconst(types::I8, STATICS_STARTED);
                         body.builder
                             .ins()
-                            .icmp_imm_s(IntCC::NotEqual, before, STATICS_COMPLETE);
-                    let started = body.builder.ins().icmp_imm_s(IntCC::NotEqual, state, 0);
-                    body.builder.ins().bor(started, unfinished)
-                } else {
-                    body.builder.ins().icmp_imm_s(
-                        IntCC::UnsignedGreaterThanOrEqual,
-                        state,
-                        STATICS_STARTED,
-                    )
-                };
-                let settled = body.builder.create_block();
-                body.builder.ins().brif(skip, settled, &[], run, &[]);
-                body.continue_in(settled);
-                let key = body.data_address(flag);
-                body.settled_initializer(key, done, retry)?;
-
-                body.continue_in(run);
-                body.run_locked(retry)?;
-                if phase == StaticsPhase::BeforeCompanion {
-                    body.root_class_static_storage(class)?;
-                }
-                let flag_address = body.data_address(flag);
-                body.guard_class_initialization(class, flag_address, &mut |body| {
-                    // Published inside the guard, so a thread that reads it waits.
-                    let started = body.builder.ins().iconst(types::I8, STATICS_STARTED);
-                    body.builder
-                        .ins()
-                        .store(trusted(), started, flag_address, 0);
-                    for &(slot, ty, init) in &declarations {
-                        let Some(init) = init else {
-                            continue;
-                        };
-                        if body.terminated {
-                            break;
+                            .store(trusted(), started, flag_address, 0);
+                        for &(slot, ty, init) in &declarations {
+                            let Some(init) = init else {
+                                continue;
+                            };
+                            if body.terminated {
+                                break;
+                            }
+                            let value = body.coerce(init, ty)?;
+                            if body.terminated {
+                                break;
+                            }
+                            let Some(value) = value else {
+                                return Err(
+                                    "a class property initialized from a `Unit` value".into()
+                                );
+                            };
+                            let address = body.data_address(slot);
+                            body.builder.ins().store(trusted(), value, address, 0);
                         }
-                        let value = body.coerce(init, ty)?;
-                        if body.terminated {
-                            break;
-                        }
-                        let Some(value) = value else {
-                            return Err("a class property initialized from a `Unit` value".into());
-                        };
-                        let address = body.data_address(slot);
-                        body.builder.ins().store(trusted(), value, address, 0);
+                        Ok(())
+                    })?;
+                    if !body.terminated {
+                        let complete = body.builder.ins().iconst(types::I8, STATICS_COMPLETE);
+                        body.builder
+                            .ins()
+                            .store(trusted(), complete, flag_address, 0);
                     }
+                    body.builder.ins().jump(done, &[]);
+                    body.continue_in(done);
                     Ok(())
                 })?;
-                if !body.terminated {
-                    let complete = body.builder.ins().iconst(types::I8, STATICS_COMPLETE);
-                    body.builder
-                        .ins()
-                        .store(trusted(), complete, flag_address, 0);
-                    body.builder.ins().jump(done, &[]);
-                }
-                body.continue_in(done);
-                body.leave_initializer(retry)?;
                 Ok(())
             })?;
         }
