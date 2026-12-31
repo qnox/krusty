@@ -1970,10 +1970,11 @@ fn string_builder_append_symbol(newline: bool, param: Ty) -> Option<&'static str
 /// runtime-dispatched members: `kotlin/Any.toString(): String`, `kotlin/Any.hashCode(): Int` or
 /// `kotlin/Any.equals(Any?): Boolean` itself, or a declaration that overrides one of them.
 ///
-/// Both are exact declaration identities: the selected declaration's own owner and signature, and
-/// the overridden declarations the member hierarchy froze for it. A member that merely has the same
-/// name and shape on another owner, with no recorded override of `Any`'s, is not one of them, and
-/// nothing at the call site takes part, so an inlined copy of the call asks the same question.
+/// Kotlin admits no classifier member of `Any`'s three exact signatures that does not override
+/// `Any`'s, an interface redeclaration such as `KClass.hashCode` included even without a recorded
+/// override edge. Package functions, member extensions, and declarations with different parameter
+/// or result types decline, and nothing at the call site takes part, so an inlined copy of the
+/// call asks the same question.
 fn any_runtime_symbol(signature: FunctionSignature<'_>) -> Option<&'static str> {
     AnyMember::of_signature(
         signature.owner.is_classifier_member() || signature.owner.classifier_matches("kotlin/Any"),
@@ -2425,7 +2426,18 @@ mod tests {
             Some("kt_equals")
         );
 
-        // The same name and shape without a recorded override of Any's declaration.
+        // Any classifier member with `Any`'s exact signature overrides `Any`'s, including an
+        // interface redeclaration without a recorded override edge.
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/reflect/KClass"),
+                "hashCode",
+                &[],
+                Ty::Int
+            )),
+            Some("kt_hash_code"),
+            "an interface redeclaration of Any.hashCode overrides Any's without an override edge"
+        );
         assert_eq!(
             runtime_member(function(
                 member("sample/Declared"),
@@ -2433,13 +2445,13 @@ mod tests {
                 &[any],
                 Ty::Boolean
             )),
-            None,
-            "a matching shape is no override evidence"
+            Some("kt_equals"),
+            "a classifier member with Any.equals's exact signature always overrides Any.equals"
         );
         assert_eq!(
             runtime_member(function(member("kotlin/Int"), "toString", &[], Ty::String)),
-            None,
-            "a member with no recorded override is not Any.toString"
+            Some("kt_to_string"),
+            "a classifier member with Any.toString's exact signature always overrides Any.toString"
         );
         let unrelated = [krusty::types::OverriddenDeclaration {
             owner: krusty::types::type_name("sample/Base"),
@@ -2450,8 +2462,23 @@ mod tests {
                 function(member("sample/Declared"), "toString", &[], Ty::String)
                     .with_overridden(&unrelated)
             ),
+            Some("kt_to_string"),
+            "overriding another classifier's Any.toString still overrides Any's"
+        );
+        assert_eq!(
+            runtime_member(function(
+                member("sample/Declared"),
+                "equals",
+                &[Ty::String],
+                Ty::Boolean
+            )),
             None,
-            "overriding another classifier's same-shaped declaration is not overriding Any's"
+            "a different parameter type is an overload, not Any.equals"
+        );
+        assert_eq!(
+            runtime_member(function(package("sample"), "toString", &[], Ty::String)),
+            None,
+            "a package function is not a classifier member"
         );
         assert_eq!(
             runtime_member(
