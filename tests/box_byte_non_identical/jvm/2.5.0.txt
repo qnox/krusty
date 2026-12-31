@@ -92,7 +92,6 @@ closures/capturedVarsOptimization/callableReferenceWithSwap.kt
 closures/capturedVarsOptimization/kt45446.kt
 closures/enclosingThis.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
-closures/subclosuresWithinInitializers.kt
 collections/addCollectionStubWithCovariantOverride.kt
 collections/internalRemove.kt
 companionBlocksAndExtensions/callableReferences_extensions.kt
@@ -293,7 +292,6 @@ inference/earlierReifiedFixFlexible.kt
 inference/kt38664.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
-inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt63840b.kt
 inference/pcla/issues/kt63840c.kt
@@ -446,7 +444,6 @@ reflection/functions/genericOverriddenFunction.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
-regressions/ReceiverLifetimeContrast.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
 regressions/arrayListIteratorInterfaces.kt
