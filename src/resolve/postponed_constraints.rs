@@ -176,14 +176,17 @@ fn solved_declaration_bounds<'a>(
         .filter(move |&(bound, _)| !awaits_callee(bound))
 }
 
-/// What the declared bounds of the solved callee formals require: `<R : T> resume(value: R)` makes
-/// whatever solves `R` evidence for a builder's open `T`.
+/// What the declared bounds of the solved callee formals require of a builder's `open` variables:
+/// `<R : T> resume(value: R)` makes whatever solves `R` evidence for `T`. A bound that names no
+/// open variable only limits the value from above and says nothing about what `T` must admit.
 pub(super) fn declared_bound_constraints(
     source: &dyn SymbolSource,
     signature: &crate::libraries::GenericSig,
     bindings: &crate::symbol_resolver::GSigBinds,
+    open: &crate::fx_hash::HashSet<&str>,
 ) -> Vec<crate::symbol_resolver::AssignabilityConstraints> {
     solved_declaration_bounds(signature, bindings)
+        .filter(|(bound, _)| bound.mentions_open_ty_param(&|name| !open.contains(name)))
         .map(|(bound, actual)| {
             crate::symbol_resolver::collect_assignability_constraints_from_symbols(
                 source, bound, actual,

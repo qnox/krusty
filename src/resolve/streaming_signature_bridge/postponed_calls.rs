@@ -486,7 +486,7 @@ impl ProductionSignatureSemantics<'_> {
                 merge_active_constraints(&source, &mut bindings, constraints, &active);
             }
             use crate::resolve::postponed_constraints::declared_bound_constraints;
-            for constraints in declared_bound_constraints(&source, &signature, &bindings) {
+            for constraints in declared_bound_constraints(&source, &signature, &bindings, &active) {
                 merge_active_constraints(&source, &mut bindings, constraints, &active);
             }
             if let Some(declared_receiver) = declared_receiver {
