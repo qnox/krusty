@@ -87,7 +87,6 @@ compiler/testData/diagnostics/tests/StarsInFunctionCalls.kt
 compiler/testData/diagnostics/tests/StringPrefixAndSuffix.kt
 compiler/testData/diagnostics/tests/StringTemplates.kt
 compiler/testData/diagnostics/tests/SupertypeListChecks.kt
-compiler/testData/diagnostics/tests/SyntaxErrorInTestHighlighting.kt
 compiler/testData/diagnostics/tests/TraitOverrideObjectMethods.kt
 compiler/testData/diagnostics/tests/TraitWithConstructor.kt
 compiler/testData/diagnostics/tests/TypeMismatchOnOverrideWithSyntaxErrors.kt
@@ -1814,7 +1813,6 @@ compiler/testData/diagnostics/tests/exhaustiveness/positive/exhaustiveness_enumJ
 compiler/testData/diagnostics/tests/exhaustiveness/positive/exhaustiveness_sealedClass.kt
 compiler/testData/diagnostics/tests/exhaustiveness/positive/exhaustiveness_sealedSubClass.kt
 compiler/testData/diagnostics/tests/exhaustiveness/positive/smartcastToExhaustiveInterface.kt
-compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/approximation.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/bareTypes.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/dnnAgainstSam.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/dnnTypeProjectionInParameter.kt
@@ -1825,7 +1823,6 @@ compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/notApplicable.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/recursiveBounds.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/reifiedArguments.kt
-compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/simple.kt
 compiler/testData/diagnostics/tests/exposed/ambiguousAnonymousExposed.kt
 compiler/testData/diagnostics/tests/exposed/exceptionOnFakeInvisible.kt
 compiler/testData/diagnostics/tests/exposed/functional.kt
@@ -3032,7 +3029,6 @@ compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverrides
 compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverridesLinkedListLatest.kt
 compiler/testData/diagnostics/tests/j+k/types/notNullTypeParameterWithKotlinNullable.kt
 compiler/testData/diagnostics/tests/j+k/types/notNullTypeParameterWithKotlinNullablePreciseLowerConstraints.kt
-compiler/testData/diagnostics/tests/j+k/withTestConnection3.kt
 compiler/testData/diagnostics/tests/jSpecifySimple.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractBaseClassMemberNotImplemented.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractFakeOverrideSuperCall.kt
@@ -3895,7 +3891,6 @@ compiler/testData/diagnostics/tests/platformTypes/methodCall/flexibilityThroughT
 compiler/testData/diagnostics/tests/platformTypes/methodCall/multipleExactBoundsNullable.kt
 compiler/testData/diagnostics/tests/platformTypes/noAnnotationInClassPath.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/enhancementFromAnnotation.kt
-compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/methodTypeParameter.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/noInheritanceReturnType.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/onTypeProjection.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/substitutionInSuperType.kt
@@ -4613,7 +4608,6 @@ compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverWithExc
 compiler/testData/diagnostics/tests/smartCasts/safecalls/propertyChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/safeCallIsAlwaysNullable.kt
 compiler/testData/diagnostics/tests/smartCasts/savedSmartcastResult.kt
-compiler/testData/diagnostics/tests/smartCasts/severalSmartCastsOnReified.kt
 compiler/testData/diagnostics/tests/smartCasts/smartCastOnAlienPropertyFromInvisibleClass.kt
 compiler/testData/diagnostics/tests/smartCasts/smartCastOnObject.kt
 compiler/testData/diagnostics/tests/smartCasts/smartCastWithOrFalse.kt
@@ -5690,7 +5684,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/callableRe
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/callableReferenceWithTypeParam.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldAndMultipleIntersection.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldAndMultipleIntersectionWithVar.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldAndPropertyIntersection.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldAndUseSiteVariance.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldDeclarationScope.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldGenericOutVariance.kt
@@ -5701,7 +5694,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBa
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldOptIns.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldPrivateToThis.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldType.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithIntersectionWithGenericsErased.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithIntersectionWithIncompatibleTypes.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithJvmField.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithNestedSubstitution.kt
