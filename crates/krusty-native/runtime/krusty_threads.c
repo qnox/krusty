@@ -419,7 +419,13 @@ void kt_callback_leave(KThreadEntry *entry) {
 struct KThreadHandle {
     uint32_t exited;
     void *stack;
+    /* The C library's thread, in a dynamic image, where it starts and joins the threads. */
+    unsigned long pthread;
 };
+
+int pthread_create(unsigned long *thread, const void *attributes, void *(*routine)(void *),
+                   void *argument);
+int pthread_join(unsigned long thread, void **result);
 
 /* The routine and argument ride on the new stack, where only the child reads them. */
 #if defined(__x86_64__)
@@ -500,9 +506,6 @@ __asm__(".text\n"
 
 /* A started thread becomes the holder, runs the routine, and leaves the registry before its
    platform entry returns or exits so no collection scans a stack the joiner can free. */
-#if defined(__linux__)
-__attribute__((noreturn))
-#endif
 static void kt_thread_main(void *start) {
     KThread *thread = (KThread *)start;
     uintptr_t bottom = 0;
@@ -523,12 +526,27 @@ static void kt_thread_main(void *start) {
     kt_unlock();
     kt_os_thread_end();
 #if defined(__linux__)
-    kt_sys_exit_thread();
+    if (!kt_loader_started) {
+        kt_sys_exit_thread();
+    }
 #endif
 }
 
 #if defined(__linux__)
+/* The entry of a thread the C library starts: it returns, and the C library ends the thread. */
+static void *kt_pthread_main(void *start) {
+    kt_thread_main(start);
+    return NULL;
+}
+#endif
+
+#if defined(__linux__)
 static long kt_spawn(KThreadHandle *handle, KThread *thread) {
+    if (kt_loader_started) {
+        /* The C library's threads carry the state its own functions need; a raw clone would not. */
+        __atomic_store_n(&handle->exited, 1, __ATOMIC_RELEASE);
+        return pthread_create(&handle->pthread, NULL, kt_pthread_main, thread) == 0 ? 1 : 0;
+    }
     handle->stack = kt_map(KT_THREAD_STACK_BYTES);
     /* A guard below the stack: a thread that recurses past its stack faults on it, deterministically,
        instead of running on into whatever the kernel mapped next to it. */
@@ -560,6 +578,12 @@ KThreadHandle *kt_thread_start(void (*routine)(KRef), KRef argument) {
 void kt_thread_join(KThreadHandle *handle) {
     KThread *self = kt_native_enter();
 #if defined(__linux__)
+    if (kt_loader_started) {
+        pthread_join(handle->pthread, NULL);
+        kt_native_leave(self);
+        kt_unmap(handle, sizeof(KThreadHandle));
+        return;
+    }
     while (__atomic_load_n(&handle->exited, __ATOMIC_ACQUIRE) != 0) {
         /* The kernel's wake when a thread ends is a shared futex wake. */
         kt_sys_futex_wait_shared(&handle->exited, 1);

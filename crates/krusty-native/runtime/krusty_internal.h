@@ -148,6 +148,14 @@ char **kt_process_environment(void);
    defines them to give each thread the state a C program expects of its own, such as `errno`. A
    program that links a C library has the library's instead. */
 void kt_os_thread_begin(void);
+
+/* Whether a dynamic loader started the program: the C library is loaded and owns the thread
+   pointer, `errno`, threads and the end of the process. Set before the first thread begins. */
+extern bool kt_loader_started;
+
+/* End the process the way the C library's `exit` does: `atexit` handlers run and, in a dynamic
+   image, the C library flushes its streams. */
+__attribute__((noreturn)) void kt_exit_process(int status);
 void kt_os_thread_end(void);
 
 /* `clone(2)` a thread sharing this process onto the stack ending at `stack_top`, running
