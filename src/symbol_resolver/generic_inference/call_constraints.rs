@@ -574,6 +574,44 @@ impl CallInferenceConstraints {
         position: ConstraintPosition,
         origin: ConstraintOrigin,
     ) -> bool {
+        // A capture is evidence only as a whole argument; one nested in a type is read through
+        // the projection it was made from, so the value that contributes it and the projection
+        // it was written as are one lower bound.
+        let actual = if matches!(position, ConstraintPosition::Lower)
+            && actual.mentions_capture()
+            && !actual.non_null().is_captured()
+        {
+            let oracle = crate::symbol_resolver::SourceOracle(source);
+            actual.approximate_published_captures(&|classifier, index| {
+                crate::assignable::TypeOracle::type_param_variance(&oracle, classifier, index)
+            })
+        } else {
+            actual
+        };
+        self.record(source, name, actual, position, origin)
+    }
+
+    /// A variable that is itself an invariant classifier argument equals the actual argument, so
+    /// that type is its solution as it stands: a capture nested in it cannot be read through its
+    /// projection, which the invariant argument would then not admit.
+    fn insert_equality(
+        &mut self,
+        source: &dyn SymbolSource,
+        name: &str,
+        actual: Ty,
+        origin: ConstraintOrigin,
+    ) -> bool {
+        self.record(source, name, actual, ConstraintPosition::Lower, origin)
+    }
+
+    fn record(
+        &mut self,
+        source: &dyn SymbolSource,
+        name: &str,
+        actual: Ty,
+        position: ConstraintPosition,
+        origin: ConstraintOrigin,
+    ) -> bool {
         if actual.mentions_error() {
             return false;
         }
@@ -591,20 +629,6 @@ impl CallInferenceConstraints {
         {
             return false;
         }
-        // A capture is evidence only as a whole argument; one nested in a type is read through
-        // the projection it was made from, so the value that contributes it and the projection
-        // it was written as are one lower bound.
-        let actual = if matches!(position, ConstraintPosition::Lower)
-            && actual.mentions_capture()
-            && !actual.non_null().is_captured()
-        {
-            let oracle = crate::symbol_resolver::SourceOracle(source);
-            actual.approximate_published_captures(&|classifier, index| {
-                crate::assignable::TypeOracle::type_param_variance(&oracle, classifier, index)
-            })
-        } else {
-            actual
-        };
         match position {
             ConstraintPosition::Lower => {
                 let inputs = self.lower_inputs.entry(name.to_string()).or_default();
@@ -1351,7 +1375,7 @@ fn collect_call_inference_constraints(
                     TyKind::TyParam(name, _) | TyKind::Var(name, _),
                 ) = (declared_variance, argument.kind())
                 {
-                    constraints.insert(source, name.as_str(), actual, argument_position, origin);
+                    constraints.insert_equality(source, name.as_str(), actual, origin);
                     continue;
                 }
                 collect_call_inference_constraints(
