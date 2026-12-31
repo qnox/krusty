@@ -21,9 +21,20 @@ fn unavailable_rung_ty(scope: &CheckerScope<'_>, identity: (usize, usize)) -> Op
         .find_map(|(ty, _, candidate, _)| (candidate == identity).then_some(ty))
 }
 
-/// The lexical binding a name read selects. A property of a class still under construction is a
-/// candidate of the tower's last rung, not a binding: the read passes it, so that an outer
-/// declaration of the same spelling is selected, and captured, as if it were not there.
+/// Whether `binding` is a property of a class still under construction: a candidate of the
+/// tower's last rung, not a binding.
+pub(super) fn is_unbuilt_property(checker: &Checker<'_>, binding: &Local) -> bool {
+    matches!(
+        binding.origin,
+        ReceiverFnValueOrigin::DispatchProperty { receiver_identity, .. }
+            if !checker.file.language.legacy_constructor_header_resolution
+                && checker.constructing_rungs.contains(&receiver_identity)
+    )
+}
+
+/// The lexical binding a name read selects. A read passes a property that is not built yet, so
+/// that an outer declaration of the same spelling is selected, and captured, as if it were not
+/// there.
 pub(super) fn readable_binding(
     checker: &Checker<'_>,
     scope: &CheckerScope<'_>,
@@ -31,14 +42,20 @@ pub(super) fn readable_binding(
 ) -> Option<Local> {
     scope.ancestors().find_map(|rung| {
         let binding = rung.own_binding(name, Ns::Value)?.value()?;
-        let unbuilt = matches!(
-            binding.origin,
-            ReceiverFnValueOrigin::DispatchProperty { receiver_identity, .. }
-                if !checker.file.language.legacy_constructor_header_resolution
-                    && checker.constructing_rungs.contains(&receiver_identity)
-        );
-        (!unbuilt).then_some(binding)
+        (!is_unbuilt_property(checker, &binding)).then_some(binding)
     })
+}
+
+/// Whether a read of `name` passes a property that is not built yet and selects an outer binding.
+pub(super) fn reads_past_unbuilt_property(
+    checker: &Checker<'_>,
+    scope: &CheckerScope<'_>,
+    name: &str,
+) -> bool {
+    checker
+        .lookup(scope, name)
+        .is_some_and(|nearest| is_unbuilt_property(checker, &nearest))
+        && readable_binding(checker, scope, name).is_some()
 }
 
 /// The class rung a constructor header may not read yet is the last candidate of a name read: an

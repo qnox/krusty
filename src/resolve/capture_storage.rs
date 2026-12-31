@@ -18,6 +18,7 @@
 //! by read and write discovery on purpose: a body form left out of it records immutable or missing
 //! storage, and checked FIR is then unable to represent the source capture at all.
 
+use super::receiver_tower;
 use super::*;
 use crate::types::TyKind;
 
@@ -630,7 +631,7 @@ impl Checker<'_> {
             // are not independent lexical values. Keeping both creates an impossible constructor
             // capture for `Receiver.() -> Unit { class Local { val x = receiverProperty } }`.
             outer.retain(|name| {
-                !self.lookup(scope, name).is_some_and(|binding| {
+                !receiver_tower::readable_binding(self, scope, name).is_some_and(|binding| {
                     matches!(
                         binding.origin,
                         ReceiverFnValueOrigin::DispatchProperty { .. }
@@ -647,6 +648,10 @@ impl Checker<'_> {
                 through_outer.insert(format!("this@{}", class_declaration_label(&label.0)));
             }
         }
+        // Inside an enclosing class's header, an outer declaration is read past that class's
+        // property of the same name.
+        through_outer
+            .retain(|name| !receiver_tower::reads_past_unbuilt_property(self, scope, name));
         // A constructor header runs before the class has members, so none of them shadows a name
         // read there.
         let mut header_names =
@@ -682,7 +687,7 @@ impl Checker<'_> {
         // nearer than the property. A nested class there captures that value. After the store the
         // nearer binding is the property, so the nested class captures the enclosing instance.
         let is_local = |name: &str| {
-            self.lookup(scope, name)
+            receiver_tower::readable_binding(self, scope, name)
                 .is_some_and(|binding| binding.origin == ReceiverFnValueOrigin::Local)
         };
         let mut class_names = CaptureNames::new(outer, unsupported, through_outer);
@@ -751,6 +756,8 @@ impl Checker<'_> {
         // A region the constructor runs may construct anonymous objects, whose hoisted bodies read
         // their names from that region too.
         let file = self.file;
+        // The anonymous objects recorded under the names their own region sees.
+        let mut covered = crate::fx_hash::HashSet::default();
         let anonymous_targets = file
             .anonymous_object_classes
             .keys()
@@ -771,6 +778,7 @@ impl Checker<'_> {
                         else {
                             continue;
                         };
+                        covered.insert(anonymous);
                         let mut visible = visible.clone();
                         for bound in anonymous_body_bound_value_names(file, anonymous) {
                             visible.remove(&bound);
@@ -860,7 +868,9 @@ impl Checker<'_> {
         if let Some(nested) =
             local_statement.and_then(|statement| self.file.local_class_nested.get(&statement))
         {
-            for declaration in nested {
+            // A region above may bind a name nearer than the one `everything` would capture, as
+            // a constructor parameter does in its class's header.
+            for declaration in nested.iter().filter(|nested| !covered.contains(*nested)) {
                 let Decl::Class(nested) = self.file.decl(*declaration) else {
                     continue;
                 };
@@ -1020,7 +1030,7 @@ impl Checker<'_> {
         // known once the class body has been checked.
         captured.sort();
         for name in captured {
-            let Some(local) = self.lookup(scope, &name) else {
+            let Some(local) = receiver_tower::readable_binding(self, scope, &name) else {
                 result.unsupported.get_or_insert(name);
                 continue;
             };

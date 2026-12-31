@@ -6978,7 +6978,10 @@ impl<'a> Checker<'a> {
                         return;
                     }
                     if matches!(local.origin, ReceiverFnValueOrigin::DispatchProperty { .. }) {
-                        property_shadows.insert(name.to_string());
+                        // One not built yet is passed by a read, so it shadows nothing.
+                        if !receiver_tower::is_unbuilt_property(self, &local) {
+                            property_shadows.insert(name.to_string());
+                        }
                         return;
                     }
                     if property_shadows.contains(name) {
@@ -31190,15 +31193,16 @@ impl<'a> Checker<'a> {
                             parameters.into_iter().map(|(ty, _)| ty).collect::<Vec<_>>()
                         })
                         .unwrap_or_else(|| checked_constructor_parameter_types.clone());
+                    // Reapply semantic capture bindings after provider-visible synthetic storage
+                    // enters this child rung. A same-named source property gets its capture only in
+                    // the initializer-specific scope below, and a plain constructor parameter,
+                    // declared after, is nearer than a capture.
+                    checker.declare_body_class_storage_captures(property_scope, d);
                     checker.declare_initializer_parameters(
                         property_scope,
                         &cl.props,
                         primary_parameter_types,
                     );
-                    // Reapply non-colliding semantic capture bindings after provider-visible synthetic
-                    // storage and plain constructor parameters enter this child rung. A same-named
-                    // source property gets its capture only in the initializer-specific scope below.
-                    checker.declare_body_class_storage_captures(property_scope, d);
                     for (property_index, property) in cl.body_props.iter().enumerate() {
                         let source_member = crate::libraries::SourceMember::ClassProperty {
                             file: checker.file_index,
@@ -32252,11 +32256,6 @@ impl<'a> Checker<'a> {
                         &p.name,
                         lexical_bindings::LexicalValueRole::Parameter(p.declaration_span),
                     );
-                }
-                if body_local_class {
-                    // Constructor parameters are locals on this rung. Rebinding captures after them
-                    // keeps an enclosing function local in front of a same-named constructor `val`.
-                    self.declare_body_class_storage_captures(scope, d);
                 }
                 if !self.signature_defaults_only || default_owned_class {
                     self.check_primary_constructor_arguments(
