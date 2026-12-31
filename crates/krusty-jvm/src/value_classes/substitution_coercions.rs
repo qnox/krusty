@@ -54,19 +54,32 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
         else {
             continue;
         };
-        let unbox = match op {
-            BoxOp::Box(_) => BoxOp::Unbox(value_class),
-            BoxOp::BoxNull(_) if unboxes.contains(&(arg, BoxOp::UnboxNull(value_class))) => {
-                BoxOp::UnboxNull(value_class)
+        // A generic result crosses the declaration's read and then the consumer's: the unbox may
+        // sit on the coercion directly beneath, or on a producer beneath coercions only this chain
+        // uses.
+        let mut operand = arg;
+        loop {
+            let unbox = match op {
+                BoxOp::Box(_) => BoxOp::Unbox(value_class),
+                BoxOp::BoxNull(_)
+                    if unboxes.contains(&(operand, BoxOp::UnboxNull(value_class))) =>
+                {
+                    BoxOp::UnboxNull(value_class)
+                }
+                BoxOp::BoxNull(_) => BoxOp::Unbox(value_class),
+                _ => unreachable!("guarded box operation"),
+            };
+            if unboxes.contains(&(operand, unbox)) {
+                candidates
+                    .entry(operand)
+                    .or_default()
+                    .push((coercion, op, unbox));
+                break;
             }
-            BoxOp::BoxNull(_) => BoxOp::Unbox(value_class),
-            _ => unreachable!("guarded box operation"),
-        };
-        if unboxes.contains(&(arg, unbox)) {
-            candidates
-                .entry(arg)
-                .or_default()
-                .push((coercion, op, unbox));
+            let Some(beneath) = sole_use_coercion_operand(ir, &uses, operand) else {
+                break;
+            };
+            operand = beneath;
         }
     }
 
@@ -85,6 +98,22 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
         }
     }
     ops.retain(|operation| !identities.contains(operation));
+}
+
+/// The operand of `expression` when it is an implicit coercion nothing else reads.
+fn sole_use_coercion_operand(
+    ir: &IrFile,
+    uses: &HashMap<ExprId, usize>,
+    expression: ExprId,
+) -> Option<ExprId> {
+    match ir.exprs[expression as usize] {
+        IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if uses.get(&expression).copied().unwrap_or_default() == 1 => Some(arg),
+        _ => None,
+    }
 }
 
 /// Drop an `unbox-impl` only when every use of its operand is a discarded implicit coercion, and
@@ -131,7 +160,13 @@ fn drop_null_comparison_unboxes(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile)
     let removable_operands: HashSet<ExprId> = null_compared
         .iter()
         .filter_map(|(&operand, coercions)| {
-            (uses.get(&operand).copied().unwrap_or_default() == coercions.len()).then_some(operand)
+            let direct = coercions
+                .iter()
+                .filter(|&&coercion| {
+                    matches!(ir.expr(coercion), IrExpr::TypeOp { arg, .. } if *arg == operand)
+                })
+                .count();
+            (uses.get(&operand).copied().unwrap_or_default() == direct).then_some(operand)
         })
         .collect();
     if removable_operands.is_empty() {
@@ -246,7 +281,13 @@ fn discarded_coercions(ir: &IrFile, uses: &HashMap<ExprId, usize>) -> HashMap<Ex
             }
         }
     }
-    propagate_consumed_coercions(ir, uses, discarded_uses, false, |_| true)
+    propagate_consumed_coercions(
+        ir,
+        uses,
+        discarded_uses,
+        Through::BlocksAndCoercions,
+        |_| true,
+    )
 }
 
 /// Implicit coercions over `unbox_nulls` whose result only feeds a null comparison (`== null`,
@@ -281,18 +322,34 @@ fn null_compared_coercions(
             }
         }
     }
-    propagate_consumed_coercions(ir, uses, null_compared_uses, true, |arg| {
-        unbox_nulls.contains(&arg)
-    })
+    propagate_consumed_coercions(
+        ir,
+        uses,
+        null_compared_uses,
+        Through::EmptyBlocksAndCoercions,
+        |arg| unbox_nulls.contains(&arg),
+    )
 }
 
-/// Resolve direct consumer counts backward through `Block` tails to a fixed point and group
-/// matched `ImplicitCoercion` nodes by their operand.
+/// What passes a consumer's use on to the value it wraps.
+#[derive(Clone, Copy)]
+enum Through {
+    /// A block with no statements (`run { b.x } == null` materializes the unbox in a scope) and
+    /// every implicit coercion: a generic read crosses the declaration's coercion and then the
+    /// consumer's, and `null` is compared with the erased reference beneath both.
+    EmptyBlocksAndCoercions,
+    /// Every block tail, and every implicit coercion: a value nothing reads is popped as the
+    /// callee left it, whatever coercions the checker stacked over it.
+    BlocksAndCoercions,
+}
+
+/// Resolve direct consumer counts backward through `Block` tails (and, as `through` says,
+/// implicit coercions) to a fixed point and group matched `ImplicitCoercion` nodes by their operand.
 fn propagate_consumed_coercions(
     ir: &IrFile,
     uses: &HashMap<ExprId, usize>,
     mut consumed_uses: HashMap<ExprId, usize>,
-    empty_blocks_only: bool,
+    through: Through,
     mut include_operand: impl FnMut(ExprId) -> bool,
 ) -> HashMap<ExprId, Vec<ExprId>> {
     let mut fully_consumed = HashSet::default();
@@ -309,14 +366,21 @@ fn propagate_consumed_coercions(
         }
         for id in newly_consumed {
             fully_consumed.insert(id);
-            if let IrExpr::Block {
-                stmts,
-                value: Some(value),
-            } = ir.expr(id)
-            {
-                if !empty_blocks_only || stmts.is_empty() {
+            match ir.expr(id) {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                } if matches!(through, Through::BlocksAndCoercions) || stmts.is_empty() => {
                     *consumed_uses.entry(*value).or_default() += 1;
                 }
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => {
+                    *consumed_uses.entry(*arg).or_default() += 1;
+                }
+                _ => {}
             }
         }
     }
@@ -335,6 +399,21 @@ fn propagate_consumed_coercions(
         {
             if include_operand(*arg) {
                 coercions.entry(*arg).or_default().push(id);
+            } else if matches!(through, Through::EmptyBlocksAndCoercions) {
+                // A coercion stacked over another one that reads the operand directly.
+                let mut base = *arg;
+                while let IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg: inner,
+                    ..
+                } = ir.expr(base)
+                {
+                    base = *inner;
+                    if include_operand(base) {
+                        coercions.entry(base).or_default().push(id);
+                        break;
+                    }
+                }
             }
         }
     }

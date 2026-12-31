@@ -202,20 +202,22 @@ fn tail_forward_call(
     // function's own result, the physical value can be forwarded verbatim. Value-class and unsigned
     // results keep the coercion because their carrier, not their declared type, crosses the ABI,
     // unless both this function and the call hand over the same value class's box.
-    let tail = match ir.exprs[tail as usize] {
-        IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg,
-            type_operand,
-            ..
-        } if type_operand == declared_return
-            && (!uses_carrier(ir, type_operand)
-                || crosses_as_same_box(ir, function, arg, suspend_functions)) =>
+    let mut tail = tail;
+    while let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        type_operand,
+        ..
+    } = ir.exprs[tail as usize]
+    {
+        if type_operand != declared_return
+            || (uses_carrier(ir, type_operand)
+                && !crosses_as_same_box(ir, function, arg, suspend_functions))
         {
-            arg
+            break;
         }
-        _ => tail,
-    };
+        tail = arg;
+    }
     // A generic suspend call can carry a redundant reference cast around its erased result.
     let tail = unwrap_suspend_cast(ir, tail, suspend_functions, true).point;
     is_suspension_point(ir, tail, suspend_functions).then_some(tail)

@@ -1157,7 +1157,9 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         // A Native runtime detail has its program in `runtime_detail`.
         | Quirk::SingleElementListIsArrayList
         | Quirk::NativeUnboxedScalarIsReboxed
-        | Quirk::ArrayListAddAllAsksItsArgumentsSize => None,
+        | Quirk::ArrayListAddAllAsksItsArgumentsSize
+        | Quirk::NativeListKeepsBoxedInts
+        | Quirk::NativeLibraryLoopHandsOnTheBoxItRead => None,
     }
 }
 
@@ -1183,6 +1185,11 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
             kotlinc_native: "new box; new box",
             krusty: "same box; same box",
         }),
+        Quirk::NativeLibraryLoopHandsOnTheBoxItRead => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/libraryLoopHandsOnTheBoxItRead.kt"),
+            kotlinc_native: "same box",
+            krusty: "new box",
+        }),
         Quirk::ArrayListAddAllAsksItsArgumentsSize => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/arrayListAddAllAsksItsArgumentsSize.kt"),
             kotlinc_native: "ArrayList(c) size size iterator next next [5, 6]; \
@@ -1195,6 +1202,11 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
                      addAll iterator hasNext next hasNext next hasNext ; \
                      addAll at size iterator next next [5, 6, 1, 5, 6]; \
                      failing iterator: no iterator, size 1",
+        }),
+        Quirk::NativeListKeepsBoxedInts => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/nativeListKeepsBoxedInts.kt"),
+            kotlinc_native: "same box",
+            krusty: "new box",
         }),
         _ => None,
     }

@@ -268,6 +268,10 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                     selected.iter().copied(),
                     &dispatched_classes,
                     &read_objects,
+                    backend
+                        .common_ir_preparation()
+                        .and_then(|preparation| preparation.target_calls)
+                        .and_then(|calls| calls.added_constructors),
                 ) {
                     Ok(facts) => facts,
                     Err(error) => {
@@ -490,12 +494,6 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 .iter()
                 .any(|use_| use_.file.ir.class_id_by_name(object.classifier).is_some())
                 && !redeclared.contains(&object.classifier)
-                && !support_state
-                    .materialized_classes
-                    .contains_key(&object.classifier)
-                && !support_state
-                    .materializing_classes
-                    .contains_key(&object.classifier)
         })
         .collect::<Vec<_>>();
     let mut boxed_arrays: Vec<crate::types::TypeName> = Vec::new();
@@ -531,6 +529,21 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
     }
+    // The constructors the target's rewrites build for the calls the library bodies make. A unit
+    // roots them once a body it reaches makes such a call, so each is cut with its superclasses.
+    let target_added_constructors = backend
+        .common_ir_preparation()
+        .and_then(|preparation| preparation.target_calls)
+        .and_then(|calls| calls.added_constructors);
+    let added_constructors: Vec<_> = target_added_constructors
+        .map(|added| {
+            let projection_list = super::backend_handoff::projection_list(platform);
+            (added.constructors)(projection_list.as_ref())
+                .into_iter()
+                .filter_map(|constructor| platform.external_callable(constructor))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut dispatched_calls = HashSet::default();
     for use_ in uses {
         match emitted_roots::dispatched_source_calls(use_.file) {
@@ -611,11 +624,20 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 },
             )
         };
-        let root_objects: Vec<_> = if requires_intrinsic_link {
+        let mut root_objects: Vec<_> = if requires_intrinsic_link {
             Vec::new()
         } else {
+            // The intrinsic support unit above may have materialized an object the source also reads.
             root_objects
                 .iter()
+                .filter(|object| {
+                    !support_state
+                        .materialized_classes
+                        .contains_key(&object.classifier)
+                        && !support_state
+                            .materializing_classes
+                            .contains_key(&object.classifier)
+                })
                 .cloned()
                 .chain(bound_companions.into_iter().filter(|companion| {
                     !root_objects
@@ -624,7 +646,6 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 }))
                 .collect()
         };
-        let root_objects: &[_] = &root_objects;
         let boxed_arrays: &[_] = if requires_intrinsic_link {
             &[]
         } else {
@@ -689,28 +710,88 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
         };
         let phase_clock = crate::trace::Stopwatch::start();
-        let closure = match emitted_roots::declarations(
-            platform,
-            bodies,
-            intrinsics,
-            emitted_roots::ClosureRoots {
-                callables: &roots,
-                objects: root_objects,
-                boxed_arrays,
-                dispatched_calls: &dispatched_calls,
-                forwarded: &forwarded_members,
-            },
-            &externals,
-            &capabilities,
-            !requires_intrinsic_link,
-        ) {
-            Ok(closure) => closure,
-            Err(error) => {
-                diags.error(
-                    Span::new(0, 0),
-                    format!("cannot close a selected ordinary KLIB body: {error}"),
-                );
-                return Vec::new();
+        // The bodies the closure reaches, which include the members a materialized class's
+        // construction and dispatch reach and no root's call edge names, bind `typeOf` classes
+        // too. Their objects are roots of this unit, so the closure is closed again over them
+        // until no reached body binds a class whose object the unit has not rooted: one unit
+        // holds a companion with the hierarchy above it, and none is cut for it afterwards. A
+        // body only the closure reaches may also make a call the target rewrites into a
+        // construction no serialized edge names, so the constructors the rewrite adds are
+        // rooted and the closure is cut again with them.
+        let closure = loop {
+            let closure = match emitted_roots::declarations(
+                platform,
+                bodies,
+                intrinsics,
+                emitted_roots::ClosureRoots {
+                    callables: &roots,
+                    objects: &root_objects,
+                    boxed_arrays,
+                    dispatched_calls: &dispatched_calls,
+                    expansion_copies: facts.inline_bodies(),
+                    forwarded: &forwarded_members,
+                },
+                &externals,
+                &capabilities,
+                !requires_intrinsic_link,
+            ) {
+                Ok(closure) => closure,
+                Err(error) => {
+                    diags.error(
+                        Span::new(0, 0),
+                        format!("cannot close a selected ordinary KLIB body: {error}"),
+                    );
+                    return Vec::new();
+                }
+            };
+            if requires_intrinsic_link {
+                break closure;
+            }
+            let missing: Vec<_> = added_constructors
+                .iter()
+                .filter_map(|realization| realization.klib_body_callable())
+                .filter(|root| {
+                    !roots
+                        .iter()
+                        .any(|known| known.identity() == root.identity())
+                })
+                .collect();
+            let reached: Vec<_> = roots
+                .iter()
+                .copied()
+                .chain(
+                    closure
+                        .declarations
+                        .iter()
+                        .filter_map(|(_, declaration)| declaration.klib_body_callable()),
+                )
+                .collect();
+            let more = emitted_roots::bound_companions(
+                platform,
+                bodies,
+                &reached,
+                &source_typed_calls,
+                &bound_objects_of,
+                &|companion| {
+                    support_state.materialized_classes.contains_key(&companion)
+                        || support_state.materializing_classes.contains_key(&companion)
+                        || redeclared.contains(&companion)
+                        || root_objects
+                            .iter()
+                            .any(|known| known.classifier == companion)
+                },
+            );
+            let adds_constructors = !missing.is_empty()
+                && target_added_constructors.is_some_and(|added| {
+                    emitted_roots::reads_rewritten_call(platform, bodies, &reached, &added.rewrites)
+                });
+            if more.is_empty() && !adds_constructors {
+                break closure;
+            }
+            drop(reached);
+            root_objects.extend(more);
+            if adds_constructors {
+                roots.extend(missing);
             }
         };
         crate::trace_compiler!(
@@ -1229,6 +1310,10 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             platform,
             &dispatched_classes,
             &[],
+            backend
+                .common_ir_preparation()
+                .and_then(|preparation| preparation.target_calls)
+                .and_then(|calls| calls.added_constructors),
         ) {
             diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
             return Vec::new();
@@ -1391,6 +1476,19 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             return Vec::new();
         }
 
+        // Plan this unit's classes before the units its bodies select are lowered: those read
+        // the plan, and lowering this unit afterwards consumes it.
+        backend.plan_dependency_unit(&mut support, state, diags);
+        if diags.has_errors() {
+            release_unit_reservations(
+                support_state,
+                &published,
+                &materialized,
+                &statics,
+                &initialized_files,
+            );
+            return Vec::new();
+        }
         // A common lowering may introduce real external calls (for example, continuation
         // resumption). Close those calls through the same provider-backed walk before lowering
         // this unit. Recursion emits dependencies first and sees this unit's reserved exports as
@@ -2146,8 +2244,16 @@ impl BodylessExternalPreparation<'_, '_> {
         }
         // An abstract member of a non-public interface of its own library, or of a class private to
         // its library file, has no provider declaration: the unit lowers that classifier whole, so
-        // the member is a slot of its dispatch table, which every call of it dispatches through.
-        if self.bodies.is_library_private(&callee)
+        // the member is a slot of its dispatch table, which every call of it dispatches through. A
+        // private function the provider publishes (storage a target lays out itself, or an external
+        // its runtime implements) is that declaration instead; a constructor is always the unit's.
+        if (self.bodies.is_library_private(&callee)
+            && self.bodies.is_lowered_by_the_unit(
+                &callee,
+                self.platform
+                    .external_callable_by_dependency(&callee)
+                    .is_some(),
+            ))
             || self.bodies.is_abstract_member_of_local_class(&callee)
         {
             return true;

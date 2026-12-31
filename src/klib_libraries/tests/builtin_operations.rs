@@ -11,6 +11,39 @@ use crate::symbol_source::SymbolNamespace;
 use crate::types::{type_name, ArrayFactoryKind, SemanticCallRole, Ty};
 
 #[test]
+fn a_struct_a_manifest_forward_declares_is_a_class_and_no_other_struct_is() {
+    use super::super::external_identities::ExternalIdentities;
+    use super::super::inventory::PackageInventory;
+
+    let mut inventory = PackageInventory::from_packages(Vec::new()).expect("empty KLIB inventory");
+    inventory
+        .attach_forward_declarations(["cnames.structs.__dirstream", "objcnames.classes.NSObject"]);
+    let identities = ExternalIdentities::default();
+    let package = SymbolNamespace::Package(type_name("cnames/structs"));
+    let declared = declared_symbols(&inventory, &identities, package, "__dirstream");
+    let class = declared
+        .classifier
+        .expect("the forward-declared struct class");
+    assert_eq!(
+        class.supertypes.iter_ids().collect::<Vec<_>>(),
+        [type_name("kotlinx/cinterop/COpaque")]
+    );
+    assert!(
+        declared_symbols(&inventory, &identities, package, "undeclared")
+            .classifier
+            .is_none()
+    );
+    assert!(declared_symbols(
+        &inventory,
+        &identities,
+        SymbolNamespace::Package(type_name("objcnames/classes")),
+        "NSObject"
+    )
+    .classifier
+    .is_none());
+}
+
+#[test]
 fn language_function_invocations_have_opaque_classifier_owned_identities() {
     use super::super::external_identities::ExternalIdentities;
     use super::super::inventory::PackageInventory;

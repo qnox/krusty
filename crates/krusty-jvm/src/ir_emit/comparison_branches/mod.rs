@@ -18,6 +18,23 @@ struct ComparisonParts {
     mode: Option<krusty::ir::EqualityMode>,
 }
 
+/// The comparison being emitted.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CurrentComparison {
+    /// The comparison and its source line. The jump carries that line, mapped when the comparison
+    /// is a copied inline expression.
+    line: Option<(ExprId, u32)>,
+    /// The comparison is a whole operand of a source `&&`/`||`.
+    pub(super) is_short_circuit_operand: bool,
+}
+
+impl CurrentComparison {
+    /// The comparison and its line, when it has one of its own.
+    pub(super) fn own_line(self) -> Option<(ExprId, u32)> {
+        self.line.filter(|&(_, line)| line != 0)
+    }
+}
+
 /// How a comparison's caller consumes its Boolean result.
 #[derive(Clone, Copy)]
 pub(super) enum ComparisonConsumer {
@@ -96,7 +113,7 @@ impl Emitter<'_> {
     /// A copied inline comparison uses the same mapped line as its operands, so a jump the constant
     /// folder removes shares that line and does not survive as its own `nop`.
     pub(super) fn mark_comparison_decision(&mut self, operands: &[ExprId], code: &mut CodeBuilder) {
-        if let Some((expression, line)) = self.comparison_line.filter(|&(_, line)| line != 0) {
+        if let Some((expression, line)) = self.comparison.own_line() {
             self.mark_expression_line(expression, line, code);
         } else {
             self.return_to_statement_line(operands, code);
@@ -157,15 +174,18 @@ impl Emitter<'_> {
     }
 
     /// A comparison as a condition: one fused branch to `target`, taken when its result is `jt`.
+    /// `short_circuit_operand` says that it is a whole operand of a source `&&`/`||`.
     pub(super) fn emit_comparison_branch(
         &mut self,
         expression: ExprId,
         target: Label,
         jt: bool,
+        short_circuit_operand: bool,
         code: &mut CodeBuilder,
     ) {
         let (op, lhs, rhs, mode) = self.comparison_parts(expression);
         self.at_comparison_line(expression, |this| {
+            this.comparison.is_short_circuit_operand = short_circuit_operand;
             this.emit_compare_branch(ComparisonParts { op, lhs, rhs, mode }, target, jt, code)
         });
     }
@@ -247,9 +267,13 @@ impl Emitter<'_> {
             .ir
             .source_line(expression)
             .map(|line| (expression, line));
-        let outer = std::mem::replace(&mut self.comparison_line, line);
+        let current = CurrentComparison {
+            line,
+            is_short_circuit_operand: false,
+        };
+        let outer = std::mem::replace(&mut self.comparison, current);
         let result = emit(self);
-        self.comparison_line = outer;
+        self.comparison = outer;
         result
     }
 
@@ -609,7 +633,7 @@ impl Emitter<'_> {
         if self.is_class_value_equality(op, lhs, rhs) {
             // A class literal marks no line, so the comparison's own mark, written at its start as
             // every call's is, is the first one a later operand line would otherwise precede.
-            if let Some((expression, line)) = self.comparison_line.filter(|&(_, line)| line != 0) {
+            if let Some((expression, line)) = self.comparison.own_line() {
                 self.mark_expression_line(expression, line, code);
             }
             for operand in [lhs, rhs] {

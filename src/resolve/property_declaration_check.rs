@@ -45,6 +45,7 @@ impl Checker<'_> {
             .as_ref()
             .is_none_or(|selected| selected.contains(&p.span));
         self.check_accessor_annotations(scope, p);
+        self.check_inline_property_context_parameters(scope, p);
         let suppression_depth = self.check_top_level_property_annotation_applications(scope, p);
         // An extension property's own generic type parameters (`val <T> Array<T>.length: Int`)
         // scope over its receiver, declared type, and accessor bodies — bind them (erased) so
@@ -426,7 +427,15 @@ impl Checker<'_> {
                 .filter(|(_, body)| self.should_check_selected_fun_body(body))
             {
                 let field_ty = has_backing_field.then_some(storage_ty);
+                let private_inline = self.enter_private_inline_body(
+                    stable_property,
+                    super::private_inline_exposure::InlinedBody::Setter,
+                    setter.is_inline
+                        && setter.visibility.unwrap_or(p.visibility) == Visibility::Private,
+                    p.span,
+                );
                 self.check_setter_body(scope, p, setter, body, prop_ty, field_ty);
+                self.leave_private_inline_body(private_inline);
             }
             if value_receiver.is_some() {
                 self.extension_receiver_labels.pop();
@@ -800,6 +809,7 @@ impl Checker<'_> {
                 checker.check_bodyless_property_bounds(scope, bp, declaration);
                 return;
             }
+            checker.check_inline_property_context_parameters(scope, bp);
             let property_suppression_depth = checker.push_property_declaration_policies(
                 scope,
                 &bp.annotations,
@@ -1402,7 +1412,16 @@ impl Checker<'_> {
                     if let Some(body) = setter.body.as_ref().filter(|body| {
                         checker.class_property_accessor_is_selected(body, setter.is_inline)
                     }) {
+                        let private_inline = checker.enter_private_inline_body(
+                            stable_property,
+                            super::private_inline_exposure::InlinedBody::Setter,
+                            setter.is_inline
+                                && setter.visibility.unwrap_or(bp.visibility)
+                                    == Visibility::Private,
+                            bp.span,
+                        );
                         checker.check_setter_body(scope, bp, setter, body, prop_ty, field_ty);
+                        checker.leave_private_inline_body(private_inline);
                     }
                 }
             }

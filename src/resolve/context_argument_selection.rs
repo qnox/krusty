@@ -547,7 +547,7 @@ fn context_receiver_binding(
 
 /// Find the actual selected value, recording whether its lexical source crosses a class
 /// boundary. The class certificate is positive scope evidence, not a failed capture lookup.
-fn selected_context_binding(
+pub(super) fn selected_context_binding(
     scope: &CheckerScope<'_>,
     name: &str,
     identity: u32,

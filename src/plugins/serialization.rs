@@ -720,7 +720,22 @@ fn decode_element_method(ty: &Ty) -> Option<(&'static str, &'static str)> {
         return None;
     }
     let fq = ty.kotlin_class_internal()?;
-    Some(if fq.matches("kotlin/Int") {
+    Some(if fq.matches("kotlin/Byte") {
+        (
+            "decodeByteElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)B",
+        )
+    } else if fq.matches("kotlin/Short") {
+        (
+            "decodeShortElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)S",
+        )
+    } else if fq.matches("kotlin/Char") {
+        (
+            "decodeCharElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)C",
+        )
+    } else if fq.matches("kotlin/Int") {
         (
             "decodeIntElement",
             "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)I",
@@ -781,7 +796,22 @@ fn encode_element_method(ty: &Ty) -> Option<(&'static str, &'static str)> {
     }
     let fq = ty.kotlin_class_internal()?;
     let d = "Lkotlinx/serialization/descriptors/SerialDescriptor;";
-    Some(if fq.matches("kotlin/Int") {
+    Some(if fq.matches("kotlin/Byte") {
+        (
+            "encodeByteElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IB)V",
+        )
+    } else if fq.matches("kotlin/Short") {
+        (
+            "encodeShortElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IS)V",
+        )
+    } else if fq.matches("kotlin/Char") {
+        (
+            "encodeCharElement",
+            "(Lkotlinx/serialization/descriptors/SerialDescriptor;IC)V",
+        )
+    } else if fq.matches("kotlin/Int") {
         (
             "encodeIntElement",
             "(Lkotlinx/serialization/descriptors/SerialDescriptor;II)V",
@@ -864,11 +894,7 @@ fn contextual_serializer_for(ir: &mut IrFile, is_contextual: bool, ty: &Ty) -> O
 /// `kind` is CONTEXTUAL; the actual serializer is resolved from the `SerializersModule` at run time.
 fn build_contextual_serializer(ir: &mut IrFile, classifier: TypeName) -> ExprId {
     let kclass = cached_serializer::kclass_literal(ir, classifier);
-    ir.new_external(
-        "kotlinx/serialization/ContextualSerializer",
-        "(Lkotlin/reflect/KClass;)V",
-        vec![kclass],
-    )
+    construct_contextual_serializer(ir, vec![kclass])
 }
 
 /// `new ContextualSerializer(<type>::class, fallback, typeArgumentsSerializers)` — the serializer
@@ -880,10 +906,19 @@ fn build_contextual_property_serializer(
     type_arguments: ExprId,
 ) -> ExprId {
     let kclass = cached_serializer::kclass_literal(ir, classifier);
-    ir.new_external(
-        "kotlinx/serialization/ContextualSerializer",
-        "(Lkotlin/reflect/KClass;Lkotlinx/serialization/KSerializer;[Lkotlinx/serialization/KSerializer;)V",
-        vec![kclass, fallback, type_arguments],
+    construct_contextual_serializer(ir, vec![kclass, fallback, type_arguments])
+}
+
+/// `new ContextualSerializer(arguments…)` through the runtime constructor the file bound for that
+/// many operands, which every target resolves from the runtime library itself.
+fn construct_contextual_serializer(ir: &mut IrFile, arguments: Vec<ExprId>) -> ExprId {
+    let class = type_name(runtime_bindings::CONTEXTUAL_SERIALIZER);
+    let runtime = runtime_bindings::SerializationRuntime::of(ir);
+    runtime_bindings::SerializationRuntime::construct(
+        ir,
+        class,
+        runtime.standard_constructor(class, arguments.len()),
+        arguments,
     )
 }
 

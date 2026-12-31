@@ -47,6 +47,7 @@ root=$stage/krusty-gradle-plugin-$version
 mkdir -p "$root/repository"
 cp -R "$project/build/release-repository/." "$root/repository/"
 cp "$repo/LICENSE" "$root/LICENSE"
+cp "$repo/THIRD_PARTY_NOTICES.md" "$root/THIRD_PARTY_NOTICES.md"
 
 cat > "$root/README.md" <<EOF
 # krusty Gradle plugin $version

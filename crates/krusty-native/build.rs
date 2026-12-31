@@ -40,6 +40,10 @@ const COMMON_FLAGS: &[&str] = &[
     // One section per function, so the linker can tell which runtime functions a program reaches
     // (the runtime is linked whole, and a definition being present is not a use).
     "-ffunction-sections",
+    // The stack a throwable carries is found by following frame pointers, so the runtime's own
+    // frames keep them.
+    "-fno-omit-frame-pointer",
+    "-fno-optimize-sibling-calls",
     "-O2",
     "-c",
 ];
@@ -54,6 +58,7 @@ const SOURCES: &[&str] = &[
     "krusty_classes.c",
     "krusty_type_reflection.c",
     "krusty_lang.c",
+    "krusty_stack_trace.c",
     "krusty_appendable.c",
     "krusty_fp.c",
     "krusty_regex_decomposition.c",

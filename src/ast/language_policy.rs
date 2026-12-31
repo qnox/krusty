@@ -38,6 +38,9 @@ pub struct FileLanguagePolicy {
     /// `+ExplicitContextArguments`: named context parameters may be supplied at a call site instead
     /// of being selected from the implicit receiver and lexical scope.
     pub explicit_context_arguments: bool,
+    /// `+FunctionalTypeWithExtensionAsSupertype`: a function type with an extension receiver or
+    /// context parameters may be a supertype.
+    pub extension_function_supertypes: bool,
     /// `+ContextSensitiveResolutionUsingExpectedType`: an otherwise-unbound simple classifier or
     /// classifier value may be selected from the expected type's nested classifier hierarchy.
     pub context_sensitive_resolution_using_expected_type: bool,
@@ -71,6 +74,10 @@ pub struct FileLanguagePolicy {
     /// `+PrioritizedEnumEntries`: the synthetic enum property wins over a same-named companion
     /// declaration. With the legacy feature disabled, the companion rung is considered first.
     pub prioritized_enum_entries: bool,
+    /// `-ImprovedResolutionInSecondaryConstructors`: a constructor header resolves a name against
+    /// the class under construction first, so a member it cannot read yet is reported even when an
+    /// enclosing scope has an applicable candidate.
+    pub legacy_constructor_header_resolution: bool,
     /// `+LateinitVals` permits a read-only lateinit property with a default accessor.
     pub lateinit_vals: bool,
     /// Whether signed integer constant expressions may adapt to unsigned parameters explicitly
@@ -137,6 +144,9 @@ pub struct FileLanguagePolicy {
     /// member of a generic superclass's companion. `None` on a release without the feature, which
     /// does not report it.
     pub subclass_companion_protected_with_generics: Option<FeatureDeprecation>,
+    /// `ForbidJvmSerializableLambdaOnInlinedFunctionLiterals`: `@JvmSerializableLambda` on an
+    /// inlined function literal. `None` on a release or target without the feature.
+    pub jvm_serializable_lambda_on_inlined_literals: Option<FeatureDeprecation>,
     /// Deprecation migrations selected at the language-feature boundary.
     pub deprecation_migrations: crate::features::DeprecationMigrations,
     /// `+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects`: a non-overriding `operator fun
@@ -236,6 +246,12 @@ pub struct FileLanguagePolicy {
     /// `+JvmSupportRecursiveTypeOf`: permit reflective descriptions of non-reified type
     /// parameters whose declared upper bounds contain a cycle.
     pub recursive_type_of: bool,
+    /// `+ForbidExposingLessVisibleTypesInInline`: a private class reaching a non-private inline
+    /// body through a private inline one is an error rather than a warning.
+    pub forbid_private_type_exposed_by_inline: bool,
+    /// The release's formatting for that warning.
+    pub private_type_exposed_by_inline_warning_format:
+        Option<crate::features::DeprecationWarningFormat>,
     /// `-api-version`: a declaration whose `@SinceKotlin` is newer is reported at each use.
     pub api_version: crate::language_version::LanguageVersion,
     /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.

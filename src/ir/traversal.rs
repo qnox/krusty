@@ -545,7 +545,7 @@ pub fn instances_read(ir: &IrFile, e: ExprId) -> Option<TypeName> {
         IrExpr::SingletonValue { classifier } | IrExpr::EnumEntry { classifier, .. } => {
             Some(*classifier)
         }
-        node => crate::backend::enums::StaticMember::of(node)
+        node => crate::ir::StaticMember::of(node)
             .map(|(classifier, _)| classifier)
             .or_else(|| ir.checked_type(e).and_then(unsigned_array_class)),
     }

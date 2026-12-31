@@ -15,6 +15,18 @@ pub(super) struct PostponedLambdaTypes {
 }
 
 /// The generic formals of a selected callable and the parameters its arguments bind.
+/// A member missing from a receiver that a postponed call's variables still spell.
+#[derive(Clone, PartialEq)]
+pub(super) struct DeferredMemberError {
+    pub(super) expression: ExprId,
+    pub(super) span: Span,
+    pub(super) name: String,
+    /// The variable's source name when the receiver is that bare variable and nothing checked so
+    /// far constrains it. kotlinc cannot fix such a variable to answer a member lookup, so the
+    /// lookup fails there however the call is solved later.
+    pub(super) unconstrained: Option<String>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct DeclaredLambdaParameters<'a> {
     pub(super) formals: &'a [crate::types::TyParamName],
@@ -144,11 +156,14 @@ pub(super) struct PostponedCallConstraints {
     /// Diagnostics whose validity depends on the call solution. A lambda parameter still expressed
     /// as the callee's type variable cannot answer member lookup yet; the finalized recheck either
     /// resolves the expression or emits the error from its concrete receiver.
-    pub(super) deferred_member_errors: Vec<(ExprId, Span, String)>,
+    pub(super) deferred_member_errors: Vec<DeferredMemberError>,
     /// Formals an earlier lambda was analyzed with as still-open inputs (kotlinc's PCLA). What
     /// that body constrains them to stays postponed with the call rather than fixing the inputs
     /// of the lambdas after it.
     builder_inputs: crate::fx_hash::HashSet<crate::types::TyParamName>,
+    /// Formals that are the whole type of a lambda input. kotlinc fixes such a variable before it
+    /// analyzes the lambda, so a lookup on it is not one on a still-open variable.
+    bare_inputs: crate::fx_hash::HashSet<crate::types::TyParamName>,
 }
 
 impl PostponedCallConstraints {
@@ -206,13 +221,33 @@ impl PostponedCallConstraints {
         formals: &[crate::types::TyParamName],
         ty: Ty,
     ) -> (Ty, bool) {
-        let constraints = Self::for_call(site, formals);
+        let mut constraints = Self::for_call(site, formals);
         let ty = constraints.instantiate_type(ty);
         let entered = ty.non_null().is_fun() && constraints.mentions_formal(ty);
+        if let TyKind::Fun(function) = ty.non_null().kind() {
+            constraints.note_bare_inputs(function.params.iter().copied());
+        }
         if entered {
             frames.push(constraints);
         }
         (ty, entered)
+    }
+
+    /// A variable that another input also nests (`Buildee<V>.(V)`) cannot be fixed before the
+    /// lambda is analyzed, so it is not noted.
+    fn note_bare_inputs(&mut self, inputs: impl Iterator<Item = Ty>) {
+        let (bare, nested): (Vec<Ty>, Vec<Ty>) =
+            inputs.partition(|input| input.non_null().ty_param_name().is_some());
+        self.bare_inputs.extend(
+            bare.iter()
+                .filter_map(|input| input.non_null().ty_param_name())
+                .map(crate::types::TyParamName::new)
+                .filter(|formal| {
+                    !nested
+                        .iter()
+                        .any(|input| ty_mentions_param(*input, std::slice::from_ref(formal)))
+                }),
+        );
     }
 
     pub(super) fn instantiate_optional(&self, ty: Option<Ty>) -> Option<Ty> {
@@ -286,9 +321,10 @@ impl PostponedCallConstraints {
         formals: &[crate::types::TyParamName],
         declared: PostponedLambdaTypes,
     ) -> (PostponedLambdaTypes, bool) {
-        let constraints = Self::for_call(site, formals);
+        let mut constraints = Self::for_call(site, formals);
         let entered = constraints.entered_types(&declared);
         let collects = constraints.collects(&entered);
+        constraints.note_bare_inputs(entered.parameters.iter().chain(&entered.receiver).copied());
         if collects {
             frames.push(constraints);
         }
@@ -497,8 +533,9 @@ impl PostponedCallConstraints {
     }
 
     fn discard_deferred_member_errors_within(&mut self, span: Span) {
-        self.deferred_member_errors
-            .retain(|(_, diagnostic, _)| diagnostic.lo < span.lo || diagnostic.hi > span.hi);
+        self.deferred_member_errors.retain(|error| {
+            error.unconstrained.is_some() || error.span.lo < span.lo || error.span.hi > span.hi
+        });
     }
 
     /// Specialize a lambda expectation for a fixed-point recheck. Its inputs consume every
@@ -530,6 +567,12 @@ impl PostponedCallConstraints {
             crate::symbol_resolver::ty_subst_keep_unbound(function.ret, &fixed_result_bindings),
         );
         declared.rewrap_nullability(expectation)
+    }
+
+    fn constrains(&self, declared: &str) -> bool {
+        let formal = self.variables.instantiate_formal(declared);
+        let formal = crate::types::TyParamName::new(&formal);
+        self.lower.contains_key(formal.as_str()) || self.upper.contains_key(&formal)
     }
 
     pub(super) fn constrain_equal(&mut self, source: &dyn SymbolSource, formal: &str, actual: Ty) {
@@ -948,6 +991,18 @@ impl Checker<'_> {
         aggregate: &mut PostponedCallConstraints,
         frame: PostponedCallConstraints,
     ) -> Ty {
+        let mut frame = frame;
+        for error in &mut frame.deferred_member_errors {
+            // What an earlier argument of the call said about the variable was known to this
+            // lookup, though the lambda's own frame does not hold it.
+            if error
+                .unconstrained
+                .as_deref()
+                .is_some_and(|declared| aggregate.constrains(declared))
+            {
+                error.unconstrained = None;
+            }
+        }
         aggregate.merge(&self.fed_source(), frame);
         self.set(expression, checked);
         checked
@@ -1426,11 +1481,51 @@ impl Checker<'_> {
         else {
             return false;
         };
-        let diagnostic = (expression, span, name.to_string());
+        let receiver_var = match receiver.non_null().kind() {
+            TyKind::DefinitelyNotNull(inner) => inner.ty_param_name(),
+            _ => receiver.non_null().ty_param_name(),
+        };
+        let unconstrained = receiver_var.and_then(|formal| {
+            let formal = crate::types::TyParamName::new(formal);
+            let open = frame.formals.contains(&formal)
+                && !frame.bare_inputs.contains(&formal)
+                && !frame.lower.contains_key(formal.as_str())
+                && !frame.upper.contains_key(&formal);
+            open.then(|| frame.variables.declared_formal(formal.as_str()).to_string())
+        });
+        let diagnostic = DeferredMemberError {
+            expression,
+            span,
+            name: name.to_string(),
+            unconstrained,
+        };
         if !frame.deferred_member_errors.contains(&diagnostic) {
             frame.deferred_member_errors.push(diagnostic);
         }
         true
+    }
+
+    /// Defer or silence a member-call failure during the constraint-collection visit of a
+    /// postponed builder call. The enclosing invocation rechecks the lambda after solving its
+    /// variables, while a call on a still-unconstrained bare variable fails even if solved later.
+    pub(super) fn defer_postponed_receiver_call_error(
+        &mut self,
+        receiver: Ty,
+        arg_tys: &[Ty],
+        call: ExprId,
+        name: &str,
+        has_rejected_candidates: bool,
+    ) -> bool {
+        if self.postponed_call_mentions(receiver) {
+            if !has_rejected_candidates {
+                let span = self.call_callee_name_span(call);
+                self.defer_postponed_member_error(receiver, Some(call), span, name);
+            }
+            return true;
+        }
+        arg_tys
+            .iter()
+            .any(|argument| self.postponed_call_mentions(*argument))
     }
 
     pub(super) fn apply_postponed_call_bindings(&self, ty: Ty) -> Ty {

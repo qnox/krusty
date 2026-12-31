@@ -1590,6 +1590,9 @@ fn realize_expressions(
                     | krusty::libraries::CompilerIntrinsic::ArraySize),
                 ) => {
                     physical_result = semantic_ret;
+                    // The array operation leaves its element at the semantic type: no erased
+                    // reference remains for a declaration-result coercion to read.
+                    ir.call_declared_ret.remove(&expression);
                     **callee = Callee::Intrinsic {
                         operation: match intrinsic {
                             krusty::libraries::CompilerIntrinsic::ArrayGet => {
@@ -2748,6 +2751,7 @@ mod tests {
             signature_polymorphic: false,
             contract: None,
             klib_compiled_function_parameters: None,
+            collection_barrier: None,
         };
 
         assert!(super::is_array_clone(

@@ -13,6 +13,7 @@ pub fn realize_target_calls(
 ) -> Result<(), CommonIrPreparationError> {
     super::interop_type_of::realize(ir, facts)
         .and_then(|()| super::ktype_arguments::realize(ir, facts))
+        .and_then(|()| super::values_ref_calls::realize(ir, facts))
         .and_then(|()| super::foreign_struct_calls::realize(ir, facts))
         .map_err(CommonIrPreparationError::Invariant)
 }

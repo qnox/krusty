@@ -8,7 +8,7 @@ use super::CommonIrPreparationError;
 use super::{BackendClassifierSource, DependencyCallableSignature};
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::HashSet;
-use crate::ir::{Callee, IrExpr, IrFile, IrRuntimeFunction};
+use crate::ir::{Callee, IrExpr, IrFile, IrRuntimeConstruction, IrRuntimeFunction};
 use crate::libraries::SemanticPlatform;
 use crate::types::TypeName;
 
@@ -33,6 +33,12 @@ pub struct TargetCallFacts<'a> {
     pub struct_bridge: Option<&'a StructBridge>,
     /// The external callees of the file that are exactly `kotlinx.cinterop.staticCFunction`.
     pub static_c_function_targets: &'a [ExternalCallableId],
+    /// The external callees of the file that are direct C functions with a `CValuesRef`
+    /// parameter, whose argument the target realizes through a memory scope.
+    pub values_ref_targets: &'a [ExternalCallableId],
+    /// The stdlib declarations that open, use and clear a memory scope; absent when the stdlib
+    /// declares none of them.
+    pub memory_scope: Option<&'a MemoryScopeBridge>,
     pub classifiers: &'a dyn BackendClassifierSource,
 }
 
@@ -44,6 +50,19 @@ pub struct StructBridge {
     pub write: IrRuntimeFunction,
 }
 
+/// The stdlib declarations a C call passing a `CValuesRef` goes through: Kotlin/Native lowers the
+/// argument as `ref?.getPointer(scope)` with `scope = MemScope()`, cleared after the call.
+pub struct MemoryScopeBridge {
+    /// `MemScope()`.
+    pub scope: IrRuntimeConstruction,
+    /// The member `CValuesRef<T>.getPointer(scope: AutofreeScope): CPointer<T>`.
+    pub pointer_of: ExternalCallableId,
+    /// Its `AutofreeScope` parameter's type.
+    pub pointer_scope: crate::types::Ty,
+    /// `ArenaBase.clearImpl()`; the scope is its receiver.
+    pub clear: ExternalCallableId,
+}
+
 /// A target's rewrite of the calls it realizes itself in an emitted file's IR. An `Err` is a
 /// diagnostic of the program ([`CommonIrPreparationError::Decline`]) or a failed invariant.
 pub type TargetCallRealization =
@@ -53,13 +72,40 @@ pub type TargetCallRealization =
 /// what the dependency closure roots for them.
 pub type TargetBoundObjects = fn(&dyn BackendClassifierSource, &[TypeName]) -> Vec<TypeName>;
 
-/// What a target does with the calls it realizes itself: the rewrite of an emitted file's IR, and
-/// the objects its rewritten calls read.
+/// The constructors a target's rewrites build for the calls it realizes itself, by exact
+/// declaration: what the dependency closure roots, with the hierarchy of each, for a library body
+/// that makes one of those calls. A body's serialized inventory cannot name them because only the
+/// rewrite introduces them.
+#[derive(Clone, Copy)]
+pub struct TargetAddedConstructors {
+    /// Whether `callee` is a call the target rewrites into a construction of these constructors.
+    pub rewrites: fn(&crate::libraries::ExternalCallableRealization) -> bool,
+    /// The constructors those rewrites build.
+    pub constructors: fn(Option<&crate::ir::IrRuntimeConstruction>) -> Vec<ExternalCallableId>,
+}
+
+/// What a target does with the calls it realizes itself: the rewrite of an emitted file's IR, the
+/// objects its rewritten calls read, and the constructors its rewrites build.
 #[derive(Clone, Copy)]
 pub struct TargetCalls {
     pub realize: TargetCallRealization,
     /// Absent where the target's rewritten calls read no object.
     pub bound_objects: Option<TargetBoundObjects>,
+    /// Absent where the target's rewrites build no constructor a library body's inventory
+    /// cannot name.
+    pub added_constructors: Option<TargetAddedConstructors>,
+}
+
+/// Whether `realization` is exactly the getter of `kotlin.reflect.KType.arguments`.
+pub fn is_ktype_arguments_getter(
+    realization: &crate::libraries::ExternalCallableRealization,
+) -> bool {
+    realization.declaration_owner
+        == Some(crate::types::SemanticCallableOwner::Classifier(
+            crate::types::type_name("kotlin/reflect/KType"),
+        ))
+        && realization.callable.params.is_empty()
+        && matches!(&*realization.callable.name, "arguments" | "<get-arguments>")
 }
 
 /// Whether `realization` is exactly `kotlinx.cinterop.typeOf`.
@@ -280,4 +326,85 @@ pub fn static_c_function_targets(
         }
     }
     targets
+}
+
+fn is_values_ref(ty: crate::types::Ty) -> bool {
+    ty.nominal_classifier()
+        .is_some_and(|class| class.matches("kotlinx/cinterop/CValuesRef"))
+}
+
+/// The external callees `ir` calls that are direct C functions with a `CValuesRef` parameter.
+pub fn values_ref_targets(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<ExternalCallableId> {
+    let mut seen = HashSet::default();
+    let mut targets = Vec::new();
+    for expression in &ir.exprs {
+        let IrExpr::Call { callee, .. } = expression else {
+            continue;
+        };
+        let Callee::External { target, .. } = &**callee else {
+            continue;
+        };
+        if !seen.insert(*target) {
+            continue;
+        }
+        if provider
+            .external_callable(*target)
+            .is_some_and(|realization| {
+                realization.direct_c_function.is_some()
+                    && realization
+                        .callable
+                        .params
+                        .iter()
+                        .any(|ty| is_values_ref(ty.non_null()))
+            })
+        {
+            targets.push(*target);
+        }
+    }
+    targets
+}
+
+/// `MemScope()`, `CValuesRef<T>?.getPointer(AutofreeScope)` and `ArenaBase.clearImpl()`, selected
+/// by their exact declarations.
+pub fn memory_scope_bridge(provider: &dyn SemanticPlatform) -> Option<MemoryScopeBridge> {
+    use crate::types::type_name;
+    let scope_name = type_name("kotlinx/cinterop/MemScope");
+    let scope_class = provider.classifier(scope_name)?;
+    let mut constructors = scope_class
+        .constructors
+        .iter()
+        .filter(|constructor| constructor.params.is_empty());
+    let constructor = constructors.next()?;
+    constructors.next().is_none().then_some(())?;
+    let scope = IrRuntimeConstruction {
+        classifier: scope_name,
+        constructor: constructor.external_identity?,
+        parameters: Vec::new(),
+    };
+
+    let arena = provider.classifier(type_name("kotlinx/cinterop/ArenaBase"))?;
+    let clears = arena.declared_callables.get("clearImpl")?;
+    let mut clears = clears
+        .functions()
+        .iter()
+        .filter(|function| function.callable.params.is_empty());
+    let clear = clears.next()?;
+    clears.next().is_none().then_some(())?;
+
+    let values_ref = provider.classifier(type_name("kotlinx/cinterop/CValuesRef"))?;
+    let pointers = values_ref.declared_callables.get("getPointer")?;
+    let mut pointers = pointers.functions().iter().filter(|function| {
+        function.kind == crate::libraries::FnKind::Member
+            && matches!(function.callable.params.as_slice(), [scope]
+                if !scope.is_nullable() && scope.nominal_classifier()
+                    .is_some_and(|class| class.matches("kotlinx/cinterop/AutofreeScope")))
+    });
+    let pointer = pointers.next()?;
+    pointers.next().is_none().then_some(())?;
+    Some(MemoryScopeBridge {
+        scope,
+        pointer_of: pointer.callable.external_identity?,
+        pointer_scope: pointer.callable.params[0],
+        clear: clear.callable.external_identity?,
+    })
 }

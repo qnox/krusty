@@ -30,6 +30,7 @@ mod callable_reference_identity;
 mod char_array_text;
 mod class_literals;
 mod class_statics;
+mod coercions;
 pub(in crate::codegen) use class_statics::FileInitialization;
 mod dependency_exports;
 mod enums;
@@ -161,23 +162,38 @@ pub(super) struct ModuleState<'a> {
 }
 
 /// Lower every function and class of `file` into the program.
-pub(super) fn lower_file(
-    file: FileInput<'_>,
+/// What planning one file decided: its storage, function indices and class layouts. A support
+/// unit's is made before the units its bodies select are lowered, so those units read the
+/// layouts; lowering the same file afterwards consumes it.
+pub(super) struct PlannedFile {
+    globals: Vec<u32>,
+    file_initialization: krusty::backend::file_initialization::FileInitializationPlan,
+    class_initializers: class_statics::ClassInitializers,
+    member_property_definitions: Vec<super::property_registry::MemberPropertyDefinition>,
+    accessor_property_definitions: Vec<super::property_registry::AccessorPropertyDefinition>,
+    signatures: Vec<Option<u32>>,
+    indices: Vec<Option<u32>>,
+    reference_file: u32,
+    classes: Option<FileClasses>,
+}
+
+/// Declare `file`'s storage, functions and class layouts in the program, and record the layouts
+/// other units read, without lowering any body.
+pub(super) fn plan_file(
+    file: &FileInput<'_>,
     state: ModuleState<'_>,
-) -> Result<LoweredFile, Unsupported> {
+) -> Result<PlannedFile, Unsupported> {
     let FileInput {
-        module_facts,
-        array_range_checks,
         classifiers,
         ir,
         properties,
         callables,
         dependency_exports,
         module_name,
-        program_module_name,
         plan,
         initialization,
-    } = file;
+        ..
+    } = *file;
     let ModuleState {
         module,
         runtime,
@@ -232,36 +248,6 @@ pub(super) fn lower_file(
         runtime
             .callable_references
             .begin_file(module_name, ir, dependency_exports)?;
-    let mut call_targets = callable_registry.file_calls(
-        ir,
-        callables,
-        module_facts,
-        classifiers,
-        laid_out_classes,
-        module,
-    )?;
-    callable_registry.reserve_lambda_accessors(ir, plan.interfaces(), module, &mut call_targets);
-    let inert_singleton_bindings = krusty::backend::inert_staged_singleton_bindings(
-        ir,
-        |expression| {
-            callables
-                .singleton_dispatch(expression)
-                .map(|dispatch| dispatch.classifier)
-        },
-        |target, classifier| {
-            call_targets
-                .singleton_member_receiver(target)
-                .is_some_and(|effect| {
-                    effect.classifier() == classifier && !effect.evaluate_source()
-                })
-                || call_targets
-                    .singleton_extension_unread_receiver(target)
-                    .is_some_and(|effect| {
-                        effect.semantic_type() == Ty::obj_name(classifier)
-                            && !effect.evaluate_source()
-                    })
-        },
-    );
     let classes = if ir.classes.is_empty() {
         None
     } else {
@@ -298,6 +284,91 @@ pub(super) fn lower_file(
         )?;
         Some(classes)
     };
+    if let Some(classes) = &classes {
+        for (identity, layout) in classes.planned_layouts(ir, dependency_exports, callables)? {
+            laid_out_classes.publish_planned(identity, layout);
+        }
+    }
+    Ok(PlannedFile {
+        globals,
+        file_initialization,
+        class_initializers,
+        member_property_definitions,
+        accessor_property_definitions,
+        signatures,
+        indices,
+        reference_file,
+        classes,
+    })
+}
+
+pub(super) fn lower_file(
+    file: FileInput<'_>,
+    planned: PlannedFile,
+    state: ModuleState<'_>,
+) -> Result<LoweredFile, Unsupported> {
+    let FileInput {
+        module_facts,
+        array_range_checks,
+        classifiers,
+        ir,
+        callables,
+        dependency_exports,
+        module_name,
+        program_module_name,
+        plan,
+        properties: _,
+        initialization: _,
+    } = file;
+    let ModuleState {
+        module,
+        runtime,
+        callables: callable_registry,
+        properties: property_registry,
+        classes: laid_out_classes,
+        tables: module_tables,
+    } = state;
+    let PlannedFile {
+        globals,
+        file_initialization,
+        class_initializers,
+        member_property_definitions,
+        accessor_property_definitions,
+        signatures,
+        indices,
+        reference_file,
+        classes,
+    } = planned;
+    let mut call_targets = callable_registry.file_calls(
+        ir,
+        callables,
+        module_facts,
+        classifiers,
+        laid_out_classes,
+        module,
+    )?;
+    callable_registry.reserve_lambda_accessors(ir, plan.interfaces(), module, &mut call_targets);
+    let inert_singleton_bindings = krusty::backend::inert_staged_singleton_bindings(
+        ir,
+        |expression| {
+            callables
+                .singleton_dispatch(expression)
+                .map(|dispatch| dispatch.classifier)
+        },
+        |target, classifier| {
+            call_targets
+                .singleton_member_receiver(target)
+                .is_some_and(|effect| {
+                    effect.classifier() == classifier && !effect.evaluate_source()
+                })
+                || call_targets
+                    .singleton_extension_unread_receiver(target)
+                    .is_some_and(|effect| {
+                        effect.semantic_type() == Ty::obj_name(classifier)
+                            && !effect.evaluate_source()
+                    })
+        },
+    );
     let planned_tables = planned_tables(ir, plan, module_tables, module, &runtime.objects);
     let reach = std::cell::RefCell::new(FileReach::default());
     let unprinted_values = objects::UnprintedValues::new(ir, callables);
@@ -1433,57 +1504,6 @@ impl<'a> Body<'a> {
             .expr_diverges_by(id, &|leaf, _| self.ir.loop_never_exits(leaf))
     }
 
-    /// Convert the value already on the Wasm stack from its emitted declaration type to the type
-    /// the checked use selected. Dependency bodies in particular retain a declaration type
-    /// parameter while an independently analyzed caller sees its concrete substitution.
-    fn coerce_emitted_value(&mut self, source_ty: Ty, target_ty: Ty) -> Result<(), Unsupported> {
-        let source = source_ty;
-        let target = target_ty;
-        let Some(target) = carrier(target)? else {
-            if carrier(source)?.is_some() {
-                self.code.drop_();
-            }
-            return Ok(());
-        };
-        let Some(source) = carrier(source)? else {
-            if source == Ty::Unit && target == REFERENCE {
-                let unit = self.runtime.unit_object(self.module);
-                self.code.global_get(unit);
-                return Ok(());
-            }
-            return Err("a `Unit` value where a value is expected".to_string());
-        };
-        if source == target {
-            // An `Int` stored where a `Byte`, `Short` or `Char` is declared (`b++` on a `Byte`)
-            // wraps to that width. `UByte` and `UShort` keep their low bits on the same carrier.
-            numeric_conversions::fit(&mut self.code, source_ty, target_ty);
-            return Ok(());
-        }
-        if let (ValType::Ref { .. }, ValType::Ref { heap, .. }) = (source, target) {
-            // The frontend checked the value is of the target type: a `String` read as `Any`
-            // needs nothing, and one read back from an `Any` (a smart cast, a type parameter's
-            // value) is cast to the runtime's string.
-            if target != REFERENCE {
-                self.code.ref_cast(true, heap);
-            }
-            return Ok(());
-        }
-        match (source, target) {
-            (ValType::Ref { .. }, _) => return self.unbox(target_ty),
-            (_, ValType::Ref { .. }) if target == REFERENCE => return self.box_value(source_ty),
-            _ => {}
-        }
-        match (rank(source), rank(target)) {
-            (Some(from), Some(to)) if from < to => {
-                numeric_conversions::widen(&mut self.code, source, target);
-                Ok(())
-            }
-            _ => Err(format!(
-                "a value carried as {source:?} where {target:?} is expected"
-            )),
-        }
-    }
-
     /// Emit `id`, leaving its value on the stack when it has one.
     fn expression(&mut self, id: u32) -> Result<(), Unsupported> {
         // The checker recorded the runtime target of a cast to a type parameter. Use it for both
@@ -2221,7 +2241,7 @@ impl<'a> Body<'a> {
                         .type_of(id)?
                         .ok_or("a not-null assertion without a result type")?;
                     self.assert_nonnull_reference(operand, reference)?;
-                    self.unbox(result_ty.non_null())?;
+                    self.unbox_tested(result_ty.non_null())?;
                 } else if let Some(reference @ ValType::Ref { .. }) = operand_carrier {
                     self.assert_nonnull_reference(operand, reference)?;
                 } else {
