@@ -123,4 +123,29 @@ impl Checker<'_> {
         }
         false
     }
+
+    /// [`Self::probe_function_family_arguments`] for `Outer.Nested(args)` with a lambda among its
+    /// arguments, whose candidates are the classifier's constructors. Returns the probe's
+    /// diagnostics mark.
+    pub(super) fn probe_constructor_lambdas(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (call, name, args): (ExprId, &str, &[ExprId]),
+        internal: TypeName,
+        expected: Option<Ty>,
+    ) -> Option<usize> {
+        args.iter()
+            .any(|&argument| matches!(self.file.expr(argument), Expr::Lambda { .. }))
+            .then(|| {
+                let candidates = self.scope_constructor_candidates(scope, internal, call);
+                let type_args = self.explicit_call_type_args(scope, call);
+                self.probe_function_family_arguments(
+                    scope,
+                    (call, name, args),
+                    (&candidates, &type_args),
+                    expected,
+                )
+                .1
+            })
+    }
 }

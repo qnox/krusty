@@ -7561,6 +7561,12 @@ impl<'a> Checker<'a> {
                     if let Ok(ResolvedQualifier::Classifier(internal)) = member_qualifier {
                         let mut constructor_mapping_error = None;
                         let mut rejected_constructors = None;
+                        let probe_mark = self.probe_constructor_lambdas(
+                            scope,
+                            (call, &name, args),
+                            internal,
+                            expected,
+                        );
                         match self.record_resolved_library_constructor(
                             scope,
                             call,
@@ -7576,6 +7582,9 @@ impl<'a> Checker<'a> {
                             },
                         ) {
                             Ok(LibraryConstructorSelection::Selected) => {
+                                if let Some(probe_mark) = probe_mark {
+                                    self.retire_selected_lambda_probe(call, args, probe_mark);
+                                }
                                 crate::trace_compiler!(
                                     "resolve",
                                     "classpath nested constructor {} -> {internal}",
