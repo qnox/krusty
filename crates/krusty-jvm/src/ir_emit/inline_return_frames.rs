@@ -453,7 +453,8 @@ impl Emitter<'_> {
         if !self.diverges(value) && self.leave_lambda_node_with_result(frame, code) {
             return;
         }
-        let slot = self.activate_inline_return_frame_result(result, ty, false);
+        let on_empty_stack = code.stack_height() == i32::from(slot_words(ty));
+        let slot = self.activate_inline_return_frame_result(result, ty, on_empty_stack);
         store(ty, slot, code);
         self.unassigned_values.remove(&result);
     }
