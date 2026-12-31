@@ -82,7 +82,7 @@ fn lower_factory(
             constructor.klib_body_callable().unwrap()
         }))
         .collect::<Vec<_>>();
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         libraries,
         libraries.declaration_bodies(),
         callables.iter().copied(),

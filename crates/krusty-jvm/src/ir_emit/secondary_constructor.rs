@@ -85,7 +85,7 @@ impl SecondaryDeclaration {
                     .named_params
                     .iter()
                     .zip(jvm_tys(&constructor.params))
-                    .map(|((_, semantic), physical)| declared_annotation(*semantic, physical))
+                    .map(|((_, semantic), physical)| declared_annotation(ir, *semantic, physical))
                     .collect()
             };
         Self {
@@ -425,21 +425,23 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             if let Some(line) = delegation_line {
                 sctor.mark_line(line);
             }
-            for &statement in &sc.delegate_prelude {
-                e.emit(statement, &mut sctor);
-            }
             let forwarded = if forwards_owner_prefix {
                 forwarded_prefix_tys.as_slice()
             } else {
                 &[]
             };
-            e.emit_constructor_delegation_arguments(
-                &delegate_args,
-                &target_params,
-                forwarded,
-                None,
-                &mut sctor,
-            );
+            e.with_implicit_callable_scope(|e| {
+                for &statement in &sc.delegate_prelude {
+                    e.emit(statement, &mut sctor);
+                }
+                e.emit_constructor_delegation_arguments(
+                    &delegate_args,
+                    &target_params,
+                    forwarded,
+                    None,
+                    &mut sctor,
+                );
+            });
             target_jvm_tys.splice(0..0, forwarded.iter().copied());
             let target_prefix_count = if delegates_to_this {
                 forwarded.len()
@@ -639,6 +641,9 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
         } else {
             Vec::new()
         };
+        if env.run.emission_failed() {
+            return;
+        }
         if let Some(locals) = &debug_locals {
             cw.reserve_ranged_local_names(&body_ranged_locals);
             cw.reserve_method_lvt(locals);
@@ -762,24 +767,6 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                 },
                 cw,
                 env,
-            );
-        }
-        // A class's marker accessors follow its members, the primary's first (see
-        // `accessor_emission_order`); an enum's stays beside its constructor.
-        if sc.vc_params && !c.is_sealed && c.is_enum {
-            let parameter_identities = crate::method_parameters::secondary_constructor_identities(
-                ir,
-                c,
-                sc,
-                self.owner_prefix,
-                &sc_param_tys,
-            );
-            super::constructor_defaults::emit_ctor_marker_accessor(
-                fq_name,
-                &sc_param_tys,
-                &parameter_identities,
-                None,
-                cw,
             );
         }
     }

@@ -495,6 +495,37 @@ actual typealias InvariantAlias<T> = Invariant<T>
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
 
+/// Each actual typealias sees the `expect` classes of the fragments it refines, so only the second
+/// one closes the loop. krusty followed such a pair forever.
+#[test]
+fn actual_typealiases_that_expand_into_each_other_are_reported_like_kotlinc() {
+    let third_source = "fun use() { A(); B() }\n";
+    let compiled = compile_sources_with_java(
+        "expect class A\nexpect class B\n",
+        "actual typealias A = B\n",
+        Some(("Third.kt", "actual typealias B = A\n")),
+        |common, first_actual| {
+            let second_actual = Path::new(common).with_file_name("Third.kt");
+            let platform = Path::new(common).with_file_name("Fourth.kt");
+            std::fs::write(&platform, third_source).expect("write the platform source");
+            vec![
+                platform.to_string_lossy().into_owned(),
+                "-Xmulti-platform".into(),
+                "-Xfragments=common,first,second,jvm".into(),
+                format!("-Xfragment-sources=common:{common}"),
+                format!("-Xfragment-sources=first:{first_actual}"),
+                format!("-Xfragment-sources=second:{}", second_actual.display()),
+                format!("-Xfragment-sources=jvm:{}", platform.display()),
+                "-Xfragment-refines=first:common".into(),
+                "-Xfragment-refines=second:first".into(),
+                "-Xfragment-refines=jvm:second".into(),
+            ]
+        },
+    );
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
 #[test]
 fn actual_typealias_substitution_forms_match_the_reference_compiler() {
     let common_source = r#"expect class Plain<T>

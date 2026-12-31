@@ -14,6 +14,7 @@
 //!   KRUSTY_PLUGIN_CORPUS_DIR   root holding `<plugin>/<kotlin version>/` checkouts
 //!                              (default `target/cache/plugin-corpus`; `just plugin-corpus <plugin>`)
 //!   KRUSTY_PLUGIN_CORPUS_REPORT=1    print why each case that does not pass fails
+//!   KRUSTY_PLUGIN_CORPUS_SUMMARY=<file>  write each corpus's counts there, for the metrics page
 //!   KRUSTY_BLESS_BOX_EXPECTATIONS=1  rewrite the plugin's inventories (full local run only)
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,18 +50,26 @@ fn boxes_dir(corpus: &PluginCorpus) -> PathBuf {
     Path::new(krusty::toolchain::checkout_root()).join(&corpus.dir)
 }
 
-/// The `.kt` files directly under `dir`, in name order.
+/// The `.kt` files under `dir`, subdirectories included, in path order.
 fn cases_in(dir: &Path) -> Vec<PathBuf> {
-    let mut cases: Vec<PathBuf> = std::fs::read_dir(dir)
-        .unwrap_or_else(|error| {
+    fn collect(dir: &Path, cases: &mut Vec<PathBuf>) {
+        let entries = std::fs::read_dir(dir).unwrap_or_else(|error| {
             panic!(
                 "cannot read the corpus directory {}: {error}",
                 dir.display()
             )
-        })
-        .map(|entry| entry.expect("readable corpus entry").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "kt"))
-        .collect();
+        });
+        for entry in entries {
+            let path = entry.expect("readable corpus entry").path();
+            if path.is_dir() {
+                collect(&path, cases);
+            } else if path.extension().is_some_and(|extension| extension == "kt") {
+                cases.push(path);
+            }
+        }
+    }
+    let mut cases = Vec::new();
+    collect(dir, &mut cases);
     cases.sort();
     cases
 }
@@ -210,14 +219,23 @@ fn render(
     text
 }
 
-fn run_corpus(corpus: &PluginCorpus) {
+/// One corpus's line of the summary the metrics page reads (`site/scripts/metrics.mjs`):
+/// `<plugin> <lane> <passed> <applicable> <identical>`. The lane says what compiled the cases:
+/// `rewrite` is krusty's own implementation of the plugin.
+fn summary_line(plugin: &str, passed: usize, applicable: usize, identical: usize) -> String {
+    format!("{plugin} rewrite {passed} {applicable} {identical}\n")
+}
+
+/// Returns the corpus's summary line, or `None` when it does not cover this run's Kotlin release.
+/// The line is returned with the inventory disagreements, so a failing run still reports its counts.
+fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
     let version = krusty::kotlin_version::environment_release();
     if !corpus.kotlin.contains(version) {
         eprintln!(
             "{} corpus: skipped, it covers Kotlin {} and this run is {version}",
             corpus.plugin, corpus.kotlin
         );
-        return;
+        return (None, Ok(()));
     }
     let directive = corpus
         .directive
@@ -331,6 +349,12 @@ fn run_corpus(corpus: &PluginCorpus) {
         .filter(|(_, outcome)| **outcome == Outcome::NotApplicable)
         .map(|(key, _)| key.clone())
         .collect();
+    let summary = summary_line(
+        &corpus.plugin,
+        passing.len(),
+        outcomes.len() - not_applicable.len(),
+        passing.len() - non_identical.len(),
+    );
     if box_ratchet::bless_requested(
         std::env::var("KRUSTY_BLESS_BOX_EXPECTATIONS")
             .ok()
@@ -387,7 +411,7 @@ fn run_corpus(corpus: &PluginCorpus) {
             not_applicable.len(),
             outcomes.len()
         );
-        return;
+        return (Some(summary), Ok(()));
     }
     for line in not_passing_report(
         &corpus.plugin,
@@ -447,13 +471,15 @@ fn run_corpus(corpus: &PluginCorpus) {
             }
         ));
     }
-    assert!(
-        problems.is_empty(),
-        "{} corpus disagrees with its inventories under {}/{{{INCLUDED},{NOT_APPLICABLE},{BYTE_NON_IDENTICAL}}}:\n{}",
-        corpus.plugin,
-        corpus.dir,
-        problems.join("\n")
-    );
+    if !problems.is_empty() {
+        let disagreement = format!(
+            "{} corpus disagrees with its inventories under {}/{{{INCLUDED},{NOT_APPLICABLE},{BYTE_NON_IDENTICAL}}}:\n{}",
+            corpus.plugin,
+            corpus.dir,
+            problems.join("\n")
+        );
+        return (Some(summary), Err(disagreement));
+    }
     assert!(
         !included.is_empty(),
         "no {} case is included: check the runtime and the plugin jar",
@@ -467,6 +493,7 @@ fn run_corpus(corpus: &PluginCorpus) {
         outcomes.len() - included.len() - not_applicable.len(),
         outcomes.len()
     );
+    (Some(summary), Ok(()))
 }
 
 /// Every compiler plugin's box corpus matches its committed inventories.
@@ -505,9 +532,37 @@ fn plugin_box_corpora_match_their_inventories() {
         .filter(|corpus| corpus.directive.is_some() && !corpus.upstream.is_empty())
         .collect();
     assert!(!runnable.is_empty(), "no plugin corpus is runnable");
+    let mut summary = String::new();
+    let mut disagreements = Vec::new();
     for corpus in runnable {
-        run_corpus(corpus);
+        let (line, result) = run_corpus(corpus);
+        summary.extend(line);
+        disagreements.extend(result.err());
     }
+    if let Some(path) = std::env::var_os("KRUSTY_PLUGIN_CORPUS_SUMMARY") {
+        std::fs::write(&path, summary)
+            .unwrap_or_else(|error| panic!("cannot write the corpus summary {path:?}: {error}"));
+    }
+    assert!(disagreements.is_empty(), "{}", disagreements.join("\n"));
+}
+
+#[test]
+fn a_summary_line_carries_the_counts_the_metrics_page_reads() {
+    assert_eq!(summary_line("demo", 3, 8, 2), "demo rewrite 3 8 2\n");
+}
+
+#[test]
+fn a_corpus_directory_holds_its_subdirectories_cases_too() {
+    let dir = common::scratch_dir().expect("a scratch directory");
+    for path in ["b/same.kt", "a/same.kt", "top.kt", "a/notes.txt"] {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("scratch directory");
+        std::fs::write(file, "").expect("scratch case");
+    }
+    assert_eq!(
+        cases_in(&dir),
+        ["a/same.kt", "b/same.kt", "top.kt"].map(|path| dir.join(path))
+    );
 }
 
 #[test]

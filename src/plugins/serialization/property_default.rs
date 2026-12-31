@@ -45,6 +45,11 @@ fn checked_default_in_scope(ir: &IrFile, class_id: ClassId, field: usize) -> Opt
             .expect("a constructor property declaring a default retains its lowered expression");
         return Some((default, u32::try_from(parameter).ok()?));
     }
+    // A delegated property is never an element: its field takes what its declaration stores.
+    if class.fields.get(field)?.is_property_delegate() {
+        let delegate = delegate_initializer(ir, class_id, field_index)?;
+        return Some((delegate, class_body_parameters(ir, class_id)?));
+    }
     // A constructor property's field was answered above, so the property whose backing field this
     // is was declared in the body.
     let initializer = ir.checked_properties.iter().find_map(|(id, property)| {
@@ -58,6 +63,21 @@ fn checked_default_in_scope(ir: &IrFile, class_id: ClassId, field: usize) -> Opt
         }
     })?;
     Some((initializer, class_body_parameters(ir, class_id)?))
+}
+
+/// The delegate, or `provideDelegate` call, `class_id`'s declaration store puts in `field`.
+fn delegate_initializer(ir: &IrFile, class_id: ClassId, field: u32) -> Option<ExprId> {
+    ir.property_initializer_stores
+        .iter()
+        .find_map(|&store| match ir.exprs[store as usize] {
+            IrExpr::SetField {
+                class,
+                index,
+                value,
+                ..
+            } if class == class_id && index == field => Some(value),
+            _ => None,
+        })
 }
 
 /// The constructor values a class-body initializer (a property's or an `init` block's) sees.
@@ -80,6 +100,8 @@ fn class_body_parameters(ir: &IrFile, class_id: ClassId) -> Option<u32> {
 
 /// How the method a default is copied into reaches what the constructor saw.
 pub(super) struct DefaultFrame<'a> {
+    /// The member of the class that method is.
+    pub(super) destination: crate::ir::InitializerDestination<'a>,
     /// The first value index the method has not claimed; the initializer's own locals are moved
     /// there.
     pub(super) first_free_local: u32,
@@ -107,7 +129,12 @@ pub(super) fn default_in_frame(
     frame: DefaultFrame<'_>,
 ) -> Option<ExprId> {
     let (initializer, parameter_count) = checked_default_in_scope(ir, class_id, field)?;
-    copy_in_frame(ir, class_id, initializer, parameter_count, frame)
+    // An initializer is written in its property; its copy is written in the generated method.
+    let name = &ir.classes[class_id as usize].fields.get(field)?.name;
+    let property = name.strip_suffix("$delegate").unwrap_or(name).to_owned();
+    let copy =
+        crate::ir::clone_initializer_into(ir, initializer, Some(&property), frame.destination);
+    place_in_frame(ir, class_id, copy, parameter_count, frame)
 }
 
 /// A private copy of `class_id`'s `init` block `body`, evaluated in `frame`.
@@ -120,7 +147,8 @@ pub(super) fn initializer_block_in_frame(
     frame: DefaultFrame<'_>,
 ) -> Option<ExprId> {
     let parameter_count = class_body_parameters(ir, class_id)?;
-    copy_in_frame(ir, class_id, body, parameter_count, frame)
+    let copy = crate::ir::clone_initializer_into(ir, body, None, frame.destination);
+    place_in_frame(ir, class_id, copy, parameter_count, frame)
 }
 
 /// The position among `class_id`'s property initializers and `init` blocks of the class-body
@@ -132,6 +160,16 @@ pub(super) fn field_initialization_order(
     field: usize,
 ) -> Option<u32> {
     let field_index = u32::try_from(field).ok()?;
+    let declared = ir.classes[class_id as usize].fields.get(field)?;
+    if declared.is_property_delegate() {
+        // A member extension's delegate has no member layout; its source position names it.
+        return ir.checked_properties.values().find_map(|property| {
+            (property.class == Some(class_id)
+                && Some(property.source_order) == declared.source_order)
+                .then_some(property.initialization_order)
+                .flatten()
+        });
+    }
     ir.checked_properties.iter().find_map(|(id, property)| {
         match ir.local_property_layouts.get(id) {
             Some(IrLocalPropertyLayout::Member {
@@ -144,16 +182,15 @@ pub(super) fn field_initialization_order(
     })
 }
 
-/// A private copy of `expression`, checked in a constructor frame with `parameter_count`
-/// parameters, evaluated in `frame`.
-fn copy_in_frame(
+/// Move `copy`, a private copy of an expression checked in a constructor frame with
+/// `parameter_count` parameters, into `frame`.
+fn place_in_frame(
     ir: &mut IrFile,
     class_id: ClassId,
-    expression: ExprId,
+    copy: ExprId,
     parameter_count: u32,
     frame: DefaultFrame<'_>,
 ) -> Option<ExprId> {
-    let initializer = expression;
     // Constructor parameter `k` is value `k + 1`; each one a default can read is a property.
     let parameter_fields = ir.classes[class_id as usize]
         .ctor_args
@@ -161,8 +198,6 @@ fn copy_in_frame(
         .take(parameter_count as usize)
         .map(|argument| argument.is_field.then_some(argument.field_index).flatten())
         .collect::<Vec<_>>();
-    let copy = crate::ir::clone_expression_with_own_lambdas(ir, initializer);
-
     let mut reads = Vec::new();
     let mut receivers = Vec::new();
     let mut locals = Vec::new();

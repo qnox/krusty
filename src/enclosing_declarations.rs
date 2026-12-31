@@ -16,9 +16,12 @@ pub enum EnclosingDeclaration {
     Setter(String),
     /// A lambda's or anonymous function's body.
     Lambda,
-    /// The enclosing class's instance initialization: its constructors, property initializers and
-    /// `init` blocks.
+    /// A constructor of the enclosing class: its parameters' defaults, delegation arguments and
+    /// body.
     InstanceInitializer,
+    /// A property initializer or `init` block of the enclosing class's instance. kotlinc's IR runs
+    /// it in the constructor, but a backend may place a classifier declared there in the class.
+    MemberInitializer,
     /// Static initialization: of the file's top-level properties, of an object, or of an enum's
     /// entries.
     StaticInitializer,

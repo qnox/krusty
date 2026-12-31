@@ -300,6 +300,7 @@ fn emitted_expressions(ir: &IrFile) -> HashSet<ExprId> {
             roots.extend(entry.argument_prelude.iter().chain(&entry.args).copied());
         }
     }
+    roots.extend(ir.class_ctor_default_roots());
     roots.extend(ir.statics.iter().filter_map(|property| property.init));
 
     let mut visited = HashSet::default();

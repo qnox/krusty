@@ -15,6 +15,7 @@ pub struct ClassCheckpoint {
     bootstrap_methods: usize,
     inner_class_candidates: usize,
     callee_signatures: usize,
+    mapped_descriptors: usize,
     inner_descriptors: InnerDescriptorCheckpoint,
     source_map: SourceMap,
     method_source_map: SourceMap,
@@ -44,6 +45,7 @@ impl ClassWriter {
             bootstrap_methods: self.bootstrap_methods.len(),
             inner_class_candidates: self.inner_class_candidates.len(),
             callee_signatures: self.callee_signature_count(),
+            mapped_descriptors: self.mapped_descriptor_count(),
             inner_descriptors: self.snapshot_inner_descriptors(),
             source_map: self.source_map.clone(),
             method_source_map: self.method_source_map.clone(),
@@ -78,6 +80,7 @@ impl ClassWriter {
         self.inner_class_candidates
             .truncate(checkpoint.inner_class_candidates);
         self.truncate_callee_signatures(checkpoint.callee_signatures);
+        self.keep_mapped_descriptors_since(checkpoint.mapped_descriptors);
         let remaining: HashSet<String> = self.cp.class_names().into_iter().collect();
         for class in mapped
             .into_iter()

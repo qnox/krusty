@@ -3,6 +3,8 @@
 //! Inline expansion needs a private copy of a retained body. Keeping the arena plumbing here gives
 //! every consumer one exhaustive child remapper instead of growing another ad-hoc expression walker.
 
+use super::ClassId;
+use crate::enclosing_declarations::EnclosingDeclaration;
 use crate::fx_hash::HashMap;
 
 use super::expression_copy::copy_expression_facts;
@@ -111,6 +113,97 @@ pub(crate) fn clone_body_into_declaration(
     (copy, cloned)
 }
 
+/// The member of the class that a copied property initializer is written in.
+#[derive(Clone, Copy)]
+pub(crate) enum InitializerDestination<'a> {
+    /// A constructor a plugin adds: the copy's callables are the class initializer's
+    /// (`_init_$lambda$0`, `C$1`). `ordinal` is its place among the class's constructors, as
+    /// [`super::IrEnclosure::Constructor`] counts them.
+    Constructor { class: ClassId, ordinal: u32 },
+    /// A function a plugin adds (`write_Self$lambda$0`, `C$write$Self$1`).
+    Function {
+        function: FunId,
+        /// The name the member is declared with, before the target spells its ABI name.
+        name: &'a str,
+    },
+}
+
+/// Clone the initializer of member property `property` into another member of its class. The copy
+/// is written there, so its lambdas and references are that member's, not the property's.
+pub(crate) fn clone_initializer_into(
+    ir: &mut IrFile,
+    root: ExprId,
+    property: Option<&str>,
+    destination: InitializerDestination<'_>,
+) -> ExprId {
+    let (copy, cloned) = clone_expression_dag(ir, root);
+    let mut copies = CopiedLambdas {
+        moved: Some(MovedInitializer {
+            property: property.map(str::to_owned),
+            member: match destination {
+                InitializerDestination::Constructor { .. } => None,
+                InitializerDestination::Function { name, .. } => Some(name.to_owned()),
+            },
+            enclosure: match destination {
+                InitializerDestination::Constructor { class, ordinal } => {
+                    super::IrEnclosure::Constructor { class, ordinal }
+                }
+                InitializerDestination::Function { function, .. } => {
+                    super::IrEnclosure::Function(function)
+                }
+            },
+        }),
+        ..CopiedLambdas::default()
+    };
+    give_copied_lambdas_their_own_identity(ir, &cloned, &mut copies);
+    copy
+}
+
+/// The property an initializer was copied from, and the function it is now written in (`None` for
+/// a constructor).
+struct MovedInitializer {
+    /// `None` for an `init` block, which no property names.
+    property: Option<String>,
+    member: Option<String>,
+    /// What encloses a class written directly in that member.
+    enclosure: super::IrEnclosure,
+}
+
+impl MovedInitializer {
+    /// The name of the member the initializer is now written in.
+    fn member_name(&self) -> Option<&str> {
+        self.member.as_deref()
+    }
+
+    /// The declarations a copied class is nested in: the added function, then whatever lambdas of
+    /// the initializer it is written in. A constructor's copies keep the initializer's.
+    fn retarget_parents(&self, parents: &mut Box<[EnclosingDeclaration]>) {
+        let Some(name) = self.member_name() else {
+            return;
+        };
+        let lambdas = parents
+            .iter()
+            .skip_while(|parent| **parent != EnclosingDeclaration::Lambda)
+            .cloned();
+        *parents = std::iter::once(EnclosingDeclaration::Function(name.to_owned()))
+            .chain(lambdas)
+            .collect();
+    }
+
+    /// The declaration path below the class, rewritten from the property's to the member's.
+    fn retarget(&self, segments: &[String]) -> Box<[String]> {
+        let below = match segments.first() {
+            Some(first) if Some(first) == self.property.as_ref() => &segments[1..],
+            _ => segments,
+        };
+        self.member_name()
+            .map(str::to_owned)
+            .into_iter()
+            .chain(below.iter().cloned())
+            .collect()
+    }
+}
+
 /// What one copy has made so far: each original lambda's own copy (a lambda is reached both from
 /// its value's inline body and from its implementation's body), the lifting position each copy
 /// takes in place of its original's, by sequence, and the class name each copied lambda's class
@@ -122,6 +215,8 @@ struct CopiedLambdas {
     class_prefixes: Vec<(super::IrLocalClassNameProvenance, Box<[String]>)>,
     /// The name of the declaration the copied body came from and of the one it now belongs to.
     declaration: Option<(String, String)>,
+    /// The property initializer this copy moves to another member.
+    moved: Option<MovedInitializer>,
 }
 
 fn give_copied_lambdas_their_own_identity(
@@ -160,6 +255,7 @@ fn give_copied_lambdas_their_own_identity(
             own_lambda(ir, source, copies);
         }
     }
+    name_copied_class_sites(ir, cloned, copies);
     let own = &copies.own;
     for &expression in cloned.values() {
         if let IrExpr::Lambda { impl_fn, .. } = &mut ir.exprs[expression as usize] {
@@ -206,6 +302,65 @@ fn give_copied_lambdas_their_own_identity(
     }
 }
 
+/// A copied suspend lambda or callable reference writes a class of its own, so it takes a
+/// position of its own in the class names of the context it is now written in.
+fn name_copied_class_sites(
+    ir: &mut IrFile,
+    cloned: &HashMap<ExprId, ExprId>,
+    copies: &CopiedLambdas,
+) {
+    let mut sites = cloned
+        .iter()
+        .filter(|(_, target)| ir.callable_reference_provenance.contains_key(target))
+        .map(|(&source, &target)| (source, target))
+        .collect::<Vec<_>>();
+    // Numbered in the order the originals were.
+    sites.sort_unstable_by_key(|&(source, target)| {
+        (ir.callable_reference_provenance[&target].ordinal, source)
+    });
+    for (source, target) in sites {
+        // A lambda's site and its implementation's origin are one class.
+        let lambda = match ir.expr(source) {
+            IrExpr::Lambda { impl_fn, .. } => copies
+                .own
+                .get(impl_fn)
+                .and_then(|own| ir.lambda_origins[own].class_provenance.clone()),
+            _ => None,
+        };
+        let provenance = lambda.unwrap_or_else(|| {
+            let mut provenance = ir.callable_reference_provenance[&target].clone();
+            if let Some(moved) = &copies.moved {
+                provenance.segments = moved.retarget(&provenance.segments);
+                moved.retarget_parents(&mut provenance.parents);
+            }
+            if provenance.ordinal.is_some() {
+                provenance.ordinal = Some(ir.next_local_class_name_ordinal(
+                    provenance.source,
+                    provenance.lexical_owner,
+                    &provenance.segments,
+                ));
+            }
+            provenance
+        });
+        ir.callable_reference_provenance.insert(target, provenance);
+        // The copy's class is enclosed by the copied lambda it is written in, else by the member
+        // the initializer moved to.
+        let enclosure = ir.callable_reference_enclosures.get(&target).copied();
+        let enclosure = match enclosure {
+            Some(super::IrEnclosure::Function(function)) if copies.own.contains_key(&function) => {
+                Some(super::IrEnclosure::Function(copies.own[&function]))
+            }
+            Some(super::IrEnclosure::Lambda(function)) if copies.own.contains_key(&function) => {
+                Some(super::IrEnclosure::Lambda(copies.own[&function]))
+            }
+            _ => copies.moved.as_ref().map(|moved| moved.enclosure),
+        };
+        if let Some(enclosure) = enclosure {
+            ir.callable_reference_enclosures.insert(target, enclosure);
+        }
+    }
+}
+
 /// Record in `copies` a lambda of its own copied from `source`: its body cloned the same way, its
 /// implementation facts and class placement copied, and its origin renumbered after every lambda
 /// of its context.
@@ -225,10 +380,19 @@ fn own_lambda(ir: &mut IrFile, source: FunId, copies: &mut CopiedLambdas) {
         ir.note_class_method(class, target);
     }
     let mut origin = ir.lambda_origins[&source].clone();
+    origin.deep_copy = true;
     if let Some((original, declaration)) = &copies.declaration {
         for name in [&mut origin.enclosing_name, &mut origin.implementation_name] {
             if name == original {
                 name.clone_from(declaration);
+            }
+        }
+    }
+    if let Some(moved) = &copies.moved {
+        for name in [&mut origin.enclosing_name, &mut origin.implementation_name] {
+            let property = name.strip_suffix("$delegate").unwrap_or(name);
+            if moved.property.as_deref() == Some(property) || name == "<init>" {
+                *name = moved.member_name().unwrap_or("<init>").to_owned();
             }
         }
     }
@@ -255,6 +419,9 @@ fn own_lambda(ir: &mut IrFile, source: FunId, copies: &mut CopiedLambdas) {
     origin.implementation_ordinal = implementation_ordinal;
     origin.ordinal = ordinal;
     if let Some(provenance) = origin.class_provenance.as_mut() {
+        if let Some(moved) = &copies.moved {
+            moved.retarget_parents(&mut provenance.parents);
+        }
         // A class nested in a copied lambda's class is nested in the copy's.
         if let Some((old, new)) = copies.class_prefixes.iter().find(|(old, _)| {
             old.source == provenance.source
@@ -266,9 +433,11 @@ fn own_lambda(ir: &mut IrFile, source: FunId, copies: &mut CopiedLambdas) {
                 .chain(&provenance.segments[old.segments.len()..])
                 .cloned()
                 .collect();
-        }
-        // A lambda of the copied body itself is named in the declaration the body now belongs to.
-        if let Some((original, declaration)) = &copies.declaration {
+        } else if let Some(moved) = &copies.moved {
+            provenance.segments = moved.retarget(&provenance.segments);
+        } else if let Some((original, declaration)) = &copies.declaration {
+            // A lambda of the copied body itself is named in the declaration the body now
+            // belongs to.
             if let Some(first) = provenance.segments.first_mut() {
                 if first == original {
                     first.clone_from(declaration);
@@ -276,18 +445,11 @@ fn own_lambda(ir: &mut IrFile, source: FunId, copies: &mut CopiedLambdas) {
             }
         }
         if let Some(previous) = provenance.ordinal {
-            let class_ordinal = ir
-                .lambda_origins
-                .values()
-                .filter_map(|other| other.class_provenance.as_ref())
-                .filter(|other| {
-                    other.source == provenance.source
-                        && other.lexical_owner == provenance.lexical_owner
-                        && other.segments == provenance.segments
-                })
-                .filter_map(|other| other.ordinal)
-                .max()
-                .map_or(1, |ordinal| ordinal.saturating_add(1));
+            let class_ordinal = ir.next_local_class_name_ordinal(
+                provenance.source,
+                provenance.lexical_owner,
+                &provenance.segments,
+            );
             provenance.ordinal = Some(class_ordinal);
             let original = &ir.lambda_origins[&source]
                 .class_provenance
@@ -311,11 +473,26 @@ fn own_lambda(ir: &mut IrFile, source: FunId, copies: &mut CopiedLambdas) {
     }
     ir.lambda_origins.insert(target, origin);
     if let Some((sequence, mut site)) = ir.lifted_functions.get(&source).cloned() {
-        for step in site.path.iter_mut() {
-            step.position =
-                copied_lifting_position(ir, &sequence, step.position, &mut copies.positions);
+        let mut destination = sequence.clone();
+        if let Some(moved) = &copies.moved {
+            destination.container = moved.member_name().unwrap_or("<init>").into();
+            site.container = destination.container.clone();
+            if let Some(&order) = ir.lifting_sequence_source_order.get(&sequence) {
+                ir.lifting_sequence_source_order
+                    .entry(destination.clone())
+                    .or_insert(order);
+            }
         }
-        ir.lifted_functions.insert(target, (sequence, site));
+        for step in site.path.iter_mut() {
+            step.position = copied_lifting_position(
+                ir,
+                (&sequence, &destination),
+                step.position,
+                copies.moved.as_ref(),
+                &mut copies.positions,
+            );
+        }
+        ir.lifted_functions.insert(target, (destination, site));
     }
     if let Some((_, cloned)) = body {
         give_copied_lambdas_their_own_identity(ir, &cloned, copies);
@@ -326,8 +503,9 @@ fn own_lambda(ir: &mut IrFile, source: FunId, copies: &mut CopiedLambdas) {
 /// other, numbered as the original's, nested in the copy of the lambda the original is nested in.
 fn copied_lifting_position(
     ir: &mut IrFile,
-    sequence: &super::IrLiftingSequence,
+    (sequence, destination): (&super::IrLiftingSequence, &super::IrLiftingSequence),
     position: u32,
+    moved: Option<&MovedInitializer>,
     positions: &mut HashMap<(super::IrLiftingSequence, u32), u32>,
 ) -> u32 {
     if let Some(&copied) = positions.get(&(sequence.clone(), position)) {
@@ -343,8 +521,8 @@ fn copied_lifting_position(
     };
     entry.scope = entry
         .scope
-        .map(|scope| copied_lifting_position(ir, sequence, scope, positions));
-    let entries = ir.lifting_sequences.entry(sequence.clone()).or_default();
+        .map(|scope| copied_lifting_position(ir, (sequence, destination), scope, moved, positions));
+    let entries = ir.lifting_sequences.entry(destination.clone()).or_default();
     let copied = entries
         .keys()
         .next_back()
@@ -354,6 +532,13 @@ fn copied_lifting_position(
         .map(|other| other.order)
         .max()
         .map_or(0, |order| order.saturating_add(1));
+    if let Some(moved) = moved {
+        entry.container = Some(moved.enclosure);
+        entry.added_member = Some(match moved.member {
+            Some(_) => super::AddedMember::Function,
+            None => super::AddedMember::Constructor,
+        });
+    }
     entries.insert(copied, entry);
     positions.insert((sequence.clone(), position), copied);
     copied
@@ -362,7 +547,7 @@ fn copied_lifting_position(
 /// Relocate one operation to a structurally identical expression with remapped direct operands.
 /// Source/value facts are copied to the replacement while operation-owned selection facts follow
 /// the new operation identity and are retired from the old expression slot.
-pub(crate) fn relocate_with_operands(
+pub fn relocate_with_operands(
     ir: &mut IrFile,
     source: ExprId,
     map: impl FnMut(ExprId) -> ExprId,
@@ -501,6 +686,43 @@ pub(crate) fn remap_direct_children(
                     .iter_mut()
                     .for_each(|value| *value = map(*value));
                 *value = map(*value);
+            }
+            IrCheckedOperation::StaticCStructEntry {
+                function,
+                reads,
+                returned,
+                ..
+            } => {
+                *function = map(*function);
+                for receive in reads.iter_mut().flatten() {
+                    receive.read = map(receive.read);
+                }
+                if let Some(returned) = returned {
+                    returned.write = map(returned.write);
+                }
+            }
+            IrCheckedOperation::ForeignStructCall {
+                pointer,
+                arguments,
+                argument_writes,
+                result_read,
+                ..
+            } => {
+                pointer.iter_mut().for_each(|value| *value = map(*value));
+                arguments.iter_mut().for_each(|value| *value = map(*value));
+                argument_writes
+                    .iter_mut()
+                    .flatten()
+                    .for_each(|value| *value = map(*value));
+                result_read
+                    .iter_mut()
+                    .for_each(|value| *value = map(*value));
+            }
+            IrCheckedOperation::IndirectCCall {
+                pointer, arguments, ..
+            } => {
+                *pointer = map(*pointer);
+                arguments.iter_mut().for_each(|value| *value = map(*value));
             }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,

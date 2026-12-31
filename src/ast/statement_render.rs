@@ -394,6 +394,7 @@ impl File {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => {
                 out.push_str("(if ");
                 self.write_expr(*cond, out);

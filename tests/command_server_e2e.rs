@@ -207,6 +207,113 @@ fn the_server_answers_each_command_line_as_a_process_of_its_own_would() {
     let _ = std::fs::remove_dir_all(work);
 }
 
+/// The command lines a build tool has for krusty besides compilations: the classpath fingerprint
+/// that keys a compilation and the check of what krusty refuses of it.
+#[test]
+fn the_server_answers_a_build_tools_questions_as_a_process_of_its_own_would() {
+    let work = common::scratch_dir().expect("allocate a scratch directory");
+    let classes = work.join("classes");
+    std::fs::create_dir_all(&classes).expect("create a classpath entry");
+    let strings = |arguments: &[&str]| {
+        arguments
+            .iter()
+            .map(|argument| (*argument).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let release = format!(
+        "-Xkotlin-reference-version={}",
+        krusty::kotlin_version::environment_release()
+    );
+    let classpath = classes.to_string_lossy().into_owned();
+    let command_lines = [
+        strings(&[
+            "classpath-fingerprint",
+            "--view-cache",
+            &work.join("views").to_string_lossy(),
+            "-no-stdlib",
+            "-no-reflect",
+            "-no-jdk",
+            "-classpath",
+            &classpath,
+        ]),
+        strings(&["classpath-fingerprint", "--view-cache"]),
+        strings(&["refusals", &release]),
+        strings(&["refusals", &release, "-Xscript-resolver-environment=a=b"]),
+        strings(&["refusals", &release, "-Xbackend-threads=-1"]),
+    ];
+    let alone: Vec<(String, String, i32)> = command_lines
+        .iter()
+        .map(|command_line| {
+            let ran = Command::new(common::krusty_binary())
+                .args(command_line)
+                .output()
+                .expect("run krusty");
+            (
+                String::from_utf8(ran.stdout).expect("text on stdout"),
+                String::from_utf8(ran.stderr).expect("text on stderr"),
+                ran.status.code().expect("krusty exits"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        alone.iter().map(|ran| ran.2).collect::<Vec<_>>(),
+        [0, 1, 0, 1, 2]
+    );
+
+    let mut server = Command::new(common::krusty_binary())
+        .arg("command-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the command server");
+    let file = |index: usize, kind: &str| work.join(format!("{index}.{kind}"));
+    let mut requests = server.stdin.take().expect("the server's input");
+    for (index, command_line) in command_lines.iter().enumerate() {
+        std::fs::write(file(index, "arguments"), argfile(command_line))
+            .expect("write the arguments");
+        writeln!(
+            requests,
+            "run\t{index}\t{}\t{}\t{}",
+            file(index, "arguments").display(),
+            file(index, "stdout").display(),
+            file(index, "stderr").display(),
+        )
+        .expect("send a request");
+    }
+    drop(requests);
+    let ended = server
+        .wait_with_output()
+        .expect("the server ends with its input");
+    assert_eq!(
+        (
+            ended.status.code(),
+            String::from_utf8_lossy(&ended.stderr).as_ref()
+        ),
+        (Some(0), "")
+    );
+    let statuses: std::collections::BTreeMap<usize, i32> = String::from_utf8(ended.stdout)
+        .expect("text answers")
+        .lines()
+        .map(|answer| {
+            let (id, status) = answer.split_once('\t').expect("an id and a status");
+            (
+                id.parse().expect("an id"),
+                status.parse().expect("a status"),
+            )
+        })
+        .collect();
+    for (index, alone) in alone.iter().enumerate() {
+        let served = (
+            std::fs::read_to_string(file(index, "stdout")).expect("the stdout file"),
+            std::fs::read_to_string(file(index, "stderr")).expect("the stderr file"),
+            statuses[&index],
+        );
+        assert_eq!(&served, alone, "{:?}", command_lines[index]);
+    }
+    let _ = std::fs::remove_dir_all(work);
+}
+
 #[test]
 fn the_server_stops_with_a_report_at_a_request_it_cannot_read() {
     let mut server = Command::new(common::krusty_binary())

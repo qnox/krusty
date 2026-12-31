@@ -58,41 +58,6 @@ fn main() {
         run_command_server();
         return;
     }
-    // `krusty classpath-fingerprint [--view-cache <dir>] <kotlinc arguments>` prints the digest of
-    // what that compilation observes of its classpath; a build tool keys a dependent on it so a
-    // body-only edit upstream leaves the dependent's previous output in place.
-    if argv
-        .first()
-        .is_some_and(|command| command == "classpath-fingerprint")
-    {
-        let (view_cache, arguments) = match argv.get(1).map(String::as_str) {
-            Some("--view-cache") => match argv.get(2) {
-                Some(directory) => (Some(std::path::PathBuf::from(directory)), &argv[3..]),
-                None => {
-                    eprintln!("error: --view-cache needs a directory");
-                    std::process::exit(1);
-                }
-            },
-            _ => (None, &argv[1..]),
-        };
-        match krusty_cli::compilation_fingerprint::classpath_fingerprint(
-            arguments.to_vec(),
-            view_cache.as_deref(),
-        ) {
-            Ok(fingerprint) => println!("{fingerprint}"),
-            Err(error) => {
-                eprintln!("error: {error}");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    // `krusty refusals <kotlinc arguments>` says whether krusty compiles a compilation with those
-    // arguments itself; a build tool hands a refused one to kotlinc instead.
-    if argv.first().is_some_and(|command| command == "refusals") {
-        run_refusals(argv[1..].to_vec());
-        return;
-    }
     // `krusty verify-compile …` compiles a compilation kotlinc compiled too and records how krusty
     // did; `krusty verify-report …` turns a build's records into its verify report.
     if argv
@@ -156,26 +121,63 @@ fn run_command_server() {
     }
 }
 
-/// Run one command line a build tool has for krusty and return its exit status: a compilation,
-/// or `compilation-fingerprint <kotlinc arguments>`, which prints the digest of everything that
-/// compilation reads so that a build tool keeps the previous output while it is unchanged.
+/// Run one command line a build tool has for krusty and return its exit status: a compilation, or
+/// one of the questions a build tool asks before one. These are
+/// `compilation-fingerprint <kotlinc arguments>`, the digest of everything that compilation reads,
+/// so that a build tool keeps the previous output while it is unchanged;
+/// `classpath-fingerprint [--view-cache <dir>] <kotlinc arguments>`, the digest of what it observes
+/// of its classpath, so that a body-only edit upstream leaves a dependent's output in place; and
+/// `refusals <kotlinc arguments>`, what of it krusty refuses, for the build to leave to kotlinc.
 pub fn run_command_line(argv: Vec<String>, stdout: Printed<'_>, stderr: Printed<'_>) -> i32 {
-    if argv
-        .first()
-        .is_some_and(|command| command == "compilation-fingerprint")
-    {
-        return match krusty_cli::compilation_fingerprint::fingerprint(argv[1..].to_vec()) {
-            Ok(fingerprint) => {
-                stdout(format_args!("{fingerprint}\n"));
-                0
-            }
-            Err(error) => {
-                stderr(format_args!("error: {error}\n"));
-                1
-            }
-        };
+    match argv.first().map(String::as_str) {
+        Some("compilation-fingerprint") => print_digest(
+            krusty_cli::compilation_fingerprint::fingerprint(argv[1..].to_vec()),
+            stdout,
+            stderr,
+        ),
+        Some("classpath-fingerprint") => run_classpath_fingerprint(&argv[1..], stdout, stderr),
+        Some("refusals") => run_refusals(argv[1..].to_vec(), stdout, stderr),
+        _ => run_compiler(argv, stdout, stderr),
     }
-    run_compiler(argv, stdout, stderr)
+}
+
+/// Print a fingerprint and return 0, or say why there is none and return 1.
+fn print_digest(
+    fingerprint: Result<impl std::fmt::Display, String>,
+    stdout: Printed<'_>,
+    stderr: Printed<'_>,
+) -> i32 {
+    match fingerprint {
+        Ok(fingerprint) => {
+            stdout(format_args!("{fingerprint}\n"));
+            0
+        }
+        Err(error) => {
+            stderr(format_args!("error: {error}\n"));
+            1
+        }
+    }
+}
+
+fn run_classpath_fingerprint(argv: &[String], stdout: Printed<'_>, stderr: Printed<'_>) -> i32 {
+    let (view_cache, arguments) = match argv.first().map(String::as_str) {
+        Some("--view-cache") => match argv.get(1) {
+            Some(directory) => (Some(std::path::PathBuf::from(directory)), &argv[2..]),
+            None => {
+                stderr(format_args!("error: --view-cache needs a directory\n"));
+                return 1;
+            }
+        },
+        _ => (None, argv),
+    };
+    print_digest(
+        krusty_cli::compilation_fingerprint::classpath_fingerprint(
+            arguments.to_vec(),
+            view_cache.as_deref(),
+        ),
+        stdout,
+        stderr,
+    )
 }
 
 /// Run the compiler as its command line `argv` asks and return the exit status. Everything it
@@ -253,6 +255,19 @@ impl From<String> for CompileError {
     }
 }
 
+/// A plugin host failure as a compile's: a refusal of what krusty cannot run, or kotlinc's error.
+fn hosted_failure(failure: krusty_cli::plugin_host::HostedPluginFailure) -> CompileError {
+    use krusty_cli::plugin_host::HostedPluginFailure as Failure;
+    let (message, plugin_refusal) = match failure {
+        Failure::Refusal(message) => (message, true),
+        Failure::CompilationError(message) => (message, false),
+    };
+    CompileError {
+        report: format!("error: {message}\n"),
+        plugin_refusal,
+    }
+}
+
 impl std::fmt::Display for CompileError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.report)
@@ -304,20 +319,23 @@ fn run_cinterop(arguments: &[String]) {
     }
 }
 
-/// Print each part of the command line krusty refuses, one per line, and exit 1 when there is one;
-/// exit 0 when krusty compiles the whole request. See [`refusals`]; a command line that fails for
-/// any other reason exits 2 with the report the compilation fails with, and neither compiler runs.
-fn run_refusals(argv: Vec<String>) {
+/// Print each part of the command line krusty refuses, one per line, and return 1 when there is
+/// one; return 0 when krusty compiles the whole request. See [`refusals`]; a command line that
+/// fails for any other reason returns 2 with the report the compilation fails with, and neither
+/// compiler runs.
+fn run_refusals(argv: Vec<String>, stdout: Printed<'_>, stderr: Printed<'_>) -> i32 {
     let opts = cli::parse(argv);
-    let refused = refusals(&opts).unwrap_or_else(|report| {
-        eprint!("{report}");
-        std::process::exit(2);
-    });
-    for refusal in &refused {
-        println!("{refusal}");
-    }
-    if !refused.is_empty() {
-        std::process::exit(1);
+    match refusals(&opts) {
+        Ok(refused) => {
+            for refusal in &refused {
+                stdout(format_args!("{refusal}\n"));
+            }
+            i32::from(!refused.is_empty())
+        }
+        Err(report) => {
+            stderr(format_args!("{report}"));
+            2
+        }
     }
 }
 
@@ -923,20 +941,18 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
             &hosted_options,
             &mut writer,
         )
-        .map_err(|failure| match failure {
-            krusty_cli::plugin_host::HostedPluginFailure::Refusal(message) => CompileError {
-                report: format!("error: {message}\n"),
-                plugin_refusal: true,
-            },
-            krusty_cli::plugin_host::HostedPluginFailure::CompilationError(message) => {
-                CompileError {
-                    report: format!("error: {message}\n"),
-                    plugin_refusal: false,
-                }
-            }
-        })?;
+        .map_err(hosted_failure)?;
         Some(started)
     };
+    // Status transformers run during analysis, over the compilation's session.
+    if let Some(started) = started_host
+        .as_mut()
+        .filter(|started| started.status_plugin().is_some())
+    {
+        started
+            .open_session(opts, &inputs)
+            .map_err(hosted_failure)?;
+    }
     let source_friend_paths = opts
         .sources
         .iter()
@@ -1025,20 +1041,7 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
         if !diags.has_errors() {
             started
                 .open_session(opts, &inputs)
-                .map_err(|failure| match failure {
-                    krusty_cli::plugin_host::HostedPluginFailure::Refusal(message) => {
-                        CompileError {
-                            report: format!("error: {message}\n"),
-                            plugin_refusal: true,
-                        }
-                    }
-                    krusty_cli::plugin_host::HostedPluginFailure::CompilationError(message) => {
-                        CompileError {
-                            report: format!("error: {message}\n"),
-                            plugin_refusal: false,
-                        }
-                    }
-                })?;
+                .map_err(hosted_failure)?;
             krusty::plugin_ir_apply::emit_analyzed_with_module_ir_plugin(
                 analysis,
                 &stems,
