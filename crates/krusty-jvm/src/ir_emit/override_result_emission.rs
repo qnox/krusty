@@ -211,6 +211,32 @@ impl Emitter<'_> {
         true
     }
 
+    /// `value`, under implicit coercions, is a call whose operands are plain reads but for one
+    /// lambda, so the only lambda inlined under it is the one supplying its result.
+    fn returns_only_inlined_lambda_result(&self, mut value: ExprId) -> bool {
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(value)
+        {
+            value = *arg;
+        }
+        let plain = |arg: &ExprId| {
+            matches!(
+                self.ir.expr(*arg),
+                IrExpr::GetValue(_) | IrExpr::Const(_) | IrExpr::CurrentContinuation
+            )
+        };
+        match self.ir.expr(value) {
+            IrExpr::InvokeFunction { args, .. } => args.iter().filter(|a| !plain(a)).count() <= 1,
+            IrExpr::MethodCall { args, .. } => {
+                args.iter().flatten().filter(|a| !plain(a)).count() == 1
+            }
+            _ => false,
+        }
+    }
+
     /// Emit `value` as the result of the function being emitted, declared on the JVM to return
     /// `ret`. Common IR returns the Kotlin result; an override whose primitive result the JVM
     /// declares as its wrapper boxes it here, once, as kotlinc's body does.
@@ -229,6 +255,12 @@ impl Emitter<'_> {
                 self.erased_results.remove(&body);
                 return;
             }
+        }
+        if ret == Ty::obj("java/lang/Object") && self.returns_only_inlined_lambda_result(value) {
+            self.returns_inlined_lambda_result = true;
+            self.emit_value(value, code);
+            self.returns_inlined_lambda_result = false;
+            return;
         }
         // A smart cast to a primitive returned at a reference is the box it tested.
         if let Some(boxed) = self
