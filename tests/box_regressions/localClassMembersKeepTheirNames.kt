@@ -46,5 +46,15 @@ fun box(): String {
         var w: V = V("")
     }
     written.w = generic.g(widened.p)
+
+    // References to the same members name them as their declarations do.
+    val computed = l::x
+    val stored = o::q
+    val overriding = i::p
+    val function = l::m
+    val unbound = L::m
+    stored.set(function(computed()))
+    if (stored.get().s != "x" || overriding().s != "p" || unbound(l, V("u")).s != "u") return "reference"
+    if (computed.name != "x" || function.name != "m") return "reference name"
     return if (written.w.s == "w" && o.m(o.r()).s == "a" && i.over(i.p).s == "p" && l.In().n(l.m(l.x)).s == "x") "OK" else "fail"
 }

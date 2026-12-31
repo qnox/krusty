@@ -2,13 +2,14 @@
 //! only when it overrides another declaration; otherwise it keeps its source name.
 
 use super::member_names::{vc_mangle, vc_member_impl_name, ValueClassNames};
+use crate::property_references::PropertyReferenceRealizations;
 use krusty::fir::ResolvedPropertyOverrideTarget;
-use krusty::fx_hash::HashSet;
+use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{
     ClassId, FunId, IrFile, IrLocalPropertyLayout, IrPropertyImplementation, IrPropertyOverride,
     JvmAccessorSide,
 };
-use krusty::types::Ty;
+use krusty::types::{Ty, TypeName};
 
 /// The functions and default property accessors of this file that override a declaration.
 pub(super) struct LocalMembers {
@@ -95,6 +96,40 @@ impl LocalMembers {
     ) -> bool {
         is_local(ir, class) && !self.accessors.contains(&(class, property, side))
     }
+}
+
+/// Which accessors of a referenced property keep their source names, as their declarations do.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReferencedAccessors {
+    pub(super) getter: bool,
+    pub(super) setter: bool,
+}
+
+/// The decision for each property reference class of this file.
+pub(super) fn referenced_accessors(
+    ir: &IrFile,
+    realizations: &PropertyReferenceRealizations,
+) -> HashMap<TypeName, ReferencedAccessors> {
+    let local = LocalMembers::of(ir);
+    let functions = local.functions_keeping_source_names(ir);
+    ir.classes
+        .iter()
+        .filter_map(|class| {
+            let realization = realizations.get(class.fq_name)?;
+            let keeps = |function: Option<FunId>, side| match realization.declared_member {
+                Some((class, property)) => {
+                    local.accessor_keeps_source_name(ir, class, property, side)
+                }
+                // A member extension property has accessor functions and no property slot.
+                None => function.is_some_and(|function| functions.contains(&function)),
+            };
+            let accessors = ReferencedAccessors {
+                getter: keeps(realization.getter_function, JvmAccessorSide::Getter),
+                setter: keeps(realization.setter_function, JvmAccessorSide::Setter),
+            };
+            Some((class.fq_name, accessors))
+        })
+        .collect()
 }
 
 /// A declared function as naming sees it: its declared signature and the facts that pick its name.
