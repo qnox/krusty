@@ -1,7 +1,8 @@
 // WITH_STDLIB
 // A local of an expanded suspend inline body that is initialized by the caller's lambda takes its
-// slot after the lambda's frame: the lambda's locals share that slot, as kotlinc's inliner lays
-// them out.
+// slot after the initializer. kotlinc's inliner gives it the first slot of the lambda's frame when
+// the lambda captures nothing and that slot is as wide as the local, and one past the frame
+// otherwise.
 
 import kotlin.coroutines.*
 
@@ -27,6 +28,40 @@ suspend inline fun twice(block: (Int) -> String): String {
     return r + s
 }
 
+suspend inline fun long(block: () -> Long): Long {
+    val r = block()
+    val s = r + 1
+    return s
+}
+
+suspend inline fun <T> fromLong(block: (Long) -> T): T {
+    val r = block(4L)
+    return r
+}
+
+suspend fun captured(p: Int, q: Long): String {
+    val local = direct {
+        val w = p
+        w
+    }
+    val parameter = direct { p }
+    val wide = long { q }
+    val withParameter = direct<Long> { q + 1 }
+    return "" + local + parameter + wide + withParameter
+}
+
+suspend fun wideFrames(): String {
+    val wider = long {
+        val w = 1L
+        w
+    }
+    val narrower = fromLong {
+        val w = "e"
+        w + it
+    }
+    return "" + wider + narrower
+}
+
 suspend fun compute(): String {
     val first = direct {
         val q = "a"
@@ -44,7 +79,7 @@ suspend fun compute(): String {
         val q = "d$it"
         q
     }
-    return first + second + third + fourth
+    return first + second + third + fourth + captured(5, 6L) + wideFrames()
 }
 
 fun box(): String {
@@ -52,5 +87,5 @@ fun box(): String {
     suspend { compute() }.startCoroutine(Continuation(EmptyCoroutineContext) {
         result = it.getOrThrow()
     })
-    return if (result == "ab1xcd2d3") "OK" else result
+    return if (result == "ab1xcd2d355772e4") "OK" else result
 }

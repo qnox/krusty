@@ -7,9 +7,10 @@
 //! A safe-cast snapshot of a reference cell likewise retains the holder field's erased slot until
 //! the type test chooses its result. Ordinary source declarations still materialize their type.
 
+use super::block_scope::spliced_lambda_implementation;
 use super::operand_representation::is_array_widening_to_object_elements;
 use super::*;
-use krusty::ir::{ExprId, IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
+use krusty::ir::{ExprId, FunId, IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
 use krusty::types::TyKind;
 
 /// Whether `declaration` binds an omitted parameter to a copy of its default.
@@ -525,8 +526,11 @@ impl Emitter<'_> {
                 emitter.enter_unassigned_value(index, slot_ty, false)
             }
         };
-        let after_initializer = initializer
-            .is_some_and(|value| self.copied_local_follows_spliced_lambda(declaration, value));
+        let spliced_lambda = initializer
+            .and_then(|value| self.copied_local_follows_spliced_lambda(declaration, value));
+        let after_initializer = spliced_lambda.is_some();
+        let above_lambda =
+            spliced_lambda.is_some_and(|lambda| !self.spliced_lambda_offers_slot(lambda, slot_ty));
         let entered = reused.or_else(|| {
             (!chained_receiver
                 && !delayed_chain_link
@@ -571,6 +575,7 @@ impl Emitter<'_> {
                         .hold_selector_result(*guard, index, slot_ty);
                 }
             }
+            let enclosing_peak = above_lambda.then(|| self.frame.begin_peak());
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
             } else if over_safe_call && is_elvis_temporary {
@@ -582,6 +587,10 @@ impl Emitter<'_> {
                 self.receivers_ahead_evaluating += u32::from(ahead);
                 materialize(self, code);
                 self.receivers_ahead_evaluating -= u32::from(ahead);
+            }
+            if let Some(enclosing) = enclosing_peak {
+                let reached = self.frame.end_peak(enclosing);
+                self.frame.reserve_through(reached);
             }
             if chained_receiver && entered.is_none() {
                 // The previous links occupy their slots again, until this block leaves them.
@@ -616,29 +625,56 @@ impl Emitter<'_> {
         self.open_declared_local(declaration, slot, slot_ty, code);
     }
 
-    /// Whether `declaration` is a local of a copied inline body whose initializer runs a spliced
-    /// lambda of the caller. kotlinc's inliner lays that lambda's locals from the first slot the
-    /// copied body has stored so far, so they share the slot the local takes once it is stored.
-    fn copied_local_follows_spliced_lambda(&self, declaration: ExprId, value: ExprId) -> bool {
-        self.ir.inline_copy_provenance(declaration).is_some() && self.runs_spliced_lambda(value)
+    /// The caller's lambda that the initializer of `declaration`, a local of a copied inline body,
+    /// runs spliced. Such a local is stored after the lambda's locals are laid out, so it takes its
+    /// slot after the initializer instead of reserving it ahead.
+    fn copied_local_follows_spliced_lambda(
+        &self,
+        declaration: ExprId,
+        value: ExprId,
+    ) -> Option<FunId> {
+        self.ir.inline_copy_provenance(declaration)?;
+        self.spliced_lambda_run_by(value)
     }
 
-    /// Whether evaluating `expression` enters a spliced lambda's frame outside any inline
-    /// function's frame, which lays out its own locals above the ones already declared.
-    fn runs_spliced_lambda(&self, expression: ExprId) -> bool {
+    /// The first spliced lambda that evaluating `expression` enters outside any inline function's
+    /// frame, which lays out its own locals above the ones already declared.
+    fn spliced_lambda_run_by(&self, expression: ExprId) -> Option<FunId> {
         if let IrExpr::Block { stmts, .. } = self.ir.expr(expression) {
-            if self.opens_spliced_lambda_frame(stmts) {
-                return true;
+            if let Some(lambda) = spliced_lambda_implementation(self.ir, stmts) {
+                return Some(lambda);
             }
             if self.opens_function_frame(expression) {
-                return false;
+                return None;
             }
         }
-        let mut found = false;
+        let mut found = None;
         krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
-            found = found || self.runs_spliced_lambda(child);
+            found = found.or_else(|| self.spliced_lambda_run_by(child));
         });
         found
+    }
+
+    /// Whether the local takes the first slot of `lambda`'s frame. kotlinc's inliner renumbers the
+    /// copied body's locals and the lambda's in one table keyed by index and width, in which a
+    /// lambda that captures lays its own locals past its captured values: the two meet only when
+    /// the lambda captures nothing and its first local is as wide as this one. That first local is
+    /// its first parameter, or else its frame marker.
+    fn spliced_lambda_offers_slot(&self, lambda: FunId, local: Ty) -> bool {
+        let implementation = &self.ir.functions[lambda as usize];
+        let own_from = self
+            .ir
+            .lambda_own_params_from
+            .get(&lambda)
+            .copied()
+            .unwrap_or(0) as usize;
+        let captures =
+            own_from > 0 || implementation.dispatch_receiver.is_some() && !implementation.is_static;
+        let first = implementation
+            .params
+            .get(own_from)
+            .map_or(1, |&parameter| slot_words(parameter));
+        !captures && first == slot_words(local)
     }
 
     /// The receiver temporaries a folded safe call's `initializer` declares, the chain's previous
