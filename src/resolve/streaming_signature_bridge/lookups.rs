@@ -683,7 +683,7 @@ impl ProductionSignatureSemantics<'_> {
         self.qualified_classifier_binding(scope, spelling).0
     }
 
-    pub(super) fn qualified_type_classifier(
+    pub(in crate::resolve) fn qualified_type_classifier(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,

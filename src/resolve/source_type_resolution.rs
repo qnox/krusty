@@ -11,6 +11,7 @@ use crate::diagnostic_wording::unresolved_type_reference;
 use crate::types::FunctionTypeKinds;
 use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TypeName};
 
+use super::streaming_signature_bridge::ProductionSignatureSemantics;
 use super::type_parameter_scope::BoundNames;
 use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};
 
@@ -557,24 +558,27 @@ impl BoundNames for CheckedBoundNames<'_, '_> {
 }
 
 /// A written bound read in a streamed declaration's header.
-pub(super) struct StreamedBoundNames<'a, F> {
-    pub(super) headers: &'a crate::fir::StreamedHeaderModule,
-    pub(super) table: &'a SymbolTable,
-    pub(super) source: crate::fir::SourceFileId,
-    pub(super) classifier: F,
+pub(super) struct StreamedBoundNames<'a, 'b> {
+    pub(super) semantics: &'a ProductionSignatureSemantics<'b>,
+    pub(super) scope: crate::fir::SignatureScope,
 }
 
-impl<F: Fn(&str) -> Option<TypeName>> BoundNames for StreamedBoundNames<'_, F> {
+impl BoundNames for StreamedBoundNames<'_, '_> {
     fn classifier(&self, name: &str) -> Option<TypeName> {
-        (self.classifier)(name)
+        self.semantics.qualified_type_classifier(self.scope, name)
     }
 
     fn function_annotations(&self, reference: &TypeRef) -> Vec<FnAnnotation> {
-        bound_function_type_annotations(self.headers, self.table, self.source, reference)
+        bound_function_type_annotations(
+            self.semantics.headers,
+            self.semantics.table,
+            self.scope.source,
+            reference,
+        )
     }
 
     fn function_type_kinds(&self) -> FunctionTypeKinds {
-        self.table.function_type_kinds().clone()
+        self.semantics.table.function_type_kinds().clone()
     }
 }
 
