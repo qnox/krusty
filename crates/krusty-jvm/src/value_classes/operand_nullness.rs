@@ -21,6 +21,46 @@ impl super::ReprCtx<'_> {
             .types
             .declared_non_null(id, &self.exprs[id as usize], self.under)
     }
+
+    /// Whether the operand's checked declaration is a type parameter rather than a concrete value
+    /// class, so JVM lowering keeps boxed generic behavior (`box-impl`, `areEqual`, `Object` concat).
+    pub(super) fn is_ty_param_operand(&self, id: ExprId) -> bool {
+        let is_ty_param = |ty: &Ty| ty.non_null().is_ty_param();
+        match &self.exprs[id as usize] {
+            IrExpr::GetField { class, index, .. } => self
+                .fields
+                .get(*class as usize)
+                .and_then(|fields| fields.get(*index as usize))
+                .is_some_and(is_ty_param),
+            IrExpr::PropertyRead { ty, .. } => is_ty_param(ty),
+            IrExpr::GetValue(slot) => self.slots.get(slot).is_some_and(is_ty_param),
+            IrExpr::MethodCall { class, index, .. }
+                if self.field_getters.contains_key(&(*class, *index)) =>
+            {
+                is_ty_param(&self.field_getters[&(*class, *index)])
+            }
+            IrExpr::Call { callee, .. } if callee.source_function().is_some() => self
+                .rets
+                .get(callee.source_function().expect("guarded source function") as usize)
+                .is_some_and(is_ty_param),
+            IrExpr::Block { value: Some(v), .. } => self.is_ty_param_operand(*v),
+            // A coercion to a type parameter is erased to its bound's carrier by now, while one to a
+            // value class still names the class: only the former leaves the operand's declaration.
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } if !type_operand
+                .non_null()
+                .obj_internal()
+                .is_some_and(|classifier| self.under.contains_key(&classifier)) =>
+            {
+                is_ty_param(type_operand) || self.is_ty_param_operand(*arg)
+            }
+            _ => self.types.get(&id).as_ref().is_some_and(is_ty_param),
+        }
+    }
 }
 
 /// Whether the value the expr at `id` produces is statically NON-NULL — so boxing it (`box-impl`) can't
@@ -33,7 +73,12 @@ fn operand_nonnull(
     constructs_value_class: &dyn Fn(ExprId) -> bool,
     id: ExprId,
 ) -> bool {
-    let non_null_ty = |t: &Ty| matches!(t.kind(), TyKind::Obj(..));
+    // A type parameter whose bounds reject `null` holds no `null` either.
+    let non_null_ty = |t: &Ty| match t.kind() {
+        TyKind::Obj(..) => true,
+        TyKind::TyParam(..) => !t.upper_bound_admits_null(),
+        _ => false,
+    };
     match &exprs[id as usize] {
         // An array allocation is a fresh non-null reference. Treating `newarray` as nullable
         // dropped the `box-impl` a null-safe coercion to a supertype has to emit.

@@ -661,7 +661,7 @@ impl Emitter<'_> {
             physical
         };
         let logical = ir_ty_to_jvm(&stored_value_ty(*ty));
-        let value_class = self.is_value_class_ty(ty);
+        let value_class = self.is_value_class_ty(ty) || self.is_value_class_ty(&logical);
         if !value_class && !reference_slot && logical.is_reference() && !logical.is_jvm_scalar() {
             box_prim_free(self.cw, code, semantic_scalar_adapter(*ty, physical));
         } else if !value_class && reference_slot && logical.is_jvm_scalar() {

@@ -161,7 +161,13 @@ impl Emitter<'_> {
     fn rendered_by_value_class_to_string(&self, part: u32) -> bool {
         let ty = self.value_ty(part);
         let semantic = self.ir.logical_type(part).unwrap_or(ty);
-        !semantic.is_nullable()
+        // A part the value-class pass boxed is the box itself, which `String.valueOf` renders.
+        let boxed = self
+            .ir
+            .physical_type(part)
+            .is_some_and(|physical| self.is_value_class_ty(&physical));
+        !boxed
+            && !semantic.is_nullable()
             && (self.is_value_class_ty(&semantic)
                 || matches!(
                     self.ir.expr(part),

@@ -55,6 +55,9 @@ impl Emitter<'_> {
         right: ExprId,
         code: &mut CodeBuilder,
     ) -> bool {
+        if declared.non_null().is_ty_param() {
+            return false;
+        }
         let Some((owner, underlying, false)) = self.value_class_property_operand(declared, left)
         else {
             return false;
@@ -123,7 +126,9 @@ impl Emitter<'_> {
         declared: Ty,
         value: ExprId,
     ) -> Option<(TypeName, Ty, bool)> {
-        let owner = declared.non_null().obj_internal()?;
+        let owner = krusty::ir::erased_occurrence(declared)?
+            .non_null()
+            .obj_internal()?;
         let underlying = crate::value_classes::boxed_value_class_carrier(self.ir, owner)?;
         let boxed = self.value_ty(value).non_null().obj_internal() == Some(owner);
         Some((owner, underlying, boxed))

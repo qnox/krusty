@@ -201,11 +201,12 @@ pub(super) fn synth_value_members(
     // A carrier declared as a type parameter bounded by another value class (`A<T : Inner>(val x: T)`)
     // is a generic value to kotlinc's synthesized members: they box it and use `Object` equality and
     // rendering, instead of the nested class's own `-impl` members.
+    // A nullable bound that stays boxed already holds the box.
     let generic_nested = ir.classes[class_id as usize].fields[0].type_param.is_some()
-        && !u_ir.is_nullable()
-        && u_ir
-            .obj_internal()
-            .is_some_and(|nested| under.contains_key(&nested));
+        && u_ir.non_null().obj_internal().is_some_and(|nested| {
+            under.contains_key(&nested)
+                && !(u_ir.is_nullable() && super::nullable_is_boxed(nested, under))
+        });
     // The underlying JVM descriptor (`Ljava/lang/String;`, `I`, `LZ;`, …) — the argument type of the
     // static `-impl` members, which the instance methods delegate to (matching kotlinc's value-class shape).
     let udesc = type_descriptor(ir_ty_to_jvm(&eu));
@@ -561,7 +562,7 @@ pub(super) fn synth_value_members(
                 args: vec![right],
             })
         } else if generic_nested {
-            boxed_are_equal(ir, a, b, u_ir)
+            boxed_are_equal(ir, a, b, u_ir, under)
         } else if let Some(nested) = nested_value_equals(ir, a, b, u_ir, eu, under) {
             nested
         } else {
@@ -601,7 +602,7 @@ pub(super) fn synth_value_members(
             // (`Outer(i=Inner(x=20))`); the concat then appends that String.
             let rendered = if generic_nested {
                 let value = ir.add_expr(IrExpr::GetValue(0));
-                boxed_nested(ir, value, u_ir)
+                boxed_nested(ir, value, u_ir, under, FIRST_FREE_SLOT)
             } else {
                 nested_value_text(ir, u_ir, under, 0, &mut realized.rendered_value_class_text)
             };
@@ -733,7 +734,7 @@ pub(super) fn synth_value_members(
                     .obj_internal()
                     .is_some_and(|nested| under.contains_key(&nested));
             let not_eq = if generic_nested {
-                let eq = boxed_are_equal(ir, v, tmp, u_ir);
+                let eq = boxed_are_equal(ir, v, tmp, u_ir, under);
                 let zero = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
                 ir.add_expr(IrExpr::primitive_bin_op(krusty::ir::IrBinOp::Eq, eq, zero))
             } else if is_ref_under || nested_value_class {
@@ -1129,12 +1130,20 @@ fn nested_value_equals(
     }))
 }
 
+/// Past every parameter and local of a synthesized value member.
+const FIRST_FREE_SLOT: u32 = 3;
+
 /// `nested`'s box over the carrier `value` holds, typed as that class so a `StringBuilder` appends it
-/// as an object.
-fn boxed_nested(ir: &mut IrFile, value: ExprId, nested: Ty) -> ExprId {
+/// as an object. A nullable carrier's `null` stays `null`, tested through the temporary `slot`.
+fn boxed_nested(ir: &mut IrFile, value: ExprId, nested: Ty, under: &Under, slot: u32) -> ExprId {
     let owner = nested
+        .non_null()
         .obj_internal()
         .expect("a generic nested carrier names a value class");
+    if nested.is_nullable() {
+        super::box_wrap_nullable(ir, value, owner, under, slot);
+        return value;
+    }
     ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::ValueClassAdapter {
             adapter: ValueClassAdapter::Box,
@@ -1146,9 +1155,9 @@ fn boxed_nested(ir: &mut IrFile, value: ExprId, nested: Ty) -> ExprId {
 }
 
 /// `Intrinsics.areEqual(box(a), box(b))` over two carriers of the value class `nested`.
-fn boxed_are_equal(ir: &mut IrFile, a: ExprId, b: ExprId, nested: Ty) -> ExprId {
-    let left = boxed_nested(ir, a, nested);
-    let right = boxed_nested(ir, b, nested);
+fn boxed_are_equal(ir: &mut IrFile, a: ExprId, b: ExprId, nested: Ty, under: &Under) -> ExprId {
+    let left = boxed_nested(ir, a, nested, under, FIRST_FREE_SLOT);
+    let right = boxed_nested(ir, b, nested, under, FIRST_FREE_SLOT + 1);
     vc_underlying_eq(ir, left, right, true, nested)
 }
 
