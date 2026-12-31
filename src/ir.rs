@@ -2436,10 +2436,6 @@ pub struct IrFile {
     /// this suffix, whatever `@JvmName` later makes of the JVM method, and names an extension
     /// receiver after that IR name.
     pub value_class_mangle_suffixes: crate::fx_hash::HashMap<FunId, String>,
-    /// Top-level source declaration id → its exact IR function id. Metadata emission uses this
-    /// checked declaration handoff to find a value-class-rewritten physical realization; it must
-    /// never reconstruct an overload by matching source names and arity.
-    pub top_level_function_fids: crate::fx_hash::HashMap<u32, u32>,
     /// Exact IR function ids of public inline declarations. A synthesized class referenced from one
     /// of these bodies must be public because the body can be spliced into another package/module.
     /// Lowering carries the current [`IrFunctionScope`] rather than recovering this fact from a name.
@@ -2486,9 +2482,6 @@ pub struct IrFile {
     /// parameters — without this record the class `@Metadata` publishes `choose(Any): Any` and a
     /// consumer rejects a `Base<String>` override with "return type mismatch".
     pub member_semantic_sigs: crate::fx_hash::HashMap<u32, (Vec<Ty>, Ty)>,
-    /// Kotlin declaration visibility by `(class internal name, property name)`. This is distinct from
-    /// the backing field's JVM visibility.
-    pub prop_visibilities: crate::fx_hash::HashMap<(String, String), crate::types::Visibility>,
     /// Kotlin declaration visibility per CLASS — `@Metadata` `Class.flags` must carry it
     /// (`internal class Hidden` writes explicit visibility 0) so a consumer enforces the module
     /// boundary; absent = public (the historical assumption).

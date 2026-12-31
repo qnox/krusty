@@ -45,7 +45,7 @@
 # Diagnostic sites that build an error inline instead of naming it.
 370	matches	\.error\(	src/resolve.rs	src/resolve/**
 # One IrFile field per fact that every expression of a kind should carry on its node.
-307	fields	src/ir.rs	IrFile
+306	fields	src/ir.rs	IrFile
 # JVM files that each write the EnclosingMethod and InnerClasses attributes themselves.
 9	files	\.set_enclosing_method\(	crates/krusty-jvm/src	src/jvm
 13	files	\.inner_classes\.register\(|\.add_inner_classes?\(	crates/krusty-jvm/src	src/jvm

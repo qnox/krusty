@@ -1162,7 +1162,7 @@ fn copy_function_implementation_facts(
         ir.shared_capture_parameters.insert((target, ordinal), ty);
     }
     // Left on the source. These name the declaration, not one specialized implementation of it:
-    // `checked_callable_functions`, `top_level_function_fids`, `public_inline_functions`,
+    // `checked_callable_functions`, `public_inline_functions`,
     // `top_level_inline_functions`, `inline_fns`, `foreign_inline_templates`,
     // `function_reference_access_bridges`, `interface_delegation_forwarders`, and
     // `interface_delegation_origins`.
