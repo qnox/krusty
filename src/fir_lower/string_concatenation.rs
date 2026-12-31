@@ -17,6 +17,10 @@ use crate::types::Ty;
 pub(super) struct ConcatenationPart {
     pub(super) value: FirExprId,
     pub(super) conversion: Option<FirConversion>,
+    /// The primitive the operand is read as before it is appended: a platform value received by
+    /// its primitive's `toString()` is unboxed, so a `null` fails as the call would, rather than
+    /// being appended as text.
+    pub(super) unboxed_as: Option<Ty>,
 }
 
 /// The arguments of `expression` when it is a string concatenation, in evaluation order.
@@ -63,6 +67,36 @@ pub(super) enum SourceStep {
     },
 }
 
+enum Work {
+    Visit(FirExprId),
+    Emit(SourceStep),
+}
+
+/// Queue the steps of one template over `entries`, its neighbouring literals written as one.
+fn emit_template(body: &FirBody, entries: &[FirExprId], work: &mut Vec<Work>) -> Option<()> {
+    let mut queued: Vec<Work> = Vec::new();
+    let mut literals = Vec::new();
+    for &entry in entries {
+        if is_string_literal(body, entry) {
+            literals.push(entry);
+            continue;
+        }
+        if !literals.is_empty() {
+            queued.push(Work::Emit(SourceStep::Literals(std::mem::take(
+                &mut literals,
+            ))));
+        }
+        queued.push(Work::Visit(entry));
+    }
+    if !literals.is_empty() {
+        queued.push(Work::Emit(SourceStep::Literals(literals)));
+    }
+    let count = u32::try_from(queued.len()).ok()?;
+    work.push(Work::Emit(SourceStep::Template(count)));
+    work.extend(queued.into_iter().rev());
+    Some(())
+}
+
 /// How `expression`, a concatenation [`flattened_concatenation`] flattens, was written, as
 /// postfix steps over its operands. Like the flattening, the walk keeps its own stack, so a chain
 /// is recorded however long it is.
@@ -70,10 +104,6 @@ pub(super) fn concatenation_source(
     body: &FirBody,
     expression: FirExprId,
 ) -> Option<Vec<SourceStep>> {
-    enum Work {
-        Visit(FirExprId),
-        Emit(SourceStep),
-    }
     let mut steps = Vec::new();
     let mut work = vec![Work::Visit(expression)];
     while let Some(item) = work.pop() {
@@ -89,12 +119,24 @@ pub(super) fn concatenation_source(
             steps.push(SourceStep::FoldedLiterals(expression));
             continue;
         }
+        if let Some(added) = template_addition(body, expression) {
+            let entries = added
+                .into_iter()
+                .flat_map(|operand| match concatenation_operands(body, operand) {
+                    Some(parts) => parts.into_iter().map(|part| part.value).collect(),
+                    None => vec![operand],
+                })
+                .collect::<Vec<_>>();
+            emit_template(body, &entries, &mut work)?;
+            continue;
+        }
         let Some(operands) = concatenation_operands(body, expression) else {
             match to_string_operand(
                 body,
                 ConcatenationPart {
                     value: expression,
                     conversion: None,
+                    unboxed_as: None,
                 },
             ) {
                 Some((receiver, inline_dependency)) => {
@@ -109,27 +151,8 @@ pub(super) fn concatenation_source(
         };
         let node = body.expr(expression)?;
         match &node.kind {
-            FirExprKind::StringTemplate(_) => {
-                let mut entries: Vec<Work> = Vec::new();
-                let mut literals = Vec::new();
-                for operand in operands {
-                    if is_string_literal(body, operand.value) {
-                        literals.push(operand.value);
-                        continue;
-                    }
-                    if !literals.is_empty() {
-                        entries.push(Work::Emit(SourceStep::Literals(std::mem::take(
-                            &mut literals,
-                        ))));
-                    }
-                    entries.push(Work::Visit(operand.value));
-                }
-                if !literals.is_empty() {
-                    entries.push(Work::Emit(SourceStep::Literals(literals)));
-                }
-                let count = u32::try_from(entries.len()).ok()?;
-                work.push(Work::Emit(SourceStep::Template(count)));
-                work.extend(entries.into_iter().rev());
+            FirExprKind::StringTemplate(entries) => {
+                emit_template(body, entries, &mut work)?;
             }
             kind => {
                 let (operator, nullable_receiver, inline_dependency) = match kind {
@@ -178,15 +201,36 @@ fn is_string_literal(body: &FirBody, expression: FirExprId) -> bool {
 /// A `+` whose operands are string literals or such additions themselves: kotlinc's frontend
 /// folds it into one constant before building IR.
 fn literal_addition(body: &FirBody, expression: FirExprId) -> bool {
+    added_operands(body, expression, is_string_literal).is_some()
+}
+
+/// The operands, in order, of a `+` over string literals, templates and such additions, one of
+/// them a template: kotlinc's frontend writes all of it as one template.
+fn template_addition(body: &FirBody, expression: FirExprId) -> Option<Vec<FirExprId>> {
+    let operands = added_operands(body, expression, |body, operand| {
+        is_string_literal(body, operand) || is_string_template(body, operand)
+    })?;
+    operands
+        .iter()
+        .any(|&operand| is_string_template(body, operand))
+        .then_some(operands)
+}
+
+/// The operands, in order, of a written `+` tree whose every leaf is one `leaf` accepts.
+fn added_operands(
+    body: &FirBody,
+    expression: FirExprId,
+    leaf: fn(&FirBody, FirExprId) -> bool,
+) -> Option<Vec<FirExprId>> {
     let mut pending = vec![expression];
+    let mut operands = Vec::new();
     let mut additions = 0usize;
     while let Some(expression) = pending.pop() {
-        if is_string_literal(body, expression) {
+        if leaf(body, expression) {
+            operands.push(expression);
             continue;
         }
-        let Some(node) = body.expr(expression) else {
-            return false;
-        };
+        let node = body.expr(expression)?;
         let plus = match &node.kind {
             FirExprKind::Binary {
                 operation: FirBinaryOperation::Add,
@@ -201,16 +245,21 @@ fn literal_addition(body: &FirBody, expression: FirExprId) -> bool {
             ),
             _ => false,
         };
-        let Some(operands) = plus
-            .then(|| concatenation_operands(body, expression))
-            .flatten()
-        else {
-            return false;
-        };
+        if !plus {
+            return None;
+        }
+        let added = concatenation_operands(body, expression)?;
         additions += 1;
-        pending.extend(operands.into_iter().map(|operand| operand.value));
+        pending.extend(added.into_iter().rev().map(|operand| operand.value));
     }
-    additions > 0
+    (additions > 0).then_some(operands)
+}
+
+fn is_string_template(body: &FirBody, expression: FirExprId) -> bool {
+    matches!(
+        body.expr(expression).map(|node| &node.kind),
+        Some(FirExprKind::StringTemplate(_))
+    )
 }
 
 /// The direct operands of a concatenation expression.
@@ -223,6 +272,7 @@ fn concatenation_operands(body: &FirBody, expression: FirExprId) -> Option<Vec<C
                 .map(|&value| ConcatenationPart {
                     value,
                     conversion: None,
+                    unboxed_as: None,
                 })
                 .collect(),
         ),
@@ -235,10 +285,12 @@ fn concatenation_operands(body: &FirBody, expression: FirExprId) -> Option<Vec<C
             ConcatenationPart {
                 value: *lhs,
                 conversion: None,
+                unboxed_as: None,
             },
             ConcatenationPart {
                 value: *rhs,
                 conversion: None,
+                unboxed_as: None,
             },
         ]),
         FirExprKind::Call(call)
@@ -261,10 +313,12 @@ fn concatenation_operands(body: &FirBody, expression: FirExprId) -> Option<Vec<C
                 ConcatenationPart {
                     value: receiver.value,
                     conversion: appended(receiver.conversion),
+                    unboxed_as: None,
                 },
                 ConcatenationPart {
                     value: *value,
                     conversion: appended(*conversion),
+                    unboxed_as: None,
                 },
             ])
         }
@@ -295,6 +349,7 @@ fn to_string_operand(
     };
     let FirCallTarget::Intrinsic {
         operation: FirIntrinsic::NullableAnyToString { inline_dependency },
+        receiver: declared,
         ..
     } = call.target
     else {
@@ -308,12 +363,37 @@ fn to_string_operand(
         ConcatenationPart {
             value: receiver.value,
             conversion: appended(receiver.conversion),
+            unboxed_as: declared
+                .map(|declared| declared.get().platform_lower_bound())
+                .filter(|declared| declared.is_jvm_scalar())
+                .filter(|_| {
+                    body.expr(receiver.value)
+                        .is_some_and(|value| value.ty.get().is_platform_nullable())
+                }),
         },
         inline_dependency,
     ))
 }
 
 impl super::BodyLowering<'_> {
+    /// `part` read as the primitive [`ConcatenationPart::unboxed_as`] names, or as it is.
+    pub(super) fn unboxed_part(
+        &mut self,
+        part: crate::ir::ExprId,
+        unboxed_as: Option<Ty>,
+    ) -> crate::ir::ExprId {
+        let Some(primitive) = unboxed_as else {
+            return part;
+        };
+        let unboxed = self.ir.add_expr(crate::ir::IrExpr::type_op(
+            crate::ir::IrTypeOp::ImplicitCoercion,
+            part,
+            primitive,
+        ));
+        self.ir.set_logical_type(unboxed, primitive);
+        unboxed
+    }
+
     /// The source form of the concatenation `expression` lowers to `runs`: its steps over the
     /// runs' parts, each constant operand as written, or `Flattened` when an operand the steps
     /// name is not the part the runs hold in its place.
