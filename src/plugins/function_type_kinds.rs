@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::types::{FnAnnotationSite, Ty, TyKind, TypeName};
+use crate::types::{Ty, TyKind, TypeName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FunctionTypeKind {
@@ -27,17 +27,22 @@ impl FunctionTypeKinds {
         let TyKind::Fun(signature) = ty.kind() else {
             return ty;
         };
-        signature
-            .annotations
-            .iter()
-            .filter(|written| written.site == FnAnnotationSite::Type)
-            .find_map(|written| {
-                self.0
-                    .iter()
-                    .find(|kind| kind.annotation == written.annotation)
-            })
-            .map_or(ty, |kind| {
-                ty.with_function_kind(Some(kind.classifier_prefix))
-            })
+        match self.named_by(signature.type_annotations()) {
+            Some(kind) => ty.with_function_kind(Some(kind)),
+            None => ty,
+        }
+    }
+
+    /// The kind that the first of `annotations` naming one names.
+    pub(crate) fn named_by(
+        &self,
+        mut annotations: impl Iterator<Item = TypeName>,
+    ) -> Option<TypeName> {
+        annotations.find_map(|annotation| {
+            self.0
+                .iter()
+                .find(|kind| kind.annotation == annotation)
+                .map(|kind| kind.classifier_prefix)
+        })
     }
 }
