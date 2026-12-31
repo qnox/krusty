@@ -51,6 +51,8 @@ mod bytecode_corpus;
 mod class_initialization_order;
 #[path = "common/compiler_plugin_reference.rs"]
 mod compiler_plugin_reference;
+#[path = "common/composable_kind.rs"]
+mod composable_kind;
 mod dependency_template_rejections;
 #[path = "diagnostic_markers.rs"]
 mod diagnostic_markers;

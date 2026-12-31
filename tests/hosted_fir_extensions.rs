@@ -8,6 +8,9 @@ use super::common;
 use super::compiler_plugin_reference::{
     classes_in, kotlinc_plugin_jar, plugin_switches, PluginFixture,
 };
+use super::composable_kind::{
+    compose_reference_errors, diagnostics_of, joined_classpath, ComposableKind, COMPOSABLE,
+};
 use super::sam_with_receiver_program;
 use krusty_plugin_api::fir::{FirQueryPlugin, FunctionTypeKind, ModuleHeaders};
 use krusty_plugin_api::ir::ClassName;
@@ -196,35 +199,6 @@ fn front_end_diagnostics_on(
     diagnostics_of(provider, sources)
 }
 
-/// The frontend's diagnostics for `sources` against the platform `provider` publishes.
-fn diagnostics_of(
-    provider: krusty::frontend::PlatformProvider,
-    sources: &[&str],
-) -> Vec<(usize, usize, String)> {
-    let inputs: Vec<_> = sources
-        .iter()
-        .map(|source| krusty::frontend::SourceInput::kotlin(source))
-        .collect();
-    let mut diags = krusty::diag::DiagSink::new();
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        provider,
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
-        |_, _| {},
-        &mut diags,
-    );
-    let _ = krusty::compiler::check_frontend_only(analysis, &mut diags);
-    diags
-        .diags
-        .iter()
-        .map(|d| {
-            let (line, column) = krusty::diag::line_col(sources[d.file as usize], d.span.lo);
-            let message = d.message(krusty::diag::DiagnosticNames::Hidden);
-            (line, column, message.into_owned())
-        })
-        .collect()
-}
-
 /// kotlinc offers its assignment alterers a `var` as it does a `val`, so krusty asks about every
 /// kind of property write; an alterer's change of a `var` is then refused, not passed over.
 #[test]
@@ -292,123 +266,6 @@ fun test(holder: Holder) {
     ]
     .map(|(class, writable)| (class.to_string(), writable));
     assert_eq!(questions, expected);
-}
-
-/// The one function type kind the Compose plugin registers: `@Composable` makes a function type a
-/// `ComposableFunction`.
-#[derive(Debug)]
-struct ComposableKind;
-
-impl FirQueryPlugin for ComposableKind {
-    fn sources(&self, _module: &ModuleHeaders) -> Result<(), ModuleIrRefusal> {
-        Ok(())
-    }
-
-    fn function_type_kinds(&self) -> Result<Vec<FunctionTypeKind>, ModuleIrRefusal> {
-        let class = |package: &str, name: &str| ClassName {
-            package: package.to_string(),
-            classes: vec![name.to_string()],
-        };
-        Ok(vec![FunctionTypeKind {
-            annotation: class("androidx.compose.runtime", "Composable"),
-            classifier_prefix: class("androidx.compose.runtime.internal", "ComposableFunction"),
-        }])
-    }
-
-    fn sam_takes_receiver(&self, _converted: &ClassName) -> Result<bool, ModuleIrRefusal> {
-        Ok(false)
-    }
-
-    fn alters_assignment(
-        &self,
-        _target: &ClassName,
-        _writable: bool,
-    ) -> Result<bool, ModuleIrRefusal> {
-        Ok(false)
-    }
-}
-
-const COMPOSABLE: &str = "\
-package androidx.compose.runtime
-
-@Target(
-    AnnotationTarget.FUNCTION,
-    AnnotationTarget.TYPE,
-    AnnotationTarget.TYPE_PARAMETER,
-    AnnotationTarget.PROPERTY_GETTER,
-)
-annotation class Composable
-";
-
-/// The stdlib and `library`, as one `-cp` argument.
-fn joined_classpath(library: &[PathBuf]) -> String {
-    std::iter::once(common::stdlib_jar())
-        .chain(library.iter().cloned())
-        .map(|entry| entry.display().to_string())
-        .collect::<Vec<_>>()
-        .join(":")
-}
-
-/// The errors kotlinc with its Compose plugin reports for `program`, each with its line, column
-/// and whole message.
-fn compose_reference_errors(
-    fixture: &str,
-    program: &str,
-    library: &[PathBuf],
-) -> Vec<(usize, usize, String)> {
-    let scratch = common::scratch_dir()
-        .expect("a scratch directory")
-        .join(format!("function-type-kind-{fixture}"));
-    let _ = std::fs::remove_dir_all(&scratch);
-    std::fs::create_dir_all(&scratch).expect("create the fixture directory");
-    let mut arguments = plugin_switches(
-        "compose-compiler-plugin.jar",
-        "androidx.compose.compiler.plugins.kotlin",
-        &[],
-    );
-    let classpath = joined_classpath(library);
-    arguments.extend([
-        "-cp".to_string(),
-        classpath,
-        "-d".to_string(),
-        scratch.join("out").display().to_string(),
-    ]);
-    // A library declares the annotation itself.
-    let annotation = library.is_empty().then_some(("Composable.kt", COMPOSABLE));
-    for (name, source) in annotation.into_iter().chain([("Main.kt", program)]) {
-        let path = scratch.join(name);
-        std::fs::write(&path, source).expect("write a fixture source");
-        arguments.push(path.display().to_string());
-    }
-    let (_, output) = common::kotlinc_compile(&arguments).expect("the reference compiler runs");
-    let mut blocks = Vec::<Vec<&str>>::new();
-    for line in output.lines() {
-        if line.contains(": error: ") || line.contains(": warning: ") {
-            blocks.push(vec![line]);
-        } else if let Some(block) = blocks.last_mut() {
-            block.push(line);
-        }
-    }
-    blocks
-        .into_iter()
-        .filter_map(|block| {
-            let (position, first) = block[0].split_once(": error: ")?;
-            let mut position = position.rsplit(':');
-            let column = position.next()?.parse().expect("a column");
-            let line = position.next()?.parse().expect("a line");
-            // The message's further lines come before the source excerpt and its caret.
-            let caret = block
-                .iter()
-                .rposition(|line| !line.is_empty() && line.trim().chars().all(|c| c == '^'))
-                .expect("an excerpt with a caret");
-            let mut message = first.to_string();
-            for continued in &block[1..caret - 1] {
-                message.push('\n');
-                message.push_str(continued);
-            }
-            Some((line, column, message))
-        })
-        .collect()
 }
 
 /// krusty, asking a plugin that registers the Compose kind, reports exactly the errors kotlinc with
@@ -726,51 +583,4 @@ fun read(panel: Panel) {
         let plain = front_end_diagnostics_on(shared, &[PROGRAM], Default::default());
         assert_eq!(plain, Vec::new());
     });
-}
-
-/// A KLIB declares its function types with the same annotations, so the same plugin gives them the
-/// same kinds there as on the JVM.
-#[test]
-fn a_klib_function_type_takes_the_kind_its_annotation_names() {
-    const PROGRAM: &str = "\
-package p
-
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.movableContentOf
-
-fun use(kinded: @Composable () -> Unit, plain: () -> Unit) {
-    val same: @Composable () -> Unit = movableContentOf(kinded)
-    val other: () -> Unit = movableContentOf(kinded)
-    movableContentOf(plain)
-}
-";
-    let jars =
-        krusty::toolchain::compose_runtime_jars().expect("the Compose runtime is provisioned");
-    let reference = compose_reference_errors("klib-library-kinds", PROGRAM, &jars);
-    assert_eq!(reference.len(), 2, "{reference:#?}");
-    let plugin = std::sync::Arc::new(ComposableKind);
-    assert_eq!(
-        front_end_diagnostics_over_library(&[PROGRAM], jars, plugin),
-        reference
-    );
-
-    let target = krusty::compilation_target::CompilationTarget::Native;
-    let runtime = krusty::conformance::plugin_corpus::enabled_by("// WITH_COMPOSE")
-        .find(|corpus| corpus.plugin == "compose")
-        .expect("the Compose corpus is selected by its directive")
-        .klib_runtime_libraries(target)
-        .expect("provision the Compose runtime KLIBs");
-    let inputs = common::native_backend::native_library_inputs(&runtime)
-        .expect("the Native stdlib KLIB is provisioned");
-    let plugins = krusty::plugins::registry::NativePlugins::default()
-        .with_query_plugin(std::sync::Arc::new(ComposableKind));
-    let diagnostics = common::on_compiler_thread(|| {
-        let libraries = krusty::klib_libraries::KlibLibraries::open(&inputs)
-            .expect("open the Native analysis KLIBs");
-        let provider =
-            krusty::frontend::PlatformProvider::new(target, Box::new(libraries.for_compilation()))
-                .with_native_plugins(plugins);
-        diagnostics_of(provider, &[PROGRAM])
-    });
-    assert_eq!(diagnostics, reference);
 }
