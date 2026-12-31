@@ -64,7 +64,29 @@ impl BodyLowering<'_, '_, '_> {
             return Ok(Some(value));
         }
         let source = self.physical_type(arg);
-        self.convert(value, source, target)
+        let Some(boxed) = self.held_box_type(arg, source, target) else {
+            return self.convert(value, source, target);
+        };
+        match self.convert(value, source, boxed)? {
+            Some(unboxed) if !self.terminated => self.convert(unboxed, Some(boxed), target),
+            unboxed => Ok(unboxed),
+        }
+    }
+
+    /// The primitive or unsigned type whose box `arg`'s reference is, where `target` reads it at
+    /// another width or sign. An inlined library body keeps a `UInt` element in an erased slot
+    /// and reads it as the `Int` beneath it (`toInt`), and a `Char` as its code: the box is still
+    /// the checked type's, so it is unboxed as that, which checks it, and converted from there.
+    fn held_box_type(&self, arg: u32, source: Option<Ty>, target: Ty) -> Option<Ty> {
+        if self.carrier(source?) != Carrier::Ref || self.carrier(target) == Carrier::Ref {
+            return None;
+        }
+        let held = self.checked_type(arg)?;
+        (!held.is_nullable()
+            && held != target.non_null()
+            && box_suffix(held).is_some()
+            && matches!(self.carrier(held), Carrier::Scalar(..)))
+        .then_some(held)
     }
 
     /// An argument evaluated once, at its own type, for a call whose arms each convert it from
@@ -538,6 +560,101 @@ impl BodyLowering<'_, '_, '_> {
         Ok(Some(self.builder.block_params(merge)[0]))
     }
 
+    /// The primitive or unsigned type a type parameter is bounded by: through each bound the
+    /// parameter was declared with (`T : X, X : Comparable<UInt>` and `where X : UInt` bounds `X`
+    /// by both) and through the constituents of an intersection. It is the type whose box a value
+    /// of the parameter is.
+    fn primitive_bound(&self, ty: Ty, seen: &mut Vec<krusty::types::TyParamName>) -> Option<Ty> {
+        let ty = ty.non_null();
+        match ty.kind() {
+            krusty::types::TyKind::TyParam(name, bound) => {
+                if seen.contains(&name) {
+                    return None;
+                }
+                seen.push(name);
+                let declared: Vec<Ty> = match self.file.ir.type_parameter_declaration(name) {
+                    Some(declaration) => {
+                        declaration.bounds.iter().map(|&(bound, _)| bound).collect()
+                    }
+                    None => vec![bound],
+                };
+                declared
+                    .into_iter()
+                    .find_map(|bound| self.primitive_bound(bound, seen))
+            }
+            krusty::types::TyKind::Intersection(parts) => parts
+                .as_slice()
+                .iter()
+                .find_map(|&part| self.primitive_bound(part, seen)),
+            _ => (box_suffix(ty).is_some() && self.carrier(ty) != Carrier::Ref).then_some(ty),
+        }
+    }
+
+    /// The payload of a runtime box read in place. A box is the header followed by its value, so
+    /// the read is one load, once the object is known to be that box. A `null` and an object of
+    /// another type both take `absent`, in a cold block: the runtime's own answer for them,
+    /// which may raise and is followed by the pending check every runtime call carries.
+    pub(super) fn payload_or(
+        &mut self,
+        object: Value,
+        ty: Ty,
+        descriptor: DataId,
+        absent: impl FnOnce(&mut Self) -> Result<Option<Value>, Unsupported>,
+    ) -> Result<Value, Unsupported> {
+        let clif = self.carrier(ty).clif().expect("a box holds a value");
+        let is_null = self.is_null(object);
+        let typed = self.builder.create_block();
+        let present = self.builder.create_block();
+        let other = self.builder.create_block();
+        let merge = self.builder.create_block();
+        self.builder.append_block_param(merge, clif);
+        self.builder.set_cold_block(other);
+        self.builder.ins().brif(is_null, other, &[], typed, &[]);
+        self.continue_in(typed);
+        self.builder.seal_block(typed);
+        let actual = self
+            .builder
+            .ins()
+            .load(super::types::I64, trusted(), object, 0);
+        let expected = self.data_address(descriptor);
+        let is_box = self
+            .builder
+            .ins()
+            .icmp(super::IntCC::Equal, actual, expected);
+        self.builder.ins().brif(is_box, present, &[], other, &[]);
+        self.continue_in(present);
+        self.builder.seal_block(present);
+        let payload = self
+            .builder
+            .ins()
+            .load(clif, trusted(), object, model::HEADER_SIZE as i32);
+        self.builder.ins().jump(merge, &[BlockArg::Value(payload)]);
+        self.continue_in(other);
+        self.builder.seal_block(other);
+        let answered = absent(self)?.expect("a runtime read of a box answers its value");
+        self.builder.ins().jump(merge, &[BlockArg::Value(answered)]);
+        self.continue_in(merge);
+        self.builder.seal_block(merge);
+        Ok(self.builder.block_params(merge)[0])
+    }
+
+    /// Unbox `object` as `ty`, reading a box of exactly that type in place.
+    fn unbox_payload(
+        &mut self,
+        object: Value,
+        ty: Ty,
+        suffix: &str,
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some(descriptor) = self.file.type_descriptor(ty)? else {
+            return Ok(None);
+        };
+        let unbox = format!("kt_unbox_{suffix}");
+        self.payload_or(object, ty, descriptor, |lower| {
+            lower.runtime_call(&unbox, &[Ty::obj("kotlin/Any")], ty, &[object])
+        })
+        .map(Some)
+    }
+
     /// A representation change between carriers of types already PROJECTED: boxing a scalar into
     /// a reference, unboxing one out, or widening/narrowing between scalars. An undetermined
     /// source leaves the value alone.
@@ -599,20 +716,43 @@ impl BodyLowering<'_, '_, '_> {
             (Some(Carrier::Ref), Carrier::Scalar(_, _)) => {
                 // The TARGET's own type, not one recovered from its carrier: a carrier cannot tell
                 // a `UByte` from a `Boolean`, and each unboxes through its own descriptor.
-                let ty = target_ty.non_null();
+                let mut ty = target_ty.non_null();
+                // A value whose type is a type parameter bounded by a primitive or unsigned type
+                // (`T : Byte`, `T : UInt`) is read at another width by a conversion or a widening
+                // (`UInt.toInt()`, `a..b`). The box in hand is the bound's: it is unboxed as that
+                // type, which checks it, and the number is converted from there. Unboxing it as the
+                // target would reject a box that is exactly what it should be.
+                let mut converts_from = None;
+                if let Some(bound) =
+                    source.and_then(|source| self.primitive_bound(source, &mut vec![]))
+                {
+                    if bound != ty {
+                        converts_from = Some(bound);
+                        ty = bound;
+                    }
+                }
                 let Some(suffix) = box_suffix(ty) else {
                     return Err(declined!("an unboxing to `{ty:?}`"));
                 };
-                let unboxed = self.runtime_call(
-                    &format!("kt_unbox_{suffix}"),
-                    &[Ty::obj("kotlin/Any")],
-                    ty,
-                    &[value],
-                )?;
+                let unboxed = if is_runtime_payload_box(ty) {
+                    self.unbox_payload(value, ty, suffix)?
+                } else {
+                    self.runtime_call(
+                        &format!("kt_unbox_{suffix}"),
+                        &[Ty::obj("kotlin/Any")],
+                        ty,
+                        &[value],
+                    )?
+                };
                 if let Some(scalar) = unboxed {
                     self.unboxed_from.insert(scalar, (value, ty));
                 }
-                Ok(unboxed)
+                match (converts_from, unboxed) {
+                    (Some(bound), Some(unboxed)) if !self.terminated => {
+                        self.convert_carriers(unboxed, Some(bound), target_ty)
+                    }
+                    _ => Ok(unboxed),
+                }
             }
             (Some(Carrier::Scalar(from, signed)), Carrier::Scalar(to, _)) => {
                 Ok(Some(self.resize(value, from, signed, to)))
@@ -624,6 +764,15 @@ impl BodyLowering<'_, '_, '_> {
             (Some(Carrier::Void), _) => Err("a coercion from `Unit`".into()),
         }
     }
+}
+
+/// Whether the runtime boxes `ty` as the header followed by the bare value: the signed integers,
+/// `Char`, `Boolean` and the floating-point types. The unsigned boxes are descriptors of their own.
+fn is_runtime_payload_box(ty: Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Boolean | Ty::Byte | Ty::Short | Ty::Char | Ty::Int | Ty::Long | Ty::Float | Ty::Double
+    )
 }
 
 /// The file whose layout a boxed value class has: this one, or another, reached through the box
