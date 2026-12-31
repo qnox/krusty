@@ -411,6 +411,49 @@ fn a_values_ref_that_is_not_a_pointer_crosses_as_the_address_its_memory_scope_gi
     );
 }
 
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const THROWING_VALUES_REF_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.directc.krusty_fixture_pointer
+import kotlinx.cinterop.AutofreeScope
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.CValuesRef
+
+var cleared = 0
+
+class Throwing : CValuesRef<ByteVar>() {
+    override fun getPointer(scope: AutofreeScope): CPointer<ByteVar> {
+        scope.defer { cleared++ }
+        throw IllegalStateException(\"no pointer\")
+    }
+}
+
+fun box(): String {
+    try {
+        krusty_fixture_pointer(Throwing())
+        return \"the call returned\"
+    } catch (expected: IllegalStateException) {
+    }
+    if (cleared != 1) return \"the memory scope was cleared \" + cleared + \" times\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn the_memory_scope_of_a_values_ref_call_is_cleared_when_its_pointer_throws() {
+    let Some(stdout) = run_direct_call_program(THROWING_VALUES_REF_SOURCE, "throwingValuesRef")
+    else {
+        return;
+    };
+    assert_eq!(
+        stdout,
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "kotlinc-native clears the scope of `ref?.getPointer(memScope)` however the call ends, so \
+         what the scope pinned or allocated is released when `getPointer` throws"
+    );
+}
+
 const SHARED_SOURCE: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 import fixture.sharedc.krusty_shared_scale

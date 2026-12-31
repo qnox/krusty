@@ -7,7 +7,7 @@
 //! emitted call of a direct C function with a `CValuesRef` parameter into
 //!
 //! ```text
-//! { val scope = MemScope(); val result = f(.., ref?.getPointer(scope), ..); scope.clearImpl(); result }
+//! { val scope = MemScope(); try { f(.., ref?.getPointer(scope), ..) } finally { scope.clearImpl() } }
 //! ```
 //!
 //! built from the stdlib's own `MemScope`, `getPointer` and `clearImpl`, so the dependency
@@ -236,24 +236,6 @@ fn rewrite(
         pointers.get(&operand).copied().unwrap_or(operand)
     });
 
-    let mut stmts = vec![open];
-    let value = if ret == Ty::Unit {
-        stmts.push(call);
-        None
-    } else {
-        let result = ir.next_value_slot();
-        stmts.push(typed(
-            ir,
-            IrExpr::Variable {
-                index: result,
-                ty: ret,
-                init: Some(call),
-                named: false,
-            },
-            Ty::Unit,
-        ));
-        Some(typed(ir, IrExpr::GetValue(result), ret))
-    };
     let scope = typed(ir, IrExpr::GetValue(slot), scope_ty);
     let clear = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
@@ -273,7 +255,23 @@ fn rewrite(
     ir.set_logical_type(clear, Ty::Unit);
     ir.call_declared_ret.insert(clear, Ty::Unit);
     ir.dispatch_classes.insert(clear, bridge.scope.classifier);
-    stmts.push(clear);
+    // The scope is cleared however the call ends: a `getPointer` or a later argument that throws
+    // still releases what the scope pinned or allocated.
+    let guarded = typed(
+        ir,
+        IrExpr::Try {
+            body: call,
+            catches: Vec::new(),
+            finally: Some(clear),
+            result: ret,
+        },
+        ret,
+    );
+    let (stmts, value) = if ret == Ty::Unit {
+        (vec![open, guarded], None)
+    } else {
+        (vec![open], Some(guarded))
+    };
     ir.exprs[expression as usize] = IrExpr::Block { stmts, value };
     ir.set_logical_type(expression, ret);
 }
