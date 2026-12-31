@@ -117,3 +117,58 @@ fn a_checked_reference_still_reads_and_writes() {
          }\n";
     every_backend_agrees_with_kotlinc("CheckedReferenceStillWorks", source);
 }
+
+/// The declared supertypes of `KClass`, `KFunction` and `KProperty`: each is a
+/// `KAnnotatedElement`, a class is a `KDeclarationContainer` and a `KClassifier`, and a reference
+/// that can be called is a `Function`.
+///
+/// PLATFORM-SPECIFIC: kotlinc-wasm rejects this program, because the Wasm standard library declares
+/// neither `KAnnotatedElement` nor `KDeclarationContainer`.
+#[test]
+fn a_reflection_object_is_every_supertype_it_declares() {
+    let source = r#"
+import kotlin.reflect.*
+
+class Holder {
+    val fixed = 1
+    var counter = 2
+    fun read() = 3
+}
+
+val fixed = 4
+var counter = 5
+fun read() = 6
+
+fun supertypes(value: Any): String = buildString {
+    append(if (value is KAnnotatedElement) 'a' else '-')
+    append(if (value is KDeclarationContainer) 'd' else '-')
+    append(if (value is KClassifier) 'c' else '-')
+    append(if (value is KCallable<*>) 'k' else '-')
+    append(if (value is Function<*>) 'f' else '-')
+}
+
+fun expect(name: String, value: Any, expected: String) {
+    val actual = supertypes(value)
+    if (actual != expected) throw IllegalStateException("$name: $actual, expected $expected")
+}
+
+fun box(): String {
+    for (type in listOf(Holder::class, Int::class, List::class)) expect("$type", type, "adc--")
+    expect("function", ::read, "a--kf")
+    expect("constructor", ::Holder, "a--kf")
+    expect("member function", Holder::read, "a--kf")
+    expect("bound function", Holder()::read, "a--kf")
+    expect("top-level val", ::fixed, "a--kf")
+    expect("top-level var", ::counter, "a--kf")
+    expect("member val", Holder::fixed, "a--kf")
+    expect("member var", Holder::counter, "a--kf")
+    expect("bound val", Holder()::fixed, "a--kf")
+    val lambda: Any = { 1 }
+    expect("lambda", lambda, "----f")
+    expect("text", "text", "-----")
+    val elements = listOf<KAnnotatedElement>(Holder::class, ::read, Holder::counter)
+    return if (elements.map { it as Any }.count { it is KAnnotatedElement } == 3) "OK" else "fail"
+}
+"#;
+    every_backend_agrees_with_kotlinc("ReflectionSupertypes", source);
+}
