@@ -125,7 +125,6 @@ compiler/testData/diagnostics/tests/cast/neverSucceeds/NoGenericsRelated.kt
 compiler/testData/diagnostics/tests/cast/uselessVsImpossibleIsChecks.kt
 compiler/testData/diagnostics/tests/castToNullableParameter.kt
 compiler/testData/diagnostics/tests/cfg/initializationInAnonymousForbidden.kt
-compiler/testData/diagnostics/tests/cfg/innerClassInAnonymousObject.kt
 compiler/testData/diagnostics/tests/cfg/propertiesAndInitBlocks.kt
 compiler/testData/diagnostics/tests/checkers/delegationToItselfEnabled.kt
 compiler/testData/diagnostics/tests/checkers/dnnTypeWithAdditionalNullableBound.kt
@@ -135,7 +134,6 @@ compiler/testData/diagnostics/tests/classLiteral/expressionWithNullableType.kt
 compiler/testData/diagnostics/tests/classLiteral/reifiedWithoutUpperBound.kt
 compiler/testData/diagnostics/tests/classLiteral/reifiedWithoutUpperBoundAfter.kt
 compiler/testData/diagnostics/tests/classLiteral/smartCast.kt
-compiler/testData/diagnostics/tests/classObjects/InnerClassClassObject.kt
 compiler/testData/diagnostics/tests/classObjects/companionObjectOfPrivateClassVisibility.kt
 compiler/testData/diagnostics/tests/classObjects/nestedClassInPrivateClassObject.kt
 compiler/testData/diagnostics/tests/classObjects/selfCallsInCompanionSuperConstructor_error.kt
@@ -286,9 +284,6 @@ compiler/testData/diagnostics/tests/enum/enumEntryInAbstractEnum.kt
 compiler/testData/diagnostics/tests/enum/enumImplementingTrait.kt
 compiler/testData/diagnostics/tests/enum/enumInheritance.kt
 compiler/testData/diagnostics/tests/enum/extendingEnumDirectly.kt
-compiler/testData/diagnostics/tests/enum/inner/insideEnumEntry.kt
-compiler/testData/diagnostics/tests/enum/inner/insideInnerClassNotAllowed.kt
-compiler/testData/diagnostics/tests/enum/inner/twoEnumsInClassObjectAndInnerClass.kt
 compiler/testData/diagnostics/tests/enum/kt8972_cloneNotAllowed.kt
 compiler/testData/diagnostics/tests/enum/openMemberInEnum.kt
 compiler/testData/diagnostics/tests/enum/overrideFinalEnumMethods.kt
@@ -450,11 +445,6 @@ compiler/testData/diagnostics/tests/inlineClasses/missingDependencyInSupertype.k
 compiler/testData/diagnostics/tests/inlineClasses/reifiedGenericUnderlyingType.kt
 compiler/testData/diagnostics/tests/inlineClasses/reservedMethodsInInterfaces.kt
 compiler/testData/diagnostics/tests/inlineClasses/synchronizedForbidden.kt
-compiler/testData/diagnostics/tests/inner/annotationInInnerClass.kt
-compiler/testData/diagnostics/tests/inner/enumInInnerClass.kt
-compiler/testData/diagnostics/tests/inner/interfaceInInnerClass.kt
-compiler/testData/diagnostics/tests/inner/nestedClassNotAllowed.kt
-compiler/testData/diagnostics/tests/inner/nestedObject.kt
 compiler/testData/diagnostics/tests/integerLiterals/constantUnaryOperators.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Huge.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Small.kt
@@ -666,7 +656,6 @@ compiler/testData/diagnostics/tests/nestedClassConstructorVsMemberFunctionConfli
 compiler/testData/diagnostics/tests/nestedTypeAliases/localTypeAliasesDisabled.kt
 compiler/testData/diagnostics/tests/numbers/intValuesOutOfRange.kt
 compiler/testData/diagnostics/tests/numbers/kt45970.kt
-compiler/testData/diagnostics/tests/objects/nestedClassInAnonymousObject.kt
 compiler/testData/diagnostics/tests/operatorRem/numberRemConversions.kt
 compiler/testData/diagnostics/tests/operatorRem/remAndRemAssignAmbiguity.kt
 compiler/testData/diagnostics/tests/operatorsOverloading/AssignOperatorAmbiguity.kt

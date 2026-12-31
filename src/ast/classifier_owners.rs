@@ -67,10 +67,35 @@ impl File {
             .collect()
     }
 
-    /// Whether `id` is declared in executable code by a declaration of its own, which a local
-    /// class's `companion object` is not.
-    pub(crate) fn is_local_named_declaration(&self, id: DeclId) -> bool {
-        self.is_local_declaration(id) && !self.companion_object_owners().contains_key(&id)
+    /// Whether a classifier body or an enum entry body declares `classifier`.
+    pub(crate) fn is_member_classifier(&self, classifier: DeclId) -> bool {
+        self.hoisted_classifier_owners.contains_key(&classifier)
+            || self
+                .enum_entry_nested_classifier_owners
+                .contains_key(&classifier)
+            || self
+                .local_class_nested
+                .values()
+                .any(|nested| nested.contains(&classifier))
+    }
+
+    /// Whether `classifier` is the companion object of some classifier.
+    pub(crate) fn is_companion_object(&self, classifier: DeclId) -> bool {
+        self.decls.iter().any(|&declaration| {
+            matches!(self.decl(declaration), Decl::Class(owner) if owner.companion == Some(classifier))
+        })
+    }
+
+    /// Whether kotlinc treats `classifier` as local: a function body declares it, or an object
+    /// literal or an enum entry body does.
+    pub(crate) fn is_local_classifier(&self, classifier: DeclId) -> bool {
+        self.is_local_declaration(classifier)
+            || self
+                .enum_entry_nested_classifier_owners
+                .contains_key(&classifier)
+            || self
+                .hoisted_classifier_owner(classifier)
+                .is_some_and(|owner| self.is_anonymous_object_class(owner))
     }
 
     /// The classifier whose body declares `classifier`, or `None` for a top-level or local one.

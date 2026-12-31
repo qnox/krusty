@@ -68,7 +68,7 @@ fn original_class_context_distinguishes_members_initializers_and_executable_bodi
 
     let ir = lower_single_source_with_jvm_stdlib(
         r#"class Contexts {
-            private val property = object { class Member }
+            private val property = object { inner class Member }
             init { val fromInit = object {} }
             constructor() { val fromConstructor = object {} }
             val getter: Any get() = object {}

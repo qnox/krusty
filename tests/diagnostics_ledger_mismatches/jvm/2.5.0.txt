@@ -622,13 +622,10 @@ compiler/testData/diagnostics/tests/classObjects/ClassObjectVisibility.kt
 compiler/testData/diagnostics/tests/classObjects/ClassObjects.kt
 compiler/testData/diagnostics/tests/classObjects/InnerClassAccessThroughClassObject.kt
 compiler/testData/diagnostics/tests/classObjects/InnerClassAccessThroughEnum.kt
-compiler/testData/diagnostics/tests/classObjects/InnerClassClassObject.kt
 compiler/testData/diagnostics/tests/classObjects/classObjectHeader.kt
 compiler/testData/diagnostics/tests/classObjects/classObjectInLocalClass.kt
 compiler/testData/diagnostics/tests/classObjects/classObjectRedeclaration.kt
 compiler/testData/diagnostics/tests/classObjects/classWithFunctionSupertype.kt
-compiler/testData/diagnostics/tests/classObjects/companionInInnerOfLocalClass.kt
-compiler/testData/diagnostics/tests/classObjects/companionInInnerOfLocalClassAfter.kt
 compiler/testData/diagnostics/tests/classObjects/companionInInnerOfObjectExpression.kt
 compiler/testData/diagnostics/tests/classObjects/companionInInnerOfObjectExpressionAfter.kt
 compiler/testData/diagnostics/tests/classObjects/companionObjectOfPrivateClassVisibility.kt
@@ -1797,7 +1794,6 @@ compiler/testData/diagnostics/tests/enum/incompatibleEnums.kt
 compiler/testData/diagnostics/tests/enum/inheritFromEnumEntry.kt
 compiler/testData/diagnostics/tests/enum/inheritanceFromEnum.kt
 compiler/testData/diagnostics/tests/enum/inner/constructorCallFromOutside.kt
-compiler/testData/diagnostics/tests/enum/inner/insideEnumEntry.kt
 compiler/testData/diagnostics/tests/enum/inner/insideInnerClassNotAllowed.kt
 compiler/testData/diagnostics/tests/enum/inner/twoEnumsInClassObjectAndInnerClass.kt
 compiler/testData/diagnostics/tests/enum/interfaceWithEnumKeyword.kt
@@ -2290,7 +2286,6 @@ compiler/testData/diagnostics/tests/incompleteCode/emptyNamedAndSpreadArguments.
 compiler/testData/diagnostics/tests/incompleteCode/illegalSelectorCallableReference.kt
 compiler/testData/diagnostics/tests/incompleteCode/inExpr.kt
 compiler/testData/diagnostics/tests/incompleteCode/incompleteAssignment.kt
-compiler/testData/diagnostics/tests/incompleteCode/incompleteConstructorCall.kt
 compiler/testData/diagnostics/tests/incompleteCode/incompleteEquals.kt
 compiler/testData/diagnostics/tests/incompleteCode/incompleteTryCatchBlock.kt
 compiler/testData/diagnostics/tests/incompleteCode/kt2014.kt

@@ -4,6 +4,7 @@
 //! initializer or accessor, a function, or a class initializer block. The owner is the same stable
 //! anchor that declaration's own stub interns, so both sides name one declaration.
 
+use super::nested_classifiers::classifier_identity;
 use super::*;
 use crate::ast::AstEnumEntry;
 

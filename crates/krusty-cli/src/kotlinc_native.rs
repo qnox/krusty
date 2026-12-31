@@ -524,7 +524,7 @@ mod tests {
     /// nor inert for Native is refused there, by name, before any compilation starts.
     #[test]
     fn progressive_refusal_comes_through_the_native_parser() {
-        let feature = "ForbidCompanionInLocalInnerClass";
+        let feature = "ReportExposedTypeForInternalTypeParameterBounds";
         assert_eq!(
             parse(&arguments("-progressive -language-version 2.2 a.kt")).err(),
             Some(format!(
