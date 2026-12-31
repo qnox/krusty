@@ -15,11 +15,7 @@ fn a_nullable_function_value_is_cast_to_its_interface_in_the_non_null_arm() {
     common::assert_classes_identical_to_kotlinc(
         "NullableSamArm",
         SRC,
-        &[
-            "NullableSamArmKt",
-            "NullableSamArmKt$sam$KRunnable$0",
-            "KRunnable",
-        ],
+        &["NullableSamArmKt", "NullableSamArmKt$sam$Step$0", "Step"],
     );
 }
 
