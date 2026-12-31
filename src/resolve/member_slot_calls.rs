@@ -52,16 +52,17 @@ impl Checker<'_> {
                 }
             }
         }
-        let mut declared_beside_cast = self.declared_members_beside_smart_cast(
-            scope,
-            &tower_rung,
-            rt,
-            name,
-            &member_overloads,
+        let mut beside_cast =
+            self.members_beside_smart_cast(scope, &tower_rung, rt, name, &member_overloads);
+        let beside_count = beside_cast
+            .iter()
+            .map(|group| group.members.len())
+            .sum::<usize>();
+        member_overloads.extend(
+            beside_cast
+                .iter()
+                .flat_map(|group| group.members.iter().cloned()),
         );
-        if let Some((_, members)) = &declared_beside_cast {
-            member_overloads.extend(members.iter().cloned());
-        }
         let mut extension_overloads = callables
             .functions()
             .iter()
@@ -163,22 +164,20 @@ impl Checker<'_> {
                     mapping: Some(&mut mapping),
                 },
             );
-            // Candidates of the declared type are discriminated when they are ambiguous with the
+            // Candidates beside the cast are discriminated when they are ambiguous with the
             // narrowed type's: the call keeps the smart-cast scope's.
-            if let (
-                Some(CallableCandidateSelection::Ambiguous(_, positions)),
-                Some((_, declared)),
-            ) = (&selection, &declared_beside_cast)
-            {
-                let declared_start =
-                    inner_constructors.len() + member_overloads.len() - declared.len();
-                let from_declared = |position: &usize| {
-                    (declared_start..declared_start + declared.len()).contains(position)
-                };
-                if positions.iter().any(from_declared) && !positions.iter().all(from_declared) {
-                    member_overloads.truncate(member_overloads.len() - declared.len());
-                    declared_beside_cast = None;
-                    continue;
+            if let Some(CallableCandidateSelection::Ambiguous(_, positions)) = &selection {
+                if !beside_cast.is_empty() {
+                    let beside_start =
+                        inner_constructors.len() + member_overloads.len() - beside_count;
+                    let beside = |position: &usize| {
+                        (beside_start..beside_start + beside_count).contains(position)
+                    };
+                    if positions.iter().any(beside) && !positions.iter().all(beside) {
+                        member_overloads.truncate(member_overloads.len() - beside_count);
+                        beside_cast.clear();
+                        continue;
+                    }
                 }
             }
             break (
@@ -313,18 +312,22 @@ impl Checker<'_> {
             }
         };
 
-        let from_declared_type = declared_beside_cast
-            .as_ref()
-            .and_then(|(declared, members)| {
-                members
-                    .iter()
-                    .any(|member| {
-                        crate::symbol_resolver::same_callable_declaration(member, &selected)
-                            && member.semantic_params() == selected.semantic_params()
-                    })
-                    .then_some(*declared)
-            });
-        let unnarrowed = from_declared_type
+        let selected_beside = beside_cast.iter().find(|group| {
+            group.members.iter().any(|member| {
+                crate::symbol_resolver::same_callable_declaration(member, &selected)
+                    && member.semantic_params() == selected.semantic_params()
+            })
+        });
+        // A member of a type only a cast proved is called through that smart cast.
+        if let (Some(group), Some(receiver)) = (
+            selected_beside.filter(|group| !group.declared),
+            tower_rung.explicit_receiver,
+        ) {
+            self.project_receiver_view(receiver, group.view);
+        }
+        let unnarrowed = selected_beside
+            .filter(|group| group.declared || tower_rung.explicit_receiver.is_none())
+            .map(|group| group.view)
             .or_else(|| self.unnarrowed_member_receiver(scope, &tower_rung, rt, &selected));
         match unnarrowed {
             Some(declared) => self.unnarrowed_reads.dispatch_calls.insert(call, declared),
