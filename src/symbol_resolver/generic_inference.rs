@@ -2205,7 +2205,7 @@ pub(crate) fn infer_generic_return_bindings(
 }
 
 /// `expected` with every star- or `out`-projected argument made unknown.
-fn without_projected_arguments(expected: Ty) -> Ty {
+pub(crate) fn without_projected_arguments(expected: Ty) -> Ty {
     let projected = |argument: &Ty| {
         matches!(
             argument.kind(),

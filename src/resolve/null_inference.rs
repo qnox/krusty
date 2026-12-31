@@ -120,6 +120,8 @@ impl Checker<'_> {
         signature: &crate::libraries::GenericSig,
         expected: Ty,
     ) -> crate::symbol_resolver::GSigBinds {
+        // A star or `out` projection is no type argument, so it infers no formal.
+        let expected = crate::symbol_resolver::without_projected_arguments(expected);
         // A conflicting expectation infers nothing; the call reports that on its own.
         let mut evidence = self
             .contextual_lambda_result_bindings(signature, expected)
