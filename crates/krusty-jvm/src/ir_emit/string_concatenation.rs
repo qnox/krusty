@@ -4,6 +4,7 @@
 //! semantic values to the physical reference slots those shapes consume.
 
 use super::*;
+use crate::value_classes::aggregate_boundaries::is_type_parameter_value;
 use krusty::kt_string::KtString;
 use krusty::types::TyKind;
 
@@ -61,7 +62,12 @@ impl Emitter<'_> {
                 code.invokevirtual(method, 0, 1);
             } else {
                 // A reference is passed to `valueOf(Object)`, which a smart cast reaches uncast.
-                self.emit_template_part(part, code);
+                let ty = if self.emit_unsigned_type_parameter_box(part, code).is_some() {
+                    Ty::obj("java/lang/Object")
+                } else {
+                    self.emit_template_part(part, code);
+                    ty
+                };
                 // A value class is rendered by its `toString-impl`, which already answers the
                 // `String` the template is.
                 if !self.rendered_by_value_class_to_string(part) {
@@ -154,6 +160,8 @@ impl Emitter<'_> {
             unit
         } else if self.emit_unsigned_text(concat, part, code) {
             Ty::String
+        } else if self.emit_unsigned_type_parameter_box(part, code).is_some() {
+            Ty::obj("java/lang/Object")
         } else if let Some(part_ty) = self.emit_sub_int_template_unbox(part, code) {
             part_ty
         } else {
@@ -173,7 +181,10 @@ impl Emitter<'_> {
             .ir
             .physical_type(part)
             .is_some_and(|physical| self.is_value_class_ty(&physical));
-        !boxed && !semantic.is_nullable() && self.is_value_class_ty(&semantic)
+        !boxed
+            && !semantic.is_nullable()
+            && !is_type_parameter_value(semantic)
+            && self.is_value_class_ty(&semantic)
     }
 
     /// The unsigned value template `part` renders, with its type: the operand of the conversion the
@@ -197,6 +208,79 @@ impl Emitter<'_> {
             .logical_type(part)
             .filter(|ty| !ty.is_nullable() && ty.is_unsigned())
             .map(|ty| (ty, part))
+    }
+
+    /// The unsigned class bounding the type parameter template `part` has as its type. kotlinc
+    /// renders such a value through its box, as it does any other type parameter's.
+    fn unsigned_type_parameter_part(&self, part: u32) -> Option<Ty> {
+        let mut ty = self.ir.logical_type(part)?;
+        let mut is_type_parameter = false;
+        loop {
+            ty = match ty.kind() {
+                TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
+                    is_type_parameter = true;
+                    bound
+                }
+                TyKind::DefinitelyNotNull(inner) => inner,
+                TyKind::Nullable(inner) if is_type_parameter => inner,
+                _ => break,
+            };
+        }
+        (is_type_parameter && ty.is_unsigned()).then_some(ty)
+    }
+
+    /// The bare value of the class that bounds the type parameter template `part` has as its type,
+    /// when the part holds it unboxed.
+    fn type_parameter_carrier(&self, part: u32) -> Option<u32> {
+        if self
+            .ir
+            .logical_type(part)
+            .is_some_and(is_type_parameter_value)
+        {
+            if let Some(carrier) = boxed_carrier(self.ir, part) {
+                return Some(carrier);
+            }
+        }
+        self.unsigned_type_parameter_part(part)?;
+        let unboxes = matches!(
+            *self.ir.expr(part),
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if self.value_ty(arg).is_reference()
+        );
+        (!unboxes && self.value_ty(part).is_jvm_scalar()).then_some(part)
+    }
+
+    /// Leave template `part` on the stack as the box of the unsigned class that bounds its type
+    /// parameter, and answer the static type it has there if it was such a part. A part read out of
+    /// a reference slot is that box already, of the slot's type.
+    fn emit_unsigned_type_parameter_box(
+        &mut self,
+        part: u32,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let class = self.unsigned_type_parameter_part(part)?;
+        if let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = *self.ir.expr(part)
+        {
+            let slot = self.value_ty(arg);
+            if slot.is_reference() {
+                self.emit_consumed_operand(arg, code);
+                return Some(slot);
+            }
+        }
+        self.emit_value(part, code);
+        let ty = self.value_ty(part);
+        if ty.is_jvm_scalar() {
+            self.box_scalar_operand(class, code);
+            return Some(Ty::obj("java/lang/Object"));
+        }
+        Some(ty)
     }
 
     /// Leave the text of an unsigned template `part` on the stack and answer whether it was one.
@@ -256,7 +340,11 @@ impl Emitter<'_> {
         }
         // Either text is appended at the value class's static type, which selects `append(Object)`
         // as kotlinc does.
-        if self.emit_unsigned_text(concat, expression, code) {
+        if self.emit_unsigned_text(concat, expression, code)
+            || self
+                .emit_unsigned_type_parameter_box(expression, code)
+                .is_some()
+        {
             self.mark_expression_start(concat, code);
             self.append_top(Ty::obj("java/lang/Object"), code);
             return;
@@ -373,8 +461,21 @@ impl Emitter<'_> {
         if self.emit_unsigned_text(concat, part, code) {
             return Ty::String;
         }
-        let ty = self.value_ty(part);
+        if self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::JvmIndyTemplateRendersCarrierOfTypeParameter)
+        {
+            if let Some(carrier) = self.type_parameter_carrier(part) {
+                self.emit_value(carrier, code);
+                return self.value_ty(carrier);
+            }
+        }
         let object = Ty::obj("java/lang/Object");
+        if let Some(ty) = self.emit_unsigned_type_parameter_box(part, code) {
+            return ty;
+        }
+        let ty = self.value_ty(part);
         if !ty.is_reference() {
             // A generic declaration's result read as a primitive reaches the bootstrap as the box
             // the declaration returns, as kotlinc passes it, with no cast or unboxing.
@@ -569,6 +670,38 @@ impl Emitter<'_> {
             .cw
             .methodref("java/lang/StringBuilder", "append", descriptor);
         code.invokevirtual(method, slot_words(ty) as i32, 1);
+    }
+}
+
+/// The value the value-class pass boxed at `part`: the operand of its `box-impl` call, or of the
+/// null-preserving form of one.
+fn boxed_carrier(ir: &IrFile, part: u32) -> Option<u32> {
+    match ir.expr(part) {
+        IrExpr::Call { callee, args, .. } => match (&**callee, args.as_slice()) {
+            (Callee::Static { name, .. }, &[carrier]) if name == "box-impl" => Some(carrier),
+            _ => None,
+        },
+        IrExpr::Block {
+            stmts,
+            value: Some(guard),
+        } if ir.jvm_value_class_null_guards.contains(guard) => {
+            match (ir.expr(*stmts.first()?), ir.expr(*guard)) {
+                (
+                    IrExpr::Variable {
+                        init: Some(carrier),
+                        ..
+                    },
+                    IrExpr::When { branches, .. },
+                ) if branches
+                    .last()
+                    .is_some_and(|&(_, boxed)| boxed_carrier(ir, boxed).is_some()) =>
+                {
+                    Some(*carrier)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

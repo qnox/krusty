@@ -1200,6 +1200,16 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [WasmJs, WasmWasi],
     }
+    /// kotlinc hands an `invokedynamic` string template (a JVM target of 9 or later) the bare value
+    /// of a type parameter bounded by a value class. `"n$t"` for `T : UInt` prints the signed
+    /// `Int`, and for `T : Name` the value `Name` wraps rather than its `toString()`. A template of
+    /// `$t` alone, and every template below JVM 9, takes the box and prints the value.
+    JvmIndyTemplateRendersCarrierOfTypeParameter {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
     /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower
     /// no read of an atomic array but its elements', and reject `size` ("Function invocation is
