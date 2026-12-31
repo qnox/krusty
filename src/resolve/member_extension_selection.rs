@@ -600,6 +600,7 @@ impl Checker<'_> {
                 return Err(());
             }
         };
+        self.settle_member_extension_result(scope, &mut candidate, span);
         if candidate.visibility != Visibility::Public {
             self.reject_callable_if_inaccessible(
                 candidate.visibility,
@@ -693,9 +694,13 @@ pub(super) fn member_extension_lambda_shape_with(
 ) -> MemberExtensionLambdaShape {
     let arguments = call.args.len();
     let mut plans = Vec::new();
-    for shape in
-        member_extension_function_shapes_in(source, receivers, call.extension_receiver, call.name)
-    {
+    for shape in member_extension_function_shapes_in(
+        source,
+        probes.body_local,
+        receivers,
+        call.extension_receiver,
+        call.name,
+    ) {
         let Some(instantiated) = instantiate_member_extension_with(
             source,
             probes,

@@ -1005,6 +1005,35 @@ impl Checker<'_> {
     /// Force a later body-local member while its declaring class scope is still on the stack.
     /// The complete checker output is retained, so this is dependency scheduling within Pass 2,
     /// not a signature-only precheck and not an additional body pass.
+    /// Replace the `Pending` result of a selected body-local member extension with the one its
+    /// body infers, checking that body now. `callee` is where a recursive inference is reported.
+    pub(super) fn settle_member_extension_result(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        candidate: &mut super::MemberExtensionFunctionCandidate,
+        callee: Span,
+    ) {
+        if !candidate.ret.mentions_pending() {
+            return;
+        }
+        let inferred = match self.force_local_method_dependency(scope, candidate.stable_declaration)
+        {
+            LocalMethodDemand::Complete(Some(inferred)) => inferred,
+            LocalMethodDemand::Recursive => {
+                self.diags.error(callee, super::RECURSIVE_INFERENCE_MESSAGE);
+                Ty::Error
+            }
+            LocalMethodDemand::Complete(None) => Ty::Error,
+            LocalMethodDemand::NotScheduled => return,
+        };
+        candidate.ret =
+            crate::symbol_resolver::ty_subst_keep_unbound(inferred, &candidate.bindings);
+        candidate.physical_ret = inferred;
+        if let Some(generic) = candidate.generic_sig.as_mut() {
+            generic.ret = inferred;
+        }
+    }
+
     pub(super) fn force_local_method_dependency(
         &mut self,
         scope: &CheckerScope<'_>,

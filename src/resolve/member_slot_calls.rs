@@ -63,37 +63,12 @@ impl Checker<'_> {
                 .iter()
                 .flat_map(|group| group.members.iter().cloned()),
         );
-        let mut extension_overloads = callables
+        let extension_overloads = callables
             .functions()
             .iter()
             .filter(|candidate| candidate.kind == crate::libraries::FnKind::Extension)
             .cloned()
             .collect::<Vec<_>>();
-        for receiver in self.implicit_receivers(scope) {
-            let Some(owner) =
-                crate::symbol_resolver::member_scope_receiver(receiver.ty).obj_internal()
-            else {
-                continue;
-            };
-            let Some(local) = self
-                .checked_local_methods
-                .get(&owner)
-                .and_then(|methods| methods.get(name))
-            else {
-                continue;
-            };
-            extension_overloads.extend(
-                local
-                    .iter()
-                    .filter(|candidate| candidate.kind == crate::libraries::FnKind::Extension)
-                    .map(|candidate| {
-                        let mut candidate = candidate.clone();
-                        candidate.scope_rank = u32::try_from(receiver.receiver_depth)
-                            .expect("implicit receiver depth exceeds callable rank");
-                        candidate
-                    }),
-            );
-        }
         // Kotlin's member level holds the receiver's member functions together with the
         // constructors of the inner classifier it exposes under the same name. With member
         // functions present both families are one candidate list, selected once below. Without

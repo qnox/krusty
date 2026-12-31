@@ -2076,6 +2076,7 @@ impl Checker<'_> {
                     self,
                     &receivers,
                     MemberExtensionProbes {
+                        body_local: Some(&self.checked_local_methods),
                         explicit_context_arguments: self.file.language.explicit_context_arguments,
                         deferred_type_variables: &self.active_postponed_type_variables(),
                         select_context_arguments: &|parameters| {

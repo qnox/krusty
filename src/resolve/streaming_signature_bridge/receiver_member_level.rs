@@ -77,6 +77,7 @@ impl ProductionSignatureSemantics<'_> {
             .collect::<Vec<_>>();
         super::super::member_extension_function_shapes_in(
             &source,
+            None,
             &receivers,
             extension_receiver,
             spelling,

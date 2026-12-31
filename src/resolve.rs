@@ -3882,6 +3882,7 @@ fn applied_symbol_hierarchy(source: &dyn SymbolSource, root: Ty) -> Vec<(TypeNam
 /// solving calls it directly — Pass 1 has no body and therefore no `Checker`.
 fn member_extension_function_shapes_in(
     source: &dyn SymbolSource,
+    body_local: Option<&member_extension_declarations::BodyLocalCallables>,
     receivers: &[ImplicitReceiver],
     extension_receiver: Ty,
     name: &str,
@@ -3896,7 +3897,7 @@ fn member_extension_function_shapes_in(
                 functions,
                 bindings: class_bindings,
                 input_bounds,
-            } = member_extension_declarations::at_receiver(source, owner_ty, name);
+            } = member_extension_declarations::at_receiver(source, body_local, owner_ty, name);
             crate::trace_compiler!(
                 "resolve",
                 "member extension scope name={name} dispatch={:?} owner={owner} declarations={}",
@@ -22392,6 +22393,7 @@ impl<'a> Checker<'a> {
     ) -> Vec<MemberExtensionFunctionShape> {
         member_extension_function_shapes_in(
             &self.fed_source(),
+            Some(&self.checked_local_methods),
             &member_extension_selection::ordinary_dispatch_first(
                 scope,
                 self.implicit_receivers(scope),
@@ -22425,7 +22427,13 @@ fn member_extension_function_with(
     let (mut candidates, mut convention_candidates, mut rejected_candidates) =
         (Vec::new(), Vec::new(), Vec::new());
     let full_arg_tys = arg_tys.iter().copied().map(Some).collect::<Vec<_>>();
-    for shape in member_extension_function_shapes_in(source, receivers, extension_receiver, name) {
+    for shape in member_extension_function_shapes_in(
+        source,
+        probes.body_local,
+        receivers,
+        extension_receiver,
+        name,
+    ) {
         if member_extension_selection::exclude_delegate_convention(
             &shape,
             selection,
@@ -42792,6 +42800,7 @@ impl<'a> Checker<'a> {
     ) -> R {
         let deferred_type_variables = self.active_postponed_type_variables();
         f(MemberExtensionProbes {
+            body_local: Some(&self.checked_local_methods),
             explicit_context_arguments: self.file.language.explicit_context_arguments,
             deferred_type_variables: &deferred_type_variables,
             select_context_arguments: &|parameters| {
