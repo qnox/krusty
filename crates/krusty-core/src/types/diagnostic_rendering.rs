@@ -57,6 +57,10 @@ pub(super) fn function_type(
                     format!("({rendered}).")
                 }
             }
+            // A nullable classifier reads unambiguously: `String?.() -> Int`.
+            TyKind::Nullable(inner) if matches!(inner.kind(), TyKind::Obj(..)) => {
+                format!("{}.", render(receiver))
+            }
             TyKind::Nullable(_)
             | TyKind::PlatformNullable(_)
             | TyKind::DefinitelyNotNull(_)
