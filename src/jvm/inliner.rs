@@ -248,7 +248,7 @@ fn preprocess_node_before_inline(
     // A body already inlined into this one was preprocessed on its own, whether or not this one
     // suspends; FixStack then renumbers its locals.
     let mut node = node;
-    crate::jvm::bytecode_passes::spliced_locals::preprocess_spliced_bodies(&mut node);
+    crate::jvm::bytecode_passes::spliced_locals::preprocess_bodies_before_fix_stack(&mut node);
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
     crate::jvm::bytecode_passes::coroutines::process_uninitialized_stores(&mut editable)

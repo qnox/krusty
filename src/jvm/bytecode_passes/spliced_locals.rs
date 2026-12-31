@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 
 use super::analysis::{analyze_liveness_with_graph, ControlFlowGraph, VariableLiveness};
+use super::coroutines::markers::{is_after_inline_marker, is_before_inline_marker};
 use super::insn_list::{EditableMethod, NodeId};
 use super::optimization_limits::fits_optimization;
 use crate::jvm::inliner::local_sorter::{instruction_slot, local_width, Sorter};
@@ -298,8 +299,42 @@ fn replace_in_place<T>(
 /// its range, with the caller's locals below the range's first local left alone. The range's
 /// labels stay. A body the analysis does not model, or a rewrite that would drop a label a table
 /// outside the body still names, is left as it is.
-pub(crate) fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
-    let ranges = method.inline_local_ranges.clone();
+fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
+    preprocess_ranges(method, method.inline_local_ranges.clone())
+}
+
+/// The bodies to preprocess before FixStack runs over `method`: those outside every inline-call
+/// bracket and holding none. FixStack lays a bracketed body's saved operand stack out over the
+/// accesses the body still has.
+pub(crate) fn preprocess_bodies_before_fix_stack(method: &mut MethodNode) -> bool {
+    let mut open = 0_usize;
+    let depths: Vec<usize> = method
+        .nodes
+        .iter()
+        .map(|node| {
+            if is_before_inline_marker(node) {
+                open += 1;
+            } else if is_after_inline_marker(node) {
+                open = open.saturating_sub(1);
+            }
+            open
+        })
+        .collect();
+    let positions = Positions::new(method);
+    let ranges = method
+        .inline_local_ranges
+        .iter()
+        .filter(|range| {
+            depths[positions.nodes(range.start, range.end)]
+                .iter()
+                .all(|&depth| depth == 0)
+        })
+        .cloned()
+        .collect();
+    preprocess_ranges(method, ranges)
+}
+
+fn preprocess_ranges(method: &mut MethodNode, ranges: Vec<InlineLocalRange>) -> bool {
     let mut changed = false;
     for scope in ranges {
         let positions = Positions::new(method);

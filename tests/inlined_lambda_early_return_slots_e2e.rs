@@ -19,7 +19,47 @@ class Lister {
         }
 }
 "#;
-    let classes = common::classes_against_kotlinc_module(&[("Lister.kt", SRC)]);
+    assert_identical("Lister.kt", SRC);
+}
+
+fn assert_identical(name: &str, source: &str) {
+    let classes = common::classes_against_kotlinc_module(&[(name, source)]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn an_early_return_through_a_finally_keeps_its_result_slot_clear_of_the_finalizer() {
+    const SRC: &str = r#"import kotlin.coroutines.*
+
+suspend fun pause(l: String): String = suspendCoroutine { it.resume(l) }
+
+suspend fun h(s: String): Int = s.run {
+    try {
+        val q = toIntOrNull() ?: return@run 5
+        q + pause("a").length
+    } finally {
+        println("f")
+    }
+}
+"#;
+    assert_identical("Finally.kt", SRC);
+}
+
+#[test]
+fn a_nested_run_over_a_saved_operand_stack_keeps_kotlincs_slots() {
+    const SRC: &str = r#"import kotlin.coroutines.*
+
+suspend fun pause(l: String): String = suspendCoroutine { it.resume(l) }
+
+suspend fun b(items: List<String?>): Int {
+    var s = 0
+    items.forEach { i ->
+        val k = i ?: return@forEach
+        s += pause(k).run { if (length > 2) return@run 1; 2 }
+    }
+    return s
+}
+"#;
+    assert_identical("NestedRun.kt", SRC);
 }

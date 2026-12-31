@@ -412,6 +412,21 @@ impl FrameMap {
         self.record_growth();
     }
 
+    /// Move the cursor above every floating local, for code that runs while their values are
+    /// still to be read (a `finally` between a `return`'s store and its landing). Returns the
+    /// cursor to give back to [`Self::release_floating`].
+    pub(super) fn hold_floating(&mut self) -> u16 {
+        let cursor = self.size;
+        let top = self.floating.iter().map(|f| f.slot + f.words).max();
+        self.size = cursor.max(top.unwrap_or(0));
+        cursor
+    }
+
+    /// Give back the cursor [`Self::hold_floating`] moved.
+    pub(super) fn release_floating(&mut self, cursor: u16) {
+        self.size = cursor;
+    }
+
     /// The first slot at or above `slot` where `words` slots overlap no floating local.
     fn clear_of_floating(&self, mut slot: u16, words: u16) -> u16 {
         while let Some(floating) = self
