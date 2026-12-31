@@ -14039,15 +14039,13 @@ impl<'a> Checker<'a> {
         // lexical inventory: the physical view follows enclosing bounds to their erasure, while the
         // semantic view retains the enclosing declaration's stable type-parameter identity.
         let visible_tparams = scope.visible_tparams();
-        let resolve_lexical_classifier = |name: &str| self.select_classifier(scope, name).found();
+        let bound_names = self.bound_names(scope);
         let physical_tparams =
             visible_tparams.extended_with(&f.type_params, &f.type_param_bounds, &|name| {
-                resolve_lexical_classifier(name)
+                self.select_classifier(scope, name).found()
             });
         let semantic_tparams = visible_tparams
-            .symbolic_extended_with(&f.type_params, &f.type_param_bounds, &|name| {
-                resolve_lexical_classifier(name)
-            })
+            .symbolic_extended_with(&f.type_params, &f.type_param_bounds, &bound_names)
             .alpha_renamed_declaration(
                 &f.type_params,
                 self.compilation_id,
@@ -30377,10 +30375,9 @@ impl<'a> Checker<'a> {
                 false,
             )
         } else {
+            let bound_names = self.bound_names(scope);
             visible_type_parameters
-                .symbolic_extended_with(&cl.type_params, &cl.type_param_bounds, &|name| {
-                    self.select_classifier(scope, name).found()
-                })
+                .symbolic_extended_with(&cl.type_params, &cl.type_param_bounds, &bound_names)
                 .alpha_renamed_declaration(
                     &cl.type_params,
                     self.compilation_id,

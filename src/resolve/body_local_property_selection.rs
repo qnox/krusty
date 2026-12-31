@@ -102,7 +102,7 @@ impl Checker<'_> {
                 .symbolic_extended_with(
                     &property.type_params,
                     &property.type_param_bounds,
-                    &|name| self.select_classifier(&header_scope, name).found(),
+                    &self.bound_names(&header_scope),
                 )
                 .alpha_renamed_declaration(
                     &property.type_params,

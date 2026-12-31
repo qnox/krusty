@@ -129,9 +129,7 @@ pub(in crate::resolve) fn publish_source_alias(
     scope: &SourceAliasScope<'_>,
     diags: &mut DiagSink,
 ) {
-    let symbolic = TParams::symbolic_from_decl_with(alias.formals, &[], &|candidate| {
-        scope.names.get_class(candidate)
-    });
+    let symbolic = TParams::symbolic_from_decl_with(alias.formals, &[], scope.names);
     let visible = VisibleTypeAliases::new(scope.visible_aliases);
     // Recursion is a property of the declarations, so it is read through every visible alias,
     // including the ones already found to be recursive.

@@ -11,6 +11,7 @@ use crate::diagnostic_wording::unresolved_type_reference;
 use crate::types::FunctionTypeKinds;
 use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TyKind, TypeName};
 
+use super::type_parameter_scope::BoundNames;
 use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};
 
 fn default_classifier_internal(name: &str) -> Option<TypeName> {
@@ -515,6 +516,97 @@ fn report_suspend_kind_conflict(
              Detected type conversions: [suspend, @{name}]"
         ),
     );
+}
+
+impl BoundNames for ClassNames {
+    fn classifier(&self, name: &str) -> Option<TypeName> {
+        self.get(name)
+    }
+
+    fn function_annotations(&self, reference: &TypeRef) -> Vec<FnAnnotation> {
+        declared_function_annotations(reference, self)
+    }
+
+    fn function_type_kinds(&self) -> FunctionTypeKinds {
+        ClassNames::function_type_kinds(self).clone()
+    }
+}
+
+/// How a bound's classifier name binds.
+type ClassifierOf<'a> = &'a dyn Fn(&str) -> Option<TypeName>;
+
+/// A written bound read in a checked scope.
+pub(super) struct CheckedBoundNames<'a, 'c> {
+    checker: &'a Checker<'c>,
+    scope: &'a CheckerScope<'a>,
+    /// The classifier binding, when it is not the scope's own selection.
+    classifier: Option<ClassifierOf<'a>>,
+}
+
+impl BoundNames for CheckedBoundNames<'_, '_> {
+    fn classifier(&self, name: &str) -> Option<TypeName> {
+        match self.classifier {
+            Some(classifier) => classifier(name),
+            None => self.checker.select_classifier(self.scope, name).found(),
+        }
+    }
+
+    fn function_annotations(&self, reference: &TypeRef) -> Vec<FnAnnotation> {
+        self.checker
+            .written_function_annotations(self.scope, reference)
+    }
+
+    fn function_type_kinds(&self) -> FunctionTypeKinds {
+        self.checker.native_plugins.function_type_kinds().clone()
+    }
+}
+
+/// A written bound read in a streamed declaration's header.
+pub(super) struct StreamedBoundNames<'a, F> {
+    pub(super) headers: &'a crate::fir::StreamedHeaderModule,
+    pub(super) table: &'a SymbolTable,
+    pub(super) source: crate::fir::SourceFileId,
+    pub(super) classifier: F,
+}
+
+impl<F: Fn(&str) -> Option<TypeName>> BoundNames for StreamedBoundNames<'_, F> {
+    fn classifier(&self, name: &str) -> Option<TypeName> {
+        (self.classifier)(name)
+    }
+
+    fn function_annotations(&self, reference: &TypeRef) -> Vec<FnAnnotation> {
+        bound_function_type_annotations(self.headers, self.table, self.source, reference)
+    }
+
+    fn function_type_kinds(&self) -> FunctionTypeKinds {
+        self.table.function_type_kinds().clone()
+    }
+}
+
+impl<'c> Checker<'c> {
+    pub(super) fn bound_names<'a>(
+        &'a self,
+        scope: &'a CheckerScope<'a>,
+    ) -> CheckedBoundNames<'a, 'c> {
+        CheckedBoundNames {
+            checker: self,
+            scope,
+            classifier: None,
+        }
+    }
+
+    /// [`Self::bound_names`] binding classifiers through `classifier`.
+    pub(super) fn bound_names_through<'a>(
+        &'a self,
+        scope: &'a CheckerScope<'a>,
+        classifier: ClassifierOf<'a>,
+    ) -> CheckedBoundNames<'a, 'c> {
+        CheckedBoundNames {
+            checker: self,
+            scope,
+            classifier: Some(classifier),
+        }
+    }
 }
 
 impl Checker<'_> {

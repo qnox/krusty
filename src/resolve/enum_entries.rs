@@ -698,9 +698,11 @@ impl Checker<'_> {
                     let property_scope = entry_scope.child(ScopeKind::Function { receiver: None });
                     let property_tparams = property_scope
                         .visible_tparams()
-                        .symbolic_extended_with(&bp.type_params, &bp.type_param_bounds, &|name| {
-                            checker.select_classifier(&property_scope, name).found()
-                        })
+                        .symbolic_extended_with(
+                            &bp.type_params,
+                            &bp.type_param_bounds,
+                            &checker.bound_names(&property_scope),
+                        )
                         .alpha_renamed_declaration(
                             &bp.type_params,
                             checker.compilation_id,

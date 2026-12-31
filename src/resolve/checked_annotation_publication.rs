@@ -1122,7 +1122,7 @@ impl Checker<'_> {
             .symbolic_extended_with(
                 &function.type_params,
                 &function.type_param_bounds,
-                &|name| self.select_classifier(&method_scope, name).found(),
+                &self.bound_names(&method_scope),
             )
             .alpha_renamed_declaration(
                 &function.type_params,

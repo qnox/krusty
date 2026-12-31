@@ -2071,7 +2071,7 @@ fn infer_function_return_ty(
         &TParams::symbolic_from_decl_with(
             &function.type_params,
             &function.type_param_bounds,
-            &resolve,
+            &checker.bound_names_through(&root, &resolve),
         ),
         |name| function.reified_type_params.contains(name),
     );
@@ -2154,7 +2154,7 @@ fn infer_local_class_member_ty(
         &TParams::symbolic_from_decl_with(
             &function.type_params,
             &function.type_param_bounds,
-            &resolve,
+            &checker.bound_names_through(&root, &resolve),
         ),
         |name| function.reified_type_params.contains(name),
     );
@@ -2211,10 +2211,11 @@ fn infer_class_member_ty(
     };
     // The dispatch rung carries the APPLIED type (`C<T>`, not the raw `C`), which is what member
     // bodies resolve against.
+    let root = CheckerScope::root();
     let class_tparams = TParams::symbolic_from_decl_with(
         &class.type_params,
         &class.type_param_bounds,
-        &class_internal_resolver(table),
+        &checker.bound_names_through(&root, &class_internal_resolver(table)),
     )
     .alpha_renamed_declaration(
         &class.type_params,
@@ -2230,7 +2231,6 @@ fn infer_class_member_ty(
             .map(|name| class_tparams.bound(name))
             .collect::<Vec<_>>(),
     );
-    let root = CheckerScope::root();
     let dispatch_scope = root.dispatch_receiver_child(dispatch);
     let scope = &dispatch_scope;
     scope.declare_tparams(&class.type_params, &class_tparams, |_| false);
@@ -2311,17 +2311,21 @@ fn infer_member_ext_property_ty(
     else {
         return Ty::Error;
     };
+    let root = CheckerScope::root();
     let resolve = class_internal_resolver(table);
     // The class's formals carry the declaration-owned identity here too: without it the getter's
     // `T` is a different variable from the class's own and `Wrapper<T>` comes back `Wrapper<Any>`.
-    let class_tparams =
-        TParams::symbolic_from_decl_with(&class.type_params, &class.type_param_bounds, &resolve)
-            .alpha_renamed_declaration(
-                &class.type_params,
-                checker.compilation_id,
-                file_index,
-                class.span.lo,
-            );
+    let class_tparams = TParams::symbolic_from_decl_with(
+        &class.type_params,
+        &class.type_param_bounds,
+        &checker.bound_names_through(&root, &resolve),
+    )
+    .alpha_renamed_declaration(
+        &class.type_params,
+        checker.compilation_id,
+        file_index,
+        class.span.lo,
+    );
     let dispatch = Ty::obj_args_name(
         internal,
         &class
@@ -2330,7 +2334,6 @@ fn infer_member_ext_property_ty(
             .map(|name| class_tparams.bound(name))
             .collect::<Vec<_>>(),
     );
-    let root = CheckerScope::root();
     let dispatch_scope = root.dispatch_receiver_child(dispatch);
     let scope = &dispatch_scope;
     scope.declare_tparams(&class.type_params, &class_tparams, |_| false);
@@ -2345,7 +2348,11 @@ fn infer_member_ext_property_ty(
     scope.declare_tparams(
         &property.type_params,
         &class_tparams
-            .symbolic_extended_with(&property.type_params, &property.type_param_bounds, &resolve)
+            .symbolic_extended_with(
+                &property.type_params,
+                &property.type_param_bounds,
+                &checker.bound_names_through(&root, &resolve),
+            )
             .alpha_renamed_declaration(
                 &property.type_params,
                 checker.compilation_id,
@@ -2422,6 +2429,7 @@ fn infer_method_return_ty(
     else {
         return Ty::Error;
     };
+    let root = CheckerScope::root();
     let resolve = class_internal_resolver(table);
     // The class's formals carry the DECLARATION-owned identity, as they do when a member property is
     // typed. Without it the body's `T` is a different variable from the class's own, and every read
@@ -2430,14 +2438,17 @@ fn infer_method_return_ty(
     // bound (`fun get() = value` comes back `Any`), and a symbolic one under its source name is not
     // what the call substitutes against: the receiver's bindings are keyed by that same declaration
     // identity, so `T` under any other key passes through unsubstituted.
-    let class_tparams =
-        TParams::symbolic_from_decl_with(&class.type_params, &class.type_param_bounds, &resolve)
-            .alpha_renamed_declaration(
-                &class.type_params,
-                checker.compilation_id,
-                file_index,
-                class.span.lo,
-            );
+    let class_tparams = TParams::symbolic_from_decl_with(
+        &class.type_params,
+        &class.type_param_bounds,
+        &checker.bound_names_through(&root, &resolve),
+    )
+    .alpha_renamed_declaration(
+        &class.type_params,
+        checker.compilation_id,
+        file_index,
+        class.span.lo,
+    );
     let dispatch = Ty::obj_args_name(
         internal,
         &class
@@ -2446,7 +2457,6 @@ fn infer_method_return_ty(
             .map(|name| class_tparams.bound(name))
             .collect::<Vec<_>>(),
     );
-    let root = CheckerScope::root();
     let dispatch_scope = root.dispatch_receiver_child(dispatch);
     let scope = &dispatch_scope;
     scope.declare_tparams(&class.type_params, &class_tparams, |_| false);
@@ -2470,7 +2480,11 @@ fn infer_method_return_ty(
     rung.declare_tparams(
         &method.type_params,
         &class_tparams
-            .symbolic_extended_with(&method.type_params, &method.type_param_bounds, &resolve)
+            .symbolic_extended_with(
+                &method.type_params,
+                &method.type_param_bounds,
+                &checker.bound_names_through(&root, &resolve),
+            )
             .alpha_renamed_declaration(
                 &method.type_params,
                 checker.compilation_id,

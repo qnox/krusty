@@ -103,9 +103,11 @@ impl Checker<'_> {
             )
         } else {
             visible_type_parameters
-                .symbolic_extended_with(&f.type_params, &f.type_param_bounds, &|name| {
-                    self.select_classifier(scope, name).found()
-                })
+                .symbolic_extended_with(
+                    &f.type_params,
+                    &f.type_param_bounds,
+                    &self.bound_names(scope),
+                )
                 .alpha_renamed_declaration(
                     &f.type_params,
                     self.compilation_id,
@@ -1190,9 +1192,11 @@ impl Checker<'_> {
                 true,
             )
         } else {
-            TParams::symbolic_from_decl_with(&f.type_params, &f.type_param_bounds, &|name| {
-                self.select_classifier(scope, name).found()
-            })
+            TParams::symbolic_from_decl_with(
+                &f.type_params,
+                &f.type_param_bounds,
+                &self.bound_names(scope),
+            )
             .alpha_renamed_declaration(
                 &f.type_params,
                 self.compilation_id,

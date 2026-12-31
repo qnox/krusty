@@ -4,10 +4,24 @@ use crate::ast::TypeRef;
 use crate::libraries::GenericSig;
 use crate::types::Ty;
 
+use super::super::source_type_resolution::StreamedBoundNames;
 use super::super::SymbolTable;
 
 /// A written bound: its type parameter, syntax, reference and the parameter's declared span.
 pub(super) type DeclaredBound = (String, crate::fir::HeaderTypeId, TypeRef, crate::diag::Span);
+
+/// The names a bound of a declaration in `scope` is read through.
+pub(super) fn bound_names<'a>(
+    semantics: &'a super::ProductionSignatureSemantics<'_>,
+    scope: crate::fir::SignatureScope,
+) -> StreamedBoundNames<'a, impl Fn(&str) -> Option<crate::types::TypeName> + 'a> {
+    StreamedBoundNames {
+        headers: semantics.headers,
+        table: semantics.table,
+        source: scope.source,
+        classifier: move |name: &str| semantics.qualified_type_classifier(scope, name),
+    }
+}
 
 pub(super) fn publish_declared_counts(
     headers: &crate::fir::StreamedHeaderModule,
@@ -192,7 +206,7 @@ pub(super) fn symbolic(
     let provisional = super::super::TParams::symbolic_from_decl_enclosing(
         declared_names,
         &semantic_bounds,
-        &|name| semantics.qualified_type_classifier(scope, name),
+        &bound_names(semantics, scope),
         &|name| {
             // This declaration's own parameter shadows an enclosing parameter with the same name.
             (!declared_names.iter().any(|declared| declared == name))

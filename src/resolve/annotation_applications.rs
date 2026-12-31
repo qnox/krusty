@@ -1385,9 +1385,11 @@ impl Checker<'_> {
             self.check_classifier_own_annotations(&class_scope, &class, current_owner);
             let type_parameters = class_scope
                 .visible_tparams()
-                .symbolic_extended_with(&class.type_params, &class.type_param_bounds, &|name| {
-                    self.select_classifier(&class_scope, name).found()
-                })
+                .symbolic_extended_with(
+                    &class.type_params,
+                    &class.type_param_bounds,
+                    &self.bound_names(&class_scope),
+                )
                 .alpha_renamed_declaration(
                     &class.type_params,
                     self.compilation_id,
