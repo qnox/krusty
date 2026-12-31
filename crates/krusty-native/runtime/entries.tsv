@@ -143,6 +143,7 @@ kt_end_on_uncaught_callback	yields
 kt_enum_entries_of	allocates
 kt_exit	yields
 kt_exit_process	yields
+kt_fail_cast	yields
 kt_gc_add_global_root	locked
 kt_gc_allocate	allocates
 kt_gc_collect	locked
@@ -199,6 +200,7 @@ kt_iterable_map	yields
 kt_iterable_none	yields
 kt_iterable_plus_all	yields
 kt_iterable_plus_element	yields
+kt_iterable_read_only_list	yields
 kt_iterable_reversed	yields
 kt_iterable_sum_of_double	yields
 kt_iterable_sum_of_int	yields
@@ -218,7 +220,7 @@ kt_ktype_parameter_is_reified	yields
 kt_ktype_parameter_name	yields
 kt_ktype_parameter_upper_bounds	yields
 kt_list_contains	yields
-kt_list_empty	yields
+kt_list_empty	allocates
 kt_list_first	yields
 kt_list_get	yields
 kt_list_get_int	yields
@@ -239,6 +241,7 @@ kt_list_of	allocates
 kt_list_single	yields
 kt_list_size	yields
 kt_list_sub_list	yields
+kt_list_viewing	allocates
 kt_long_progression	yields
 kt_long_range	allocates
 kt_long_range_down_to	allocates
@@ -262,7 +265,7 @@ kt_map_put	yields
 kt_map_put_all	yields
 kt_map_remove	yields
 kt_map_set	yields
-kt_map_values	yields
+kt_map_values	allocates
 kt_mod_int	yields
 kt_mod_long	yields
 kt_mutable_collection_add	yields
@@ -282,7 +285,7 @@ kt_mutable_list_add_int	yields
 kt_mutable_list_clear	yields
 kt_mutable_list_copy_of	yields
 kt_mutable_list_ensure_capacity	yields
-kt_mutable_list_new	yields
+kt_mutable_list_new	allocates
 kt_mutable_list_of	yields
 kt_mutable_list_remove	yields
 kt_mutable_list_remove_all	yields
