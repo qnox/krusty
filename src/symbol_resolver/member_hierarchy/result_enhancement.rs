@@ -117,9 +117,10 @@ pub(super) fn intersects(
         && same_override_slot(source, implementation, sibling)
 }
 
-/// Enhance each flexible Java result that an overridden declaration fixes not-null. The
-/// override's own qualifier is absent (its result is flexible), so kotlinc's covariant selection
-/// picks `NOT_NULL` whenever any overridden declaration supplies it.
+/// Enhance each flexible Java result that an overridden declaration fixes not-null or nullable.
+/// The override's own qualifier is absent (its result is flexible), so kotlinc's covariant
+/// selection picks `NOT_NULL` whenever any overridden declaration supplies it, and otherwise
+/// `NULLABLE` when one does.
 pub(super) fn enhance_overriding_flexible_results(
     source: &dyn SymbolSource,
     functions: &mut FunctionSet,
@@ -154,12 +155,20 @@ pub(super) fn enhance_overriding_flexible_results(
             .iter()
             .filter(|inherited| overrides(source, implementation, inherited))
             .collect::<Vec<_>>();
-        if !overridden
-            .iter()
-            .any(|inherited| result_qualifier(inherited) == Some(NullabilityQualifier::NotNull))
-        {
+        // `NOT_NULL` wins over `NULLABLE`; `Hashtable.get`, overriding only `Map.get(): V?`
+        // and Java declarations, returns `V?`.
+        let fixed = |qualifier| {
+            overridden
+                .iter()
+                .any(|inherited| result_qualifier(inherited) == Some(qualifier))
+        };
+        let (enhanced, enhancement) = if fixed(NullabilityQualifier::NotNull) {
+            (enhanced, enhancement)
+        } else if fixed(NullabilityQualifier::Nullable) {
+            (Ty::nullable(enhanced), ResultEnhancement::None)
+        } else {
             continue;
-        }
+        };
         // The marks follow the declared results' shapes, so read both before any substitution. A
         // mapped builtin's declaration takes the builtin's rigid result without the attribute.
         let marks = if enhancement == ResultEnhancement::NotNull {

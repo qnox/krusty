@@ -18,16 +18,19 @@ pub(super) fn typedef_aliases(mapper: &Mapper<'_>, id: TypedefId) -> Option<Vec<
                 TypeAlias {
                     name: format!("{name}Var"),
                     underlying: pointed_of(&info, alias),
+                    annotations: mapper.experimental(),
                 },
                 TypeAlias {
                     name: name.to_string(),
                     underlying: value,
+                    annotations: mapper.experimental(),
                 },
             ]
         }
         Mirror::ByRef { pointed } => vec![TypeAlias {
             name: name.to_string(),
             underlying: pointed,
+            annotations: mapper.experimental(),
         }],
     })
 }
