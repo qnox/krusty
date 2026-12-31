@@ -261,6 +261,7 @@ pub fn lower_file(
     stem: &str,
     entry: Option<Entry>,
     verify: bool,
+    parallel: bool,
 ) -> Result<Lowered, Unsupported> {
     let FileInput {
         #[cfg(feature = "test-support")]
@@ -339,6 +340,7 @@ pub fn lower_file(
     );
 
     let mut lowering = FileLowering {
+        parallel,
         ir,
         source,
         classifiers,
@@ -572,6 +574,8 @@ pub(super) fn extended_elsewhere(
 }
 
 struct FileLowering<'a> {
+    /// `-Xnative-parallel`: the program entry tells the runtime its threads may run in parallel.
+    parallel: bool,
     ir: &'a IrFile,
     /// The global symbols the linked runtime defines.
     runtime_symbols: &'a krusty::fx_hash::HashSet<String>,
