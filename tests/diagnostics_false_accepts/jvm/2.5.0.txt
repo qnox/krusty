@@ -699,7 +699,6 @@ compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/kotli
 compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/kotlinStarProjection.kt
 compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/listSuperType.kt
 compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/simple.kt
-compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/enhancementFromAnnotation.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/throw.kt
 compiler/testData/diagnostics/tests/privateInFile/visibility.kt
 compiler/testData/diagnostics/tests/privateSetterSmartcastsToPublicSetter.kt
