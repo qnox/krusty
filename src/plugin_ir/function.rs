@@ -4,8 +4,8 @@
 use krusty_plugin_api::ir::{
     BlockIr, BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin, CallableIdentity, CallableKind,
     Callee, CatchIr, ClassKind as PluginClassKind, Classifier, Constant, ExpressionIr,
-    ExpressionKind, FunctionIr, Modality, ParameterIr, StatementIr, TryIr, ValueId, VariableIr,
-    Visibility, WhenIr, WhenOrigin,
+    ExpressionKind, FieldWriteIr, FunctionIr, Modality, ParameterIr, StatementIr, TryIr, ValueId,
+    VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 use crate::ast::{AnnotationRef, File, FunBody, FunDecl, Param};
@@ -266,6 +266,7 @@ pub(super) fn encode_function(
         property_positions,
         constructors,
         classes,
+        in_secondary_constructor: false,
         has_dispatch_receiver,
         values: Vec::new(),
         subject_reads: Vec::new(),
@@ -380,6 +381,8 @@ pub(super) struct BodyEncoder<'a, 'o> {
     property_positions: &'a HashMap<DeclarationId, PropertyPosition>,
     constructors: &'a HashMap<DeclarationId, ConstructorPosition>,
     classes: &'a HashMap<DeclarationId, (u32, u32)>,
+    /// Whether the body is a secondary constructor's.
+    pub(super) in_secondary_constructor: bool,
     has_dispatch_receiver: bool,
     /// Lexical stack of active value declarations: optional `<this>`, parameters, then locals in
     /// active scopes.
@@ -423,6 +426,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             property_positions: scope.property_positions,
             constructors: scope.constructors,
             classes: scope.classes,
+            in_secondary_constructor: false,
             has_dispatch_receiver: false,
             values: Vec::new(),
             subject_reads: Vec::new(),
@@ -941,6 +945,25 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 return Ok(ExpressionIr {
                     span: plugin_span(self.offsets, written),
                     kind: ExpressionKind::Call(Box::new(call)),
+                });
+            }
+            FirExprKind::BackingFieldWrite {
+                target,
+                dispatch_receiver,
+                value,
+                conversion,
+            } => {
+                let write = self.field_write(
+                    *target,
+                    dispatch_receiver.as_ref(),
+                    (*value, *conversion),
+                    span,
+                )?;
+                // A write through a written receiver starts at the property's name, as a call does.
+                let written = self.calls.get(span).unwrap_or(span);
+                return Ok(ExpressionIr {
+                    span: plugin_span(self.offsets, written),
+                    kind: ExpressionKind::SetField(Box::new(write)),
                 });
             }
             FirExprKind::Block { statements, result } => {
@@ -1710,6 +1733,43 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             ty: self.ty(ty, span)?,
             type_arguments: Vec::new(),
             arguments,
+        })
+    }
+
+    fn field_write(
+        &mut self,
+        property: PropertyId,
+        dispatch_receiver: Option<&crate::fir::FirReceiver>,
+        (value, conversion): (FirExprId, Option<FirConversion>),
+        span: Span,
+    ) -> Result<FieldWriteIr, Refusal> {
+        let position = self
+            .observed
+            .index
+            .property(property)
+            .and_then(|header| self.property_positions.get(&header.declaration))
+            .copied()
+            .filter(|position| position.class.is_some() == dispatch_receiver.is_some());
+        let Some(position) = position else {
+            return Err(self.refuse(span, "a write to a field that is not the module's own"));
+        };
+        let mut receiver = self.converted_receiver(dispatch_receiver, span)?;
+        // The receiver a bare name implies is an argument kotlinc marks, at the whole write.
+        if let Some(receiver) = &mut receiver {
+            if let (None, ExpressionKind::GetValue(this)) =
+                (self.calls.receiver(span), &receiver.kind)
+            {
+                receiver.kind = ExpressionKind::GetImplicitArgument(*this);
+                receiver.span = plugin_span(self.offsets, span);
+            }
+        }
+        Ok(FieldWriteIr {
+            file: position.file,
+            class: position.class,
+            property: position.property,
+            receiver,
+            value: self.converted(value, conversion, span)?,
+            qualified: self.in_secondary_constructor,
         })
     }
 

@@ -241,8 +241,11 @@ pub(super) fn encode_secondary_constructor(
                 format!("an annotated type in a constructor of `{name}`"),
             ));
         }
-        let ty = super::types::identity(parameter.get(), super::types::TypeParameters::NONE)
-            .map_err(|what| refuse(written.span, what))?;
+        let ty = crate::plugin_types::identity(
+            parameter.get(),
+            crate::plugin_types::TypeParameters::NONE,
+        )
+        .map_err(|what| refuse(written.span, what))?;
         let span = plugin_span(scope.offsets, written.span);
         let annotations = super::annotations::encode_parameter_annotations(
             index,
@@ -262,6 +265,7 @@ pub(super) fn encode_secondary_constructor(
     }
 
     let mut encoder = BodyEncoder::for_initializer(scope);
+    encoder.in_secondary_constructor = true;
     let body = observed.body;
     let mut statements = Vec::new();
     let mut delegated = false;

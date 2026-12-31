@@ -149,6 +149,21 @@ pub struct InitializerIr {
     pub body: BodyIr,
 }
 
+/// A write to the backing field of the `property`th property of the `file`th file, or of its
+/// `class`th class, as a `val`'s initialization in an `init` block or a constructor is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldWriteIr {
+    pub file: u32,
+    pub class: Option<u32>,
+    pub property: u32,
+    /// The instance whose field it is, for a class's property.
+    pub receiver: Option<ExpressionIr>,
+    pub value: ExpressionIr,
+    /// Whether the write names the field's class as its super qualifier, as kotlinc's does in a
+    /// secondary constructor.
+    pub qualified: bool,
+}
+
 /// A primary constructor: it calls `Any`'s and runs the class's initializers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConstructorIr {
@@ -172,7 +187,8 @@ pub struct PropertyIr {
     /// A `const val`.
     pub constant: bool,
     pub ty: TypeIdentity,
-    /// The backing field's initializer; `None` for an abstract property, which has no field.
+    /// The backing field's initializer. `None` for an abstract property, which has no field, and
+    /// for one an `init` block or a constructor assigns.
     pub initializer: Option<ExpressionIr>,
     /// The annotations on the property, its backing field, its getter and its setter, each in
     /// source order.
@@ -281,6 +297,8 @@ pub enum ExpressionKind {
     DelegatingConstructorCall(Box<CallIr>),
     /// Where a constructor that calls the superclass's runs the class's initializers.
     InstanceInitializerCall,
+    /// A write to the backing field of one of the module's own properties.
+    SetField(Box<FieldWriteIr>),
     /// A read of an enum's entry.
     GetEnumValue {
         class: ClassName,

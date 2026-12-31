@@ -247,6 +247,12 @@ fn collect_in_expr(
             collect_in_expr(&operation.argument, outer_len, captures)
         }
         ExpressionKind::InstanceInitializerCall | ExpressionKind::GetEnumValue { .. } => Ok(()),
+        ExpressionKind::SetField(write) => {
+            if let Some(receiver) = &write.receiver {
+                collect_in_expr(receiver, outer_len, captures)?;
+            }
+            collect_in_expr(&write.value, outer_len, captures)
+        }
         ExpressionKind::Call(call) | ExpressionKind::DelegatingConstructorCall(call) => {
             for arg in call.arguments.iter().flatten() {
                 collect_in_expr(arg, outer_len, captures)?;

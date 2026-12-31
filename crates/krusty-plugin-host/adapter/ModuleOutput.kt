@@ -364,9 +364,7 @@ internal class ModuleWriter(
         if (property.getter == null || (property.setter != null) != property.isVar) {
             throw uncovered(property, "a property without its default accessors")
         }
-        val initializer = field?.let {
-            it.initializer?.expression ?: throw uncovered(property, "a property without an initializer")
-        }
+        val initializer = field?.initializer?.expression
         val getter = property.getter!!
         val setter = property.setter
         if (setter != null && (setter.startOffset != getter.startOffset || setter.endOffset != getter.endOffset)) {
@@ -624,6 +622,24 @@ internal class ModuleWriter(
                 writeByte(2)
                 writeInt(valueId(expression, expression.symbol.owner, values))
                 writeExpression(expression.value, function, values)
+            }
+            is IrSetField -> {
+                val property = expression.symbol.owner.correspondingPropertySymbol?.owner
+                val position = property?.getter?.let { functions[it] } as? ModuleCallee.Accessor
+                val qualifier = expression.superQualifierSymbol?.owner
+                if (position == null || qualifier != null && qualifier != expression.symbol.owner.parent) {
+                    throw uncovered(expression, "a write to a field that is not the module's own")
+                }
+                writeByte(18)
+                writeInt(position.file)
+                writeBoolean(position.classIndex != null)
+                position.classIndex?.let { writeInt(it) }
+                writeInt(position.property)
+                val receiver = expression.receiver
+                writeBoolean(receiver != null)
+                if (receiver != null) writeExpression(receiver, function, values)
+                writeExpression(expression.value, function, values)
+                writeBoolean(qualifier != null)
             }
             is IrReturn -> {
                 if (expression.returnTargetSymbol != function.symbol) {
