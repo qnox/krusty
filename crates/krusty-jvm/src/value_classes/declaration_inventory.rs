@@ -9,7 +9,7 @@ use super::representation::has_native_carrier;
 use super::Under;
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::referenced_classifiers::{collect_classifier_names, referenced_classifier_names};
-use krusty::ir::IrFile;
+use krusty::ir::{Callee, IrExpr, IrFile, IrVirtualTarget};
 use krusty::types::{Ty, TypeName};
 
 /// Publish the value classes this file references into its value-class facts, ahead of JVM passes
@@ -23,21 +23,28 @@ pub(crate) fn record_referenced(
     merge_referenced(ir, classifiers, &mut declarations).is_some()
 }
 
-/// As [`record_referenced`], for the signatures of the members `super` calls enter: those calls are
-/// named when module calls are realized, ahead of the file's own inventory.
-pub(crate) fn record_super_signatures(
+/// As [`record_referenced`], for the signatures of the members that `super` calls and calls of a
+/// delegating class enter: those calls are realized ahead of the file's own inventory.
+pub(crate) fn record_entered_signatures(
     ir: &mut IrFile,
     classifiers: &dyn krusty::types::ClassifierFactSource,
 ) -> bool {
     let mut pending = Vec::new();
     for expression in &ir.exprs {
-        let krusty::ir::IrExpr::Call { callee, .. } = expression else {
+        let IrExpr::Call { callee, .. } = expression else {
             continue;
         };
-        if let krusty::ir::Callee::Super { params, ret, .. } = &**callee {
-            for &ty in params.iter().chain([ret]) {
-                collect_classifier_names(ty, &mut pending);
-            }
+        let (params, ret) = match &**callee {
+            Callee::Super { params, ret, .. }
+            | Callee::Virtual {
+                params: Some((params, ret)),
+                target: Some(IrVirtualTarget::DelegatedFunction { .. }),
+                ..
+            } => (params, ret),
+            _ => continue,
+        };
+        for &ty in params.iter().chain([ret]) {
+            collect_classifier_names(ty, &mut pending);
         }
     }
     let mut declarations = super::representation::declared_underlyings(ir);

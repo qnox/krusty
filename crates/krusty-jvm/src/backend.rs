@@ -1734,13 +1734,13 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
-        if !crate::value_classes::declaration_inventory::record_super_signatures(
+        if !crate::value_classes::declaration_inventory::record_entered_signatures(
             &mut file.ir,
             &file.classifiers,
         ) {
             diags.error(
                 krusty::diag::Span::new(0, 0),
-                "internal error: cyclic value class in a super call".to_string(),
+                "internal error: cyclic value class in a called member".to_string(),
             );
             return Vec::new();
         }

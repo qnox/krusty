@@ -4,14 +4,16 @@
 
 use krusty::backend::BackendModuleFacts;
 use krusty::fir::{ResolvedDelegatedMember, ResolvedDelegatedMemberId};
-use krusty::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrFunctionOverride, IrSuperCallKind};
+use krusty::ir::{
+    Callee, ExprId, FunId, IrExpr, IrFile, IrFunctionOverride, IrSuperCallKind, IrVirtualTarget,
+};
 use krusty::jvm::classpath::Classpath;
 use krusty::types::TypeName;
 
 use crate::collection_boxed_parameters::box_int_carried_forwarder_parameter;
 
-/// Give each `super` call into a function forwarder the parameters its JVM method declares. The
-/// call keeps the Kotlin ones, by which the method is named.
+/// Give each call into a function forwarder the parameters its JVM method declares. The call keeps
+/// the Kotlin ones, by which the method is named.
 pub(crate) fn realize_parameters(
     ir: &mut IrFile,
     classpath: &Classpath,
@@ -21,24 +23,29 @@ pub(crate) fn realize_parameters(
         let IrExpr::Call { callee, .. } = &ir.exprs[raw] else {
             continue;
         };
-        let Callee::Super {
-            kind: IrSuperCallKind::Function,
-            forwarder: Some(forwarder),
-            params,
-            ..
-        } = &**callee
-        else {
-            continue;
-        };
-        let mut physical = params.clone();
-        box_int_carried_forwarder_parameter(ir, classpath, &mut physical, || {
-            realized_declarations(
-                ir,
-                module,
+        let (params, class, member, function) = match &**callee {
+            Callee::Super {
+                kind: IrSuperCallKind::Function,
+                forwarder: Some(forwarder),
+                params,
+                ..
+            } => (
+                params,
                 forwarder.class,
                 forwarder.member,
                 forwarder.function,
-            )
+            ),
+            Callee::Virtual {
+                owner,
+                params: Some((params, _)),
+                target: Some(IrVirtualTarget::DelegatedFunction { member, .. }),
+                ..
+            } => (params, *owner, *member, None),
+            _ => continue,
+        };
+        let mut physical = params.clone();
+        box_int_carried_forwarder_parameter(ir, classpath, &mut physical, || {
+            realized_declarations(ir, module, class, member, function)
         });
         if physical != *params {
             ir.call_declared_params
