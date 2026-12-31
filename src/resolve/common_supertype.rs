@@ -64,19 +64,28 @@ pub(crate) fn semantic_common_supertype_inner(
             a
         });
     }
-    if let (TyKind::TyParam(left, _), TyKind::TyParam(right, _))
-    | (TyKind::Var(left, _), TyKind::Var(right, _)) = (a.kind(), b.kind())
+    // Two occurrences of one parameter, either of them nullable, join as that parameter. Widening
+    // to the upper bound would turn `x ?: y` over `T?` operands into `Any?`.
+    let bare = |ty: Ty| match ty.kind() {
+        TyKind::Nullable(inner) => (inner, true),
+        _ => (ty, false),
+    };
+    let ((left, left_nullable), (right, right_nullable)) = (bare(a), bare(b));
+    if let (TyKind::TyParam(left_name, _), TyKind::TyParam(right_name, _))
+    | (TyKind::Var(left_name, _), TyKind::Var(right_name, _)) = (left.kind(), right.kind())
     {
-        if left == right {
+        if left_name == right_name {
             // Elvis/`!!` represents `T & Any` as the same parameter identity with a non-null
-            // bound. Joining it with an ordinary occurrence of T recovers T; widening both to the
-            // upper bound would turn `fun <T> select(x: T, y: T): T = x ?: y` into `Any?`.
-            return Some(if a.upper_bound_admits_null() {
-                a
-            } else if b.upper_bound_admits_null() {
-                b
+            // bound. Joining it with an ordinary occurrence of T recovers T.
+            let occurrence = if !left.upper_bound_admits_null() && right.upper_bound_admits_null() {
+                right
             } else {
-                a
+                left
+            };
+            return Some(if left_nullable || right_nullable {
+                Ty::nullable(occurrence)
+            } else {
+                occurrence
             });
         }
     }
