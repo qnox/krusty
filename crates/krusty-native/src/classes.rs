@@ -554,9 +554,9 @@ pub(super) fn extends_a_class_not_laid_out(ir: &IrFile, laid_out: &LaidOutClasse
 }
 
 /// How Native carries values, as the shared tables ask it.
-struct NativeRepresentation<'v> {
-    values: &'v ValueClassInventory,
-    callables: &'v krusty::backend::CheckedBackendCallables,
+pub(super) struct NativeRepresentation<'v> {
+    pub(super) values: &'v ValueClassInventory,
+    pub(super) callables: &'v krusty::backend::CheckedBackendCallables,
 }
 
 impl Representation for NativeRepresentation<'_> {

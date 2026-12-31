@@ -160,7 +160,9 @@ impl FileLowering<'_> {
                 {
                     BridgeArgumentCheck::None => {}
                     BridgeArgumentCheck::Cast(tested) => {
-                        value = body.check_function_argument(value, tested)?;
+                        // kotlinc's bridge lets `null` through to an override that does not
+                        // declare it, which is its caller's broken promise either way.
+                        value = body.check_function_argument(value, Ty::nullable(tested))?;
                     }
                     BridgeArgumentCheck::SpecialReject {
                         tested,

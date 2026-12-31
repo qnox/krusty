@@ -361,7 +361,14 @@ impl FileLowering<'_> {
                 .get(&class)
                 .cloned()
                 .ok_or("an extended class whose tables were not defined")?;
-            let table = self.model.laid_out_tables[class as usize].clone();
+            let mut table = self.model.laid_out_tables[class as usize].clone();
+            // A number whose entry tests its arguments is inherited as that entry: the class slot
+            // holds the member itself.
+            for number in self.class_argument_checks(class).interface.keys() {
+                if let Some(entry) = table.interface_entries.get_mut(number) {
+                    *entry = None;
+                }
+            }
             let vtable = vtable
                 .into_iter()
                 .map(|function| self.object_function(function))

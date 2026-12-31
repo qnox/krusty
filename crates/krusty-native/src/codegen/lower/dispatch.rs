@@ -588,6 +588,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
+        // A call that names the member itself passes what it takes, so it enters it past the test
+        // the table's entry makes for callers holding the object as a wider type.
+        if let Some(entry) = self.exact_class_member(class, slot) {
+            if self.file.functions[fid as usize] == Some(entry.member) {
+                return self.call_exact_member(object, entry.member, &arguments);
+            }
+        }
         self.dispatch_in_class(class, object, slot, &carried, ret, &arguments)
     }
 
@@ -603,15 +610,19 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         ret: Ty,
         arguments: &[Value],
     ) -> Result<Option<Value>, Unsupported> {
-        if let Some(direct) = self.exact_class_member(class, through) {
-            return self.call_exact_member(receiver, direct, arguments);
+        if let Some(entry) = self.exact_class_member(class, through) {
+            return self.call_exact_member(receiver, entry.function, arguments);
         }
         self.dispatch_through(receiver, through, params, ret, arguments)
     }
 
     /// The function a class-table slot holds when the receiver's class is exactly `class`: the
     /// class has no subclasses, so the slot of its own table is the one every receiver reads.
-    fn exact_class_member(&self, class: ClassId, through: model::Dispatch) -> Option<FuncId> {
+    fn exact_class_member(
+        &self,
+        class: ClassId,
+        through: model::Dispatch,
+    ) -> Option<super::objects::entry_checks::TableEntry> {
         let model::Dispatch::Class(slot) = through else {
             return None;
         };

@@ -231,9 +231,11 @@ fn type_test_classifiers(ty: Ty, register: &mut impl FnMut(TypeName)) {
 /// One `module` does not certify has no link, and the target declines it. A class literal names
 /// its class, and so does a call of `KClass.isInstance` on one, whose receiver is that literal.
 /// An erased function entry also checks each typed parameter against its class.
+/// So does an entry an override is called through (see `super::class_tables::argument_checks`).
 pub fn link_type_test_reads<V: Clone>(
     ir: &IrFile,
     module: &BackendModuleFacts,
+    classifiers: &dyn crate::classifier_facts::BackendClassifierSource,
     links: &mut ModuleLinks<InstanceEntry, V>,
     mut allocate: impl FnMut() -> V,
 ) -> HashMap<InstanceEntry, V> {
@@ -251,6 +253,14 @@ pub fn link_type_test_reads<V: Clone>(
             reads.insert(instance, link);
         }
     };
+    let mut overriding = Vec::new();
+    let operands = crate::ir::function_bridge_parameters::OverrideOperandTests { ir, classifiers };
+    super::class_tables::argument_checks::override_operand_tests(operands, |tested| {
+        type_test_classifiers(tested, &mut |classifier| overriding.push(classifier));
+    });
+    // The records are keyed by hash; the links they reserve have a reproducible order.
+    overriding.sort_by(|left, right| left.path_cmp(*right));
+    overriding.into_iter().for_each(&mut register);
     let bridge_parameters = |function, captures, register: &mut _| {
         for tested in ir
             .function_bridge_parameters(function)

@@ -25,11 +25,8 @@ pub(super) fn define_override_bridges(
     let ir = context.ir;
     for (bridge, function, ty) in &classes.bridges {
         let (function, ty) = (*function, *ty);
-        let OverrideBridge { class, member } = bridge.clone();
-        let bridge = OverrideBridge {
-            class,
-            member: member.clone(),
-        };
+        let OverrideBridge { class, member, .. } = bridge.clone();
+        let mut entered = None;
         let (declared, implemented, target_slot, direct) = match member {
             BridgedMember::Method {
                 declared,
@@ -96,6 +93,19 @@ pub(super) fn define_override_bridges(
                     Some(target),
                 )
             }
+            BridgedMember::Entered {
+                declared,
+                implemented,
+                function,
+            } => {
+                entered = Some(function);
+                (
+                    (declared.0.into_vec(), declared.1),
+                    (implemented.0.into_vec(), implemented.1),
+                    None,
+                    None,
+                )
+            }
             BridgedMember::Function {
                 arity,
                 target_slot,
@@ -150,6 +160,11 @@ pub(super) fn define_override_bridges(
             krusty::fx_hash::HashMap::default(),
             declared.1,
         );
+        for (index, tested) in bridge.tested.iter().enumerate() {
+            if let Some(tested) = *tested {
+                body.check_function_argument(index as u32 + 1, tested)?;
+            }
+        }
         // A checked bridge rejects an argument of another type than the override takes, either by
         // casting or by answering a collection special bridge's neutral value.
         if let BridgedMember::CheckedDependencyMethod {
@@ -240,8 +255,12 @@ pub(super) fn define_override_bridges(
                     .call_ref(target_type);
             }
             None => {
-                let direct = direct
-                    .and_then(|target| context.functions.get(target as usize).copied().flatten())
+                let direct = entered
+                    .or_else(|| {
+                        direct.and_then(|target| {
+                            context.functions.get(target as usize).copied().flatten()
+                        })
+                    })
                     .ok_or("an override bridge to a function with no emitted body")?;
                 body.code.call(direct);
             }

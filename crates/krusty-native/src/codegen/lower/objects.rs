@@ -17,6 +17,7 @@ use krusty::backend::class_tables::planned_itable::ModuleBody;
 use krusty::types::TypeName;
 
 mod annotation_members;
+pub(super) mod entry_checks;
 #[cfg(test)]
 mod layout_tests;
 mod map_members;
@@ -943,15 +944,28 @@ impl<'a> FileLowering<'a> {
         let layout = self.model.layout(class).clone();
         let base = self.class_base(class).to_string();
 
+        let checks = self.class_argument_checks(class);
         let vtable = self.table_functions(&layout.vtable, layout.laid_out_superclass)?;
-        self.class_vtables.insert(class, vtable.clone());
+        let entries = self.check_entries(
+            vtable,
+            &checks.class,
+            Some(class),
+            &format!("{base}__checked"),
+        )?;
+        let vtable: Vec<FuncId> = entries.iter().map(|entry| entry.function).collect();
+        self.class_vtables.insert(class, entries);
         let declared = &self.ir.classes[class as usize];
         let instantiable = !(declared.is_interface || declared.is_abstract || declared.is_sealed);
         let itable = if self.ir.classes[class as usize].is_interface {
             // An interface has no instances; a lambda converted to it starts from its own table.
             Vec::new()
         } else {
-            self.table_functions(&layout.itable, layout.laid_out_superclass)?
+            let itable = self.table_functions(&layout.itable, layout.laid_out_superclass)?;
+            let name = format!("{base}__checked_interface");
+            self.check_entries(itable, &checks.interface, Some(class), &name)?
+                .iter()
+                .map(|entry| entry.function)
+                .collect()
         };
         if self.extended.contains(&class) {
             self.extension_tables
