@@ -14,6 +14,7 @@
 
 use crate::fx_hash::HashMap;
 use crate::ir::FunId;
+use crate::types::TypeName;
 
 /// What a function's body does with its composable lambda parameters.
 pub(super) struct TargetConstraints {
@@ -24,9 +25,9 @@ pub(super) struct TargetConstraints {
     /// The calls of the file's functions the body passes lambda parameters to, or only makes.
     pub(super) calls: Vec<LambdaCall>,
     /// The concrete applier of each library composable the body calls that is compiled with one.
-    pub(super) appliers: Vec<String>,
+    pub(super) appliers: Vec<TypeName>,
     /// Target markers on a single declaration jointly constrain its callers.
-    pub(super) markers: Vec<String>,
+    pub(super) markers: Vec<TypeName>,
 }
 
 /// A call of a function of the same file that is passed lambda parameters.
@@ -43,7 +44,7 @@ pub(super) struct Scheme {
     target: Option<u32>,
     parameters: Vec<Option<u32>>,
     /// The concrete applier the function's own calls need, which `@ComposableTarget` records.
-    applier: Vec<String>,
+    applier: Vec<TypeName>,
 }
 
 /// Why a function's scheme cannot be inferred yet.
@@ -79,7 +80,7 @@ impl Scheme {
     }
 
     /// The `@ComposableTarget` applier, when the function's own calls need a concrete one.
-    pub(super) fn appliers(&self) -> &[String] {
+    pub(super) fn appliers(&self) -> &[TypeName] {
         &self.applier
     }
 }
@@ -110,10 +111,10 @@ pub(super) fn infer(
 /// A function whose calls need two different appliers is refused, whichever is met first.
 fn concrete_appliers(
     functions: &HashMap<FunId, TargetConstraints>,
-) -> Result<HashMap<FunId, Vec<String>>, Unsupported> {
+) -> Result<HashMap<FunId, Vec<TypeName>>, Unsupported> {
     let mut order = functions.keys().copied().collect::<Vec<_>>();
     order.sort_unstable();
-    let mut appliers: HashMap<FunId, Vec<String>> = HashMap::default();
+    let mut appliers: HashMap<FunId, Vec<TypeName>> = HashMap::default();
     loop {
         let mut changed = false;
         for &function in &order {
@@ -148,7 +149,7 @@ fn concrete_appliers(
 fn scheme_of(
     function: FunId,
     functions: &HashMap<FunId, TargetConstraints>,
-    appliers_of: &HashMap<FunId, Vec<String>>,
+    appliers_of: &HashMap<FunId, Vec<TypeName>>,
     schemes: &mut HashMap<FunId, Scheme>,
     inferring: &mut Vec<FunId>,
 ) -> Result<Scheme, Unsupported> {
@@ -328,7 +329,7 @@ mod tests {
     #[test]
     fn a_concrete_applier_reaches_the_callers_of_its_functions() {
         let with_applier = |calls: &[(FunId, &[(u32, u32)])]| TargetConstraints {
-            appliers: vec!["my.Applier".to_string()],
+            appliers: vec![crate::types::type_name("my/Applier")],
             ..constraints(&[], &[], calls)
         };
         let functions = [
@@ -339,8 +340,14 @@ mod tests {
         .into_iter()
         .collect::<HashMap<_, _>>();
         let schemes = infer(&functions).expect("no recursion");
-        assert_eq!(schemes[&0].appliers(), &["my.Applier"]);
-        assert_eq!(schemes[&1].appliers(), &["my.Applier"]);
+        assert_eq!(
+            schemes[&0].appliers(),
+            &[crate::types::type_name("my/Applier")]
+        );
+        assert_eq!(
+            schemes[&1].appliers(),
+            &[crate::types::type_name("my/Applier")]
+        );
         assert!(schemes[&2].appliers().is_empty());
         assert_eq!(schemes[&0].inferred(), None);
     }
@@ -353,7 +360,7 @@ mod tests {
             (
                 0,
                 TargetConstraints {
-                    appliers: vec!["my.Applier".to_string()],
+                    appliers: vec![crate::types::type_name("my/Applier")],
                     ..constraints(&[], &[], &[(1, &[])])
                 },
             ),
@@ -364,7 +371,11 @@ mod tests {
         .collect::<HashMap<_, _>>();
         let schemes = infer(&functions).expect("no lambda is passed around the cycle");
         for function in 0..3 {
-            assert_eq!(schemes[&function].appliers(), &["my.Applier"], "{function}");
+            assert_eq!(
+                schemes[&function].appliers(),
+                &[crate::types::type_name("my/Applier")],
+                "{function}"
+            );
         }
     }
 
@@ -373,7 +384,7 @@ mod tests {
         let functions = [(
             0,
             TargetConstraints {
-                appliers: vec!["my.Applier".to_string()],
+                appliers: vec![crate::types::type_name("my/Applier")],
                 ..constraints(&[0], &[], &[])
             },
         )]
@@ -396,30 +407,33 @@ mod tests {
     fn conflicting_concrete_appliers_are_refused() {
         let with_appliers =
             |appliers: &[&str], calls: &[(FunId, &[(u32, u32)])]| TargetConstraints {
-                appliers: appliers.iter().map(|applier| applier.to_string()).collect(),
+                appliers: appliers
+                    .iter()
+                    .map(|applier| crate::types::type_name(applier))
+                    .collect(),
                 ..constraints(&[], &[], calls)
             };
-        let own = [(0, with_appliers(&["a.One", "b.Two"], &[]))]
+        let own = [(0, with_appliers(&["a/One", "b/Two"], &[]))]
             .into_iter()
             .collect::<HashMap<_, _>>();
         assert_eq!(infer(&own), Err(Unsupported::ConflictingAppliers(0)));
         let callees = [
-            (0, with_appliers(&["a.One"], &[])),
-            (1, with_appliers(&["b.Two"], &[])),
+            (0, with_appliers(&["a/One"], &[])),
+            (1, with_appliers(&["b/Two"], &[])),
             (2, with_appliers(&[], &[(0, &[]), (1, &[])])),
         ]
         .into_iter()
         .collect::<HashMap<_, _>>();
         assert_eq!(infer(&callees), Err(Unsupported::ConflictingAppliers(2)));
         let same = [
-            (0, with_appliers(&["a.One", "a.One"], &[])),
-            (1, with_appliers(&["a.One"], &[(0, &[])])),
+            (0, with_appliers(&["a/One", "a/One"], &[])),
+            (1, with_appliers(&["a/One"], &[(0, &[])])),
         ]
         .into_iter()
         .collect::<HashMap<_, _>>();
         assert_eq!(
             infer(&same).expect("one applier")[&1].appliers(),
-            &["a.One"]
+            &[crate::types::type_name("a/One")]
         );
     }
 }

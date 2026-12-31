@@ -107,7 +107,7 @@ pub(super) struct RestartableFunction {
     /// `@ComposableInferredTarget` records.
     pub(super) inferred_target: Option<String>,
     /// The concrete applier the function's own calls need, which `@ComposableTarget` records.
-    pub(super) applier_targets: Vec<String>,
+    pub(super) applier_targets: Vec<TypeName>,
     /// The 1-based line of the body's opening brace, where the group starts.
     pub(super) opening_line: u32,
     /// The 1-based line of the `fun` keyword, where the group is skipped.
@@ -724,9 +724,7 @@ pub(super) fn record(
                         .any(|meta| meta.annotation == marker)
                 });
                 if is_marker {
-                    constraints
-                        .markers
-                        .push(classifier.render().replace('/', "."));
+                    constraints.markers.push(classifier);
                     if !ir
                         .reference
                         .bundled_plugins()
@@ -1365,14 +1363,15 @@ fn target_constraints(
 /// `[androidx.compose.ui.UiComposable[androidx.compose.ui.UiComposable]]` names
 /// `androidx.compose.ui.UiComposable`, as does the one-applier scheme `[androidx.compose.ui.UiComposable]`
 /// of a function annotated only `@ComposableTarget`. An open or shared applier (`_`, a number) names none.
-fn library_applier(source: &PluginSourceView<'_>, callee: &Callee) -> Option<String> {
+fn library_applier(source: &PluginSourceView<'_>, callee: &Callee) -> Option<TypeName> {
     let Callee::External { target, .. } = callee else {
         return None;
     };
     let shape = source.checked.dependency_shape(*target)?;
     let scheme = shape.target_scheme?;
     let first = scheme.strip_prefix('[')?.split(['[', ']']).next()?;
-    (!first.is_empty() && first != "_" && first.parse::<u32>().is_err()).then(|| first.to_string())
+    (!first.is_empty() && first != "_" && first.parse::<u32>().is_err())
+        .then(|| crate::types::type_name(&first.replace('.', "/")))
 }
 
 /// `sourceInformation`'s location of a composable call: its line, offset and length.

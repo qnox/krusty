@@ -2189,7 +2189,9 @@ fn annotate_key(ir: &mut IrFile, facts: &RestartableFunction) {
         annotations.push_metadata_visible(runtime::composable_inferred_target(scheme));
     }
     for applier in &facts.applier_targets {
-        annotations.push_repeatable_method_annotation(runtime::composable_target(applier));
+        annotations.push_repeatable_method_annotation(runtime::composable_target(
+            &applier.render().replace('/', "."),
+        ));
     }
     if facts.key_meta {
         annotations.push(runtime::function_key_meta(facts.key, facts.offsets));
