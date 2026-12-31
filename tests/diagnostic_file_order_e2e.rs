@@ -30,15 +30,6 @@ fn write_files(root: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-/// The located diagnostics of a report, without their source excerpts.
-fn located(report: &str) -> Vec<String> {
-    report
-        .lines()
-        .filter(|line| line.contains(": error: ") || line.contains(": warning: "))
-        .map(str::to_string)
-        .collect()
-}
-
 #[test]
 fn a_report_lists_its_files_by_path() {
     // Recorded kotlinc diagnostics retain the source path, so keep it stable across processes.
@@ -61,7 +52,7 @@ fn a_report_lists_its_files_by_path() {
         .expect("run krusty");
     assert_eq!(compiled.status.code(), Some(status));
     let report = String::from_utf8(compiled.stderr).expect("diagnostics are UTF-8");
-    assert_eq!(located(&report), located(&reference));
+    assert_eq!(report, reference);
 }
 
 #[test]
@@ -94,7 +85,7 @@ fn a_native_report_lists_its_files_by_path() {
         let directory = format!("{}/", scratch.display());
         let checkout = format!("{}/", krusty::toolchain::checkout_root());
         let relative = directory.trim_start_matches(checkout.as_str());
-        located(&report.replace(&directory, "").replace(relative, ""))
+        report.replace(&directory, "").replace(relative, "")
     };
     assert_eq!(compiled.status.code(), Some(reference.status));
     let report = String::from_utf8(compiled.stderr).expect("diagnostics are UTF-8");
