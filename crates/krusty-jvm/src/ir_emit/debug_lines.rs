@@ -314,6 +314,11 @@ impl Emitter<'_> {
         } else {
             self.mark_value_entry_lines(e, code);
         }
+        if let Some(line) = self.ir.evaluated_result_end_line(e) {
+            if let Some(call) = self.last_branch_suspension(e) {
+                self.transformed_suspensions.closing_line_before_cast = Some((call, e, line));
+            }
+        }
         // Mark a machine-owned suspension at its post-splice location.
         let suspension = self.machine_before(e, code);
         self.open_transformed_suspension(e, code);
