@@ -81,6 +81,18 @@ if [[ ${CARGO_PKG_NAME:-}:$crate:$mode$test == krusty:krusty:build-test ]]; then
     fi
   done
   command=("${kept[@]}")
+  # At the gate profile's opt-level 2 the harness alone peaks at 13436 MiB, too close to that cap;
+  # unoptimized it peaks at 11035. KRUSTY_HARNESS_OPT_LEVEL picks its level (scripts/smoke.sh does);
+  # the library the corpus and e2e tests run is not touched. Cargo does not see this, so whoever
+  # sets it also removes the harness afterwards.
+  if [[ -n ${KRUSTY_HARNESS_OPT_LEVEL:-} ]]; then
+    for i in "${!command[@]}"; do
+      case ${command[i]} in
+        opt-level=?) command[i]=opt-level=$KRUSTY_HARNESS_OPT_LEVEL ;;
+        -Copt-level=?) command[i]=-Copt-level=$KRUSTY_HARNESS_OPT_LEVEL ;;
+      esac
+    done
+  fi
 fi
 
 ledger=${KRUSTY_RUSTC_LEDGER:-${XDG_RUNTIME_DIR:-/tmp}/krusty-rustc-memory}

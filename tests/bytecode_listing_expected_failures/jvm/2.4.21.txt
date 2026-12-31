@@ -62,7 +62,6 @@ inlineClasses/inlineClassMembersVisibility.kt
 inlineClasses/inlineClassWithManyKindsOfMembers.kt
 inlineClasses/jvmName.kt
 inlineClasses/nullabilityAnnotationsOnInlineClassMembers.kt
-inlineClasses/primaryValsWithDifferentVisibilities.kt
 inlineClasses/publishedApiAnnotationOnInlineClassConstructor.kt
 inlineClasses/substitutedTypeParameterArray.kt
 inlineClasses/substitutedTypeParameterNullableWrapper.kt
@@ -99,4 +98,3 @@ specialBridges/signatures/implementsMap.kt
 specialBridges/signatures/withPlatformDependentDeclarations.kt
 specialBridges/signatures/withoutPlatformDependentDeclarations.kt
 specialBridges/specialBridgeForGet.kt
-specialBridges/unsignedArray.kt
