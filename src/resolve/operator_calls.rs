@@ -1021,7 +1021,11 @@ impl<'a> Checker<'a> {
         name: &str,
         args: &[ExprId],
     ) -> Option<Vec<Ty>> {
-        let argument_kinds = self.call_arg_kinds(scope, args);
+        // The caller checks the arguments again, in source order, once their parameters are known.
+        // What they prove here (`a[0] = f(x) + (x as String)`) must not reach that check.
+        let entry = scope.flow_snapshot();
+        let argument_kinds = self.call_arg_kinds(&scope.child(ScopeKind::Block), args);
+        scope.restore_flow(&entry);
         let (mut functions, _) = self.stable_receiver_callables(receiver, name).into_parts();
         let resolver = self.resolver();
         functions.overloads.retain(|candidate| {
