@@ -300,7 +300,7 @@ impl Emitter<'_> {
         );
         self.emit_value_node(e, node, code);
         if in_place {
-            if let Some(line) = self.expression_start_line(e, code) {
+            if let Some(line) = self.expression_start_line(e) {
                 code.mark_in_place_call_line(call_anchor.0, call_anchor.1, line);
             }
         }
@@ -342,7 +342,7 @@ impl Emitter<'_> {
         if crate::line_numbers::is_in_place_expansion(self.ir, expression) {
             return;
         }
-        if let Some(line) = self.expression_start_line(expression, code) {
+        if let Some(line) = self.expression_start_line(expression) {
             if self
                 .ir
                 .external_frame_lines
@@ -358,11 +358,7 @@ impl Emitter<'_> {
 
     /// The output line [`Self::mark_expression_start`] marks for `expression`, mapped through the
     /// class SMAP for an inline copy.
-    pub(super) fn expression_start_line(
-        &mut self,
-        expression: ExprId,
-        code: &mut CodeBuilder,
-    ) -> Option<u32> {
+    pub(super) fn expression_start_line(&mut self, expression: ExprId) -> Option<u32> {
         if self.ir.callable_scopes.contains(&expression)
             || self.ir.dispatch_line(expression).is_some()
             || crate::line_numbers::is_offsetless_empty_factory_array(self.ir, expression)
@@ -779,7 +775,7 @@ impl Emitter<'_> {
         if crate::line_numbers::is_in_place_expansion(self.ir, expression) {
             return;
         }
-        let Some(line) = self.expression_start_line(expression, code) else {
+        let Some(line) = self.expression_start_line(expression) else {
             return;
         };
         let mark = site(crate::line_numbers::NodeLines {

@@ -1304,7 +1304,7 @@ impl Emitter<'_> {
             let anchor = self
                 .safe_call_chain_start_anchor(candidate)
                 .unwrap_or(candidate);
-            if let Some(line) = self.expression_start_line(anchor, code) {
+            if let Some(line) = self.expression_start_line(anchor) {
                 code.mark_line(line);
                 return;
             }
