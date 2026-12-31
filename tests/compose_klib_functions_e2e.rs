@@ -267,6 +267,16 @@ inline fun Twice(content: @Composable () -> Unit) {
 }
 ";
 
+const RETURNED_LAMBDA: &str = "package lib
+
+import androidx.compose.runtime.Composable
+
+@Composable
+fun Mark(text: String) {}
+
+fun makeContent(text: String): @Composable () -> Unit = { Mark(text) }
+";
+
 const MEMBER_DEFAULTS: &str = "package lib
 
 import androidx.compose.runtime.Composable
@@ -326,7 +336,12 @@ fn a_composable_interface_member_and_its_override_are_declared_as_kotlinc_declar
 
 #[test]
 fn an_inline_composable_function_is_declared_as_kotlinc_declares_it() {
-    assert_kotlinc_headers(INLINE_COMPOSABLES, "compose-klib-inline");
+    assert_kotlinc_declarations(INLINE_COMPOSABLES, "compose-klib-inline");
+}
+
+#[test]
+fn a_function_returning_a_composable_lambda_is_declared_as_kotlinc_declares_it() {
+    assert_kotlinc_declarations(RETURNED_LAMBDA, "compose-klib-returned-lambda");
 }
 
 #[test]
