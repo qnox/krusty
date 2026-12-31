@@ -1749,7 +1749,8 @@ impl Checker<'_> {
                 bindings.entry(formal).or_insert(actual);
             }
         }
-        if let Some(inferred) = crate::symbol_resolver::infer_generic_return_bindings(
+        if let Some(inferred) = crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
+            &self.fed_source(),
             signature,
             expected,
             |actual, bound| self.generic_bound_admits(actual, bound),

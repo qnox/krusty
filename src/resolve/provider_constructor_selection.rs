@@ -169,8 +169,15 @@ impl Checker<'_> {
             .unwrap_or_else(|| self.resolved_explicit_type_args(scope, call));
         let expected_classifier =
             Self::alias_constructor_result_constraint(applied_classifier, expected);
+        struct CandidateBoundedContext {
+            non_lambda_actuals: Vec<(usize, usize, Ty, bool)>,
+            bounded_upper: crate::symbol_resolver::GSigBinds,
+            call_sig: crate::libraries::CallSig,
+        }
+
         let mut members = Vec::new();
         let mut member_bindings = Vec::new();
+        let mut member_contexts: Vec<Option<CandidateBoundedContext>> = Vec::new();
         let mut candidates = Vec::new();
         let mut mapping_failures = Vec::new();
         let mut bound_failures = Vec::new();
@@ -269,6 +276,7 @@ impl Checker<'_> {
                 .map(|slot| contextual.parameter_indices[slot])
                 .collect::<Vec<_>>();
             let mut inferred = None;
+            let mut candidate_context = None;
             if let Some(signature) = member
                 .generic_sig
                 .as_ref()
@@ -549,7 +557,6 @@ impl Checker<'_> {
                     &source,
                     internal,
                     classifier,
-                    signature,
                     expected_classifier,
                     &constraints.bindings,
                     &constraints.upper_only,
@@ -671,6 +678,17 @@ impl Checker<'_> {
                                 &expected_bindings,
                                 expected,
                             ),
+                            |actual, bound| self.receiver_is_assignable(actual, bound),
+                        );
+                        crate::symbol_resolver::apply_expected_result_upper_bounds(
+                            &signature.formals,
+                            |index| {
+                                explicit_type_arguments.get(index).is_some_and(|arg| {
+                                    !arg.mentions_error() && !arg.mentions_pending()
+                                })
+                            },
+                            &mut bindings,
+                            &expected_bindings,
                             |actual, bound| self.receiver_is_assignable(actual, bound),
                         );
                     }
@@ -800,35 +818,23 @@ impl Checker<'_> {
                     });
                     continue;
                 }
-                let mut result_arguments =
+                let bounded_upper =
+                    constructor_commitment::bounded_provider_constructor_upper_bounds(
+                        &source,
+                        signature,
+                        expected_classifier,
+                        &explicit_bindings,
+                        &constraints.bindings,
+                        &constraints.upper_only,
+                        &mut bindings,
+                    );
+                let result_arguments =
                     crate::symbol_resolver::completed_constructor_result_arguments(
                         internal,
                         classifier.type_params(),
                         classifier.type_param_bounds(),
                         &bindings,
                     );
-                // A variable only a postponed lambda's result can solve stays undetermined here;
-                // completing it from its declared bound would fix it before the lambda is analysed.
-                if let Some(expected) = expected_classifier {
-                    let lambda_solved = crate::symbol_resolver::lambda_result_formals_of(
-                        &source,
-                        crate::symbol_resolver::LambdaResultShape {
-                            formals: &signature.formals,
-                            receiver: signature.receiver,
-                            params: &signature.params,
-                            ret: signature.ret,
-                        },
-                        expected,
-                    );
-                    for (index, formal) in classifier.type_params().iter().enumerate() {
-                        if lambda_solved.contains(formal.as_str())
-                            && deferred_lambda_formals.contains(formal.as_str())
-                            && !bindings.contains_key(formal.as_str())
-                        {
-                            result_arguments[index] = Ty::Pending;
-                        }
-                    }
-                }
                 member.ret = Ty::obj_args_name(internal, &result_arguments);
                 member.params = signature
                     .params
@@ -838,6 +844,13 @@ impl Checker<'_> {
                     })
                     .collect();
                 inferred = Some(bindings);
+                if !bounded_upper.is_empty() {
+                    candidate_context = Some(CandidateBoundedContext {
+                        non_lambda_actuals: actuals,
+                        bounded_upper,
+                        call_sig: call_sig.clone(),
+                    });
+                }
             }
             member.call_sig = call_sig;
             candidates.push(CtorDelegationCandidate {
@@ -877,9 +890,10 @@ impl Checker<'_> {
             });
             members.push(member);
             member_bindings.push(inferred);
+            member_contexts.push(candidate_context);
         }
 
-        let (candidate_index, selected) =
+        let (candidate_index, mut selected) =
             match self.select_source_constructor(scope, &arguments, &candidates, false) {
                 SourceConstructorSelection::Selected {
                     candidate_index,
@@ -975,9 +989,43 @@ impl Checker<'_> {
             }
             ConstructorPreselection::Open | ConstructorPreselection::Selected(_) => {}
         }
-        let Some(member) = members.get(candidate_index).cloned() else {
+        let Some(mut member) = members.get(candidate_index).cloned() else {
             return Ok(LibraryConstructorSelection::NoMatch(None));
         };
+        let mut selected_bindings = member_bindings[candidate_index].clone();
+        if let (
+            Some(ref mut bindings),
+            Some(CandidateBoundedContext {
+                non_lambda_actuals,
+                bounded_upper,
+                call_sig: candidate_call_sig,
+            }),
+            Some(signature),
+        ) = (
+            &mut selected_bindings,
+            member_contexts
+                .get_mut(candidate_index)
+                .and_then(Option::take),
+            member.generic_sig.clone(),
+        ) {
+            self.resolve_bounded_provider_constructor_lambdas(
+                scope,
+                &mut member,
+                bindings,
+                &mut selected,
+                constructor_commitment::BoundedProviderConstructorContext {
+                    call,
+                    internal,
+                    classifier,
+                    signature: &signature,
+                    call_sig: &candidate_call_sig,
+                    args,
+                    explicit_type_arguments: &explicit_type_arguments,
+                    non_lambda_actuals: &non_lambda_actuals,
+                    bounded_upper,
+                },
+            );
+        }
         let annotation = if classifier.is_annotation() {
             let Some(construction) = dependency_annotation_defaults::dependency_construction(
                 self.libraries,
@@ -990,7 +1038,7 @@ impl Checker<'_> {
         } else {
             None
         };
-        let bindings = &member_bindings[candidate_index];
+        let bindings = &selected_bindings;
         if !self.constructor_accessible(internal, &member) {
             return Ok(LibraryConstructorSelection::Invisible(Box::new(
                 InvisibleConstructor {

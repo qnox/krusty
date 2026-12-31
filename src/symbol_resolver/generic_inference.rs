@@ -21,7 +21,8 @@ mod declaration_comparison;
 pub(crate) use declaration_comparison::generic_declaration_accepts_parameters_of;
 mod expected_result_bounds;
 pub(crate) use expected_result_bounds::{
-    commit_expected_result_equality, expected_result_equality_formals,
+    apply_expected_result_upper_bounds, commit_expected_result_equality,
+    expected_result_equality_formals, lambda_result_formals_of, LambdaResultShape,
 };
 mod intersection_fixation;
 pub(crate) use intersection_fixation::with_intersection_upper_types;
@@ -612,7 +613,7 @@ pub(crate) fn inference_actual(actual: Ty) -> Ty {
     }
 }
 
-fn null_only(actual: Ty) -> bool {
+pub(super) fn null_only(actual: Ty) -> bool {
     actual == Ty::Null || matches!(actual.kind(), TyKind::Nullable(inner) if inner == Ty::Nothing)
 }
 
@@ -2750,6 +2751,8 @@ pub(crate) fn infer_generic_symbolic_return_constraints(
         }
     }
 
+    let (declared, expected) =
+        matched_result_shapes(source, declared, expected).unwrap_or((declared, expected));
     let mut candidates = crate::fx_hash::HashMap::default();
     let mut constrained_formals = crate::fx_hash::HashSet::default();
     collect(

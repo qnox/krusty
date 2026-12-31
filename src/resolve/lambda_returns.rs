@@ -1277,6 +1277,29 @@ impl Checker<'_> {
         )
     }
 
+    pub(super) fn check_lambda_with_bounded_function_type_and_params_labeled(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        signature: &'static crate::types::FnSig,
+        specialized_params: &[Ty],
+        has_receiver: bool,
+        label: Option<&str>,
+    ) -> Ty {
+        let result_constraint = self.lambda_result_constraint(scope, e, signature.ret, true);
+        self.check_lambda_with_function_type_and_params_mode_labeled(
+            scope,
+            e,
+            super::FunctionLambdaShape {
+                signature,
+                specialized_params,
+                has_receiver,
+                result_constraint,
+            },
+            label,
+        )
+    }
+
     /// The function type `expected` gives the parameters of the lambda literal `lambda`, which
     /// writes the names `params`. A lower bound only supplies the parameters a lambda leaves
     /// untyped, so a literal it does not fit is checked on its own.
