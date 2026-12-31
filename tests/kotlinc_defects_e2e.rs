@@ -1296,9 +1296,10 @@ fn krusty_reproduces_a_native_runtime_detail_only_when_asked() {
         // Naming a detail the release has left out changes nothing, and what the program answers
         // then is what that release's other details make of it.
         .filter(|(arguments, _)| {
-            asked.has(quirk) || detail.kotlinc_native_without.is_none() || arguments.first() != Some(&named.as_str())
-        })
-        {
+            asked.has(quirk)
+                || detail.kotlinc_native_without.is_none()
+                || arguments.first() != Some(&named.as_str())
+        }) {
             if let Some(outcome) = krusty_native_outcome(detail.source, together, arguments) {
                 assert_eq!(
                     outcome,
