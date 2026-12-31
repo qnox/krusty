@@ -1050,10 +1050,12 @@ impl BodyFirChecker<'_> {
         crate::fir::FirConstructorCaptureSite::Captured { enclosing_depth }
     }
 
-    /// Read a captured delegated local's immutable delegate holder from its constructor parameter
-    /// when checked in constructor code (outside non-contextual property-reference delegates), and
-    /// otherwise from its backing storage.
-    pub(super) fn delegate_class_storage_read_kind(
+    /// Read an immutable captured holder (a receiver, a context value, or a delegated local's
+    /// delegate) from its
+    /// constructor parameter when checked in constructor code, a lambda's included (outside
+    /// non-contextual property-reference delegates), as kotlinc's constructor code does. A later
+    /// body reads the captured field instead.
+    pub(super) fn constructor_code_capture_read(
         &mut self,
         binding: ClassCaptureBinding,
         origin: OriginId,
@@ -1062,7 +1064,7 @@ impl BodyFirChecker<'_> {
             return Ok(FirExprKind::ConstructorCaptureRead {
                 owner: binding.owner,
                 field: binding.field,
-                shared_cell: false,
+                shared_cell: binding.shared_cell,
                 site: self.capture_constructor_prefix(binding, origin),
             });
         }
@@ -2217,7 +2219,7 @@ impl BodyFirChecker<'_> {
             self.class_receiver_binding_at(selected_depth)
         };
         if let Some(binding) = captured_binding {
-            let kind = self.enclosing_receiver_capture_read(binding, origin)?;
+            let kind = self.constructor_code_capture_read(binding, origin)?;
             let receiver_ty = self.receiver_instance_type(
                 binding
                     .enclosing_instance_owner
@@ -2330,7 +2332,7 @@ impl BodyFirChecker<'_> {
             capture_identity: None,
             lexical_binding: None,
         };
-        let kind = self.enclosing_receiver_capture_read(binding, origin)?;
+        let kind = self.constructor_code_capture_read(binding, origin)?;
         let receiver_ty = self.receiver_instance_type(
             capture
                 .receiver
@@ -2349,19 +2351,6 @@ impl BodyFirChecker<'_> {
             value,
             conversion: None,
         }))
-    }
-
-    /// A captured receiver read during construction takes its constructor parameter, as
-    /// kotlinc's constructor code does. A later body reads the captured field instead.
-    fn enclosing_receiver_capture_read(
-        &mut self,
-        binding: ClassCaptureBinding,
-        origin: OriginId,
-    ) -> Result<FirExprKind, BodyCheckFailure> {
-        if let Some(read) = self.constructor_parameter_capture_read(binding) {
-            return Ok(read);
-        }
-        self.class_storage_read_kind(binding, origin)
     }
 
     pub(super) fn local_class_statement(

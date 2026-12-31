@@ -1904,11 +1904,12 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 (None, _) => {}
             }
         }
-        // An implicit context argument is a use of the value it passes, where the call is. In
-        // constructor code it reads the constructor parameter, like a direct read of the name.
+        // An implicit context argument or receiver is a use of the value it passes, where the call
+        // is. In constructor code, a lambda's included, it reads the constructor parameter, like a
+        // direct read of the name.
         let context = self.context_uses.get(&expression).cloned();
         for capture in context.into_iter().flatten() {
-            if self.use_site == CaptureUseSite::Constructor {
+            if self.use_site != CaptureUseSite::Body {
                 uses.direct.push(capture);
             } else {
                 self.stored_use(capture, uses);
@@ -1916,7 +1917,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         }
         let receivers = self.receiver_expression_uses.get(&expression).cloned();
         for capture in receivers.into_iter().flatten() {
-            if self.use_site == CaptureUseSite::Constructor {
+            if self.use_site != CaptureUseSite::Body {
                 uses.direct.push(capture);
             } else {
                 self.stored_use(capture, uses);
@@ -2004,7 +2005,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         if let Some(declaration) = written_on {
             if let Some(field) = enclosing_class_capture_field(checker, self.captures, declaration)
             {
-                if self.use_site == CaptureUseSite::Constructor {
+                if self.use_site != CaptureUseSite::Body {
                     uses.direct.push(field);
                 } else {
                     self.stored_use(field, uses);

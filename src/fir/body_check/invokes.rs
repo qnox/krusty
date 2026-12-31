@@ -663,10 +663,7 @@ impl BodyFirChecker<'_> {
                     .ok_or_else(|| {
                         self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
                     })?;
-                let kind = match self.constructor_parameter_capture_read(captured) {
-                    Some(read) => read,
-                    None => self.class_storage_read_kind(captured, origin)?,
-                };
+                let kind = self.constructor_code_capture_read(captured, origin)?;
                 (captured.ty, kind)
             }
             ContextBindingSource::ProvenLocalDepth { shadow_depth, .. } => {
