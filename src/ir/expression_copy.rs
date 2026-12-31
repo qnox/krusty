@@ -277,6 +277,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         shared_super_capture_parameters: _,
         shared_secondary_super_capture_parameters: _,
         class_capture_identities: _,
+        deferred_capture_storage: _,
         class_capture_order: _,
         anonymous_super_forwards: _,
         class_static_local_functions: _,
