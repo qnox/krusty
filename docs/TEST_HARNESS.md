@@ -205,7 +205,7 @@ target-KLIB baseline must be added and populated by a deliberate full local run,
 committed before ordinary CI can pass.
 A `box()` answer is read from behind the entry's `BOX_RESULT_FRAME` marker, whole, and never from the
 last line of output. A scheduled invocation requires the prebuilt runtime and the provisioned corpus;
-only a plain local run may skip or fall back to the vendored cases.
+only a plain local run may skip.
 
 Each scheduled invocation owns its log. An unfiltered binary keeps the plain `<binary>.log` name; a
 filtered invocation appends an `@<filter-slug>` derived by `run_label`, so the two conformance logs are
@@ -351,8 +351,7 @@ just `2.5.0`) from 2.5.0, `[2.4.0,2.5.0)` before it. Bounds compare `major.minor
 the case out of every lane's inventory; it is never a not-applicable entry. A malformed or repeated
 directive fails discovery. `// LANGUAGE_VERSION:` cannot do this: it selects a language level that
 an older kotlinc may still accept. The ordinary upstream
-per-case applicability policy is unchanged. Full sweeps require the provisioned upstream corpus;
-the separate vendored smoke test does not replace missing setup.
+per-case applicability policy is unchanged. Full sweeps require the provisioned upstream corpus.
 
 Unexpected program failures retain their exact case path and complete link/exit/verdict reason in
 the lane's failure report, alongside the inventory mismatch. Provisioning the full corpus must not
@@ -709,9 +708,11 @@ kotlinc, `javac`, and `java` that the suite runs on every test are pooled. A cac
 start kotlinc. A miss uses a persistent compiler JVM (`KRUSTY_SERVER_POOL` caps the pool). `box()`
 and Java drivers use persistent `BoxRunner` and `JavaRunner` JVMs; `javac` runs once per runner
 source to compile that helper, then in-process. The conformance box runner is a separate persistent
-JVM per test thread, also compiled once. `BoxRunner` gives one `box()` call
-`KRUSTY_BOX_TIMEOUT_MS` (10s by default), and the conformance box runner gives one case
-`KRUSTY_BOX_CASE_TIMEOUT_MS` (2s by default). A live kotlinc-native oracle compile also runs in a
+JVM per test thread, also compiled once. A box program counts as hung
+after 5 minutes on every backend; CI machines have stalled for two, and charged part of it to the
+stalled processes as CPU time. `KRUSTY_BOX_TIMEOUT_MS` overrides it for a `BoxRunner` call and
+`KRUSTY_BOX_CASE_TIMEOUT_MS` for a conformance box case, whose default is also at most half of
+`KRUSTY_CONFORMANCE_TIMEOUT_SECONDS`. A live kotlinc-native oracle compile also runs in a
 persistent compiler JVM per Native distribution, under the same pool cap; one compile gets
 `KRUSTY_NATIVE_COMPILE_TIMEOUT_MS` (five minutes by default) before its server is replaced.
 
