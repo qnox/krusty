@@ -89,7 +89,6 @@ primitiveTypes/kt6590_identityEquals.kt
 primitiveTypes/smartCastOnNullableDoubleIdentityEquals.kt
 properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
-properties/kt4383.kt
 properties/lateinit/overrideException.kt
 ranges/forInCharSequenceWithCustomIterator.kt
 reflection/typeOf/ktype1_anonymousObject.kt
