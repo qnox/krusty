@@ -22,6 +22,13 @@ fun built(): Buildee<Value> {
     return both.first()
 }
 
+// The builder's variable is the only evidence for `to`'s second parameter here.
+fun <K, V> transform(transformer: (Set<K>) -> Map<K, V?>) {}
+
+fun outerVariableAlone() {
+    transform { ids -> mapOf("" to ids.first { true }) }
+}
+
 fun take(value: String) = value
 
 fun <S, D : S> unreached() {
@@ -32,6 +39,7 @@ fun <S, D : S> unreached() {
 
 fun box(): String {
     built()
+    outerVariableAlone()
     fun <T> give(): T = "O" as T
     fun <T> id(x: T): T = x
     fun <T> wrap(x: T): Box<T> = Box(x)

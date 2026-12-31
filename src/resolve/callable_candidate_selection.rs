@@ -1,6 +1,7 @@
 //! Applicability and ranking of one already-collected callable candidate family.
 
 use super::candidate_mapping_failures::RecordedFamily;
+use super::type_parameter_owners::ty_param_names_into;
 use super::*;
 
 /// Whether an argument of exactly the parameter's type takes the top specificity rank. A type
@@ -47,6 +48,38 @@ pub(super) fn bind_context_argument_types(
 }
 
 impl Checker<'_> {
+    /// `actuals` without the arguments typed by a variable that a postponed body call still owns,
+    /// where other arguments already constrain every type parameter of theirs: that variable is
+    /// the body call's to commit, and joining it here would widen this call's variables. Where
+    /// nothing else constrains one, the variable is its only evidence and stays.
+    fn without_covered_outer_evidence(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        actuals: Vec<(usize, usize, Ty, bool)>,
+    ) -> Vec<(usize, usize, Ty, bool)> {
+        let outer = |actual: Ty| {
+            actual.is_ty_param() && !self.postponed_type_variables_in(actual).is_empty()
+        };
+        let mut covered = Vec::new();
+        for &(_, parameter, actual, _) in &actuals {
+            if !outer(actual) {
+                ty_param_names_into(signature.params[parameter], &mut covered);
+            }
+        }
+        let mut names = Vec::new();
+        actuals
+            .into_iter()
+            .filter(|&(_, parameter, actual, _)| {
+                if !outer(actual) {
+                    return true;
+                }
+                names.clear();
+                ty_param_names_into(signature.params[parameter], &mut names);
+                !names.iter().all(|name| covered.contains(name))
+            })
+            .collect()
+    }
+
     /// Select one declaration from a provider's raw callable family. Receiver/name lookup has already
     /// produced the family; applicability, generic binding, and contextual argument shape are shared.
     pub(super) fn select_callable_candidate<'family>(
@@ -331,13 +364,6 @@ impl Checker<'_> {
                             declared = declared.array_read_elem().unwrap_or(declared);
                         }
                         let mut actual = kind.inference_type(&source, declared);
-                        // A variable a postponed body call still owns is that frame's to commit,
-                        // not evidence for this call's own variables.
-                        if actual.is_ty_param()
-                            && !self.postponed_type_variables_in(actual).is_empty()
-                        {
-                            return None;
-                        }
                         // `@Exact` compares the argument's complete semantic type. Replacing an
                         // already-recorded intersection with a fresh per-argument witness makes two
                         // occurrences of the same value look like different types and rejects
@@ -391,6 +417,8 @@ impl Checker<'_> {
                 )
                 .flatten()
                 .collect::<Vec<_>>();
+            let inference_actuals =
+                self.without_covered_outer_evidence(&signature, inference_actuals);
             // Kotlin integer literals are adaptable constraints, not fixed primitive types. Let
             // non-literal arguments solve first; when they already fix every formal touched by a
             // literal to a representable type, the literal adds no competing lower bound. Thus the
