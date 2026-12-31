@@ -120,6 +120,22 @@ pub(super) fn boxed(
         mark_unpositioned(ir, id);
         return box_call(value, value_class);
     };
+    box_each_arm(ir, conditional, value_class, tails);
+    IrExpr::Block {
+        stmts: Vec::new(),
+        value: Some(value),
+    }
+}
+
+/// Box each of `tails`, the arms of the `if`, `when` or `try` at `conditional`, so that it merges
+/// on the value class's box.
+pub(super) fn box_each_arm(
+    ir: &mut IrFile,
+    conditional: ExprId,
+    value_class: TypeName,
+    tails: &[ExprId],
+) {
+    let boxed = Ty::obj_name(value_class);
     for &tail in tails {
         box_wrap(ir, tail, value_class);
         mark_unpositioned(ir, tail);
@@ -131,10 +147,6 @@ pub(super) fn boxed(
         *join = boxed;
     }
     ir.set_physical_type(conditional, boxed);
-    IrExpr::Block {
-        stmts: Vec::new(),
-        value: Some(value),
-    }
 }
 
 /// The box a value takes at a boundary into a supertype. kotlinc boxes a `declared` elvis there

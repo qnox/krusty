@@ -1638,6 +1638,9 @@ pub(crate) fn lower_value_classes(
             Ctor(IrExpr),
             /// A value whose checked JVM representation is the boxed value-class object.
             BoxedValue(ExprId, TypeName, Vec<ExprId>),
+            /// A `try` the checker already typed as the value class's box, whose arms still yield
+            /// its carrier: each arm is boxed where it completes, as kotlinc converts it.
+            BoxedTry(TypeName, Vec<ExprId>),
             /// A source value-class construction rewritten to its erased helper call. Keep this distinct
             /// from other helper-producing rewrites so downstream safety checks can rely on semantic
             /// origin instead of matching a generated method name.
@@ -1832,6 +1835,16 @@ pub(crate) fn lower_value_classes(
                     Vec::new()
                 };
                 Some(Rw::BoxedValue(*arg, fq_name, tails))
+            }
+            IrExpr::Try { result, .. }
+                if result.is_nullable()
+                    && result.non_null().obj_internal().is_some_and(|fq_name| {
+                        under.contains_key(&fq_name) && nullable_is_boxed(fq_name, &under)
+                    }) =>
+            {
+                let fq_name = result.non_null().obj_internal().unwrap();
+                let tails = per_branch_boxing::tails(&repr_ctx, id, fq_name);
+                (!tails.is_empty()).then_some(Rw::BoxedTry(fq_name, tails))
             }
             // `x.v` (sole-field read): identity on an unboxed value, `unbox-impl()` on a boxed one.
             IrExpr::GetField {
@@ -2189,6 +2202,10 @@ pub(crate) fn lower_value_classes(
             Some(Rw::Ctor(e)) => Some(e),
             Some(Rw::BoxedValue(value, owner, tails)) => {
                 Some(per_branch_boxing::boxed(ir, id, value, owner, &tails))
+            }
+            Some(Rw::BoxedTry(owner, tails)) => {
+                per_branch_boxing::box_each_arm(ir, id, owner, &tails);
+                None
             }
             Some(Rw::ValueConstruction {
                 expr,
