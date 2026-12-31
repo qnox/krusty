@@ -102,6 +102,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
             line_starts: Vec::new(),
             values: Vec::new(),
             next_ir_slot: 0,
+            loops: Default::default(),
         };
 
         let (_, suspended) = by_name["suspended"];
@@ -548,6 +549,7 @@ fn string_concatenation_folds_adjacent_constants_and_records_utf16_line_numbers(
                     name: "x".into(),
                 })],
                 next_ir_slot: 1,
+                loops: Default::default(),
             };
             let span2 = IrSpan {
                 start: self.line2_start,
@@ -678,6 +680,7 @@ fn scalar_calls_lower_through_shared_path_and_record_builtin_provenance() {
                     name: "flag".into(),
                 })],
                 next_ir_slot: 1,
+                loops: Default::default(),
             };
             let local = |slot: u32| {
                 Some(ExpressionIr {
@@ -961,6 +964,7 @@ fn arithmetic_bitwise_unary_and_string_plus_lower_through_shared_path_and_record
                     }),
                 ],
                 next_ir_slot: 6,
+                loops: Default::default(),
             };
             let local = |slot: u32| {
                 Some(ExpressionIr {

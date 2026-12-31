@@ -3,6 +3,7 @@
 
 mod external_calls;
 mod lambdas;
+mod loops;
 
 use krusty_plugin_api::ir::{
     BlockIr, BodyIr, CallIr, CallOrigin, CallableKind, Callee, ClassIr, ClassName, Constant,
@@ -560,6 +561,7 @@ fn decode_function_body(
         line_starts: utf16_line_starts(&context.encoded.ir.files[file_idx].text),
         values,
         next_ir_slot,
+        loops: Default::default(),
     };
     let body = function
         .body
@@ -598,6 +600,7 @@ pub(super) struct BodyDecoder<'a, 'b> {
     pub(super) line_starts: Vec<u32>,
     pub(super) values: Vec<Option<ScopedLocal>>,
     pub(super) next_ir_slot: u32,
+    loops: loops::DecodedLoops,
 }
 
 impl BodyDecoder<'_, '_> {
@@ -828,6 +831,9 @@ impl BodyDecoder<'_, '_> {
             ExpressionKind::StringConcatenation(parts) => self.string_concatenation(parts),
             ExpressionKind::FunctionExpression(lambda) => self.function_expression(lambda),
             ExpressionKind::When(when) => self.when_expr(when),
+            ExpressionKind::Loop(loop_ir) => self.loop_expr(loop_ir),
+            ExpressionKind::Break(depth) => self.jump(*depth, false),
+            ExpressionKind::Continue(depth) => self.jump(*depth, true),
             ExpressionKind::Throw(inner) => {
                 let (value, value_ty) = self.expression(inner)?;
                 self.require_assignable(

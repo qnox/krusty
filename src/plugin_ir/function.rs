@@ -12,11 +12,11 @@ use crate::ast::{AnnotationRef, File, FunBody, FunDecl, Param};
 use crate::compiler::ObservedBody;
 use crate::diag::Span;
 use crate::fir::{
-    DeclarationId, FirCall, FirCallArgument, FirCallTarget, FirConstant, FirConstructorCall,
-    FirConstructorTarget, FirConversion, FirConversionKind, FirExprId, FirExprKind, FirIntrinsic,
-    FirJumpKind, FirPropertyDispatch, FirPropertyTarget, FirStatementId, FirStatementKind,
-    FirTypeParameterRef, LocalValueId, Origin, PropertyId, ResolvedModuleIndex, SourceFileId,
-    SyntheticOriginKind,
+    ControlTargetId, DeclarationId, FirCall, FirCallArgument, FirCallTarget, FirConstant,
+    FirConstructorCall, FirConstructorTarget, FirConversion, FirConversionKind, FirExprId,
+    FirExprKind, FirIntrinsic, FirJumpKind, FirPropertyDispatch, FirPropertyTarget, FirStatementId,
+    FirStatementKind, FirTypeParameterRef, LocalValueId, Origin, PropertyId, ResolvedModuleIndex,
+    SourceFileId, SyntheticOriginKind,
 };
 use crate::fx_hash::HashMap;
 use crate::libraries::ExternalCallableKind;
@@ -25,6 +25,7 @@ use crate::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 use super::call_spans::CallSpans;
 use super::encoder::ConstructorPosition;
 use super::encoder::{ModuleFunctionPosition, PropertyPosition};
+use super::loops::merged_do_while_block;
 use super::operators::bool_const;
 #[cfg(test)]
 use super::operators::{int_type, kotlin_simple_type};
@@ -275,6 +276,7 @@ pub(super) fn encode_function(
         values: Vec::new(),
         subject_reads: Vec::new(),
         temporaries: 0,
+        loops: Vec::new(),
     };
     if has_dispatch_receiver {
         encoder.values.push(ValueSlot::DispatchReceiver);
@@ -395,6 +397,8 @@ pub(super) struct BodyEncoder<'a, 'o> {
     pub(super) subject_reads: Vec<(FirExprId, ValueId, krusty_plugin_api::ir::Span)>,
     /// How many temporaries the body has named.
     pub(super) temporaries: u32,
+    /// The loops the encoder is inside, outermost first.
+    pub(super) loops: Vec<ControlTargetId>,
 }
 
 impl<'a, 'o> BodyEncoder<'a, 'o> {
@@ -435,6 +439,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             values: Vec::new(),
             subject_reads: Vec::new(),
             temporaries: 0,
+            loops: Vec::new(),
         }
     }
 
@@ -537,7 +542,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         Ok(())
     }
 
-    fn statement(&mut self, id: FirStatementId) -> Result<StatementIr, Refusal> {
+    pub(super) fn statement(&mut self, id: FirStatementId) -> Result<StatementIr, Refusal> {
         let body = self.observed.body;
         let Some(statement) = body.statement(id) else {
             return Err(self.refuse(Span::new(0, 0), "a statement missing from its body"));
@@ -547,6 +552,11 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             FirStatementKind::Expression(expression) => {
                 Ok(StatementIr::Expression(self.discarded(*expression, span)?))
             }
+            FirStatementKind::Loop {
+                target,
+                header,
+                body,
+            } => self.loop_statement(*target, header, *body, span),
             FirStatementKind::Local {
                 target,
                 ty,
@@ -1118,6 +1128,16 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 operand,
                 target,
             } => self.type_operation(*operation, *operand, *target, expression.ty.get(), span)?,
+            FirExprKind::Jump {
+                kind: FirJumpKind::Break { target_depth: 0 },
+                target,
+                value: None,
+            } => ExpressionKind::Break(self.loop_depth(*target, span)?),
+            FirExprKind::Jump {
+                kind: FirJumpKind::Continue { target_depth: 0 },
+                target,
+                value: None,
+            } => ExpressionKind::Continue(self.loop_depth(*target, span)?),
             FirExprKind::Throw(value) => ExpressionKind::Throw(Box::new(self.expression(*value)?)),
             FirExprKind::Try {
                 body: try_body,
@@ -1176,10 +1196,10 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 return Err(self.refuse(span, format!("the expression {}", expression_kind(other))))
             }
         };
-        Ok(ExpressionIr {
+        Ok(merged_do_while_block(ExpressionIr {
             span: plugin_span(self.offsets, self.calls.expanded_span(span)),
             kind,
-        })
+        }))
     }
 
     pub(super) fn actualized_scalar_ty(&self, ty: Ty) -> Ty {

@@ -27,6 +27,8 @@ pub(super) struct CallSpans {
     negated_memberships: HashSet<Span>,
     /// The span of the `a..b` written inside each `x in a..b`.
     membership_ranges: HashMap<Span, Option<Span>>,
+    /// The label each labeled loop wrote, by the span of its statement.
+    loop_labels: HashMap<Span, String>,
 }
 
 impl CallSpans {
@@ -39,6 +41,7 @@ impl CallSpans {
         let mut explicit_this = HashSet::default();
         let mut negated_memberships = HashSet::default();
         let mut membership_ranges = HashMap::default();
+        let loop_labels = loop_labels(file);
         for (id, expr) in file.expr_arena.iter().enumerate() {
             let expr_id = ExprId(id as u32);
             if let Expr::Try { catches, .. } = expr {
@@ -134,6 +137,7 @@ impl CallSpans {
             explicit_this,
             negated_memberships,
             membership_ranges,
+            loop_labels,
         }
     }
 
@@ -145,6 +149,11 @@ impl CallSpans {
     /// The span of the receiver written in the call, read or write at `span`.
     pub(super) fn receiver(&self, span: Span) -> Option<Span> {
         self.receivers.get(&span).copied().flatten()
+    }
+
+    /// The label of the loop statement at `span`.
+    pub(super) fn loop_label(&self, span: Span) -> Option<&str> {
+        self.loop_labels.get(&span).map(String::as_str)
     }
 
     /// The span of the range written in the membership at `span`, `None` when `span` is no
@@ -294,4 +303,16 @@ fn compute_expression_spans(file: &File) -> (Vec<Option<Span>>, Vec<Option<Span>
         }
     }
     (effective, outer)
+}
+
+fn loop_labels(file: &File) -> HashMap<Span, String> {
+    let loops = file.stmt_arena.iter().enumerate();
+    loops
+        .filter_map(|(id, stmt)| {
+            let (Stmt::While { label, .. } | Stmt::DoWhile { label, .. }) = stmt else {
+                return None;
+            };
+            Some((*file.stmt_spans.get(id)?, label.clone()?))
+        })
+        .collect()
 }

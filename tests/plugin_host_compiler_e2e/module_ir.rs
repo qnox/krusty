@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 use krusty_plugin_api::ir::{
     AnnotationIr, BodyIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, ClassIr,
     ClassKind, ClassName, Classifier, Constant, ConstructorIr, ExpressionIr, ExpressionKind,
-    FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
-    StatementIr, TypeArgument, TypeIdentity, ValueId, VariableIr, Visibility,
+    FileIr, FunctionExpressionIr, FunctionIr, LoopBodyIr, LoopIr, Modality, ModuleIr, ParameterIr,
+    PropertyIr, Span, StatementIr, TypeArgument, TypeIdentity, ValueId, VariableIr, Visibility,
 };
 use krusty_plugin_api::ModuleIrPlugin;
 use krusty_plugin_host::{Host, HostError, HostRuntime, SessionRequest};
@@ -35,6 +35,17 @@ fn discarded_results_path() -> &'static str {
             "{}{}",
             krusty::toolchain::checkout_root(),
             "/crates/krusty-plugin-host/tests/fixtures/module_ir/DiscardedResults.kt"
+        )
+    });
+    &PATH
+}
+
+fn loops_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Loops.kt"
         )
     });
     &PATH
@@ -942,8 +953,43 @@ fn the_host_is_a_module_ir_plugin_that_returns_the_module_its_plugins_leave() {
 #[ignore = "downloads kotlin-compiler-embeddable"]
 fn ir_a_plugin_leaves_that_the_plugin_ir_does_not_cover_refuses_the_module() {
     assert_eq!(
-        rewrite_refusal("loop"),
-        "a plugin produced an expression, which krusty's plugin IR does not cover yet: WHILE label=null origin=WHILE_LOOP"
+        rewrite_refusal("uncovered"),
+        "a plugin produced an expression, which krusty's plugin IR does not cover yet: GET_CLASS type=kotlin.Any"
+    );
+}
+
+/// A loop a plugin adds comes back as one.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn a_loop_a_plugin_adds_comes_back() {
+    let (runtime, _) = runtime();
+    let mut host = host_with(
+        &runtime,
+        &[rewrite_plugin(&runtime)],
+        &["plugin:fixture.rewrite:mode=loop".to_string()],
+    );
+    let returned = host
+        .generate(&sample())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let StatementIr::Expression(added) = &returned.files[0].functions[0]
+        .body
+        .as_ref()
+        .unwrap()
+        .statements[0]
+    else {
+        panic!("the plugin adds a loop first");
+    };
+    assert_eq!(
+        added.kind,
+        ExpressionKind::Loop(Box::new(LoopIr {
+            post_test: false,
+            label: None,
+            condition: ExpressionIr {
+                span: Span::UNDEFINED,
+                kind: ExpressionKind::Constant(Constant::Boolean(false)),
+            },
+            body: LoopBodyIr::Empty,
+        }))
     );
 }
 
@@ -2299,6 +2345,22 @@ fn krusty_builds_the_ir_of_discarded_results_as_kotlinc_does() {
     let module = krusty_ir(&runtime, discarded_results_path());
     let expected = kotlinc_dump(&runtime, discarded_results_path());
     let out = temporary("krusty-discarded-results-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// Loops and the jumps out of them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_loops_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, loops_path());
+    let expected = kotlinc_dump(&runtime, loops_path());
+    let out = temporary("krusty-loops-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)

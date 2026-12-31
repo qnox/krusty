@@ -13,7 +13,7 @@ pub use module::{
     AnnotationArgumentIr, AnnotationIr, AnnotationValueIr, AnnotationValueKind, BlockIr,
     BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind,
     Constant, ConstructorIr, ExpressionIr, ExpressionKind, FieldWriteIr, FileIr,
-    FunctionExpressionIr, FunctionIr, InitializerIr, Modality, ModuleIr, ParameterIr, PropertyIr,
-    SecondaryConstructorIr, Span, StatementIr, TryIr, TypeOperator, TypeOperatorIr, ValueId,
-    VariableIr, Visibility, WhenIr, WhenOrigin,
+    FunctionExpressionIr, FunctionIr, InitializerIr, LoopBodyIr, LoopIr, Modality, ModuleIr,
+    ParameterIr, PropertyIr, SecondaryConstructorIr, Span, StatementIr, TryIr, TypeOperator,
+    TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };

@@ -12,9 +12,9 @@ use krusty_plugin_api::ir::{
     AnnotationArgumentIr, AnnotationIr, AnnotationValueIr, AnnotationValueKind, BlockIr,
     BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind,
     Constant, ConstructorIr, ExpressionIr, ExpressionKind, FieldWriteIr, FileIr,
-    FunctionExpressionIr, FunctionIr, InitializerIr, Modality, ModuleIr, ParameterIr, PropertyIr,
-    SecondaryConstructorIr, Span, StatementIr, TryIr, TypeOperator, TypeOperatorIr, ValueId,
-    VariableIr, Visibility, WhenIr, WhenOrigin,
+    FunctionExpressionIr, FunctionIr, InitializerIr, LoopBodyIr, LoopIr, Modality, ModuleIr,
+    ParameterIr, PropertyIr, SecondaryConstructorIr, Span, StatementIr, TryIr, TypeOperator,
+    TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -362,6 +362,44 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
                 put_expression(payload, &branch.condition);
                 put_expression(payload, &branch.result);
             });
+        }
+        ExpressionKind::Loop(loop_ir) => {
+            payload.push(19);
+            payload.push(u8::from(loop_ir.post_test));
+            match &loop_ir.label {
+                Some(label) => {
+                    payload.push(1);
+                    put_str(payload, label);
+                }
+                None => payload.push(0),
+            }
+            // In evaluation order, which is the order the names are declared in.
+            if !loop_ir.post_test {
+                put_expression(payload, &loop_ir.condition);
+            }
+            match &loop_ir.body {
+                LoopBodyIr::Empty => payload.push(0),
+                LoopBodyIr::Expression(body) => {
+                    payload.push(1);
+                    put_expression(payload, body);
+                }
+                LoopBodyIr::Braced { span, statements } => {
+                    payload.push(2);
+                    put_span(payload, *span);
+                    put_list(payload, statements, put_statement);
+                }
+            }
+            if loop_ir.post_test {
+                put_expression(payload, &loop_ir.condition);
+            }
+        }
+        ExpressionKind::Break(depth) => {
+            payload.push(20);
+            put_u32(payload, *depth);
+        }
+        ExpressionKind::Continue(depth) => {
+            payload.push(21);
+            put_u32(payload, *depth);
         }
         ExpressionKind::Throw(value) => {
             payload.push(9);
@@ -806,6 +844,9 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
             finally: read_optional_expression(payload)?.map(Box::new),
         })),
         11 => ExpressionKind::GetObject(read_class_name(payload)?),
+        19 => ExpressionKind::Loop(Box::new(read_loop(payload)?)),
+        20 => ExpressionKind::Break(payload.u32()?),
+        21 => ExpressionKind::Continue(payload.u32()?),
         18 => ExpressionKind::SetField(Box::new(FieldWriteIr {
             file: payload.u32()?,
             class: match payload.byte()? {
@@ -837,6 +878,34 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
         tag => return Err(malformed(format!("unknown expression kind {tag}"))),
     };
     Ok(ExpressionIr { span, kind })
+}
+
+fn read_loop(payload: &mut Payload) -> io::Result<LoopIr> {
+    let post_test = payload.byte()? != 0;
+    let label = match payload.byte()? {
+        0 => None,
+        _ => Some(payload.string()?),
+    };
+    let leading = (!post_test).then(|| read_expression(payload)).transpose()?;
+    let body = match payload.byte()? {
+        0 => LoopBodyIr::Empty,
+        1 => LoopBodyIr::Expression(read_expression(payload)?),
+        2 => LoopBodyIr::Braced {
+            span: read_span(payload)?,
+            statements: payload.list(read_statement)?,
+        },
+        tag => return Err(malformed(format!("unknown loop body {tag}"))),
+    };
+    let condition = match leading {
+        Some(condition) => condition,
+        None => read_expression(payload)?,
+    };
+    Ok(LoopIr {
+        post_test,
+        label,
+        condition,
+        body,
+    })
 }
 
 fn read_call_origin(tag: u8) -> io::Result<CallOrigin> {

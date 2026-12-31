@@ -312,6 +312,11 @@ pub enum ExpressionKind {
         class: ClassName,
         entry: String,
     },
+    Loop(Box<LoopIr>),
+    /// Leaves the loop this many enclosing loops out, the innermost being `0`.
+    Break(u32),
+    /// Starts the next iteration of the loop this many enclosing loops out.
+    Continue(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,6 +346,30 @@ pub enum BlockOrigin {
     None,
     /// A `when` with its subject's variable.
     When,
+}
+
+/// A `while` or `do`-`while` loop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoopIr {
+    /// Whether the condition follows the body, as in `do`-`while`.
+    pub post_test: bool,
+    /// The label the source wrote.
+    pub label: Option<String>,
+    pub condition: ExpressionIr,
+    pub body: LoopBodyIr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoopBodyIr {
+    /// No body was written.
+    Empty,
+    /// A body written without braces.
+    Expression(ExpressionIr),
+    /// A braced body. A `do`-`while`'s condition sees what these statements declare.
+    Braced {
+        span: Span,
+        statements: Vec<StatementIr>,
+    },
 }
 
 /// A lexical block of statements whose final expression (when not `Unit`) produces the block value.

@@ -13,7 +13,7 @@
 
 use krusty_plugin_api::ir::{
     CallableIdentity, CallableKind, Callee, ClassName, Classifier, ExpressionIr, ExpressionKind,
-    FunctionIr, StatementIr, TypeArgument, TypeIdentity, TypeParameterOwner,
+    FunctionIr, LoopBodyIr, StatementIr, TypeArgument, TypeIdentity, TypeParameterOwner,
 };
 
 use crate::klib_lowering::ExternalCallees;
@@ -247,7 +247,19 @@ fn bind_expression(
         | ExpressionKind::GetValue(_)
         | ExpressionKind::GetImplicitArgument(_)
         | ExpressionKind::GetInitializerParameter(_)
-        | ExpressionKind::GetObject(_) => Ok(()),
+        | ExpressionKind::GetObject(_)
+        | ExpressionKind::Break(_)
+        | ExpressionKind::Continue(_) => Ok(()),
+        ExpressionKind::Loop(loop_ir) => {
+            bind_expression(table, &loop_ir.condition, packages)?;
+            match &loop_ir.body {
+                LoopBodyIr::Empty => Ok(()),
+                LoopBodyIr::Expression(body) => bind_expression(table, body, packages),
+                LoopBodyIr::Braced { statements, .. } => {
+                    bind_statements(table, statements, packages)
+                }
+            }
+        }
         ExpressionKind::SetValue { to: inner, .. }
         | ExpressionKind::Return(inner)
         | ExpressionKind::Throw(inner) => bind_expression(table, inner, packages),
