@@ -87,7 +87,6 @@ compiler/testData/diagnostics/tests/StarsInFunctionCalls.kt
 compiler/testData/diagnostics/tests/StringPrefixAndSuffix.kt
 compiler/testData/diagnostics/tests/StringTemplates.kt
 compiler/testData/diagnostics/tests/SupertypeListChecks.kt
-compiler/testData/diagnostics/tests/SyntaxErrorInTestHighlighting.kt
 compiler/testData/diagnostics/tests/TraitOverrideObjectMethods.kt
 compiler/testData/diagnostics/tests/TraitWithConstructor.kt
 compiler/testData/diagnostics/tests/TypeMismatchOnOverrideWithSyntaxErrors.kt
@@ -863,7 +862,6 @@ compiler/testData/diagnostics/tests/companionExtensions/operators.kt
 compiler/testData/diagnostics/tests/companionExtensions/resolutionToCompanionExtension.kt
 compiler/testData/diagnostics/tests/companionExtensions/resolutionToCompanionExtensionOnObject.kt
 compiler/testData/diagnostics/tests/companionExtensions/scopeInCompanionExtensions.kt
-compiler/testData/diagnostics/tests/companionObjectInEnumAccess.kt
 compiler/testData/diagnostics/tests/companionObjectWithFactoryMethodInsideLocalClassOfGenericFunction.kt
 compiler/testData/diagnostics/tests/compareWithReified.kt
 compiler/testData/diagnostics/tests/comparingArbitraryClasses.kt
@@ -1114,7 +1112,6 @@ compiler/testData/diagnostics/tests/contracts/varCapturing/callsInPlaceExclusion
 compiler/testData/diagnostics/tests/contracts/varCapturing/crossReassignments.kt
 compiler/testData/diagnostics/tests/contracts/varCapturing/directReassignmentAfterCapture.kt
 compiler/testData/diagnostics/tests/contracts/varCapturing/nestedScopes.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/UninitializedEnumCompanionVals.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/UninitializedOrReassignedVariables.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/accessToCompanionInBaseEnumInitSection_function.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/accessToCompanionInBaseEnumInitSection_property.kt
@@ -1168,7 +1165,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/delegatedMemberProperyWr
 compiler/testData/diagnostics/tests/controlFlowAnalysis/delegatedPropertyEarlyAccess.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/doWhileNotDefined.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/elvisNotProcessed.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/enumCompanionInterdependence.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/enumEntryAccessInCapturedBlockWithProperAnalysis.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/enumEntryAssignment.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/enumInterdependence.kt
@@ -1206,8 +1202,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/repeatUnitializedErrorOn
 compiler/testData/diagnostics/tests/controlFlowAnalysis/safeCallAfterVariableInitialization.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/smartcastOnThisInInitializationSection.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/uninintializedProperyWithDirectAndDelayedInitialization.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/uninitializedCompanionOfEnum.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/uninitializedQualifiedEnumEntry.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/unnecessaryLateinit/lateinitRecursiveInLambda.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/unnecessaryLateinit/lateinitWithConstructor.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/unnecessaryLateinit/lateinitWithErroneousDelegation.kt
@@ -1800,7 +1794,6 @@ compiler/testData/diagnostics/tests/enum/multipleConstructorsNoneApplicable.kt
 compiler/testData/diagnostics/tests/enum/openMemberInEnum.kt
 compiler/testData/diagnostics/tests/enum/overrideFinalEnumMethods.kt
 compiler/testData/diagnostics/tests/enum/referenceToEnumEntry.kt
-compiler/testData/diagnostics/tests/enum/referenceToPreviousEnum.kt
 compiler/testData/diagnostics/tests/enum/secondaryConstructorWithoutDelegatingToPrimaryOneWithEnabledFeature.kt
 compiler/testData/diagnostics/tests/enum/starImportNestedClassAndEntries.kt
 compiler/testData/diagnostics/tests/enum/typeCompatibility.kt
@@ -1862,7 +1855,6 @@ compiler/testData/diagnostics/tests/exhaustiveness/positive/smartcastToExhaustiv
 compiler/testData/diagnostics/tests/expectedSomeTypesCrash.kt
 compiler/testData/diagnostics/tests/expectedSomeTypesCrash_Miminized.kt
 compiler/testData/diagnostics/tests/expectedSomeTypesCrash_TypeVariableInDfa.kt
-compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/approximation.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/bareTypes.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/dnnAgainstSam.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/dnnTypeProjectionInParameter.kt
@@ -1873,7 +1865,6 @@ compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/notApplicable.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/recursiveBounds.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/reifiedArguments.kt
-compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/simple.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/typealiasToAny.kt
 compiler/testData/diagnostics/tests/exposed/ambiguousAnonymousExposed.kt
 compiler/testData/diagnostics/tests/exposed/exceptionOnFakeInvisible.kt
@@ -1996,7 +1987,6 @@ compiler/testData/diagnostics/tests/falseNegativeDuplicateDefaultValues3.kt
 compiler/testData/diagnostics/tests/falseNegativeSuperCallWithDefaults.kt
 compiler/testData/diagnostics/tests/falseNegativeUpperBoundViolated.kt
 compiler/testData/diagnostics/tests/falseNegativeUpperBoundViolated_WithPlaceholderAndOuterFunction.kt
-compiler/testData/diagnostics/tests/falsePropertyAmongEnumsWithProperAnalysis.kt
 compiler/testData/diagnostics/tests/fieldRename/derivedClassPropertyShadowsBaseClassField.kt
 compiler/testData/diagnostics/tests/fieldRename/javaFieldKotlinPropertyDifferentType.kt
 compiler/testData/diagnostics/tests/fieldRename/javaFieldKotlinPropertyDifferentType2.kt
@@ -2118,7 +2108,6 @@ compiler/testData/diagnostics/tests/generics/innerClasses/bareTypesComplex.kt
 compiler/testData/diagnostics/tests/generics/innerClasses/castAnElementToInnerClassWithTypeParameter.kt
 compiler/testData/diagnostics/tests/generics/innerClasses/checkBoundsOuter.kt
 compiler/testData/diagnostics/tests/generics/innerClasses/implicitArguments/fromCompanionObject_after.kt
-compiler/testData/diagnostics/tests/generics/innerClasses/implicitArguments/fromOuterClassInObjectLiteral.kt
 compiler/testData/diagnostics/tests/generics/innerClasses/implicitArguments/fromSuperClasses.kt
 compiler/testData/diagnostics/tests/generics/innerClasses/implicitArguments/fromSuperClassesLocal.kt
 compiler/testData/diagnostics/tests/generics/innerClasses/implicitArguments/fromSuperClassesLocalInsideInner.kt
@@ -3083,7 +3072,6 @@ compiler/testData/diagnostics/tests/j+k/typeFromJavaGenericWithoutWrtHack.kt
 compiler/testData/diagnostics/tests/j+k/types/arrayList.kt
 compiler/testData/diagnostics/tests/j+k/types/newListMethodsNullabilityOverridesLinkedListLatest.kt
 compiler/testData/diagnostics/tests/j+k/types/notNullTypeParameterWithKotlinNullable.kt
-compiler/testData/diagnostics/tests/j+k/withTestConnection3.kt
 compiler/testData/diagnostics/tests/jSpecifySimple.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractBaseClassMemberNotImplemented.kt
 compiler/testData/diagnostics/tests/java8Overrides/abstractFakeOverrideSuperCall.kt
@@ -3776,7 +3764,6 @@ compiler/testData/diagnostics/tests/numbers/kt45970.kt
 compiler/testData/diagnostics/tests/numbers/newLiteralOperatorsResolution_warning.kt
 compiler/testData/diagnostics/tests/numbers/numbersInSimpleConstraints.kt
 compiler/testData/diagnostics/tests/numericExpectClassAnnotations.kt
-compiler/testData/diagnostics/tests/objectInnerClass.kt
 compiler/testData/diagnostics/tests/objects/Objects.kt
 compiler/testData/diagnostics/tests/objects/ObjectsLocal.kt
 compiler/testData/diagnostics/tests/objects/ObjectsNested.kt
@@ -3985,7 +3972,6 @@ compiler/testData/diagnostics/tests/privateInFile/visibility.kt
 compiler/testData/diagnostics/tests/privateSetterSmartcastsToPublicSetter.kt
 compiler/testData/diagnostics/tests/problems/classLiteralWithExclExcl.kt
 compiler/testData/diagnostics/tests/problems/complexLambdaWithTypeVariableAsExpectedType.kt
-compiler/testData/diagnostics/tests/problems/definitelyNotNullAndOriginalType.kt
 compiler/testData/diagnostics/tests/problems/deprecatedJavaEnumEntry.kt
 compiler/testData/diagnostics/tests/problems/emptySelectorInQualifiedExpression.kt
 compiler/testData/diagnostics/tests/problems/enumEntryFieldShadow.kt
@@ -4663,7 +4649,6 @@ compiler/testData/diagnostics/tests/smartCasts/safecalls/nullableReceiverWithExc
 compiler/testData/diagnostics/tests/smartCasts/safecalls/propertyChain.kt
 compiler/testData/diagnostics/tests/smartCasts/safecalls/safeCallIsAlwaysNullable.kt
 compiler/testData/diagnostics/tests/smartCasts/savedSmartcastResult.kt
-compiler/testData/diagnostics/tests/smartCasts/severalSmartCastsOnReified.kt
 compiler/testData/diagnostics/tests/smartCasts/smartCastOnAlienPropertyFromInvisibleClass.kt
 compiler/testData/diagnostics/tests/smartCasts/smartCastOnObject.kt
 compiler/testData/diagnostics/tests/smartCasts/smartCastWithOrFalse.kt
@@ -4758,7 +4743,6 @@ compiler/testData/diagnostics/tests/strictEquals/enabled/valueObjects.kt
 compiler/testData/diagnostics/tests/strictEquals/enabled/wrongElementsAnnotated.kt
 compiler/testData/diagnostics/tests/substitutions/kt4887.kt
 compiler/testData/diagnostics/tests/subtyping/findClosestCorrespondingSupertype.kt
-compiler/testData/diagnostics/tests/subtyping/kFunctionalCST.kt
 compiler/testData/diagnostics/tests/subtyping/kt3159.kt
 compiler/testData/diagnostics/tests/subtyping/localClasses.kt
 compiler/testData/diagnostics/tests/subtyping/nestedLocalClasses.kt
@@ -4950,7 +4934,6 @@ compiler/testData/diagnostics/tests/typeParameters/functionTypeAsUpperBound.kt
 compiler/testData/diagnostics/tests/typeParameters/illFormed.kt
 compiler/testData/diagnostics/tests/typeParameters/implicitNothingAgainstNotNothingExpectedType.kt
 compiler/testData/diagnostics/tests/typeParameters/implicitNothingOnDelegates.kt
-compiler/testData/diagnostics/tests/typeParameters/inProjectedDnnParameter.kt
 compiler/testData/diagnostics/tests/typeParameters/kt42042Error.kt
 compiler/testData/diagnostics/tests/typeParameters/kt42396.kt
 compiler/testData/diagnostics/tests/typeParameters/kt42472.kt
@@ -5743,7 +5726,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/backingFie
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/callableReferenceWithTypeParam.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldAndMultipleIntersection.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldAndMultipleIntersectionWithVar.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldAndPropertyIntersection.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldAndUseSiteVariance.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldDeclarationScope.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldGenericOutVariance.kt
@@ -5754,7 +5736,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBa
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldOptIns.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldPrivateToThis.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldType.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithIntersectionWithGenericsErased.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithIntersectionWithIncompatibleTypes.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithJvmField.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithNestedSubstitution.kt
