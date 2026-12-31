@@ -690,6 +690,45 @@ impl ImplicitReceiverSelection {
     }
 }
 
+impl<'a> Checker<'a> {
+    /// The label of the receiver `lambda` binds, given the implicit label of the call it is passed
+    /// to. An explicit label on the literal replaces that label for every semantic target the
+    /// lambda owns, its extension receiver (`this@label`) as well as its local returns. An
+    /// anonymous function takes no label from the call.
+    pub(super) fn lambda_receiver_label<'label>(
+        &self,
+        lambda: ExprId,
+        call_label: Option<&'label str>,
+    ) -> Option<&'label str>
+    where
+        'a: 'label,
+    {
+        let file = self.file;
+        let call_label = call_label.filter(|_| !file.anon_fun_lambdas.contains(&lambda.0));
+        file.lambda_labels
+            .get(&lambda.0)
+            .map(String::as_str)
+            .or(call_label)
+    }
+
+    /// Record that `expression` reads, or binds, the receiver of a labelled lambda.
+    pub(super) fn note_labelled_lambda_receiver(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        receiver: ImplicitReceiver,
+    ) {
+        if scope
+            .implicit_receiver_lambda_label(receiver.identity)
+            .is_some()
+        {
+            self.labelled_lambda_receiver_reads.insert(expression);
+        } else {
+            self.labelled_lambda_receiver_reads.remove(&expression);
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Report an expression whose selection landed on the class rung a constructor header may not
     /// read yet, at the name it binds.
@@ -981,7 +1020,7 @@ mod tests {
             &Session::default(),
             &mut diagnostics,
         );
-        let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        let _ = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
         (
             MAX_BUILDS_PER_QUERY.with(std::cell::Cell::get),
             diagnostics.diags.into_iter().map(|diag| diag.msg).collect(),

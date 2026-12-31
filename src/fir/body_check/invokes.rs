@@ -271,6 +271,28 @@ impl BodyFirChecker<'_> {
                     ReceiverFunctionPropertyCallee::Expression(callee) => {
                         self.expression(callee)?
                     }
+                    ReceiverFunctionPropertyCallee::Selected {
+                        property,
+                        declared_ty,
+                    } => {
+                        let span = self.file.expr_span(expression).ok_or_else(|| {
+                            self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
+                        })?;
+                        let kind = self
+                            .source_property_read_selected(expression, None, Some(*property), None)?
+                            .ok_or_else(|| {
+                                self.failure(
+                                    Some(span),
+                                    BodyCheckFailureKind::MissingStablePropertyTarget,
+                                )
+                            })?;
+                        let ty = self.resolved_type(span, declared_ty)?;
+                        self.body.add_expr(FirExpr {
+                            origin: origin_id,
+                            ty,
+                            kind,
+                        })
+                    }
                     ReceiverFunctionPropertyCallee::EnumEntry {
                         property,
                         declared_ty,

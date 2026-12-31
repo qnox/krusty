@@ -23,7 +23,7 @@ public typealias InvalidBound = Bound<String>
         &crate::features::Session::from(LangFeatures::from_source(source)),
         &mut diagnostics,
     );
-    let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let _ = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
 
     let missing = u32::try_from(
         source
