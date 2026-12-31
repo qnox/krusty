@@ -124,3 +124,29 @@ fun unit(f: () -> String) {
         assert_eq!(emitted, reference, "{method}");
     }
 }
+
+// PLATFORM-SPECIFIC: kotlinc on the JVM pops a discarded `!!` over an erased element without
+// casting it, while kotlinc-native and kotlinc-wasm check the element's class at the call and
+// throw `ClassCastException`, so this program is no shared box regression.
+#[test]
+fn a_discarded_assertion_over_a_generic_result_is_not_cast() {
+    let src = include_str!("platform_regressions/discardedAssertedElement.kt");
+    for class in ["DiscardedAssertedElementKt", "Box", "Holder"] {
+        common::byte_diff_against_kotlinc_cp(
+            "DiscardedAssertedElement",
+            src,
+            class,
+            &[common::stdlib_jar()],
+        )
+        .expect("the reference kotlinc is provisioned")
+        .unwrap_or_else(|diff| panic!("{class} differs from kotlinc:\n{diff}"));
+    }
+    let actual = common::compile_and_run_box(
+        src,
+        "discarded_asserted_element",
+        &[common::stdlib_jar()],
+        Some(&common::jdk_modules()),
+    )
+    .expect("the source compiles and the JVM runner is provisioned");
+    assert_eq!(actual, "OK");
+}

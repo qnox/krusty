@@ -19,11 +19,14 @@
 
 use krusty::compilation_target::CompilationTarget;
 mod dependency_intrinsics;
+pub use dependency_intrinsics::DependencyOperations;
 #[cfg(feature = "test-support")]
 mod driver_entries;
 mod foreign_struct_calls;
+mod indirect_c_calls;
 mod interop_type_of;
 mod ktype_arguments;
+mod values_ref_calls;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
@@ -96,6 +99,7 @@ pub struct CraneliftBackend {
     verify: bool,
     /// `-Xnative-parallel`.
     parallel: bool,
+    dependency_operations: DependencyOperations,
     /// Set for one session per fragment: the redeclarations kotlinc-native cannot actualize.
     separate_actualization: Option<krusty::backend::fragment_actualization::SeparateActualization>,
     #[cfg(feature = "test-support")]
@@ -109,6 +113,7 @@ impl CraneliftBackend {
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
             verify: false,
             parallel: false,
+            dependency_operations: DependencyOperations::default(),
             separate_actualization: None,
             #[cfg(feature = "test-support")]
             driver_exports: None,
@@ -136,6 +141,12 @@ impl CraneliftBackend {
     /// Let the program's threads run on several cores, which the runtime is told at start.
     pub fn with_parallel(mut self, parallel: bool) -> Self {
         self.parallel = parallel;
+        self
+    }
+
+    /// Answer these dependency operations instead of asking for the standard library's bodies.
+    pub fn with_dependency_operations(mut self, operations: DependencyOperations) -> Self {
+        self.dependency_operations = operations;
         self
     }
 
@@ -295,6 +306,7 @@ impl CraneliftBackend {
             );
             return None;
         }
+        lower::type_inline_locals(&mut file.ir);
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();
@@ -786,7 +798,7 @@ impl Backend for CraneliftBackend {
         &self,
         operation: krusty::backend::BackendCompilerIntrinsic,
     ) -> bool {
-        dependency_intrinsics::operation_plan(operation).is_some()
+        self.dependency_operations.realize(operation)
     }
 
     fn realizes_dependency_callable(
