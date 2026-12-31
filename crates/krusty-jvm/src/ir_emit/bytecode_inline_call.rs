@@ -1129,7 +1129,7 @@ impl Emitter<'_> {
             // The cast kotlinc builds around an erased local states its line where the value is
             // read, ahead of the temporary it is stored to.
             if self.reads_local_through_cast(args[index]) {
-                if let Some(line) = self.expression_start_line(call_expression, code) {
+                if let Some(line) = self.expression_start_line(call_expression) {
                     code.mark_line(line);
                 }
             }
@@ -1170,7 +1170,7 @@ impl Emitter<'_> {
         // ordinary arguments are movable evaluates them where the copied body loads them: kotlinc
         // generated that code, with its lines, before the call marked its own, and the call's
         // entry stands ahead of them (see `CodeBuilder::mark_in_place_call_line`).
-        let call_mark = self.expression_start_line(call_expression, code);
+        let call_mark = self.expression_start_line(call_expression);
         let marks_in_place = supplies.contains(&Supply::InPlace);
         let in_place_mark = marks_in_place.then(|| {
             let pc = code.bytes.len().min(usize::from(u16::MAX)) as u16;
