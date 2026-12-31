@@ -234,6 +234,17 @@ fn platform_types_path() -> &'static str {
     &PATH
 }
 
+fn platform_narrowing_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/PlatformNarrowing.kt"
+        )
+    });
+    &PATH
+}
+
 fn field_writes_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -1509,6 +1520,22 @@ fn krusty_builds_the_ir_of_platform_types_as_kotlinc_does() {
     let module = krusty_ir(&runtime, platform_types_path());
     let expected = kotlinc_dump(&runtime, platform_types_path());
     let out = temporary("krusty-platform-types-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// A Java value committed to a type that rejects `null` is asserted not to be it.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_platform_narrowing_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, platform_narrowing_path());
+    let expected = kotlinc_dump(&runtime, platform_narrowing_path());
+    let out = temporary("krusty-platform-narrowing-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)
