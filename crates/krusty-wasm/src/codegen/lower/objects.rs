@@ -807,6 +807,28 @@ impl Body<'_> {
         }
     }
 
+    /// Drop the value the member call `id` left where its checked type names none: the getter of a
+    /// property typed `Unit` answers the singleton, and the read is a `Unit` expression, whose use
+    /// pushes the singleton itself. Left behind, the value would be read as the next operand.
+    pub(super) fn discard_unread_result(
+        &mut self,
+        id: u32,
+        callee: &Callee,
+    ) -> Result<(), Unsupported> {
+        let answered = match callee {
+            Callee::Virtual { params, .. } => params.as_ref().map(|(_, result)| *result),
+            Callee::Super { ret, .. } => Some(*ret),
+            _ => None,
+        };
+        let Some(answered) = answered else {
+            return Ok(());
+        };
+        if self.type_of(id)? == Some(Ty::Unit) && carrier(answered)?.is_some() {
+            self.code.drop_();
+        }
+        Ok(())
+    }
+
     /// `receiver.f(args)` through the stub of an interface member.
     fn interface_call(
         &mut self,
@@ -943,43 +965,6 @@ impl Body<'_> {
             self.function_argument(function, parameter as u32, arg)?;
         }
         let function = self.emitted_function(function)?;
-        self.code.call(function);
-        Ok(())
-    }
-
-    /// `super.f(args)` for a method of a superclass an earlier file laid out, called directly. The
-    /// call's parameter and result types are carried as that file's function takes and answers.
-    fn laid_out_super_call(
-        &mut self,
-        callable: CallableId,
-        (params, ret): (&[Ty], Ty),
-        receiver: u32,
-        args: &[u32],
-    ) -> Result<(), Unsupported> {
-        let (function, ty) = self
-            .file_classes()?
-            .laid_out_method(callable)
-            .ok_or("a `super` call to a member of another file")?;
-        let (carried, results) = self
-            .module
-            .func_signature(ty)
-            .ok_or("a `super` call to a function of no function type")?;
-        let mut expected = vec![REFERENCE];
-        for param in params {
-            expected.push(super::parameter_carrier_of(*param)?);
-        }
-        if params.len() != args.len()
-            || carried != expected
-            || results != carrier(ret)?.into_iter().collect::<Vec<_>>()
-        {
-            return Err(
-                "a `super` call to a member of another file carried differently".to_string(),
-            );
-        }
-        self.value(receiver, any())?;
-        for (&arg, param) in args.iter().zip(params) {
-            self.argument(arg, *param)?;
-        }
         self.code.call(function);
         Ok(())
     }
@@ -1123,126 +1108,9 @@ impl Body<'_> {
                     _ => Err("a call to a library member".to_string()),
                 }
             }
-            Callee::Super {
-                kind: IrSuperCallKind::Function,
-                declaration: Some(ResolvedFunctionOverrideTarget::Module(callable)),
-                params,
-                ret,
-                ..
-            } => match self.ir.checked_callable_functions.get(callable) {
-                Some(&function) => {
-                    let function = self.super_target(callee, function)?;
-                    self.super_method(function, *ret, receiver, args)
-                }
-                None => self.laid_out_super_call(*callable, (params, *ret), receiver, args),
-            },
-            Callee::Super {
-                owner,
-                kind: IrSuperCallKind::Function,
-                declaration: Some(ResolvedFunctionOverrideTarget::External(target)),
-                params,
-                ret,
-                ..
-            } => match self.ir.dependency_methods.get(target) {
-                // The dependency member is a method of a class this file materializes.
-                Some(&function) => self.direct_member_call(function, receiver, args),
-                None => match self.runtime_base_member(*owner, *target) {
-                    Some(member) => self.runtime_base_super_call(member, receiver, args, *ret),
-                    None => self.dependency_super_call(*target, params.len(), *ret, receiver, args),
-                },
-            },
-            Callee::Super {
-                owner,
-                kind: IrSuperCallKind::PropertyGetter(property),
-                ret,
-                ..
-            } => self.super_property((*owner, *ret), *property, false, receiver, args),
-            Callee::Super {
-                owner,
-                kind: IrSuperCallKind::PropertySetter(property),
-                ret,
-                ..
-            } => self.super_property((*owner, *ret), *property, true, receiver, args),
-            Callee::Super { .. } => Err("a `super` call to a library member".to_string()),
+            Callee::Super { .. } => self.super_call(callee, receiver, args),
             _ => Err("a member call through this calling convention".to_string()),
         }
-    }
-
-    /// Drop the value the member call `id` left where its checked type names none: the getter of a
-    /// property typed `Unit` answers the singleton, and the read is a `Unit` expression, whose use
-    /// pushes the singleton itself. Left behind, the value would be read as the next operand.
-    pub(super) fn discard_unread_result(
-        &mut self,
-        id: u32,
-        callee: &Callee,
-    ) -> Result<(), Unsupported> {
-        let answered = match callee {
-            Callee::Virtual { params, .. } => params.as_ref().map(|(_, result)| *result),
-            Callee::Super { ret, .. } => Some(*ret),
-            _ => None,
-        };
-        let Some(answered) = answered else {
-            return Ok(());
-        };
-        if self.type_of(id)? == Some(Ty::Unit) && carrier(answered)?.is_some() {
-            self.code.drop_();
-        }
-        Ok(())
-    }
-
-    /// The `kotlin.Any` member a `super` call to `target` reaches through `owner`, when the runtime
-    /// owns the members of the base declaring `target`: `kotlin.Any` itself, or a runtime exception
-    /// class, whose `toString` is `kotlin.Throwable`'s.
-    fn runtime_base_member(
-        &self,
-        owner: TypeName,
-        target: krusty::fir::ExternalCallableId,
-    ) -> Option<RuntimeBaseMember> {
-        // The call runs the declaration it selected, which `owner` may inherit from such a base
-        // through classes that do not override it.
-        let declaration = self.callables.callable(target)?;
-        let implementer = match declaration.declaration_owner {
-            Some(krusty::types::SemanticCallableOwner::Classifier(implementer)) => implementer,
-            _ => owner,
-        };
-        let throwable = if implementer == krusty::types::wk::any() {
-            false
-        } else if super::super::classes::is_runtime_exception(self.classifiers, implementer) {
-            true
-        } else {
-            return None;
-        };
-        let member = krusty::backend::class_tables::any_member_of_declaration(declaration)?;
-        Some(RuntimeBaseMember { member, throwable })
-    }
-
-    /// `super.equals(other)`, `super.hashCode()` or `super.toString()` to a base the runtime owns:
-    /// that base's own body, which the runtime defines.
-    fn runtime_base_super_call(
-        &mut self,
-        RuntimeBaseMember { member, throwable }: RuntimeBaseMember,
-        receiver: u32,
-        args: &[u32],
-        ret: Ty,
-    ) -> Result<(), Unsupported> {
-        let any = Ty::obj_name(krusty::types::wk::any());
-        self.value(receiver, any)?;
-        let (function, result) = match (member, args) {
-            (AnyMember::Equals, [other]) => {
-                self.value(*other, Ty::nullable(any))?;
-                (self.runtime.objects.identity_equals, Ty::Boolean)
-            }
-            (AnyMember::HashCode, []) => (self.runtime.identity.hash_code, Ty::Int),
-            (AnyMember::ToString, []) => (
-                self.runtime.base_to_string(self.module, throwable),
-                Ty::String,
-            ),
-            _ => {
-                return Err("a `super` call to a `kotlin.Any` member with other operands".into());
-            }
-        };
-        self.code.call(function);
-        self.coerce_emitted_value(result, ret)
     }
 
     /// A getter or setter of a class member property that declares context parameters: `args` are
@@ -2980,12 +2848,4 @@ impl Body<'_> {
         self.code.drop_();
         Ok(())
     }
-}
-
-/// A `kotlin.Any` member of a base the runtime owns, as a `super` call reaches it.
-#[derive(Clone, Copy)]
-struct RuntimeBaseMember {
-    member: AnyMember,
-    /// The base is a runtime exception class, whose `toString` is `kotlin.Throwable`'s.
-    throwable: bool,
 }

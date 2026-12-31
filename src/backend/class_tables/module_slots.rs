@@ -30,7 +30,7 @@ use crate::fir::{
     CallableId, ExternalCallableId, PropertyId, ResolvedFunctionOverrideTarget,
     ResolvedPropertyOverrideTarget,
 };
-use crate::ir::FunId;
+use crate::ir::{FunId, IrSuperCallKind};
 use crate::types::{SemanticCallRole, Ty, TypeName};
 
 use super::{AnyMember, FunctionInvoke, Representation, ThrowableMember, Unsupported};
@@ -171,7 +171,62 @@ pub enum PlannedSignature<'p> {
     },
 }
 
+/// A member of a class another file laid out, as the class's table holds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlannedMember<'p> {
+    /// The table holds the function that realizes the member.
+    Slot {
+        slot: u32,
+        /// What the function takes after its receiver.
+        parameters: &'p [Ty],
+        result: Ty,
+    },
+    /// No slot holds the member: nothing overrides it, so every access of it is a direct one.
+    Final,
+}
+
 impl ModuleSlotPlan {
+    /// What the table of `owner`, a class another file laid out, holds for the member a `super`
+    /// access selected: `owner`'s own member, one it inherits, or one it delegates. `None` where
+    /// the plan has no table for `owner`, and for a member of `Any` or `Throwable`, which their
+    /// runtime realizes.
+    pub fn super_member(
+        &self,
+        owner: TypeName,
+        kind: IrSuperCallKind,
+        declaration: Option<ResolvedFunctionOverrideTarget>,
+    ) -> Result<Option<PlannedMember<'_>>, Unsupported> {
+        let member = match (kind, declaration) {
+            (IrSuperCallKind::PropertyGetter(property), _) => {
+                PlanKey::accessor(ResolvedPropertyOverrideTarget::Module(property), false)
+            }
+            (IrSuperCallKind::PropertySetter(property), _) => {
+                PlanKey::accessor(ResolvedPropertyOverrideTarget::Module(property), true)
+            }
+            (IrSuperCallKind::Function, Some(callable)) => PlanKey::function(callable),
+            (IrSuperCallKind::Function, None) => return Ok(None),
+        };
+        let Some(Ok(table)) = self.table(owner) else {
+            return Ok(None);
+        };
+        let Some(slot) = table.member_slot(member) else {
+            return Ok(Some(PlannedMember::Final));
+        };
+        match self.slot_signature(table, slot) {
+            Some(PlannedSignature::Member { parameters, result }) => {
+                Ok(Some(PlannedMember::Slot {
+                    slot,
+                    parameters,
+                    result,
+                }))
+            }
+            Some(PlannedSignature::Any(_) | PlannedSignature::ThrowableMember(_)) => Ok(None),
+            Some(PlannedSignature::Untyped) | None => {
+                Err("a `super` access to a member planned without a signature".to_string())
+            }
+        }
+    }
+
     /// A plan that numbers nothing: every class is numbered by its declaring file alone.
     #[cfg(any(test, feature = "test-support"))]
     pub fn empty() -> Self {
@@ -881,6 +936,13 @@ impl PlannedTable {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// The slot an instance's `member` answers at: one the class or a class it extends declares, or
+    /// an interface's that such a class delegates.
+    fn member_slot(&self, member: PlanKey) -> Option<u32> {
+        let forwarded = || self.forwarded.get(&member).map(|forwarder| forwarder.slot);
+        self.slots.get(&member).copied().or_else(forwarded)
     }
 
     /// Whether the class is a dependency class, planned from its provider's declarations.
