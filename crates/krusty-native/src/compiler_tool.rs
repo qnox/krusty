@@ -10,18 +10,18 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::codegen::{CraneliftBackend, Entry};
+use crate::codegen::{CraneliftBackend, DependencyOperations, Entry};
 use crate::interop_libraries::NativeKlibInputs;
 use crate::NativeTarget;
 use krusty::backend::fragment_actualization::SeparateActualization;
 use krusty::compilation_target::CompilationTarget;
 use krusty::diag::DiagSink;
 use krusty::features::LangFeatures;
-use krusty::klib::backend::KlibBackend;
 use krusty::klib::write::{
     write_entries_archive, write_entries_directory, KlibPlatform, KlibStamp,
 };
 use krusty::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
+use krusty::klib_writer::backend::KlibBackend;
 use krusty::kotlin_version::Quirk;
 use krusty::language_version::LanguageVersion;
 use krusty::plugins::cli::PluginConfig;
@@ -252,6 +252,8 @@ pub fn compile_native(
                 .collect::<Result<Vec<_>, _>>()?,
         ))
     };
+    let stubs = opened.bitcode_stubs();
+    let included = opened.included_archives().clone();
     let (libraries, imports) = opened.into_parts();
     let libraries = libraries.with_api_version(options.api_version);
 
@@ -322,7 +324,9 @@ pub fn compile_native(
     let phase_clock = krusty::trace::Stopwatch::start();
     let artifacts = match options.produce {
         NativeProduct::Program => {
-            let mut backend = CraneliftBackend::new(options.target).with_entry(Entry::Main);
+            let mut backend = CraneliftBackend::new(options.target)
+                .with_entry(Entry::Main)
+                .with_dependency_operations(DependencyOperations::reproducing(session.reference()));
             if let Some(actualization) = separate_actualization {
                 backend = backend.with_separate_actualization(actualization);
             }
@@ -366,12 +370,20 @@ pub fn compile_native(
         });
     }
 
-    let objects = artifacts
+    let mut objects = artifacts
         .iter()
         .filter(|(name, _)| name.ends_with(".o"))
         .map(|(_, bytes)| bytes.as_slice())
         .collect::<Vec<_>>();
     let phase_clock = krusty::trace::Stopwatch::start();
+    let helper_objects = stubs
+        .objects_for(&objects)
+        .map_err(|error| failed(format!("link: {error}")))?;
+    objects.extend(helper_objects.iter().map(Vec::as_slice));
+    let archive_objects = included
+        .objects_for(&objects)
+        .map_err(|error| failed(format!("link: {error}")))?;
+    objects.extend(archive_objects.iter().map(Vec::as_slice));
     let image = crate::linker::link_program_with_libraries(&objects, &imports, options.target)
         .map_err(|error| failed(format!("link: {error}")))?;
     krusty::trace_compiler!("phase", "link {:?}", phase_clock.elapsed());
