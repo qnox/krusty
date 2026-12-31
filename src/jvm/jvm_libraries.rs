@@ -87,7 +87,7 @@ use generic_signatures::{
     concrete_generic_ret, gsig_unbox_wrapper, mark_receiver_fun_params, parse_field_gsig,
     suspend_return_from_gsig,
 };
-pub use generic_signatures::{parse_class_gsig, parse_method_gsig};
+pub use generic_signatures::{parse_class_gsig, parse_class_member_gsig, parse_method_gsig};
 use inline_capability::{metadata_inline, property_accessor_inline, property_getter_inline};
 use java_field_types::parse_declared_concrete_field_gsig;
 use java_nullability::{java_type_nullability, supertype_template_nullability};

@@ -1238,11 +1238,13 @@ fn emit_inherited_collection_bridge(
                 load(*ty, slot, &mut code);
                 if let Some(Some(value_class)) = boxed_parameters.get(index) {
                     // The carrier slot becomes the value class's box the superclass's erased slot holds.
-                    let owner = krusty::jvm::names::owned_classfile_internal_name(*value_class);
-                    let box_descriptor =
-                        method_descriptor(&[*ty], krusty::types::Ty::obj_name(*value_class));
-                    let method = cw.methodref(&owner, "box-impl", &box_descriptor);
-                    code.invokestatic(method, i32::from(slot_words(*ty)), 1);
+                    emit_value_class_box_adapter(
+                        cw,
+                        &mut code,
+                        value_class.class,
+                        *ty,
+                        value_class.nullable,
+                    );
                 } else if ty.is_jvm_scalar() && super_param.is_reference() {
                     emit_boxed_scalar_bridge_adapter(cw, &mut code, *ty, *super_param);
                 }
@@ -1258,10 +1260,13 @@ fn emit_inherited_collection_bridge(
             code.invokespecial(method, arg_words, i32::from(slot_words(delegate_result)));
             if let Some(value_class) = boxed_result {
                 // The superclass's erased result is the box; the specialization returns its carrier.
-                let owner = krusty::jvm::names::owned_classfile_internal_name(*value_class);
-                code.checkcast(cw.class_ref(&owner));
-                let unbox = cw.methodref(&owner, "unbox-impl", &method_descriptor(&[], ret));
-                code.invokevirtual(unbox, 0, i32::from(slot_words(ret)));
+                emit_value_class_unbox_adapter(
+                    cw,
+                    &mut code,
+                    value_class.class,
+                    ret,
+                    value_class.nullable,
+                );
             } else {
                 adapt_inherited_result(cw, &mut code, delegate_result, ret);
             }
@@ -1339,11 +1344,16 @@ fn emit_inherited_collection_bridge(
                     .iter()
                     .find(|cast| usize::from(cast.parameter) == index)
                 {
-                    code.checkcast(cw.class_ref(&cast.class_name));
-                    if cast.unbox {
-                        let descriptor = method_descriptor(&[], *delegate_param);
-                        let method = cw.methodref(&cast.class_name, "unbox-impl", &descriptor);
-                        code.invokevirtual(method, 0, i32::from(slot_words(*delegate_param)));
+                    if let Some(value_class) = cast.unbox {
+                        emit_value_class_unbox_adapter(
+                            cw,
+                            &mut code,
+                            value_class.class,
+                            *delegate_param,
+                            value_class.nullable,
+                        );
+                    } else {
+                        code.checkcast(cw.class_ref(&cast.class_name));
                     }
                 } else if ty.is_reference() && delegate_param.is_jvm_scalar() {
                     unbox_prim_from(cw, &mut code, *ty, *delegate_param);
@@ -1360,13 +1370,13 @@ fn emit_inherited_collection_bridge(
             code.invokevirtual(method, arg_words, i32::from(slot_words(delegate_result)));
             match boxed_result {
                 Some(value_class) if ret.is_reference() => {
-                    let owner = krusty::jvm::names::owned_classfile_internal_name(*value_class);
-                    let box_descriptor = method_descriptor(
-                        &[delegate_result],
-                        krusty::types::Ty::obj_name(*value_class),
+                    emit_value_class_box_adapter(
+                        cw,
+                        &mut code,
+                        value_class.class,
+                        delegate_result,
+                        value_class.nullable,
                     );
-                    let method = cw.methodref(&owner, "box-impl", &box_descriptor);
-                    code.invokestatic(method, i32::from(slot_words(delegate_result)), 1);
                 }
                 _ => adapt_inherited_result(cw, &mut code, delegate_result, ret),
             }
