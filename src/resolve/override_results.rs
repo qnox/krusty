@@ -291,6 +291,48 @@ impl Checker<'_> {
         }
     }
 
+    /// A body-local super member with an inferred result intentionally has no Pass-1 signature. Its
+    /// stable header and active Pass-2 declaration still provide the non-extension override shape.
+    pub(super) fn has_body_local_super_function_override(
+        &self,
+        function: &FunDecl,
+        direct_supertypes: &[crate::types::Ty],
+    ) -> bool {
+        let Some(index) = self.resolved_index else {
+            return false;
+        };
+        let Some(active) = self.active_declarations else {
+            return false;
+        };
+        direct_supertypes.iter().any(|supertype| {
+            let Some(owner_name) = supertype.non_null().kotlin_class_internal() else {
+                return false;
+            };
+            let Some(owner) = index.classifier_declaration(owner_name) else {
+                return false;
+            };
+            index
+                .declarations_named(&function.name)
+                .iter()
+                .any(|declaration| {
+                    let Some(header) = index.declaration_header(*declaration) else {
+                        return false;
+                    };
+                    header.owner == Some(owner)
+                        && header.kind == crate::fir::DeclarationKind::Function
+                        && header.visibility != Visibility::Private
+                        && !header.flags.has(crate::fir::DeclarationFlags::FINAL)
+                        && index.signature(*declaration).is_none()
+                        && active
+                            .function(self.file, *declaration)
+                            .is_some_and(|candidate| {
+                                candidate.receiver.is_none()
+                                    && candidate.params.len() == function.params.len()
+                            })
+                })
+        })
+    }
+
     /// The owner of a final declaration `implementation` would replace: an override of it is
     /// reported even when a plan edge reaches an open declaration further up the hierarchy.
     pub(super) fn final_overridden_owner(

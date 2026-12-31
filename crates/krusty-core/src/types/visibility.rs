@@ -45,7 +45,7 @@ impl Visibility {
 
 #[cfg(test)]
 mod tests {
-    use super::Visibility::{self, Internal, PackagePrivate, Private, Protected, Public};
+    use super::Visibility::{Internal, PackagePrivate, Private, Protected, Public};
 
     #[test]
     fn visibilities_compare_like_kotlinc() {
