@@ -563,10 +563,6 @@ impl Emitter<'_> {
             }
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
-            } else if over_safe_call && is_elvis_temporary {
-                let outer = std::mem::replace(&mut self.inside_folded_elvis_safe_call, true);
-                materialize(self, code);
-                self.inside_folded_elvis_safe_call = outer;
             } else {
                 let ahead = self.receivers_reserved_ahead.contains(&declaration);
                 self.receivers_ahead_evaluating += u32::from(ahead);

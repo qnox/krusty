@@ -109,10 +109,10 @@ pub(super) fn mark_loop_control(loop_line: Option<u32>, code: &mut CodeBuilder) 
 
 impl Emitter<'_> {
     /// Whether the line after an inlined call is restored for a call whose result is consumed by
-    /// a condition, or by the elvis whose left value is a safe call (kotlinc's
+    /// a condition, including a folded elvis's or safe call's null test (kotlinc's
     /// `markLineNumberAfterInlineIfNeeded`). Every after-inline line decision shares this rule.
     pub(super) fn restores_line_after_inline(&self) -> bool {
-        self.inside_condition || self.inside_folded_elvis_safe_call
+        self.inside_condition
     }
 
     /// Mark the line a catch-all finalizer copy's block emission marks first.
