@@ -5,6 +5,7 @@
 //! included, so the split keeps the superclass's slot among the interfaces rather than only its
 //! identity.
 
+use super::*;
 use crate::ast::{ClassDecl, CtorDelegation, TypeRef};
 use crate::resolve::StreamedClassifierHeader;
 
@@ -84,5 +85,68 @@ impl<'a> WrittenSupertypes<'a> {
             interfaces_before_superclass: u32::try_from(before)
                 .expect("a classifier's interface count fits u32"),
         }
+    }
+}
+
+/// The interfaces compiler plugins give a class beyond those it writes, as kotlinc's plugin
+/// supertype generators do.
+pub(in crate::resolve) struct GeneratedSupertypes {
+    /// Each generated interface's position in the classifier's interface list, and its arguments.
+    arguments: Vec<(usize, Vec<Ty>)>,
+}
+
+impl GeneratedSupertypes {
+    /// Append to `interfaces` the ones `plugins` generate that the class does not already list.
+    pub(in crate::resolve) fn append(
+        plugins: &crate::plugins::PluginHost,
+        header: &crate::plugins::FrontendClassifierHeader<'_>,
+        interfaces: &mut Vec<String>,
+    ) -> Self {
+        let mut supertypes = Vec::new();
+        plugins.generate_frontend_supertypes(header, &mut supertypes);
+        let mut arguments = Vec::new();
+        for supertype in supertypes {
+            let Some(classifier) = supertype.kotlin_class_internal() else {
+                continue;
+            };
+            if interfaces.iter().any(|listed| classifier.matches(listed)) {
+                continue;
+            }
+            arguments.push((interfaces.len(), supertype.type_args().to_vec()));
+            // The classifier signature lists its interfaces as text.
+            interfaces.push(classifier.render());
+        }
+        Self { arguments }
+    }
+
+    /// The superclass kotlinc records for a class that writes no supertype at all but is
+    /// generated one: its implicit `Any` stays in the list the generated one is appended to.
+    pub(in crate::resolve) fn superclass_beside(&self) -> Option<String> {
+        matches!(self.arguments.first(), Some((0, _))).then(|| "kotlin/Any".to_string())
+    }
+
+    /// The arguments of every interface, parallel to the classifier's interface list.
+    pub(in crate::resolve) fn interface_type_args(
+        self,
+        written: &[&TypeRef],
+        classes: &ClassNames,
+        type_parameters: &TParams,
+        diags: &mut crate::diag::DiagSink,
+    ) -> Vec<Vec<Ty>> {
+        let mut arguments = written
+            .iter()
+            .map(|interface| {
+                interface
+                    .targs
+                    .iter()
+                    .map(|argument| ty_of_ref(argument, classes, type_parameters, diags))
+                    .collect()
+            })
+            .collect::<Vec<Vec<Ty>>>();
+        for (ordinal, generated) in self.arguments {
+            arguments.resize(ordinal, Vec::new());
+            arguments.push(generated);
+        }
+        arguments
     }
 }

@@ -108,12 +108,15 @@ fn superclass_slot(
 }
 
 impl ResolvedClassifierHeader {
-    /// Whether the source names the superclass, rather than the declaration kind implying it.
+    /// Whether the declaration lists the superclass, rather than its kind implying it. No kind
+    /// implies `Any`: a header holding it names it, or keeps it beside a generated supertype.
     pub(crate) fn writes_superclass(&self) -> bool {
-        self.superclass.is_some()
-            && self.checked_parents.as_ref().is_some_and(|parents| {
-                parents.explicit_superclass.is_some() || parents.listed_superclass.is_some()
-            })
+        self.superclass.is_some_and(|superclass| {
+            superclass.get().kotlin_class_internal() == Some(crate::types::wk::any())
+                || self.checked_parents.as_ref().is_some_and(|parents| {
+                    parents.explicit_superclass.is_some() || parents.listed_superclass.is_some()
+                })
+        })
     }
 
     /// The interfaces the declaration lists before its superclass.

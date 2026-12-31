@@ -46,6 +46,7 @@ mod serial_elements;
 mod serial_info;
 mod serialize_body;
 mod serializer_class;
+mod serializer_for_class;
 mod synthesized_accessor;
 mod transient_initializer;
 mod type_argument_serializers;
@@ -1071,6 +1072,14 @@ impl IrPlugin for SerializationPlugin {
         members: &mut Vec<FrontendCallable>,
     ) {
         publish_serializer_accessor_declaration(ctx, members);
+    }
+
+    fn generate_frontend_supertypes(
+        &self,
+        header: &crate::plugins::FrontendClassifierHeader<'_>,
+        supertypes: &mut Vec<Ty>,
+    ) {
+        supertypes.extend(serializer_for_class::serializer_supertype(header));
     }
 
     fn publish_frontend_generated_classifiers(
