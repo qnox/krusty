@@ -543,8 +543,13 @@ mod tests {
 
     #[test]
     fn klib_support_bodies_carry_checked_builtin_implementation_facts() {
-        let path = source_path("src/compiler/dependency_body_emission.rs");
-        let text = fs::read_to_string(&path).expect("read KLIB body handoff");
+        let mut text = String::new();
+        for file in [
+            "src/compiler/dependency_body_emission.rs",
+            "src/compiler/dependency_body_emission/support_unit.rs",
+        ] {
+            text += &fs::read_to_string(source_path(file)).expect("read KLIB body handoff");
+        }
         assert!(text.contains("record_checked"));
         assert!(!text.contains("record_dependency_support"));
         assert!(text.contains("checked_dependency_facts"));
@@ -689,6 +694,53 @@ mod tests {
                     path.display()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_checker_does_not_name_the_plugin_ir_stage() {
+        // Building the plugin IR drives lowering, so the checker takes only the type spelling
+        // the two share.
+        let mut files = rust_files_under("src/resolve");
+        files.push(source_path("src/resolve.rs"));
+        files.push(source_path("src/plugin_types.rs"));
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            assert!(
+                !text.contains("crate::plugin_ir::"),
+                "{} names the plugin IR stage",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn the_class_file_layer_does_not_name_the_backend_stage() {
+        for path in rust_files_under("src/jvm") {
+            let text = fs::read_to_string(&path).expect("read class-file layer source");
+            assert!(
+                !text.contains("crate::backend::"),
+                "{} names the backend stage",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn the_checker_and_its_tests_do_not_name_common_lowering() {
+        // A test of what lowering receives belongs to the lowering stage, which is to sit in a
+        // crate above the checker.
+        let mut files = Vec::new();
+        for root in ["src/frontend", "src/fir", "src/resolve"] {
+            files.extend(rust_files_under(root));
+        }
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            assert!(
+                !text.contains("fir_lower::"),
+                "{} names common lowering",
+                path.display()
+            );
         }
     }
 
@@ -1415,6 +1467,7 @@ mod tests {
             "fir",
             "frontend",
             "libraries",
+            "plugin_types",
             "types",
         ];
         assert_allowed_crate_modules("src/plugin_ir.rs", &allowed);
@@ -1435,6 +1488,7 @@ mod tests {
             "kt_string",
             "libraries",
             "plugin_ir",
+            "plugin_types",
             "resolve",
             "symbol_resolver",
             "symbol_source",

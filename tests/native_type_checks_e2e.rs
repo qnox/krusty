@@ -246,3 +246,21 @@ fn unit_is_asked_about_as_the_object_it_is() {
         "OK",
     );
 }
+
+#[test]
+fn a_null_cast_to_a_primitive_raises_null_pointer_exception() {
+    // PLATFORM-SPECIFIC: kotlinc-wasm raises `ClassCastException` here, so the shared program
+    // accepts either; the JVM and Native raise `NullPointerException`.
+    let src = "fun <T> hold(value: T): T = value\n\
+               fun box(): String {\n\
+               \x20   val any: Any? = hold<Any?>(null)\n\
+               \x20   try {\n\
+               \x20       val x = any as Int\n\
+               \x20       return \"fail: $x\"\n\
+               \x20   } catch (e: NullPointerException) {\n\
+               \x20       return \"OK\"\n\
+               \x20   }\n\
+               }\n";
+    expect_box_ok_with_stdlib(src, "NullCastToPrimitive");
+    expect_native_box(src, "NullCastToPrimitive", "OK");
+}
