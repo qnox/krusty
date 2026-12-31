@@ -1,21 +1,32 @@
-interface I<TT> {
-    fun id(x: TT) = x
+// A local class inside a local function names the enclosing function's type parameter in its
+// supertype, and a local function bounds its own type parameter by the enclosing one.
+interface Slot<V> {
+    fun keep(value: V): V = value
 }
 
-fun <T> forClass(x: T): T {
-    fun g(z: T): T {
-        class C : I<T>
+fun <E> throughLocalClass(item: E): E {
+    fun relay(inner: E): E {
+        class Holder : Slot<E>
 
-        return C().id(z)
+        return Holder().keep(inner)
     }
 
-    return g(x)
+    return relay(item)
 }
 
-fun <T> forTypeParameter(x: T): T {
-    fun <S : T> h(z: S) = z
+fun <E> throughBoundedLocal(item: E): E {
+    fun <N : E> widen(value: N): E = value
 
-    return h(x)
+    return widen(item)
 }
 
-fun box() = forClass("O") + forTypeParameter("K")
+fun <E : CharSequence> lengthThroughBoundedLocal(item: E): Int {
+    fun <N : E> measure(value: N) = value.length
+
+    return measure(item)
+}
+
+fun box(): String {
+    if (lengthThroughBoundedLocal("four") != 4) return "Fail length"
+    return throughLocalClass("O") + throughBoundedLocal("K")
+}

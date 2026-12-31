@@ -7,15 +7,15 @@ fun sameBoxAfterRead(original: Any): String {
     return if (again === original) "same box" else "new box"
 }
 
-fun sameBoxThroughList(): String {
-    val source = ArrayList<Any>()
-    source.add(1000)
-    val sink = ArrayList<Any>()
-    for (element in source) {
-        val number = element as Int
-        sink.add(number)
-    }
-    return if (sink[0] === source[0]) "same box" else "new box"
+// The box travels between two holders of `Any`, not through a list: a runtime list of `Int`s may keep
+// the numbers (`NativeListKeepsBoxedInts`), and what is observed here is the unbox and the box.
+class Holder(val value: Any)
+
+fun sameBoxThroughHolders(): String {
+    val source = Holder(1000)
+    val number = source.value as Int
+    val sink = Holder(number)
+    return if (sink.value === source.value) "same box" else "new box"
 }
 
-fun box(): String = sameBoxAfterRead(1000) + "; " + sameBoxThroughList()
+fun box(): String = sameBoxAfterRead(1000) + "; " + sameBoxThroughHolders()

@@ -546,6 +546,7 @@ impl Parser<'_> {
                 break;
             }
             stmts.push(self.parse_stmt());
+            self.require_statement_separator();
         }
         self.block_trailing_is_value = saved_block_value;
         self.lexical_type_parameters

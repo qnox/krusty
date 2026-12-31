@@ -50,6 +50,9 @@ pub(super) struct OperandLines {
     /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
     /// generic Boolean result before the jump).
     pub(super) pre_unbox_line: Option<(ExprId, ExprId, u32)>,
+    /// A value class's box whose consumer marks the boxed value's line once that value is evaluated,
+    /// ahead of the box (see [`Emitter::marking_boxed_operand`]).
+    pub(super) marked_box: Option<ExprId>,
     /// The operand of the coercion that narrows the initializer of a vararg's array temporary,
     /// when that operand is a bytecode-inlined call. kotlinc declares the temporary as a variable
     /// and marks its initializer's line again after the inlined body, before the narrowing cast.
@@ -112,7 +115,7 @@ impl Emitter<'_> {
     /// a condition, or by the elvis whose left value is a safe call (kotlinc's
     /// `markLineNumberAfterInlineIfNeeded`). Every after-inline line decision shares this rule.
     pub(super) fn restores_line_after_inline(&self) -> bool {
-        self.inside_condition || self.inside_folded_elvis_safe_call.is_some()
+        self.inside_condition || self.inside_folded_elvis_safe_call
     }
 
     /// Mark the line a catch-all finalizer copy's block emission marks first.
@@ -147,7 +150,6 @@ impl Emitter<'_> {
                 .map(|line| (first, line))
         });
         if let Some((expression, line)) = entry {
-            self.note_inlined_expression(expression, code);
             let line = self.mapped_expression_line(expression, line);
             // kotlinc marks the first child of the `finally` before the handler's store; the
             // normal-path copy left the block's closing line in effect (`mark_block_exit`), so a
@@ -250,7 +252,6 @@ impl Emitter<'_> {
             return;
         };
         if !code.is_dead() {
-            self.note_inlined_expression(call, code);
             let line = self.mapped_expression_line(call, line);
             code.mark_line(line);
         }
@@ -302,13 +303,17 @@ impl Emitter<'_> {
         );
         self.emit_value_node(e, node, code);
         if in_place {
-            if let Some(line) = self.expression_start_line(e, code) {
+            if let Some(line) = self.expression_start_line(e) {
                 code.mark_in_place_call_line(call_anchor.0, call_anchor.1, line);
             }
         }
     }
 
     pub(super) fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
+        if let Some(&(slot, ty)) = self.held_invoke_results.get(&e) {
+            crate::ir_emit::load(ty, slot, code);
+            return;
+        }
         if crate::line_numbers::is_in_place_expansion(self.ir, e) {
             self.mark_suspend_call_line(e, code);
         } else {
@@ -344,7 +349,7 @@ impl Emitter<'_> {
         if crate::line_numbers::is_in_place_expansion(self.ir, expression) {
             return;
         }
-        if let Some(line) = self.expression_start_line(expression, code) {
+        if let Some(line) = self.expression_start_line(expression) {
             if self
                 .ir
                 .external_frame_lines
@@ -360,11 +365,7 @@ impl Emitter<'_> {
 
     /// The output line [`Self::mark_expression_start`] marks for `expression`, mapped through the
     /// class SMAP for an inline copy.
-    pub(super) fn expression_start_line(
-        &mut self,
-        expression: ExprId,
-        code: &mut CodeBuilder,
-    ) -> Option<u32> {
+    pub(super) fn expression_start_line(&mut self, expression: ExprId) -> Option<u32> {
         if self.ir.callable_scopes.contains(&expression)
             || self.ir.dispatch_line(expression).is_some()
             || crate::line_numbers::is_offsetless_empty_factory_array(self.ir, expression)
@@ -389,7 +390,6 @@ impl Emitter<'_> {
             self.ir.source_line(expression)
         };
         let line = line.filter(|&line| line != 0)?;
-        self.note_inlined_expression(expression, code);
         Some(self.mapped_expression_line(expression, line))
     }
 
@@ -401,7 +401,6 @@ impl Emitter<'_> {
             return;
         };
         if line != 0 && !code.is_dead() {
-            self.note_inlined_expression(expression, code);
             let line = self.mapped_expression_line(expression, line);
             code.mark_line(line);
         }
@@ -419,7 +418,6 @@ impl Emitter<'_> {
         if line == 0 {
             return 0;
         }
-        self.note_inlined_expression(expression, code);
         let restate = self
             .ir
             .external_frame_lines
@@ -432,21 +430,6 @@ impl Emitter<'_> {
             code.mark_line(line);
         }
         line
-    }
-
-    /// An inline copy sorts its exception table the way kotlinc's inliner does. The flag follows
-    /// the expression, so a mapped line and a finalizer handler that reopens the same line both
-    /// record it.
-    fn note_inlined_expression(&self, expression: ExprId, code: &mut CodeBuilder) {
-        let inlined = self.ir.external_frame_lines.contains_key(&expression)
-            || self.ir.inline_synthetic_lines.contains(&expression)
-            || self
-                .ir
-                .inline_copy_provenance(expression)
-                .is_some_and(|provenance| provenance.iter().any(|frame| frame.call_line.is_some()));
-        if inlined {
-            code.note_inlined_bytecode();
-        }
     }
 
     /// The call line of the outermost same-module expansion `expression` was copied under.
@@ -788,7 +771,7 @@ impl Emitter<'_> {
         if crate::line_numbers::is_in_place_expansion(self.ir, expression) {
             return;
         }
-        let Some(line) = self.expression_start_line(expression, code) else {
+        let Some(line) = self.expression_start_line(expression) else {
             return;
         };
         let mark = site(crate::line_numbers::NodeLines {
@@ -870,7 +853,40 @@ impl Emitter<'_> {
         {
             return;
         }
-        code.line_after_inline(self.inside_condition);
+        self.line_after_inlined_body(expression, code);
+    }
+
+    /// The line kotlinc marks once an inlined body ends. Past a body that left by `return`,
+    /// `break` or `throw` the mark is dead code kotlinc still writes, and its line can survive
+    /// (see `line_numbers::DeadLine`).
+    pub(super) fn line_after_inlined_body(&self, expression: ExprId, code: &mut CodeBuilder) {
+        // kotlinc marks the line only after a call of type `Nothing`; a body that returns
+        // something else after its lambda left (`also`, `takeIf`) only forgets the line.
+        let bottom = code.is_dead() && self.ends_in_an_exit(expression);
+        match self.ir.source_line(expression).filter(|_| bottom) {
+            Some(line) if line != 0 => code.line_after_inlined_exit(self.inside_condition, line),
+            _ => code.line_after_inline(self.inside_condition),
+        }
+    }
+
+    /// Whether the value an expansion ends in is itself an exit, as the result of a `Nothing`
+    /// call is. A condition that leaves (`takeIf { return }`) does not make the result one.
+    fn ends_in_an_exit(&self, expression: ExprId) -> bool {
+        match self.ir.expr(expression) {
+            IrExpr::Block { stmts, value } => value
+                .or_else(|| stmts.last().copied())
+                .is_some_and(|tail| self.ends_in_an_exit(tail)),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.ends_in_an_exit(*arg),
+            IrExpr::When { branches, .. } => {
+                branches.iter().any(|(condition, _)| condition.is_none())
+                    && branches.iter().all(|&(_, body)| self.ends_in_an_exit(body))
+            }
+            _ => self.diverges(expression),
+        }
     }
 
     /// Mark the site of an INLINE call, at the first instruction its expansion emits.

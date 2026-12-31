@@ -17,7 +17,7 @@ fn checked_diagnostics(source: &str) -> Vec<(u32, Span, Severity, String)> {
         &Session::default(),
         &mut diagnostics,
     );
-    let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let _ = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     diagnostics
         .diags
         .into_iter()

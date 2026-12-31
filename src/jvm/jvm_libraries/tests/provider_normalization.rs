@@ -476,26 +476,15 @@ fn a_repository_named_stdlib_owns_its_builtins() {
     std::fs::remove_dir_all(directory).expect("remove repository stdlib");
 }
 
+/// kotlinc treats whichever copy of a stdlib declaration the classpath selects as the stdlib's, so
+/// a second stdlib, or a distribution behind the first, takes nothing away from it.
 #[test]
-fn selected_stdlib_builtins_publish_range_contains_but_an_earlier_copy_does_not() {
+fn the_first_stdlib_on_the_classpath_owns_the_compiler_operations() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let trusted = initialized_libraries(std::sync::Arc::new(
-        crate::jvm::classpath::Classpath::new(vec![stdlib.clone()]),
-    ));
-    assert_eq!(
-        required_closed_range_contains_roles(&trusted),
-        vec![Some(crate::libraries::CompilerIntrinsic::ClosedRangeContains); 4],
-        "the exact mixed numeric stdlib overloads carry the intrinsic role"
-    );
-    assert_eq!(
-        nullable_string_plus_role(&trusted),
-        Some(crate::libraries::CompilerIntrinsic::StringPlus)
-    );
-
     let directory = std::env::temp_dir().join(format!(
-        "krusty-provider-builtins-origin-{}-{}",
+        "krusty-provider-duplicate-stdlib-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -503,41 +492,31 @@ fn selected_stdlib_builtins_publish_range_contains_but_an_earlier_copy_does_not(
             .as_nanos()
     ));
     std::fs::create_dir_all(&directory).expect("create dependency directory");
-    let dependency = directory.join("dependency.jar");
-    std::fs::copy(&stdlib, &dependency).expect("copy stdlib as an ordinary dependency");
+    let first = directory.join("kotlin-stdlib-2.3.20.jar");
+    std::fs::copy(&stdlib, &first).expect("copy stdlib under its repository name");
 
-    // Pair the real common declarations with an otherwise empty selected stdlib. The earlier exact
-    // stdlib copy supplies both physical facades and .kotlin_builtins declarations, but its ordinary
-    // dependency name must keep every one of those declarations untrusted.
-    let paired = directory.join("paired");
-    std::fs::create_dir_all(&paired).expect("create paired stdlib directory");
-    let selected_stdlib = paired.join("kotlin-stdlib.jar");
-    zip::ZipWriter::new(std::fs::File::create(&selected_stdlib).expect("create empty stdlib"))
-        .finish()
-        .expect("finish empty stdlib");
-    let common_name = "kotlin-stdlib-wasm-js.klib";
-    let common = stdlib.parent().expect("stdlib directory").join(common_name);
-    let paired_common = paired.join(common_name);
-    std::fs::hard_link(&common, &paired_common)
-        .or_else(|_| std::fs::copy(&common, &paired_common).map(|_| ()))
-        .expect("pair the selected stdlib with common declarations");
-
-    let shadowed = initialized_libraries(std::sync::Arc::new(
-        crate::jvm::classpath::Classpath::new(vec![dependency, selected_stdlib]),
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![first, stdlib]),
     ));
     assert_eq!(
-        required_closed_range_contains_roles(&shadowed),
-        vec![None; 4],
-        "an earlier full stdlib copy has identical declarations but no selected-stdlib authority"
+        required_closed_range_contains_roles(&libraries),
+        vec![Some(crate::libraries::CompilerIntrinsic::ClosedRangeContains); 4]
     );
     assert_eq!(
-        nullable_string_plus_role(&shadowed),
-        None,
-        "an earlier stdlib copy's builtins have no selected-stdlib authority"
+        nullable_string_plus_role(&libraries),
+        Some(crate::libraries::CompilerIntrinsic::StringPlus)
+    );
+    assert_eq!(
+        suspend_coroutine_role(&libraries),
+        Some(crate::types::SemanticCallRole::KotlinSuspendCoroutine)
+    );
+    assert_eq!(
+        floating_range_and_enum_entries_operations(&libraries),
+        [2, 2, 1]
     );
 
-    drop(shadowed);
-    std::fs::remove_dir_all(directory).expect("remove copied builtins");
+    drop(libraries);
+    std::fs::remove_dir_all(directory).expect("remove duplicate stdlib");
 }
 
 #[test]
