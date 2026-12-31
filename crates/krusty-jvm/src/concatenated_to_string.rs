@@ -10,7 +10,7 @@ use krusty::backend::class_tables::{any_member_of_declaration, AnyMember};
 use krusty::backend::CheckedBackendCallables;
 use krusty::fir::{CallableId, ResolvedFunctionOverrideTarget};
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrVirtualTarget};
+use krusty::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrTypeOp, IrVirtualTarget};
 use krusty::types::{wk, Ty, TypeName};
 
 pub(crate) fn flatten_to_string_operands(ir: &mut IrFile, callables: &CheckedBackendCallables) {
@@ -104,6 +104,16 @@ impl AnyToStringCalls {
         expression: ExprId,
     ) -> Option<ExprId> {
         match ir.expr(expression) {
+            // A Java method's `String!` result is coerced where it is read; the operand is still
+            // the call.
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } if type_operand.non_null() == Ty::String => {
+                self.to_string_receiver(ir, callables, *arg)
+            }
             IrExpr::Call {
                 callee: call_callee,
                 dispatch_receiver: Some(receiver),
@@ -130,11 +140,18 @@ impl AnyToStringCalls {
                     })
                     .or_else(|| module_target.map(ResolvedFunctionOverrideTarget::Module));
                 let matches = match resolved_target {
+                    // A dispatched member with `Any.toString`'s signature overrides it, whether or
+                    // not its provider records the edge (a Java class's method).
                     Some(ResolvedFunctionOverrideTarget::External(external)) => {
-                        callables
-                            .callable(external)
-                            .and_then(any_member_of_declaration)
-                            == Some(AnyMember::ToString)
+                        callables.callable(external).is_some_and(|fact| {
+                            any_member_of_declaration(fact) == Some(AnyMember::ToString)
+                                || AnyMember::declared_by_any(
+                                    fact.reflection_name.as_deref().unwrap_or(&fact.name),
+                                    fact.source_receiver,
+                                    fact.declared_params.as_deref().unwrap_or(&fact.params),
+                                    fact.declared_ret.unwrap_or(fact.ret).non_null(),
+                                ) == Some(AnyMember::ToString)
+                        })
                     }
                     Some(ResolvedFunctionOverrideTarget::Module(module)) => {
                         self.module_is_any_to_string(ir, callables, Some(module), None)
