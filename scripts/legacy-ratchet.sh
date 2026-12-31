@@ -122,16 +122,17 @@ measure() {
 # baseline file. Like scripts/sarif-report.sh it never fails the check: the log already has the rows.
 sarif_report() {
     [ -n "${KRUSTY_TEST_REPORTS:-}" ] || return 0
+    local sarif="$KRUSTY_TEST_REPORTS/legacy-ratchet.sarif"
     mkdir -p "$KRUSTY_TEST_REPORTS" &&
         jq -n --rawfile rows "$above" --arg uri "$baseline" '{
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json", version: "2.1.0",
             runs: [{tool: {driver: {name: "legacy-ratchet", informationUri: "https://github.com/qnox/krusty/blob/master/scripts/legacy-ratchet.sh",
                     rules: [{id: "legacy-ratchet", shortDescription: {text: "A legacy surface row measures above its baseline"}}]}},
                 results: [$rows | split("\n")[] | select(. != "") | split("\t") | {
-                    ruleId: "legacy-ratchet", level: "error", message: {text: .[1]},
+                    ruleId: "legacy-ratchet", level: "error", message: {text: (.[1:] | join("\t"))},
                     locations: [{physicalLocation: {artifactLocation: {uri: $uri}, region: {startLine: (.[0] | tonumber)}}}]}]}]
-        }' >"$KRUSTY_TEST_REPORTS/legacy-ratchet.sarif" ||
-        echo "legacy-ratchet: could not write the SARIF report" >&2
+        }' >"$sarif.part" && mv "$sarif.part" "$sarif" ||
+        { rm -f "$sarif.part"; echo "legacy-ratchet: could not write the SARIF report" >&2; }
 }
 
 fail=0

@@ -2,6 +2,8 @@
 # Exercise scripts/report-sarif.sh: each call adds one result to <check>.sarif under
 # KRUSTY_TEST_REPORTS; without the variable it writes nothing; it never fails its caller.
 set -euo pipefail
+# The fixtures' findings are not the job's: none of them goes into its reports.
+unset KRUSTY_TEST_REPORTS
 
 script="$(cd "$(dirname "$0")" && pwd)/report-sarif.sh"
 fixture=$(mktemp -d)

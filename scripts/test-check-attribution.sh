@@ -2,6 +2,8 @@
 # Contract of scripts/check-attribution.sh --strip-footer: the footers integrations append to PR
 # text are removed in every spacing and line ending, and nothing else in the text changes.
 set -euo pipefail
+# The fixtures' findings are not the job's: none of them goes into its reports.
+unset KRUSTY_TEST_REPORTS
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

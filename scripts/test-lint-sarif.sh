@@ -2,6 +2,8 @@
 # The print-only lint checks also leave SARIF results when KRUSTY_TEST_REPORTS is set, and fail or
 # pass exactly as without it (scripts/report-sarif.sh).
 set -euo pipefail
+# The fixtures' findings are not the job's: none of them goes into its reports.
+unset KRUSTY_TEST_REPORTS
 
 here="$(cd "$(dirname "$0")" && pwd)"
 fixture=$(mktemp -d)

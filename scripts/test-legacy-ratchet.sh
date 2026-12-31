@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Exercise scripts/legacy-ratchet.sh against a disposable repository.
 set -euo pipefail
+# The fixtures' findings are not the job's: none of them goes into its reports.
+unset KRUSTY_TEST_REPORTS
 
 # Hooks export repository-local settings that override even `git -C`. Never let fixture
 # commands inherit the calling repository's object store, worktree, or index.
@@ -115,6 +117,12 @@ else
     want=$'2.1.0\n1\nlegacy-ratchet\nerror\nlegacy-ratchet: uses unify_ty is 3, above the 2 allowed.\nsarif.tsv\n2'
     [ "$got" = "$want" ] || fail "SARIF report: expected '$want', got '$got'"
 fi
+# A row whose subject has several fields keeps them all in the message.
+printf '1\tmatches\t\\.error\\(\tsrc\n' >multi.tsv
+KRUSTY_TEST_REPORTS="$reports" "$script" check multi.tsv >/dev/null 2>&1 && fail "check accepted more matched calls"
+got=$(jq -r '.runs[0].results[0].message.text' "$reports/legacy-ratchet.sarif")
+want=$'legacy-ratchet: matches \\.error\\(\tsrc is 2, above the 1 allowed.'
+[ "$got" = "$want" ] || fail "multi-field SARIF message: expected '$want', got '$got'"
 # Without the variable no report is written, and the check still fails.
 rm -rf "$reports"
 "$script" check sarif.tsv >/dev/null 2>&1 && fail "check accepted a new use"

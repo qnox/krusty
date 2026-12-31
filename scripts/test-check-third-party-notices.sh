@@ -2,6 +2,8 @@
 # scripts/check-third-party-notices.py passes a listed file and a krusty-owned one, and fails an
 # unlisted file that carries an outside copyright line, naming the file.
 set -euo pipefail
+# The fixtures' findings are not the job's: none of them goes into its reports.
+unset KRUSTY_TEST_REPORTS
 checker=$(cd "$(dirname "$0")" && pwd)/check-third-party-notices.py
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
