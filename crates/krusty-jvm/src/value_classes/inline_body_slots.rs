@@ -136,12 +136,15 @@ pub(super) fn erased_type_parameter_boxes(
         .collect()
 }
 
-/// An expanded inline body whose result is declared as a type parameter erased to a reference
-/// leaves a value class boxed. The box is made where the result is produced; a spliced lambda's
-/// emitter writes it after that lambda's locals end and before the frame closes. Whoever takes the
-/// frame's result unboxes it.
-pub(super) fn box_type_parameter_frame_results(ir: &mut IrFile, under: &super::Under) {
-    let produced = (0..ir.exprs.len() as ExprId)
+/// Each expanded inline body whose result is declared as a type parameter erased to a reference,
+/// with the expression that yields its value class. Such a result is the box, whatever the body
+/// computes: this records that on the body, so whoever takes it unboxes, and returns the
+/// expression to box where its value is still the carrier.
+pub(super) fn type_parameter_frame_results(
+    ir: &mut IrFile,
+    under: &super::Under,
+) -> HashMap<ExprId, ExprId> {
+    let results = (0..ir.exprs.len() as ExprId)
         .filter_map(|frame| {
             let declared = ir.inline_declared_type(frame)?;
             if !ir.is_inline_result_boundary(frame)
@@ -159,12 +162,16 @@ pub(super) fn box_type_parameter_frame_results(ir: &mut IrFile, under: &super::U
             let (converted, producer) = frame_result_producer(ir, value);
             let ty = ir.logical_type(producer)?;
             let classifier = ty.obj_internal().filter(|name| under.contains_key(name))?;
-            (!ty.is_nullable()).then_some((converted, classifier))
+            (!ty.is_nullable()).then_some((frame, converted, classifier))
         })
-        .collect::<std::collections::BTreeMap<_, _>>();
-    for (converted, classifier) in produced {
-        super::box_wrap(ir, converted, classifier);
-    }
+        .collect::<Vec<_>>();
+    results
+        .into_iter()
+        .map(|(frame, converted, classifier)| {
+            ir.set_physical_type(frame, Ty::obj_name(classifier));
+            (frame, converted)
+        })
+        .collect()
 }
 
 /// The expression to box for a frame whose value is `value`, and the one that produces it through

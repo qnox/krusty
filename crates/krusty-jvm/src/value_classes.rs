@@ -1320,7 +1320,7 @@ pub(crate) fn lower_value_classes(
     let mut value_class_parameter_constructions = serialization_constructor_accessor_calls;
     let primary_constructor_selection =
         hidden_constructors::PrimaryConstructorSelection::record(ir);
-    inline_body_slots::box_type_parameter_frame_results(ir, &under);
+    let frame_results = inline_body_slots::type_parameter_frame_results(ir, &under);
     let inline_boxed_vars = inline_body_slots::erased_type_parameter_boxes(ir, &under);
     let supertype_property_writes = value_boundaries::supertype_property_writes(ir, &under);
     for (i, e) in ir.exprs.iter_mut().enumerate() {
@@ -2705,6 +2705,11 @@ pub(crate) fn lower_value_classes(
                 }
             }
             value_boundaries::record_receiver_boundary(&mut ops, &ir.exprs, &repr_ctx, id, &under);
+            if let Some(&result) = frame_results.get(&id) {
+                if let Repr::Unboxed(x) = repr_ctx.repr(result) {
+                    ops.push((result, repr_ctx.box_op(result, x)));
+                }
+            }
             // A member call (`toString`/`equals`/`hashCode`/user method) on an UNBOXED value class
             // dispatches on the boxed object — box the receiver. (Getter calls were already rewritten to
             // identity property access in step 4, so only real instance-method calls remain here.)
@@ -3731,12 +3736,14 @@ fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
         // pre-realization result on that block. If the value-producing child already proves whether the
         // selected declaration returns a carrier or a box, that structural fact wins; the block's sparse
         // type stamp is only the fallback for an erased generic result whose child cannot identify `X`.
+        // An expanded inline body declared to return a type parameter is the exception: its stamp
+        // says the body's result is the box.
         if let IrExpr::Block {
             value: Some(value), ..
         } = &exprs[id as usize]
         {
             let structural = repr(context, *value);
-            if !matches!(structural, Repr::NotVc) {
+            if !matches!(structural, Repr::NotVc) && !types.is_type_parameter_result(id) {
                 return structural;
             }
         }

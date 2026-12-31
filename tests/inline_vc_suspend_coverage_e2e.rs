@@ -39,6 +39,42 @@ fn run_ok(src: &str, stem: &str) {
     assert_eq!(out, "OK", "{stem} produced wrong box() result");
 }
 
+/// A lambda spliced into a generic suspend inline function may already yield a value class's box,
+/// from a function value, a generic call or an erased element; the expanded body hands it on.
+#[test]
+fn suspend_inline_generic_result_that_is_already_boxed() {
+    run_ok(
+        r#"
+import kotlin.coroutines.*
+
+@JvmInline value class Id(val s: String)
+@JvmInline value class N(val n: Int)
+
+suspend inline fun <T> run1(block: () -> T): T = block()
+
+fun <T> identity(x: T): T = x
+
+suspend fun use(number: () -> N, id: () -> Id): String {
+    val a = run1 { number() }
+    val b = run1 { id() }
+    val c = run1 { identity(N(2)) }
+    val d = run1 { listOf(Id("d"))[0] }
+    val e: Any = run1 { number() }
+    return "" + a.n + b.s + c.n + d.s + e
+}
+
+fun box(): String {
+    var result = "not run"
+    suspend { use({ N(1) }, { Id("k") }) }.startCoroutine(Continuation(EmptyCoroutineContext) {
+        result = it.getOrThrow()
+    })
+    return if (result == "1k2dN(n=1)") "OK" else result
+}
+"#,
+        "SuspendInlineBoxedResult",
+    );
+}
+
 // ============================================================================
 // Suspend harness — compile a `suspend fun` and drive it via a Java Continuation.
 // ============================================================================
