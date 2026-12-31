@@ -520,7 +520,10 @@ fn report_suspend_kind_conflict(
 
 impl BoundNames for ClassNames {
     fn classifier(&self, name: &str) -> Option<TypeName> {
+        // A function type alias is no classifier in the name map; its binding is the alias itself,
+        // whose target a checked scope selects for the same spelling.
         self.get(name)
+            .or_else(|| self.alias_expansion(name).map(|alias| alias.target))
     }
 
     fn alias(&self, name: &str, target: TypeName) -> Option<(Vec<String>, Ty)> {

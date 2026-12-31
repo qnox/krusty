@@ -54,6 +54,7 @@ fun <T : Strings> first(t: T): String = t.first()
 fun <T : Counts<String>> count(t: T): Int = t[\"a\"] ?: 0
 fun <T : Action> run(t: T): Int = t(1)
 fun <T> constrained(t: T): String where T : Strings = t.first()
+fun <T : Action, U : T> chained(t: U) = t(1)
 
 class Holder<T : Strings>(val t: T) {
     fun <R : Counts<String>> member(r: R): Int = count(r)
@@ -76,7 +77,8 @@ fun box(): String {
         local(strings),
     )
     return if (results.all { it == \"s\" } && count(counts) == 2 &&
-        holder.member(counts) == 2 && run(increment) == 2
+        holder.member(counts) == 2 && run(increment) == 2 &&
+        chained(increment) == 2
     ) \"OK\" else \"fail\"
 }
 ";
