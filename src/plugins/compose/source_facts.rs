@@ -21,19 +21,24 @@ use super::{ComposeOptions, COMPOSABLE};
 
 mod argument_types;
 mod bodiless;
+mod body_admission;
 mod branches;
 mod call_values;
+mod callback_bindings;
 mod callback_parameters;
 mod composable_types;
 mod declarations;
 mod inline_library_calls;
 mod plain_lambdas;
 mod property_reads;
+pub(super) use body_admission::result_lambda_body;
+use body_admission::{statement_value, unsupported_body_expression, unsupported_body_roots};
 mod returned_lambdas;
 mod static_values;
 pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
+use callback_bindings::{CallbackBinding, CallbackCaller, LocalCallback};
 use callback_parameters::{
     anonymous_signature, callback_result, composable_lambda_parameter, has_receiver,
     reject_result_callback_arguments,
@@ -209,8 +214,8 @@ impl ComposableLambda {
     /// Use `replacement` where the lambda is used: as the argument of its call, or as the result
     /// its function returns.
     pub(super) fn replace_with(&self, ir: &mut IrFile, replacement: ExprId) {
-        match self.site {
-            LambdaSite::Argument(call) => {
+        match &self.site {
+            &LambdaSite::Argument(call) => {
                 let IrExpr::Call { args, .. } = &mut ir.exprs[call as usize] else {
                     unreachable!("a composable lambda is a call's argument");
                 };
@@ -220,7 +225,10 @@ impl ComposableLambda {
                     .expect("the call passes the lambda");
                 *argument = replacement;
             }
-            LambdaSite::Returned(returned) => {
+            &LambdaSite::Binding(_) => {
+                unreachable!("a callback binding's lambda is typed in place, never replaced")
+            }
+            &LambdaSite::Returned(returned) => {
                 let IrExpr::Return(Some(result)) = &mut ir.exprs[returned as usize] else {
                     unreachable!("a returned composable lambda is a return's operand");
                 };
@@ -580,6 +588,11 @@ pub(super) fn record(
             };
             matching_value_calls(ir, value, &|call| invoked(call).is_some(), &mut direct);
         }
+        let Some(local_callbacks) = scope.local_callbacks(ir, &body, &direct, span, rejections)
+        else {
+            continue;
+        };
+        callback_bindings::include_invocations(ir, &body.statements, &local_callbacks, &mut direct);
         direct_calls.extend(direct.iter().copied());
         // The calls that may pass a composable lambda: the composable ones and those of functions
         // that are not composable but take one, in order, among which kotlinc counts a callee's
@@ -628,7 +641,11 @@ pub(super) fn record(
         }
         if let Some(what) = (!plain)
             .then(|| {
-                unsupported_body_expression(ir, body.block, (&lambda_arguments, &lambdas, &inlined))
+                unsupported_body_expression(
+                    ir,
+                    body.block,
+                    (&lambda_arguments, &local_callbacks, &lambdas, &inlined),
+                )
             })
             .flatten()
         {
@@ -674,6 +691,15 @@ pub(super) fn record(
         let mut bucketed = vec![Vec::new(); branched.buckets];
         for &call in direct.iter().chain(&branched.calls) {
             let bucket = branched.bucket_of(call);
+            if LocalCallback::invocation(&local_callbacks, call) {
+                if let Some((site, location)) =
+                    scope.local_invoke(ir, call, values, span, rejections)
+                {
+                    sites.push(site);
+                    bucketed[bucket].push(location);
+                }
+                continue;
+            }
             if let Some(index) = invoked(call) {
                 let IrExpr::InvokeFunction { args, .. } = &ir.exprs[call as usize] else {
                     unreachable!("an invoked parameter is invoked");
@@ -719,7 +745,7 @@ pub(super) fn record(
                 continue;
             }
             if let Some((site, location)) =
-                scope.direct_call_site(ir, call, values, span, rejections)
+                scope.direct_call_site(ir, call, values, &local_callbacks, span, rejections)
             {
                 // The applier scheme a library callee's parameter takes is not inferred yet, so a
                 // composable lambda parameter cannot be passed on to one.
@@ -854,6 +880,18 @@ pub(super) fn record(
                 direct: &passing,
                 arguments: &lambda_arguments,
                 composable: true,
+            },
+            &mut direct_calls,
+            rejections,
+            &mut composable_lambdas,
+        );
+        scope.register_local_callbacks(
+            ir,
+            local_callbacks,
+            CallbackCaller {
+                path: &path,
+                qualified: &qualified,
+                function: declaration.function,
             },
             &mut direct_calls,
             rejections,
@@ -1508,80 +1546,6 @@ fn unsupported_plain_body(
     None
 }
 
-/// An expression in a composable body the transform does not handle yet: an early `return`, which
-/// must end the group first, a lambda other than the composable `passed` to its calls, whose
-/// lifted name the group's own lambda would share, or one of those that captures anything but a
-/// value parameter. `lambdas` says which of the body's parameters are
-/// composable `() -> Unit` values, which a lambda calling them would have to pass its composer.
-fn unsupported_body_expression(
-    ir: &IrFile,
-    block: ExprId,
-    (passed, lambdas, inlined): (
-        &[LambdaArgument],
-        &[Option<u32>],
-        &crate::fx_hash::HashSet<ExprId>,
-    ),
-) -> Option<&'static str> {
-    unsupported_body_roots(ir, vec![block], (passed, lambdas, inlined))
-}
-
-fn unsupported_body_roots(
-    ir: &IrFile,
-    roots: Vec<ExprId>,
-    (passed, lambdas, inlined): (
-        &[LambdaArgument],
-        &[Option<u32>],
-        &crate::fx_hash::HashSet<ExprId>,
-    ),
-) -> Option<&'static str> {
-    // A lambda kotlinc leaves un-memoized stays as written, numbered before the group's own.
-    let handled = passed
-        .iter()
-        .map(|argument| argument.lambda)
-        .chain(inlined.iter().copied())
-        .collect::<crate::fx_hash::HashSet<_>>();
-    let unmemoized = roots
-        .iter()
-        .flat_map(|&root| plain_lambdas::plain_lambdas(ir, root, &handled, true))
-        .filter(|fact| {
-            matches!(
-                fact.memoization,
-                plain_lambdas::LambdaMemoization::Skipped(_)
-            )
-        })
-        .map(|fact| fact.lambda)
-        .collect::<crate::fx_hash::HashSet<_>>();
-    let mut pending = roots;
-    while let Some(expression) = pending.pop() {
-        match &ir.exprs[expression as usize] {
-            IrExpr::Return(_) => return Some("a `return` in a composable function"),
-            IrExpr::Lambda { captures, .. }
-                if passed.iter().any(|argument| argument.lambda == expression) =>
-            {
-                for &capture in captures {
-                    match ir.exprs[capture as usize] {
-                        IrExpr::GetValue(index)
-                            if lambdas.get(index as usize).is_some_and(Option::is_some) =>
-                        {
-                            return Some(
-                                "a composable lambda that captures a composable lambda parameter",
-                            );
-                        }
-                        IrExpr::GetValue(_) => {}
-                        _ => return Some("a composable lambda that captures anything but a value"),
-                    }
-                }
-            }
-            // A lambda an inline library composable inlines runs in place and is never emitted.
-            IrExpr::Lambda { .. } if inlined.contains(&expression) => {}
-            IrExpr::Lambda { .. } if unmemoized.contains(&expression) => {}
-            IrExpr::Lambda { .. } => return Some("a lambda in a composable function"),
-            _ => crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child)),
-        }
-    }
-    None
-}
-
 /// The source spans of the lambdas passed to composable lambda parameters outside `composable_bodies`
 /// (the bodies of composable functions and lambdas, whose own checks answer every lambda in them)
 /// other than the `answered` ones, in source order, with each of the lambda's lowerings.
@@ -1678,6 +1642,14 @@ pub(super) struct LambdaArgument {
     /// Whether its first parameter is the receiver of its function type.
     receiver: bool,
     result: Ty,
+}
+
+struct LambdaLiteral<'a> {
+    site: LambdaSite,
+    lambda: ExprId,
+    implementation: FunId,
+    path: &'a str,
+    receiver: bool,
 }
 
 /// The lambdas `direct`'s calls pass to composable lambda parameters of a function of the file or of
@@ -1894,29 +1866,6 @@ pub(super) fn lambda_body(ir: &IrFile, function: FunId) -> Option<FunctionBody> 
     })
 }
 
-/// A result lambda has the callable's own return. Its value must be evaluated inside the group.
-pub(super) fn result_lambda_body(ir: &IrFile, function: FunId) -> Option<FunctionBody> {
-    let root = ir.functions[function as usize].body?;
-    let IrExpr::Block { stmts, value: None } = ir.expr(root) else {
-        return None;
-    };
-    let body = if matches!(ir.expr(*stmts.last()?), IrExpr::Return(Some(_))) {
-        FunctionBody {
-            block: root,
-            statements: stmts.clone(),
-        }
-    } else {
-        function_body(ir, function)?
-    };
-    let last = *body.statements.last()?;
-    (matches!(ir.expr(last), IrExpr::Return(Some(_)))
-        && ir
-            .checked_return_depths
-            .get(&last)
-            .is_none_or(|&depth| depth == 0))
-    .then_some(body)
-}
-
 /// What a file's composable bodies are classified against.
 /// What names a composable lambda: its group key, how it is memoized, and the source name of the
 /// function that writes it.
@@ -2010,6 +1959,7 @@ impl BodyScope<'_> {
                     variable,
                 ),
                 LambdaSite::Returned(_) => owner.path.returned_lambda_key(&argument.signature),
+                LambdaSite::Binding(_) => unreachable!("a binding lambda is not a lambda argument"),
             };
             let memoization = match (
                 call.is_some_and(|call| self.places_lambda(ir, call, argument.lambda)),
@@ -2093,6 +2043,7 @@ impl BodyScope<'_> {
         ir: &IrFile,
         call: ExprId,
         values: CallValues<'_>,
+        local_callbacks: &[LocalCallback],
         span: crate::diag::Span,
         rejections: &mut Vec<PluginRejection>,
     ) -> Option<(ComposableCallSite, String)> {
@@ -2199,6 +2150,9 @@ impl BodyScope<'_> {
                     return Some(ArgumentState::Omitted);
                 }
                 let (_, argument) = supplied.next()?;
+                if LocalCallback::forwarded(local_callbacks, call, argument) {
+                    return Some(ArgumentState::Uncertain);
+                }
                 // A composable lambda is memoized, the same value in every execution.
                 if matches!(ir.exprs[argument as usize], IrExpr::Lambda { .. }) {
                     // The body an inline call places is no value the callee can compare.
@@ -2342,6 +2296,48 @@ impl BodyScope<'_> {
                 rejections,
             );
         }
+        let path = match argument.site {
+            LambdaSite::Argument(_) => identity.path.lambda_path(
+                &argument.signature,
+                identity.callee.unwrap_or_default(),
+                identity.sibling,
+                argument.parameter,
+                identity.variable,
+            ),
+            LambdaSite::Returned(_) => identity.path.returned_lambda_path(&argument.signature),
+            LambdaSite::Binding(_) => unreachable!("a binding lambda is not a lambda argument"),
+        };
+        self.materialized_lambda(
+            ir,
+            LambdaLiteral {
+                site: argument.site.clone(),
+                lambda: argument.lambda,
+                implementation: argument.implementation,
+                path: &path,
+                receiver: argument.receiver,
+            },
+            identity,
+            direct_calls,
+            rejections,
+            lambdas,
+        )
+    }
+
+    fn materialized_lambda(
+        &self,
+        ir: &IrFile,
+        argument: LambdaLiteral<'_>,
+        identity: LambdaIdentity<'_>,
+        direct_calls: &mut crate::fx_hash::HashSet<ExprId>,
+        rejections: &mut Vec<PluginRejection>,
+        lambdas: &mut Vec<ComposableLambda>,
+    ) -> Option<ComposableLambda> {
+        let LambdaIdentity {
+            key,
+            memoization,
+            qualified_caller,
+            ..
+        } = identity;
         let IrExpr::Lambda { captures, .. } = &ir.exprs[argument.lambda as usize] else {
             unreachable!("a lambda argument is a lambda");
         };
@@ -2415,6 +2411,21 @@ impl BodyScope<'_> {
         } else {
             None
         };
+        // A result lambda returns its source block as one value: the block's statements run
+        // before the value it ends in, in the lambda's own scope.
+        let result = result.map(|mut value| {
+            while let IrExpr::Block {
+                stmts,
+                value: Some(inner),
+            } = &ir.exprs[value as usize]
+            {
+                roots.pop();
+                roots.extend(stmts.iter().copied());
+                roots.push(*inner);
+                value = *inner;
+            }
+            value
+        });
         let leading = &roots[..roots.len() - usize::from(result.is_some())];
         let mut direct = Vec::new();
         for &statement in leading {
@@ -2423,14 +2434,29 @@ impl BodyScope<'_> {
         if let Some(value) = result {
             value_calls(ir, value, self.calls, &mut direct);
         }
+        let callback_body = FunctionBody {
+            block: body.block,
+            statements: roots.clone(),
+        };
+        let local_callbacks =
+            self.local_callbacks(ir, &callback_body, &direct, span, rejections)?;
+        callback_bindings::include_invocations(ir, &roots, &local_callbacks, &mut direct);
         direct_calls.extend(direct.iter().copied());
         // Composable lambdas the body passes are keyed under this lambda's path, and a capturing
         // one is remembered in the composition this lambda's group opens.
         let nested = lambda_arguments(ir, self.source, &direct, self.composable);
         let unsupported_body = if result.is_some() {
-            unsupported_body_roots(ir, roots.clone(), (&nested, &[], &Default::default()))
+            unsupported_body_roots(
+                ir,
+                roots.clone(),
+                (&nested, &local_callbacks, &[], &Default::default()),
+            )
         } else {
-            unsupported_body_expression(ir, body.block, (&nested, &[], &Default::default()))
+            unsupported_body_expression(
+                ir,
+                body.block,
+                (&nested, &local_callbacks, &[], &Default::default()),
+            )
         };
         if let Some(what) = unsupported_body {
             reject(rejections, what);
@@ -2446,16 +2472,6 @@ impl BodyScope<'_> {
             include_lambda_calls(ir, &nested, self.calls, direct_calls);
             return None;
         }
-        let path = match argument.site {
-            LambdaSite::Argument(_) => identity.path.lambda_path(
-                &argument.signature,
-                identity.callee.unwrap_or_default(),
-                identity.sibling,
-                argument.parameter,
-                identity.variable,
-            ),
-            LambdaSite::Returned(_) => identity.path.returned_lambda_path(&argument.signature),
-        };
         let inner_owner = match memoization {
             Memoization::Singleton => format!("{}.lambda${key}", self.singletons),
             Memoization::DirectResult
@@ -2468,7 +2484,7 @@ impl BodyScope<'_> {
             signature: "",
             package: "",
             file_name: "",
-            within: Some(&path),
+            within: Some(argument.path),
             class: None,
             property: None,
         };
@@ -2501,17 +2517,23 @@ impl BodyScope<'_> {
         }
         let mut calls = Vec::with_capacity(direct.len());
         let mut locations = Vec::with_capacity(direct.len());
+        let values = CallValues::Captures(
+            &local_captures,
+            ir.functions[argument.implementation as usize].params.len() as u32 - captures,
+        );
         for &call in &direct {
-            if let Some((site, location)) = self.direct_call_site(
-                ir,
-                call,
-                CallValues::Captures(
-                    &local_captures,
-                    ir.functions[argument.implementation as usize].params.len() as u32 - captures,
-                ),
-                span,
-                rejections,
-            ) {
+            if LocalCallback::invocation(&local_callbacks, call) {
+                if let Some((site, location)) =
+                    self.local_invoke(ir, call, values, span, rejections)
+                {
+                    calls.push(site);
+                    locations.push(location);
+                }
+                continue;
+            }
+            if let Some((site, location)) =
+                self.direct_call_site(ir, call, values, &local_callbacks, span, rejections)
+            {
                 // A remembered lambda's group comes before the call it is passed to.
                 locations.extend(
                     nested
@@ -2529,6 +2551,18 @@ impl BodyScope<'_> {
                 locations.push(location);
             }
         }
+        self.register_local_callbacks(
+            ir,
+            local_callbacks,
+            CallbackCaller {
+                path: &within,
+                qualified: &qualified,
+                function: argument.implementation,
+            },
+            direct_calls,
+            rejections,
+            lambdas,
+        );
         let parameters = match lambda_parameters(
             ir,
             self.runtime,
@@ -2577,7 +2611,7 @@ impl BodyScope<'_> {
         };
         Some(ComposableLambda {
             lambda: argument.lambda,
-            site: argument.site,
+            site: argument.site.clone(),
             memoization,
             captures,
             parameters,
@@ -2683,16 +2717,6 @@ fn initializing_call(ir: &IrFile, statement: ExprId) -> ExprId {
         IrExpr::Variable {
             init: Some(init), ..
         } => init,
-        _ => statement,
-    }
-}
-
-/// A statement's evaluated value, without any control-flow or callable boundary.
-fn statement_value(ir: &IrFile, statement: ExprId) -> ExprId {
-    match ir.expr(statement) {
-        IrExpr::Variable {
-            init: Some(init), ..
-        } => *init,
         _ => statement,
     }
 }

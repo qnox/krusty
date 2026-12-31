@@ -5,20 +5,22 @@ use super::*;
 
 /// Where a composable lambda is used, which the wrapper kotlinc's `ComposerLambdaMemoization`
 /// gives it replaces.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::plugins::compose) enum LambdaSite {
     /// An argument of the call.
     Argument(ExprId),
     /// The operand of the `return`, the result of a function whose type is composable.
     Returned(ExprId),
+    /// The initializer of a local the transform retypes to a composable function type.
+    Binding(CallbackBinding),
 }
 
 impl LambdaSite {
     /// The call that takes the lambda, if it is an argument.
-    pub(in crate::plugins::compose) fn call(self) -> Option<ExprId> {
+    pub(in crate::plugins::compose) fn call(&self) -> Option<ExprId> {
         match self {
-            LambdaSite::Argument(call) => Some(call),
-            LambdaSite::Returned(_) => None,
+            LambdaSite::Argument(call) => Some(*call),
+            LambdaSite::Returned(_) | LambdaSite::Binding(_) => None,
         }
     }
 }

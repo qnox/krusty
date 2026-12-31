@@ -307,7 +307,7 @@ impl BodyScope<'_> {
             .filter(|statement| self.calls.contains_key(statement))
             .collect::<Vec<_>>();
         if let Some(what) =
-            unsupported_body_expression(ir, *template, (&[], &[], &Default::default()))
+            unsupported_body_expression(ir, *template, (&[], &[], &[], &Default::default()))
         {
             reject(what);
             return None;
@@ -352,6 +352,7 @@ impl BodyScope<'_> {
                 CallValues::Parameters(
                     ir.functions[argument.implementation as usize].params.len() as u32
                 ),
+                &[],
                 span,
                 rejections,
             ) {
@@ -385,7 +386,7 @@ impl BodyScope<'_> {
         );
         Some(ComposableLambda {
             lambda: argument.lambda,
-            site: argument.site,
+            site: argument.site.clone(),
             memoization,
             captures: captures.len() as u32,
             parameters,
