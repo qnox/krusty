@@ -494,6 +494,8 @@ extern const KType kt_type_suspend_function22;
    has a type of its own — one per property — so an `is` against `KProperty0` cannot ask about that
    type and asks about these instead. The whole chain is named on each descriptor, because
    `KType.interfaces` is flattened and an interface's own bases are not walked. */
+extern const KType kt_type_kannotated_element;
+extern const KType kt_type_kdeclaration_container;
 extern const KType kt_type_kcallable;
 extern const KType kt_type_kfunction;
 extern const KType kt_type_kproperty;
@@ -539,6 +541,8 @@ extern const KType kt_type_sub_list;
 extern const KType kt_type_mutable_sub_list;
 
 KRef kt_list_of(KRef elements);
+/* The same list over an array the program can still write, whose writes the list shows. */
+KRef kt_list_viewing(KRef elements);
 KRef kt_list_empty(void);
 /* `E.entries`: the read-only list over a fresh array of the constants, as a
    `kotlin.enums.EnumEntriesList`. Each enum's initializer builds one and keeps it. An `is` against
@@ -612,6 +616,7 @@ KRef kt_mutable_list_build(KRef self);
 /* A growable list holding a COPY of an array's elements. */
 KRef kt_mutable_list_of(KRef elements);
 KRef kt_mutable_list_single(KRef value);
+KRef kt_iterable_read_only_list(KRef iterable);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
@@ -1523,6 +1528,50 @@ kt_float Kotlin_math_floorf(kt_float x);
 kt_float Kotlin_math_ceilf(kt_float x);
 kt_double Kotlin_math_round(kt_double x);
 kt_float Kotlin_math_roundf(kt_float x);
+kt_double Kotlin_math_log10(kt_double x);
+kt_float Kotlin_math_log10f(kt_float x);
+kt_double Kotlin_math_log2(kt_double x);
+kt_float Kotlin_math_log2f(kt_float x);
+kt_double Kotlin_math_ln1p(kt_double x);
+kt_float Kotlin_math_ln1pf(kt_float x);
+kt_double Kotlin_math_expm1(kt_double x);
+kt_float Kotlin_math_expm1f(kt_float x);
+kt_double Kotlin_math_cbrt(kt_double x);
+kt_float Kotlin_math_cbrtf(kt_float x);
+kt_double Kotlin_math_sinh(kt_double x);
+kt_float Kotlin_math_sinhf(kt_float x);
+kt_double Kotlin_math_cosh(kt_double x);
+kt_float Kotlin_math_coshf(kt_float x);
+kt_double Kotlin_math_tanh(kt_double x);
+kt_float Kotlin_math_tanhf(kt_float x);
+kt_double Kotlin_math_asinh(kt_double x);
+kt_float Kotlin_math_asinhf(kt_float x);
+kt_double Kotlin_math_acosh(kt_double x);
+kt_float Kotlin_math_acoshf(kt_float x);
+kt_double Kotlin_math_atanh(kt_double x);
+kt_float Kotlin_math_atanhf(kt_float x);
+kt_double Kotlin_math_hypot(kt_double x, kt_double y);
+kt_float Kotlin_math_hypotf(kt_float x, kt_float y);
+kt_double Kotlin_math_sin(kt_double x);
+kt_float Kotlin_math_sinf(kt_float x);
+kt_double Kotlin_math_cos(kt_double x);
+kt_float Kotlin_math_cosf(kt_float x);
+kt_double Kotlin_math_tan(kt_double x);
+kt_float Kotlin_math_tanf(kt_float x);
+kt_double Kotlin_math_asin(kt_double x);
+kt_float Kotlin_math_asinf(kt_float x);
+kt_double Kotlin_math_acos(kt_double x);
+kt_float Kotlin_math_acosf(kt_float x);
+kt_float Kotlin_math_atanf(kt_float x);
+kt_float Kotlin_math_atan2f(kt_float y, kt_float x);
+kt_double Kotlin_math_sqrt(kt_double x);
+kt_float Kotlin_math_sqrtf(kt_float x);
+kt_double Kotlin_math_Double_IEEErem(kt_double x, kt_double divisor);
+kt_float Kotlin_math_Float_IEEErem(kt_float x, kt_float divisor);
+kt_double Kotlin_math_Double_withSign(kt_double x, kt_double sign);
+kt_float Kotlin_math_Float_withSign(kt_float x, kt_float sign);
+kt_double Kotlin_math_Double_nextTowards(kt_double x, kt_double to);
+kt_float Kotlin_math_Float_nextTowards(kt_float x, kt_float to);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
