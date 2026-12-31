@@ -1052,8 +1052,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         .enumerate()
                         .map(|(rank, owner)| (owner, rank))
                         .collect::<HashMap<_, _>>();
+                    let parser_identities = compact_local_contexts
+                        .and_then(|contexts| contexts.get(i))
+                        .map(|context| context.parser_classifier_identities());
                     extend_header_lexical_nested_classifier_names(
                         file,
+                        parser_identities,
                         (&header_lexical_owner_ranks, internal),
                         &mut header_class_names,
                     );
@@ -1135,6 +1139,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         let mut ext = header_class_names.clone();
                         extend_lexical_nested_classifier_names(
                             file,
+                            parser_identities,
                             &lexical_owner_ranks,
                             &mut ext,
                         );
@@ -1158,6 +1163,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         // owners in one declaration scan; a nearer owner wins when names shadow.
                         extend_lexical_nested_classifier_names(
                             file,
+                            parser_identities,
                             &lexical_owner_ranks,
                             &mut ext,
                         );
@@ -2803,11 +2809,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             }
                         }
                     };
-                    let mut interfaces: Vec<String> = written
-                        .interfaces
-                        .iter()
-                        .map(|t| resolve_super(&t.name))
-                        .collect();
+                    let is_fun = |t: &_| ty_of_ref_silent(t, &class_names, &symbolic_ctp).is_fun();
+                    let written = written.without_function_shaped(is_fun);
+                    let mut interfaces = written.interface_names(&mut resolve_super);
                     interfaces.extend(implicit_source_supertypes(c).map(TypeName::render));
                     let super_internal = written
                         .superclass
