@@ -70,11 +70,11 @@ pub(super) fn member_modality(
 ) -> Modality {
     match owner_class {
         Some(OwnerClass {
-            kind: PluginClassKind::Interface,
+            kind: PluginClassKind::Interface | PluginClassKind::FunInterface,
             ..
         }) if written.bodiless => Modality::Abstract,
         Some(OwnerClass {
-            kind: PluginClassKind::Interface,
+            kind: PluginClassKind::Interface | PluginClassKind::FunInterface,
             ..
         }) if visibility != Visibility::Private => Modality::Open,
         Some(_) if written.is_abstract => Modality::Abstract,

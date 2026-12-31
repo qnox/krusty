@@ -177,7 +177,7 @@ internal class ModuleWriter(
             "value".takeIf { irClass.isValue },
             "expect".takeIf { irClass.isExpect },
             "external".takeIf { irClass.isExternal },
-            "fun".takeIf { irClass.isFun },
+            "fun".takeIf { irClass.isFun && irClass.kind != ClassKind.INTERFACE },
         )
         if (flags.isNotEmpty()) throw uncovered(irClass, "a class with the ${flags.joinToString(" ")} modifier")
         val memberFunctions = mutableListOf<IrSimpleFunction>()
@@ -273,7 +273,7 @@ internal class ModuleWriter(
         writeByte(
             when (irClass.kind) {
                 ClassKind.CLASS -> 0
-                ClassKind.INTERFACE -> 1
+                ClassKind.INTERFACE -> if (irClass.isFun) 3 else 1
                 ClassKind.OBJECT -> 2
                 else -> throw uncovered(irClass, "a ${irClass.kind} class")
             },

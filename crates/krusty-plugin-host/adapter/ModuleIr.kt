@@ -619,7 +619,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val name = readString()
         val outer = readInt().takeIf { it >= 0 }?.let { earlier[it] }
         val companion = readBoolean()
-        val kind = readClassKind()
+        val (kind, functional) = readClassKind()
         val visibility = readVisibility()
         val modality = readModality()
         val superTypes = readList { readTypeNode() }
@@ -636,6 +636,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             endOffset = end
             this.name = Name.identifier(name)
             this.kind = kind
+            isFun = functional
             this.visibility = visibility
             this.modality = modality
             isCompanion = companion
@@ -698,10 +699,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         else -> throw Refused("unknown visibility $tag")
     }
 
-    private fun DataInputStream.readClassKind(): ClassKind = when (val tag = readByte().toInt()) {
-        0 -> ClassKind.CLASS
-        1 -> ClassKind.INTERFACE
-        2 -> ClassKind.OBJECT
+    private fun DataInputStream.readClassKind(): Pair<ClassKind, Boolean> = when (val tag = readByte().toInt()) {
+        0 -> ClassKind.CLASS to false
+        1 -> ClassKind.INTERFACE to false
+        2 -> ClassKind.OBJECT to false
+        3 -> ClassKind.INTERFACE to true
         else -> throw Refused("unknown class kind $tag")
     }
 
