@@ -48,8 +48,8 @@ pub(crate) use actualization::AnnotationConstructorDefaults;
 pub(crate) use actualization::PlainAlias;
 pub use actualization::{
     actualization, actualized_declaration_pairs, matched_expect_declarations, Actualization,
-    ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, ExpectActualMismatches,
-    UnactualizedMembers, WeakIncompatibilities, WeakIncompatibility,
+    ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, CallableModality,
+    ExpectActualMismatches, UnactualizedMembers, WeakIncompatibilities, WeakIncompatibility,
 };
 
 pub use super::declaration_stub::*;
