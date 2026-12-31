@@ -100,7 +100,12 @@ fn specialize_typed_expression(
             specialize_ty(&mut reference.declaration_result, bindings);
             specialize_reference_adaptation(&mut reference.adaptation, bindings);
         }
-        IrExpr::KClassLiteral { classifier, .. } => specialize_optional_ty(classifier, runtime),
+        IrExpr::KClassLiteral { classifier, .. } => {
+            specialize_optional_ty(classifier, runtime);
+            if let Some(ty) = classifier {
+                *ty = crate::libraries::function_classifiers::class_literal_classifier(*ty);
+            }
+        }
         IrExpr::LocalPropertyReference(reference) => {
             specialize_ty(&mut reference.property_type, bindings)
         }
@@ -678,6 +683,9 @@ fn specialize_checked_operation(
             specialize_ty(function_result, bindings);
         }
         IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        }
+        | IrCheckedOperation::IndirectCCall {
             parameters, result, ..
         } => {
             specialize_tys(parameters, bindings);

@@ -329,7 +329,7 @@ impl Checker<'_> {
             let expected_name = self.diagnostic_type_name(expected_parameter, &context);
             self.diags.report_error(
                 span,
-                crate::diag::NamedMessage {
+                crate::diag::NamedMessage { subject: None,
                     name: crate::diag::names::EXPECTED_PARAMETER_TYPE_MISMATCH,
                     message: format!(
                         "Parameter type mismatch: actual type is '{actual_name}', but '{expected_name}' was expected."
@@ -370,7 +370,9 @@ impl Checker<'_> {
             LambdaResultConstraint::Fixed(result) | LambdaResultConstraint::Bounded(result) => {
                 result
             }
-            LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => Ty::Unit,
+            LambdaResultConstraint::Open
+            | LambdaResultConstraint::CallOwned
+            | LambdaResultConstraint::Hinted(_) => Ty::Unit,
         };
         let actual = Ty::fun_with_shape(declared.to_vec(), result, 0, false, suspend);
         let expected = Ty::fun_with_shape(expected_values.to_vec(), result, 0, false, suspend);

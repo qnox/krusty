@@ -147,10 +147,35 @@ impl MissingContextParameter {
     }
 }
 
+/// Every context parameter of one callable that no value fills, in declaration order. kotlinc
+/// reports each as its own `NO_CONTEXT_ARGUMENT`.
+#[derive(Clone, Debug)]
+pub(crate) struct MissingContextParameters(pub(super) Vec<MissingContextParameter>);
+
+impl MissingContextParameters {
+    pub(super) fn displays<'a>(&'a self, names: &'a [String]) -> impl Iterator<Item = String> + 'a {
+        self.0.iter().map(|missing| missing.display(names))
+    }
+
+    /// The missing parameters re-indexed through `indices`, for a caller that selected only the
+    /// subset of a callable's context parameters those indices name.
+    pub(super) fn reindexed(self, indices: &[usize]) -> Self {
+        Self(
+            self.0
+                .into_iter()
+                .map(|missing| MissingContextParameter {
+                    index: indices[missing.index],
+                    ty: missing.ty,
+                })
+                .collect(),
+        )
+    }
+}
+
 pub(super) enum TopLevelPropertySelection {
     None,
     Selected(Box<ResolvedPropertyAccess>),
-    MissingContext(MissingContextParameter, Vec<String>),
+    MissingContext(MissingContextParameters, Vec<String>),
     Ambiguous,
 }
 

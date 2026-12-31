@@ -92,6 +92,8 @@ pub struct Diagnostic {
     /// message written in its printed, lowercase form renders the same.
     pub msg: String,
     pub identity: Option<DiagnosticIdentity>,
+    /// The name the report is about ([`NamedMessage::subject`]).
+    pub subject: Option<String>,
     /// Index of the source file this diagnostic belongs to (into the driver's `files`/`sources`
     /// lists). Diagnostics are produced one file at a time, so the sink stamps each with the file
     /// currently being processed — without it, a multi-file compile renders every error against the
@@ -158,6 +160,9 @@ impl Diagnostic {
 pub struct NamedMessage {
     pub name: DiagnosticName,
     pub message: String,
+    /// The name the report is about, when the factory has one: the reference an
+    /// `UNRESOLVED_REFERENCE` could not resolve.
+    pub subject: Option<String>,
 }
 
 /// kotlinc's `UNSUPPORTED_FEATURE` for a construct that needs the language feature `name`, or
@@ -171,6 +176,7 @@ pub fn unsupported_feature(
         .map(|message| NamedMessage {
             name: names::UNSUPPORTED_FEATURE,
             message,
+            subject: None,
         })
 }
 
@@ -178,6 +184,7 @@ pub fn unsupported_feature(
 pub struct Finding {
     pub name: Option<DiagnosticName>,
     pub message: String,
+    pub subject: Option<String>,
 }
 
 impl From<String> for Finding {
@@ -185,6 +192,7 @@ impl From<String> for Finding {
         Self {
             name: None,
             message,
+            subject: None,
         }
     }
 }
@@ -194,6 +202,7 @@ impl From<NamedMessage> for Finding {
         Self {
             name: Some(report.name),
             message: report.message,
+            subject: report.subject,
         }
     }
 }
@@ -443,6 +452,7 @@ impl DiagSink {
             kind: DiagnosticKind::Compiler,
             msg,
             identity: None,
+            subject: None,
             file: self.current_file,
             notes: Vec::new(),
         });
@@ -450,19 +460,29 @@ impl DiagSink {
 
     /// Report a factory's error under its name.
     pub fn report_error(&mut self, span: Span, report: NamedMessage) {
-        self.error_named(span, report.name, report.message);
+        self.push_named_error(span, report.name, report.message, report.subject);
     }
 
     /// Report an error under the name its finding carries, or unnamed.
     pub fn report_finding(&mut self, span: Span, finding: Finding) {
         match finding.name {
-            Some(name) => self.error_named(span, name, finding.message),
+            Some(name) => self.push_named_error(span, name, finding.message, finding.subject),
             None => self.error(span, finding.message),
         }
     }
 
     /// Report an error under its kotlinc name. `msg` is kotlinc's `renderMessage()`.
     pub fn error_named(&mut self, span: Span, name: DiagnosticName, msg: impl Into<String>) {
+        self.push_named_error(span, name, msg.into(), None);
+    }
+
+    fn push_named_error(
+        &mut self,
+        span: Span,
+        name: DiagnosticName,
+        msg: String,
+        subject: Option<String>,
+    ) {
         if !self.accepts(span) {
             return;
         }
@@ -472,8 +492,9 @@ impl DiagSink {
             severity: Severity::Error,
             name: Some(name),
             kind: DiagnosticKind::Compiler,
-            msg: msg.into(),
+            msg,
             identity: None,
+            subject,
             file: self.current_file,
             notes: Vec::new(),
         });
@@ -547,6 +568,7 @@ impl DiagSink {
             kind,
             msg,
             identity: None,
+            subject: None,
             file: self.current_file,
             notes: Vec::new(),
         });
@@ -571,6 +593,7 @@ impl DiagSink {
             kind: DiagnosticKind::Lowering,
             msg: msg.into(),
             identity: None,
+            subject: None,
             file: self.current_file,
             notes,
         });
@@ -594,6 +617,18 @@ impl DiagSink {
         identity: Option<DiagnosticIdentity>,
         msg: impl Into<String>,
     ) {
+        self.error_with_subject(span, name, identity, None, msg);
+    }
+
+    /// [`Self::error_with`] for a report that is about a name ([`NamedMessage::subject`]).
+    pub fn error_with_subject(
+        &mut self,
+        span: Span,
+        name: Option<DiagnosticName>,
+        identity: Option<DiagnosticIdentity>,
+        subject: Option<String>,
+        msg: impl Into<String>,
+    ) {
         if !self.accepts(span) {
             return;
         }
@@ -605,6 +640,7 @@ impl DiagSink {
             DiagnosticKind::Compiler,
         );
         self.diags.push(Diagnostic {
+            subject,
             span,
             editor_span: None,
             severity: Severity::Error,
@@ -626,7 +662,9 @@ impl DiagSink {
         if !self.accepts(span) {
             return;
         }
-        let Finding { name, message: msg } = finding.into();
+        let Finding {
+            name, message: msg, ..
+        } = finding.into();
         crate::trace_compiler!(
             "diagnostic",
             "file={} span={span:?} editor_span={editor_span:?} kind={:?} name={name:?} message={msg}",
@@ -641,6 +679,7 @@ impl DiagSink {
             kind: DiagnosticKind::Compiler,
             msg,
             identity: None,
+            subject: None,
             file: self.current_file,
             notes: Vec::new(),
         });

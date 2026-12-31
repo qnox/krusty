@@ -1,0 +1,3 @@
+package = fixture.statcall
+headers = sys/stat.h
+headerFilter = sys/stat.h

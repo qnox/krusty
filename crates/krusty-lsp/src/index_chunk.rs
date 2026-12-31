@@ -119,6 +119,7 @@ mod tests {
                     references: krusty_lsp::DefinitionIndex::default(),
                     diagnostics: if crashed {
                         vec![krusty::diag::Diagnostic {
+                            subject: None,
                             span: krusty::diag::Span::new(0, 0),
                             editor_span: None,
                             identity: None,

@@ -113,6 +113,8 @@ fn compile_flags() -> Vec<&'static str> {
         "-fno-pic",
         "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables",
+        // Without it `__builtin_sqrt` also calls the libm `sqrt`, to set `errno`; there is no libm.
+        "-fno-math-errno",
         "-O2",
         "-Wall",
         "-Wextra",
@@ -2394,6 +2396,7 @@ const NATIVE_RUNTIME_BUILD_DIRECTIVES: &str = "\
     cargo:rerun-if-changed=runtime/krusty_classes.c\n\
     cargo:rerun-if-changed=runtime/krusty_type_reflection.c\n\
     cargo:rerun-if-changed=runtime/krusty_lang.c\n\
+    cargo:rerun-if-changed=runtime/krusty_stack_trace.c\n\
     cargo:rerun-if-changed=runtime/krusty_appendable.c\n\
     cargo:rerun-if-changed=runtime/krusty_fp.c\n\
     cargo:rerun-if-changed=runtime/krusty_regex_decomposition.c\n\
@@ -2407,6 +2410,20 @@ const NATIVE_RUNTIME_BUILD_DIRECTIVES: &str = "\
     cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
     cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
     cargo:rerun-if-changed=runtime/krusty_math_round.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_log10.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_log2.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_log1p.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_expm1.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_hyperbolic.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_inverse_hyperbolic.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_cbrt.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_hypot.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_trigonometry.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_trigonometry_data.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_trigonometryf.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_asin_acos.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_inverse_trigonometryf.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_exact.c\n\
     cargo:rerun-if-changed=runtime/krusty_gc.c\n\
     cargo:rerun-if-changed=runtime/krusty_threads.c\n\
     cargo:rerun-if-changed=runtime/krusty_workers.c\n\
@@ -2425,6 +2442,7 @@ const NATIVE_RUNTIME_BUILD_DIRECTIVES: &str = "\
     cargo:rerun-if-changed=runtime/krusty_darwin_threads.h\n\
     cargo:rerun-if-changed=runtime/krusty_windows_threads.h\n\
     cargo:rerun-if-changed=runtime/krusty_math.h\n\
+    cargo:rerun-if-changed=runtime/krusty_math_trigonometry.h\n\
     cargo:rerun-if-changed=runtime/krusty_rt.h\n\
     cargo:rerun-if-changed=runtime/krusty_internal.h\n\
     cargo:rerun-if-changed=runtime/krusty_posix.h\n\
@@ -2496,7 +2514,7 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
          /// The runtime sources every target's objects were compiled from, in the table's order. Only\n\
          /// the test that checks the table against them reads it.\n\
          #[cfg(test)]\n\
-         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_type_reflection.c\", \"krusty_lang.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_regex_decomposition.c\", \"krusty_regex_decomposition_data.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_log.c\", \"krusty_math_logf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_math_round.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_workers.c\", \"krusty_platform.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\", \"krusty_posix_sort.c\"];\n"
+         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_type_reflection.c\", \"krusty_lang.c\", \"krusty_stack_trace.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_regex_decomposition.c\", \"krusty_regex_decomposition_data.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_log.c\", \"krusty_math_logf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_math_round.c\", \"krusty_math_log10.c\", \"krusty_math_log2.c\", \"krusty_math_log1p.c\", \"krusty_math_expm1.c\", \"krusty_math_hyperbolic.c\", \"krusty_math_inverse_hyperbolic.c\", \"krusty_math_cbrt.c\", \"krusty_math_hypot.c\", \"krusty_math_trigonometry.c\", \"krusty_math_trigonometry_data.c\", \"krusty_math_trigonometryf.c\", \"krusty_math_asin_acos.c\", \"krusty_math_inverse_trigonometryf.c\", \"krusty_math_exact.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_workers.c\", \"krusty_platform.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\", \"krusty_posix_sort.c\"];\n"
     );
 }
 

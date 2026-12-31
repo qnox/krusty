@@ -13,6 +13,8 @@ pub(super) struct ProductionSignatureDiagnostic {
     pub(super) message: String,
     /// kotlinc's name for the diagnostic, when its report names it.
     name: Option<crate::diag::DiagnosticName>,
+    /// The name the report is about ([`crate::diag::NamedMessage::subject`]).
+    subject: Option<String>,
     pub(super) identity: Option<crate::diag::DiagnosticIdentity>,
     pub(super) unconditional: bool,
     /// The candidates an ambiguity names. A candidate whose result was still being inferred when
@@ -40,6 +42,7 @@ impl ProductionSignatureDiagnostic {
             span,
             message,
             name: None,
+            subject: None,
             identity: None,
             unconditional: false,
             named_candidates: None,
@@ -50,14 +53,15 @@ impl ProductionSignatureDiagnostic {
         declaration: crate::fir::DeclarationId,
         file: u32,
         span: Span,
-        crate::diag::Finding { name, message }: crate::diag::Finding,
+        finding: crate::diag::Finding,
         identity: crate::diag::DiagnosticIdentity,
     ) -> Self {
         Self {
-            name,
+            name: finding.name,
+            subject: finding.subject,
             identity: Some(identity),
             unconditional: true,
-            ..Self::conditional(declaration, file, span, message)
+            ..Self::conditional(declaration, file, span, finding.message)
         }
     }
 
@@ -128,10 +132,11 @@ pub(super) fn emit_production_signature_diagnostic(
 ) {
     diagnostics.set_file(diagnostic.file);
     let message = diagnostic.reported_message(published);
-    diagnostics.error_with(
+    diagnostics.error_with_subject(
         diagnostic.span,
         diagnostic.name,
         diagnostic.identity,
+        diagnostic.subject.clone(),
         message,
     );
 }
@@ -247,19 +252,22 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         declaration: crate::fir::DeclarationId,
         (file, span): (u32, Span),
-        crate::diag::Finding { name, message }: crate::diag::Finding,
+        finding: crate::diag::Finding,
         named_candidates: Option<NamedCandidates>,
     ) -> crate::fir::DiagnosticId {
         let mut diagnostics = self.diagnostics.borrow_mut();
         if let Some(index) = diagnostics.iter().position(|diagnostic| {
-            diagnostic.file == file && diagnostic.span == span && diagnostic.message == message
+            diagnostic.file == file
+                && diagnostic.span == span
+                && diagnostic.message == finding.message
         }) {
             return crate::fir::DiagnosticId::from_raw(index as u32 + 1);
         }
         diagnostics.push(ProductionSignatureDiagnostic {
-            name,
+            name: finding.name,
+            subject: finding.subject,
             named_candidates,
-            ..ProductionSignatureDiagnostic::conditional(declaration, file, span, message)
+            ..ProductionSignatureDiagnostic::conditional(declaration, file, span, finding.message)
         });
         crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
     }

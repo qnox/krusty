@@ -296,11 +296,16 @@ fn forward(ir: &IrFile, declaration: FunId, form: Option<StaticForm>) -> Option<
         function.body?;
         return Some(Forward::Direct);
     }
-    // A member that is not one of its class's methods has no slot to dispatch through.
-    let index = class_declaration
+    // A member that is not one of its class's methods has no slot to dispatch through. A body
+    // the unit emitted for it (a dependency member reached through a singleton) is called directly.
+    let Some(index) = class_declaration
         .methods
         .iter()
-        .position(|&method| method == declaration)?;
+        .position(|&method| method == declaration)
+    else {
+        function.body?;
+        return Some(Forward::Direct);
+    };
     Some(Forward::Virtual {
         class,
         index: u32::try_from(index).expect("too many methods"),

@@ -173,7 +173,14 @@ impl Checker<'_> {
                 );
             }
         };
-        Some(crate::diag::NamedMessage { name, message }.into())
+        Some(
+            crate::diag::NamedMessage {
+                subject: None,
+                name,
+                message,
+            }
+            .into(),
+        )
     }
 
     /// kotlinc's `ARGUMENT_TYPE_MISMATCH` for an argument of type `actual` to a parameter of type
@@ -202,6 +209,16 @@ impl Checker<'_> {
         if expected.mentions_pending() || actual.mentions_pending() {
             return None;
         }
+        // No value is typed by a bare projection: an expected type that is one stands for the
+        // capture of the projected argument it was solved from.
+        let expected = match expected.kind() {
+            TyKind::InProjection(_) | TyKind::OutProjection(_) => Ty::captured(
+                crate::types::CaptureId(u32::MAX),
+                expected,
+                Ty::nullable(Ty::obj("kotlin/Any")),
+            ),
+            _ => expected,
+        };
         // The written value comes first in the message, so its captures are numbered first.
         let context = [actual, expected];
         let actual_name = match actual.kind() {
@@ -359,7 +376,11 @@ impl Checker<'_> {
             ..
         } = mapped_candidate;
         if let Some(missing) = missing_context {
-            self.report_missing_context_parameter(call, *missing, &candidate.call_sig.param_names);
+            self.report_missing_context_parameter(
+                call,
+                missing.clone(),
+                &candidate.call_sig.param_names,
+            );
         }
         if self.report_dnn_null_inference(
             call,
@@ -1363,6 +1384,7 @@ impl Checker<'_> {
 /// kotlinc's `NULL_FOR_NONNULL_TYPE`: the null literal where a non-null `expected` value goes.
 fn null_for_nonnull_type(expected: &str) -> crate::diag::NamedMessage {
     crate::diag::NamedMessage {
+        subject: None,
         name: crate::diag::names::NULL_FOR_NONNULL_TYPE,
         message: format!("Null cannot be a value of a non-null type '{expected}'."),
     }

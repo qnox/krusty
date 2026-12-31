@@ -309,6 +309,7 @@ impl Checker<'_> {
             self.diags.report_error(
                 span,
                 crate::diag::NamedMessage {
+                    subject: None,
                     name: crate::diag::names::SMARTCAST_IMPOSSIBLE,
                     message,
                 },
@@ -374,7 +375,8 @@ pub(super) struct DeclinedRead {
 /// `V & Any`. A type that already excludes null proves nothing new.
 pub(super) fn proven_non_null(ty: Ty) -> Option<Ty> {
     match ty.kind() {
-        TyKind::Nullable(inner) => Some(inner),
+        // `T?` with a `T` that admits null is proven to be `T & Any`, not merely `T`.
+        TyKind::Nullable(inner) => Some(proven_non_null(inner).unwrap_or(inner)),
         TyKind::TyParam(..) if ty.upper_bound_admits_null() => Some(ty.definitely_non_null()),
         _ => None,
     }

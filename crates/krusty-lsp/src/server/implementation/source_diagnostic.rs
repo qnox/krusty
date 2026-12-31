@@ -10,6 +10,7 @@ pub(super) fn compiler_diagnostic(
     message: impl Into<String>,
 ) -> Diagnostic {
     Diagnostic {
+        subject: None,
         span,
         editor_span: None,
         severity,

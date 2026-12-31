@@ -347,7 +347,11 @@ impl Checker<'_> {
         self.diags.report_finding(
             // A plugin-made override has no modifier, and kotlinc reports it on the name.
             method.override_span.unwrap_or(method.name_span),
-            crate::diag::Finding { name, message },
+            crate::diag::Finding {
+                name,
+                message,
+                subject: None,
+            },
         );
     }
 

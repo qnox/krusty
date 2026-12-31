@@ -24,6 +24,7 @@ pub(super) fn wrong_type_argument_count_message(
     declaration: &str,
 ) -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::WRONG_NUMBER_OF_TYPE_ARGUMENTS,
         message: format!(
             "{} for '{declaration}'.",
