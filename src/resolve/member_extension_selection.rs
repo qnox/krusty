@@ -1,4 +1,4 @@
-use super::member_extension_instantiation::ResultPreference;
+use super::member_extension_instantiation::{RankedMemberExtension, ResultPreference};
 use super::*;
 use crate::symbol_resolver::CandidateSelectionWithTies;
 use crate::types::TyKind;
@@ -9,6 +9,17 @@ pub(super) enum MemberExtensionSelection {
     Operators,
     IndexedSet,
     DelegateConventions,
+}
+
+/// A member-extension call that signature inference tries on each implicit dispatch receiver, with
+/// the arguments in the form that selection takes them.
+pub(super) struct DispatchedMemberExtension<'a, Arguments> {
+    pub(super) origin: crate::fir::OriginId,
+    pub(super) extension_receiver: Ty,
+    pub(super) spelling: &'a str,
+    pub(super) arguments: Arguments,
+    pub(super) constraint: CallResultConstraint,
+    pub(super) selection: MemberExtensionSelection,
 }
 
 impl MemberExtensionSelection {
@@ -153,14 +164,6 @@ pub(super) fn retain_inapplicable_delegate_convention(
     }
 }
 
-/// How an applicable member extension ranks: its applicability rank, and the result preferences
-/// overload selection narrows by before receiver specificity.
-#[derive(Clone, Copy)]
-pub(super) struct CandidateScore {
-    pub(super) rank: (usize, std::cmp::Reverse<usize>, bool),
-    pub(super) result: ResultPreference,
-}
-
 /// Keeps the candidates the selection admits and that the shared result preferences favor.
 pub(super) fn retain_selected(
     candidates: &mut Vec<MemberExtensionFunctionCandidate>,
@@ -169,7 +172,7 @@ pub(super) fn retain_selected(
     if selection.admits_only_operators() {
         candidates.retain(|candidate| candidate.is_operator);
     }
-    ResultPreference::retain_preferred(candidates, |candidate| candidate.score.result);
+    ResultPreference::retain_preferred(candidates, |candidate| candidate.ranked.preference);
 }
 
 /// A formal's call-site solution, or `None` when it is still the formal itself.
@@ -407,24 +410,59 @@ fn inline_kind(shape: &MemberExtensionFunctionShape) -> InlineKind {
     )
 }
 
-/// The maximal member extensions of one priority tier: nearest dispatch receiver, most specific,
-/// then best argument rank. Answers in the elements of `tier`.
-pub(super) fn select_maximal(
+/// Rank the applicable member-extension candidates by priority tier, nearest dispatch receiver,
+/// specificity, and declaration rank, returning the selected candidate or rejection inventory.
+pub(super) fn finish_member_extension_selection(
+    source: &dyn SymbolSource,
     oracle: &dyn crate::assignable::TypeOracle,
-    candidates: &[MemberExtensionFunctionCandidate],
-    tier: &[usize],
-) -> CandidateSelectionWithTies<usize> {
-    let mut maximal = maximal_member_extensions(oracle, tier, |&index| candidates[index].priority);
-    let best = maximal
-        .iter()
-        .map(|&at| candidates[tier[at]].score.rank)
-        .max()
-        .unwrap_or_default();
-    maximal.retain(|&at| candidates[tier[at]].score.rank == best);
-    match maximal.as_slice() {
-        [] => CandidateSelectionWithTies::None,
-        &[at] => CandidateSelectionWithTies::Selected(tier[at]),
-        _ => CandidateSelectionWithTies::Ambiguous(maximal.iter().map(|&at| tier[at]).collect()),
+    candidates: Vec<MemberExtensionFunctionCandidate>,
+    convention_candidates: Vec<MemberExtensionConventionDiagnosticCandidate>,
+    rejected_candidates: Vec<(
+        MemberExtensionPriority,
+        crate::libraries::FunctionInfo,
+        bool,
+    )>,
+) -> MemberExtensionFunctionSelection {
+    let selected = crate::symbol_resolver::select_by_priority_tier(
+        &(0..candidates.len()).collect::<Vec<_>>(),
+        |index| &candidates[index].diagnostic_candidate,
+        |tier| {
+            let tier_candidates = tier
+                .iter()
+                .map(|&index| &candidates[index])
+                .collect::<Vec<_>>();
+            let maximal =
+                maximal_member_extensions(oracle, &tier_candidates, |candidate| candidate.priority);
+            let maximal = retain_ranked(source, &tier_candidates, maximal, |candidate| {
+                &candidate.ranked
+            });
+            match maximal.as_slice() {
+                [] => CandidateSelectionWithTies::None,
+                &[at] => CandidateSelectionWithTies::Selected(tier[at]),
+                _ => CandidateSelectionWithTies::Ambiguous(
+                    maximal.iter().map(|&at| tier[at]).collect(),
+                ),
+            }
+        },
+    );
+    match selected {
+        CandidateSelectionWithTies::None => {
+            MemberExtensionFunctionSelection::None(Box::new(MemberExtensionRejections {
+                convention_candidates,
+                call_candidates: finish_rejected_candidates(oracle, rejected_candidates),
+            }))
+        }
+        CandidateSelectionWithTies::Selected(index) => {
+            MemberExtensionFunctionSelection::Selected(Box::new(candidates[index].clone()))
+        }
+        CandidateSelectionWithTies::Ambiguous(indices) => {
+            MemberExtensionFunctionSelection::Ambiguous(
+                indices
+                    .into_iter()
+                    .map(|index| candidates[index].clone())
+                    .collect(),
+            )
+        }
     }
 }
 
@@ -439,10 +477,7 @@ pub(super) fn candidate(
         diagnostic_candidate: shape.diagnostic_candidate.clone(),
         priority: shape.priority,
         dispatch_receiver: shape.dispatch_receiver,
-        score: CandidateScore {
-            rank: instantiated.score,
-            result: instantiated.result_preference,
-        },
+        ranked: instantiated.ranked,
         physical_receiver: shape.function.physical_receiver,
         extension_receiver: instantiated.extension_receiver,
         params: instantiated.logical_params,
@@ -639,14 +674,12 @@ impl Checker<'_> {
         }
         if name == "set" {
             let vararg = candidate.call_sig.vararg_index;
-            if !self.expect_indexed_operator_params(
-                scope,
-                &validation_params,
+            let parameters = IndexedOperatorParameters {
+                params: &validation_params,
                 vararg,
-                true,
-                args,
-                arg_tys,
-            ) {
+                signature: candidate.generic_sig.as_deref(),
+            };
+            if !self.expect_indexed_operator_params(scope, parameters, true, args, arg_tys) {
                 return Err(());
             }
             if !self.commit_indexed_write_arguments(
@@ -792,28 +825,75 @@ pub(super) fn member_extension_lambda_shape_with(
             .iter()
             .any(|count| *count > 0)
             .then_some(context_counts);
-        plans.push((
-            shape.priority,
-            instantiated.score,
-            instantiated.result_preference,
-            lambda_shape,
-        ));
+        plans.push((shape.priority, instantiated.ranked, lambda_shape));
     }
-    ResultPreference::retain_preferred(&mut plans, |plan| plan.2);
+    ResultPreference::retain_preferred(&mut plans, |plan| plan.1.preference);
     let maximal = maximal_member_extensions(oracle, &plans, |(priority, ..)| *priority);
-    let Some(best_score) = maximal.iter().map(|index| plans[*index].1).max() else {
-        return MemberExtensionLambdaShape::Absent;
-    };
-    let mut best = maximal
-        .into_iter()
-        .filter(|index| plans[*index].1 == best_score);
+    let mut best = retain_ranked(source, &plans, maximal, |plan| &plan.1).into_iter();
     let Some(selected) = best.next() else {
         return MemberExtensionLambdaShape::Absent;
     };
-    if best.any(|index| plans[index].3 != plans[selected].3) {
+    if best.any(|index| plans[index].2 != plans[selected].2) {
         return MemberExtensionLambdaShape::Ambiguous;
     }
-    MemberExtensionLambdaShape::Selected(Box::new(plans.swap_remove(selected).3))
+    MemberExtensionLambdaShape::Selected(Box::new(plans.swap_remove(selected).2))
+}
+
+/// The candidates of `indices` that kotlinc's overload resolution keeps: those of the best rank
+/// and any a higher-ranked candidate does not beat by declaration, then the most specific
+/// declarations among them. The same rule ranks ordinary calls (`retain_not_outranked`).
+pub(super) fn retain_ranked<T>(
+    source: &dyn SymbolSource,
+    items: &[T],
+    indices: Vec<usize>,
+    ranked: impl Fn(&T) -> &RankedMemberExtension,
+) -> Vec<usize> {
+    /// Pins the closure's signature so the borrowed parameters share the candidate's lifetime.
+    fn bind<T, F>(shape: F) -> F
+    where
+        F: for<'a> Fn(&'a T) -> (Option<Ty>, &'a [Ty], bool, Option<TypeName>),
+    {
+        shape
+    }
+    let shape = bind(|candidate: &T| {
+        let declaration = &ranked(candidate).declaration;
+        (None, &declaration.params[..], declaration.generic, None)
+    });
+    let subset = indices
+        .iter()
+        .map(|index| &items[*index])
+        .collect::<Vec<_>>();
+    let kept = crate::symbol_resolver::declaration_specificity::retain_not_outranked(
+        source,
+        &subset,
+        |candidate| ranked(candidate).score.0,
+        |candidate| shape(candidate),
+    );
+    let mut remaining = kept
+        .into_iter()
+        .map(|position| (indices[position], subset[position]))
+        .collect::<Vec<_>>();
+    // The shared shape tie-break between equally specific declarations: a fixed arity beats a
+    // vararg, then fewer omitted defaults.
+    crate::symbol_resolver::declaration_specificity::retain_fixed_arity_among_equally_specific(
+        source,
+        &mut remaining,
+        |(_, candidate)| {
+            let ranked = ranked(candidate);
+            (
+                ranked.score.2,
+                ranked.score.1 .0,
+                Some(ranked.declaration.params.to_vec()),
+            )
+        },
+    );
+    crate::symbol_resolver::retain_most_specific_declarations(
+        source,
+        None,
+        &mut remaining,
+        |(_, candidate)| shape(candidate),
+    );
+    remaining.into_iter().map(|(index, _)| index).collect()
 }
 
 #[cfg(test)]

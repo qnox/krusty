@@ -37,6 +37,21 @@ fn a_private_constructor_over_a_value_class_names_its_erased_init() {
     common::assert_classes_identical_to_kotlinc(
         "PrivateOuterConstructor",
         &common::portable_sources::for_jvm(PRIVATE_OUTER_CONSTRUCTOR),
-        &["Outer", "Outer$Nested"],
+        &["Session", "Session$Opener"],
+    );
+}
+
+/// A function reference and a suspend lambda are classes of their own, so they reach a private
+/// constructor through its accessor, not the erased `<init>`.
+#[test]
+fn a_carrier_class_reaches_a_private_constructor_through_its_accessor() {
+    let source = common::portable_sources::for_jvm(include_str!(
+        "box_regressions/aPrivateConstructorBuiltByACarrierClass.kt"
+    ));
+    common::expect_box_ok_with_stdlib(&source, "PrivateCarrierConstructor");
+    common::assert_classes_identical_to_kotlinc(
+        "PrivateCarrierConstructor",
+        &source,
+        &["Plain$reference$1", "Keyed$reference$1"],
     );
 }

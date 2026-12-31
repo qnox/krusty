@@ -1041,10 +1041,9 @@ impl BodyFirChecker<'_> {
             }
             Some(ExprLowering::ExtensionPropertyGet { access }) => {
                 let extension_receiver = match receiver {
-                    Some(receiver) => FirReceiver {
-                        value: self.expression(receiver)?,
-                        conversion: None,
-                    },
+                    Some(receiver) => {
+                        self.guard_receiver(expression, receiver, access.property.receiver)?
+                    }
                     None => {
                         let Some(receiver) = self.implicit_receiver(expression)? else {
                             return Ok(None);
@@ -1137,6 +1136,7 @@ impl BodyFirChecker<'_> {
                 dispatch_receiver,
                 context_args,
                 type_arguments,
+                receiver: declared_receiver,
                 ..
             }) => {
                 let cause = self.expression_origin(expression)?;
@@ -1149,10 +1149,9 @@ impl BodyFirChecker<'_> {
                     return Ok(None);
                 };
                 let extension_receiver = match receiver {
-                    Some(receiver) => FirReceiver {
-                        value: self.expression(receiver)?,
-                        conversion: None,
-                    },
+                    Some(receiver) => {
+                        self.guard_receiver_at(cause, receiver, Some(declared_receiver))?
+                    }
                     None => {
                         let Some(receiver) = self.implicit_receiver(expression)? else {
                             return Ok(None);
@@ -2417,10 +2416,8 @@ impl BodyFirChecker<'_> {
                         return Ok(None);
                     };
                     selected_property = Some(access.property.clone());
-                    let extension_receiver = Some(FirReceiver {
-                        value: self.expression(receiver)?,
-                        conversion: None,
-                    });
+                    let extension_receiver =
+                        Some(self.guard_receiver_at(cause, receiver, access.property.receiver)?);
                     let dispatch_receiver = access
                         .property
                         .setter
@@ -2519,6 +2516,7 @@ impl BodyFirChecker<'_> {
                     dispatch_receiver,
                     context_args,
                     type_arguments,
+                    receiver: declared_receiver,
                     ..
                 }) => {
                     let Some(receiver) = receiver else {
@@ -2552,10 +2550,7 @@ impl BodyFirChecker<'_> {
                         stable_declaration,
                         external,
                         Some(dispatch_receiver),
-                        Some(FirReceiver {
-                            value: self.expression(receiver)?,
-                            conversion: None,
-                        }),
+                        Some(self.guard_receiver_at(cause, receiver, Some(declared_receiver))?),
                         context_args,
                     )
                 }
