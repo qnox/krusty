@@ -1402,8 +1402,8 @@ fn a_program_class_is_no_mutable_collection_by_default_on_native() {
 
 /// The Native default's JVM answer for the collections the runtime builds, kind by kind, and
 /// `-Xkotlinc-compatible` giving kotlinc-native's. Each answer is the one its target's kotlinc gives
-/// for the same value; a value where the default still differs from the JVM's (`asList()`,
-/// `Map.values`, `emptyList()`) is not in the list.
+/// for the same value; a value where the default still differs from the JVM's (`Map.values`,
+/// `emptyList()`) is not in the list.
 #[test]
 fn the_runtime_collections_follow_the_jvm_by_default_on_native_only() {
     let source = "@file:OptIn(kotlin.ExperimentalUnsignedTypes::class)\n\
@@ -1423,14 +1423,14 @@ fn the_runtime_collections_follow_the_jvm_by_default_on_native_only() {
                 mapOf(1 to 2).entries.iterator(), setOf(1, 2).iterator(), mapOf(1 to 2),\n\
                 mapOf(1 to 2).entries.first(), uintArrayOf(1u), mapOf(1 to 2).keys,\n\
                 mapOf(1 to 2).entries, setOf(1, 2), listOf(1, 2).listIterator(),\n\
-                listOf(1, 2, 3).subList(0, 1), emptyMap<Int, Int>(),\n\
+                listOf(1, 2, 3).subList(0, 1), emptyMap<Int, Int>(), arrayOf(1).asList(),\n\
                 object : Iterator<Int> { override fun hasNext() = false; override fun next() = 0 },\n\
             )\n\
             return values.joinToString(\",\") { tag(it) }\n\
         }\n";
     for (compatible, expected) in [
-        (false, "L,I,-,-,I,I,M,E,-,S,S,S,I,L,-,-"),
-        (true, "-,-,-,-,I,I,M,E,-,S,S,S,-,-,-,-"),
+        (false, "L,I,-,-,I,I,M,E,-,S,S,S,I,L,-,L,-"),
+        (true, "-,-,-,-,I,I,M,E,-,S,S,S,-,-,-,-,-"),
     ] {
         if let Some((outcome, _)) = native_outcome_and_diagnostics(
             source,
