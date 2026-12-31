@@ -981,7 +981,7 @@ mod tests {
             &Session::default(),
             &mut diagnostics,
         );
-        let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        let _ = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
         (
             MAX_BUILDS_PER_QUERY.with(std::cell::Cell::get),
             diagnostics.diags.into_iter().map(|diag| diag.msg).collect(),

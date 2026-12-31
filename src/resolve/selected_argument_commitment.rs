@@ -754,6 +754,8 @@ impl Checker<'_> {
         );
         if !vararg_element && call_sig.java_warning_nonnull_params.get(parameter) == Some(&true) {
             self.note_java_nullable_argument(call, argument, callee, actual, expected);
+        } else if !vararg_element {
+            self.note_java_nullable_function_value(call, argument, actual, expected);
         }
         self.finalized_selected_argument_binding(
             scope,

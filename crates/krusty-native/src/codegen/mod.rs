@@ -24,10 +24,12 @@ mod driver_entries;
 mod foreign_struct_calls;
 mod interop_type_of;
 mod ktype_arguments;
+mod values_ref_calls;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
 mod planned_unit;
+pub(crate) use lower::isa_for;
 mod reference_identity;
 mod struct_abi;
 mod target_call_rewrites;
@@ -288,6 +290,7 @@ impl CraneliftBackend {
             );
             return None;
         }
+        lower::type_inline_locals(&mut file.ir);
         // Every body now says which accesses it makes; record how each function uses its
         // parameters for the lowering to read.
         // With one source file in the program, that file holds every override of its members. A
@@ -797,6 +800,8 @@ impl Backend for CraneliftBackend {
     ) -> bool {
         krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(declaration)
             .is_some()
+            || krusty::backend::throwable_storage::StackAccessor::from_declaration(declaration)
+                .is_some()
             || declaration.native_c_integer_conversion().is_some()
             || declaration.native_memory_access().is_some()
             || declaration.is_native_pointer_size()

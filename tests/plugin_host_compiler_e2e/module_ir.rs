@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use krusty_plugin_api::ir::{
-    BodyIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, ClassIr, ClassKind,
-    ClassName, Classifier, Constant, ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr,
-    FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span, StatementIr, TypeArgument,
-    TypeIdentity, ValueId, VariableIr, Visibility,
+    AnnotationIr, BodyIr, CallIr, CallOrigin, CallableIdentity, CallableKind, Callee, ClassIr,
+    ClassKind, ClassName, Classifier, Constant, ConstructorIr, ExpressionIr, ExpressionKind,
+    FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
+    StatementIr, TypeArgument, TypeIdentity, ValueId, VariableIr, Visibility,
 };
 use krusty_plugin_api::ModuleIrPlugin;
 use krusty_plugin_host::{Host, HostError, HostRuntime, SessionRequest};
@@ -68,6 +68,171 @@ fn members_path() -> &'static str {
     });
     &PATH
 }
+
+fn constructors_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Constructors.kt"
+        )
+    });
+    &PATH
+}
+
+fn nested_classes_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/NestedClasses.kt"
+        )
+    });
+    &PATH
+}
+
+fn supertypes_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Supertypes.kt"
+        )
+    });
+    &PATH
+}
+
+fn abstract_properties_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/AbstractProperties.kt"
+        )
+    });
+    &PATH
+}
+
+fn power_assert_type_operators_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertTypeOperators.kt"
+        )
+    });
+    &PATH
+}
+
+fn power_assert_containment_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertContainment.kt"
+        )
+    });
+    &PATH
+}
+
+fn containment_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Containment.kt"
+        )
+    });
+    &PATH
+}
+
+fn type_operators_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/TypeOperators.kt"
+        )
+    });
+    &PATH
+}
+
+fn whens_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Whens.kt"
+        )
+    });
+    &PATH
+}
+
+fn constants_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Constants.kt"
+        )
+    });
+    &PATH
+}
+
+fn modalities_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Modalities.kt"
+        )
+    });
+    &PATH
+}
+
+fn annotations_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Annotations.kt"
+        )
+    });
+    &PATH
+}
+
+fn library_constructors_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/LibraryConstructors.kt"
+        )
+    });
+    &PATH
+}
+
+fn initializers_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Initializers.kt"
+        )
+    });
+    &PATH
+}
+
+fn accesses_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Accesses.kt"
+        )
+    });
+    &PATH
+}
 fn sample_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -104,6 +269,16 @@ fn power_assert_class_source_path() -> &'static str {
             "{}{}",
             krusty::toolchain::checkout_root(),
             "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertClass.kt"
+        )
+    });
+    &PATH
+}
+fn power_assert_supertypes_source_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertSupertypes.kt"
         )
     });
     &PATH
@@ -306,6 +481,7 @@ fn parameter(start: i32, end: i32, name: &str, ty: TypeIdentity) -> ParameterIr 
         span: span(start, end),
         name: name.into(),
         ty,
+        annotations: Vec::new(),
     }
 }
 
@@ -315,9 +491,13 @@ fn sample() -> ModuleIr {
         span: span(16, 77),
         name: "twice".into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
+        is_operator: false,
+        is_infix: false,
         parameters: vec![parameter(26, 32, "x", kotlin("Int", false))],
         return_type: kotlin("Int", false),
-        body: BodyIr {
+        annotations: Vec::new(),
+        body: Some(BodyIr {
             span: span(39, 77),
             statements: vec![
                 StatementIr::Variable(VariableIr {
@@ -325,6 +505,7 @@ fn sample() -> ModuleIr {
                     name: "y".into(),
                     ty: kotlin("Int", false),
                     mutable: false,
+                    temporary: false,
                     initializer: get(53, 54, 0),
                 }),
                 StatementIr::Expression(expression(
@@ -346,26 +527,30 @@ fn sample() -> ModuleIr {
                     ))),
                 )),
             ],
-        },
+        }),
     };
     let add = FunctionIr {
         span: span(79, 111),
         name: "add".into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
+        is_operator: false,
+        is_infix: false,
         parameters: vec![
             parameter(87, 93, "a", kotlin("Int", false)),
             parameter(95, 101, "b", kotlin("Int", false)),
         ],
         return_type: kotlin("Int", false),
         // An expression body: kotlinc returns its expression from a block body at its end.
-        body: BodyIr {
+        annotations: Vec::new(),
+        body: Some(BodyIr {
             span: span(110, 111),
             statements: vec![StatementIr::Expression(expression(
                 111,
                 111,
                 ExpressionKind::Return(Box::new(get(110, 111, 0).unwrap())),
             ))],
-        },
+        }),
     };
     let println = CallableIdentity {
         kind: CallableKind::Function {
@@ -382,9 +567,13 @@ fn sample() -> ModuleIr {
         span: span(113, 182),
         name: "greet".into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
+        is_operator: false,
+        is_infix: false,
         parameters: vec![parameter(123, 135, "name", kotlin("String", false))],
         return_type: kotlin("Unit", false),
-        body: BodyIr {
+        annotations: Vec::new(),
+        body: Some(BodyIr {
             span: span(137, 182),
             statements: vec![
                 StatementIr::Expression(expression(
@@ -403,6 +592,7 @@ fn sample() -> ModuleIr {
                     name: "n".into(),
                     ty: kotlin("Int", false),
                     mutable: true,
+                    temporary: false,
                     initializer: Some(int(169, 170, 1)),
                 }),
                 StatementIr::Expression(expression(
@@ -414,7 +604,7 @@ fn sample() -> ModuleIr {
                     },
                 )),
             ],
-        },
+        }),
     };
     ModuleIr {
         files: vec![FileIr {
@@ -451,13 +641,19 @@ fn members() -> ModuleIr {
                     mutable: bool,
                     ty: &str,
                     initializer: ExpressionIr| PropertyIr {
+        annotations: Vec::new(),
+        field_annotations: Vec::new(),
+        getter_annotations: Vec::new(),
+        setter_annotations: Vec::new(),
         span: span(start, end),
         accessors: span(start, accessors_end),
         name: name.into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
         mutable,
+        constant: false,
         ty: kotlin(ty, false),
-        initializer,
+        initializer: Some(initializer),
     };
     let string = |start: i32, end: i32, value: &str| {
         expression(
@@ -478,13 +674,19 @@ fn members() -> ModuleIr {
         annotations: Vec::new(),
     };
     let maker = PropertyIr {
+        annotations: Vec::new(),
+        field_annotations: Vec::new(),
+        getter_annotations: Vec::new(),
+        setter_annotations: Vec::new(),
         span: span(136, 164),
         accessors: span(136, 156),
         name: "maker".into(),
         visibility: Visibility::Public,
+        modality: Modality::Final,
         mutable: false,
+        constant: false,
         ty: function_of_int.clone(),
-        initializer: expression(
+        initializer: Some(expression(
             159,
             164,
             ExpressionKind::FunctionExpression(Box::new(FunctionExpressionIr {
@@ -501,7 +703,7 @@ fn members() -> ModuleIr {
                     ))],
                 },
             })),
-        ),
+        )),
     };
     ModuleIr {
         files: vec![FileIr {
@@ -524,10 +726,19 @@ fn members() -> ModuleIr {
             classes: vec![ClassIr {
                 span: span(68, 134),
                 name: "Holder".into(),
+                outer: None,
+                companion: false,
                 kind: ClassKind::Class,
                 visibility: Visibility::Public,
                 modality: Modality::Final,
                 super_types: vec![kotlin("Any", false)],
+                annotations: Vec::new(),
+                constructor: Some(ConstructorIr {
+                    span: span(68, 134),
+                    visibility: Visibility::Public,
+                    parameters: Vec::new(),
+                    annotations: Vec::new(),
+                }),
                 functions: Vec::new(),
                 properties: vec![
                     property(
@@ -579,7 +790,7 @@ fn rewritten_sample() -> ModuleIr {
             span: Span::UNDEFINED,
             kind: ExpressionKind::Constant(Constant::String(function.name.clone())),
         };
-        function.body.statements.insert(
+        function.body.as_mut().unwrap().statements.insert(
             0,
             StatementIr::Expression(ExpressionIr {
                 span: Span::UNDEFINED,
@@ -594,11 +805,11 @@ fn rewritten_sample() -> ModuleIr {
         );
     }
     let greet = &mut module.files[0].functions[2];
-    let StatementIr::Variable(n) = &mut greet.body.statements[2] else {
+    let StatementIr::Variable(n) = &mut greet.body.as_mut().unwrap().statements[2] else {
         unreachable!()
     };
     n.initializer = Some(int(169, 170, 2));
-    let StatementIr::Expression(set) = &mut greet.body.statements[3] else {
+    let StatementIr::Expression(set) = &mut greet.body.as_mut().unwrap().statements[3] else {
         unreachable!()
     };
     set.kind = ExpressionKind::SetValue {
@@ -666,7 +877,12 @@ fn a_property_getter_call_a_plugin_adds_comes_back_naming_the_property() {
     let returned = host
         .generate(&sample())
         .unwrap_or_else(|error| panic!("{error}"));
-    let StatementIr::Expression(read) = &returned.files[0].functions[0].body.statements[0] else {
+    let StatementIr::Expression(read) = &returned.files[0].functions[0]
+        .body
+        .as_ref()
+        .unwrap()
+        .statements[0]
+    else {
         panic!("the plugin's read comes first");
     };
     let ExpressionKind::Call(call) = &read.kind else {
@@ -703,7 +919,11 @@ fn property_accessor_and_branch_rewrites_round_trip_through_the_host() {
     let returned_accessor = accessor_host
         .generate(&sample())
         .unwrap_or_else(|error| panic!("{error}"));
-    let StatementIr::Expression(expr) = &returned_accessor.files[0].functions[0].body.statements[0]
+    let StatementIr::Expression(expr) = &returned_accessor.files[0].functions[0]
+        .body
+        .as_ref()
+        .unwrap()
+        .statements[0]
     else {
         panic!("expected rewritten property read statement");
     };
@@ -728,8 +948,11 @@ fn property_accessor_and_branch_rewrites_round_trip_through_the_host() {
     let returned_branch = branch_host
         .generate(&sample())
         .unwrap_or_else(|error| panic!("{error}"));
-    let StatementIr::Expression(ret_stmt) =
-        &returned_branch.files[0].functions[0].body.statements[2]
+    let StatementIr::Expression(ret_stmt) = &returned_branch.files[0].functions[0]
+        .body
+        .as_ref()
+        .unwrap()
+        .statements[2]
     else {
         panic!("expected rewritten return statement");
     };
@@ -739,18 +962,49 @@ fn property_accessor_and_branch_rewrites_round_trip_through_the_host() {
     assert!(matches!(inner.kind, ExpressionKind::When(_)));
 }
 
-/// The plugin IR's function has no modifiers or annotations, so a plugin that adds either is
-/// refused rather than returned without them.
+/// The plugin IR's function has no modifiers, so a plugin that adds one is refused rather than
+/// returned without it.
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
-fn a_function_modifier_or_annotation_a_plugin_adds_refuses_the_module() {
+fn a_function_modifier_a_plugin_adds_refuses_the_module() {
     assert_eq!(
         rewrite_refusal("inline"),
         "a plugin produced a function with the inline modifier, which krusty's plugin IR does not cover yet: FUN name:twice visibility:public modality:FINAL <> (x:kotlin.Int) returnType:kotlin.Int [inline]"
     );
+}
+
+/// An annotation a plugin adds to a function comes back on it.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn an_annotation_a_plugin_adds_comes_back_on_its_function() {
+    let (runtime, _) = runtime();
+    let mut host = host_with(
+        &runtime,
+        &[rewrite_plugin(&runtime)],
+        &["plugin:fixture.rewrite:mode=annotated".to_string()],
+    );
+    let returned = host
+        .generate(&sample())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let published = vec![AnnotationIr {
+        class: ClassName {
+            package: "kotlin".into(),
+            classes: vec!["PublishedApi".into()],
+        },
+        arguments: Vec::new(),
+    }];
+    let annotations: Vec<(&str, &Vec<AnnotationIr>)> = returned.files[0]
+        .functions
+        .iter()
+        .map(|function| (function.name.as_str(), &function.annotations))
+        .collect();
     assert_eq!(
-        rewrite_refusal("annotated"),
-        "a plugin produced an annotated function, which krusty's plugin IR does not cover yet: FUN name:twice visibility:public modality:FINAL <> (x:kotlin.Int) returnType:kotlin.Int"
+        annotations,
+        [
+            ("twice", &published),
+            ("add", &published),
+            ("greet", &published),
+        ]
     );
 }
 
@@ -877,6 +1131,338 @@ fn krusty_builds_the_ir_kotlinc_builds_from_source() {
     assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
 }
 
+/// A module's properties with their initializers, as kotlinc's IR has them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_properties_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, initializers_path());
+    let expected = kotlinc_dump(&runtime, initializers_path());
+    let out = temporary("krusty-initializers-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// Primary constructors with their parameters, the properties `val` and `var` ones declare, and
+/// initializers that read plain ones, as kotlinc's IR has them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_primary_constructors_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, constructors_path());
+    let expected = kotlinc_dump(&runtime, constructors_path());
+    let out = temporary("krusty-constructors-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// Nested classes, nested objects and interfaces, and companion objects with their members, as
+/// kotlinc's IR has them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_nested_classes_and_companions_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, nested_classes_path());
+    let expected = kotlinc_dump(&runtime, nested_classes_path());
+    let out = temporary("krusty-nested-classes-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// Open and abstract functions of classes and interfaces, the abstract ones without a body, as
+/// kotlinc's IR has them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_open_and_abstract_functions_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, modalities_path());
+    let expected = kotlinc_dump(&runtime, modalities_path());
+    let out = temporary("krusty-modalities-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// Interfaces of the module and of its classpath, and the members that override theirs: krusty sends
+/// the supertypes, and the host adds the fake overrides kotlinc's IR has.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_interface_supertypes_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, supertypes_path());
+    let expected = kotlinc_dump(&runtime, supertypes_path());
+    let out = temporary("krusty-supertypes-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// A superclass's constructor is called by the class's own, which the plugin IR does not carry.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_superclass() {
+    let (runtime, _) = runtime();
+    let source = temporary("krusty-superclass.kt");
+    std::fs::write(&source, "open class Base\n\nclass Derived : Base()\n").unwrap();
+    let source = source.to_string_lossy().into_owned();
+    let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
+    assert_eq!(module, None);
+    let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover the superclass of `Derived`"]
+    );
+}
+
+/// Abstract, open and overridden properties, and the calls of their accessors, inherited ones
+/// included.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_abstract_properties_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, abstract_properties_path());
+    let expected = kotlinc_dump(&runtime, abstract_properties_path());
+    let out = temporary("krusty-abstract-properties-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn the_real_power_assert_plugin_rewrites_type_operators_on_jvm_and_wasm() {
+    verify_real_power_assert_on_jvm_and_wasm(
+        power_assert_type_operators_path(),
+        "PowerAssertTypeOperators",
+        "powerassert.PowerAssertTypeOperatorsKt",
+        &["\nmyAssert(value is String && value.length > 3)\n"],
+        str::to_string,
+    );
+}
+
+/// `is`, `!is`, `as`, `as?` and the reads they narrow.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_type_operators_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let expected = kotlinc_dump(&runtime, type_operators_path());
+    let module = krusty_ir(&runtime, type_operators_path());
+    let out = temporary("krusty-type-operators-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn the_real_power_assert_plugin_rewrites_containment_on_jvm_and_wasm() {
+    verify_real_power_assert_on_jvm_and_wasm(
+        power_assert_containment_path(),
+        "PowerAssertContainment",
+        "powerassert.PowerAssertContainmentKt",
+        &["\nmyAssert(value in bag)\n", "\nmyAssert(value !in bag)\n"],
+        str::to_string,
+    );
+}
+
+/// `in` and `!in`, as expressions and as `when` conditions.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_containment_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let expected = kotlinc_dump(&runtime, containment_path());
+    let module = krusty_ir(&runtime, containment_path());
+    let out = temporary("krusty-containment-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// `when` with and without a subject.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_when_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let expected = kotlinc_dump(&runtime, whens_path());
+    let module = krusty_ir(&runtime, whens_path());
+    let out = temporary("krusty-whens-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// `const val`s at the top level and in objects, and the reads of them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_const_properties_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, constants_path());
+    let expected = kotlinc_dump(&runtime, constants_path());
+    let out = temporary("krusty-constants-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// A constructor parameter's default is not in the plugin IR, so it is refused.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_constructor_parameter_default() {
+    let (runtime, _) = runtime();
+    let source = temporary("krusty-constructor-default.kt");
+    std::fs::write(&source, "class Counter(val start: Int = 0)\n").unwrap();
+    let source = source.to_string_lossy().into_owned();
+    let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
+    assert_eq!(module, None);
+    let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover the default value of the parameter `start` of `Counter`"]
+    );
+}
+
+/// An annotation is the call of its class's constructor, with the arguments it wrote.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_annotated_declarations_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, annotations_path());
+    let expected = kotlinc_dump(&runtime, annotations_path());
+    let out = temporary("krusty-annotations-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// A dependency's constructor is named by its class and signature, and an argument the call leaves
+/// to its default stays unwritten.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_dependency_constructor_calls_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, library_constructors_path());
+    let expected = kotlinc_dump(&runtime, library_constructors_path());
+    let out = temporary("krusty-library-constructors-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_construction_of_a_generic_dependency_class() {
+    let (runtime, _) = runtime();
+    let source = temporary("krusty-generic-constructor.kt");
+    std::fs::write(&source, "fun entry(): Any = Pair(1, 2)\n").unwrap();
+    let source = source.to_string_lossy().into_owned();
+    let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
+    assert_eq!(module, None);
+    let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover a construction of a generic dependency class"]
+    );
+}
+
+/// A read and a write of the module's own property are the calls of its accessors, as kotlinc's IR
+/// has them.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_module_property_accesses_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, accesses_path());
+    let expected = kotlinc_dump(&runtime, accesses_path());
+    let out = temporary("krusty-accesses-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// The plugin IR's property is its initializer under the default accessors, so one with anything
+/// else is refused.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_property_the_plugin_ir_does_not_carry() {
+    let (runtime, _) = runtime();
+    let source = temporary("krusty-written-accessor.kt");
+    std::fs::write(&source, "val doubled: Int = 1\n    get() = field * 2\n").unwrap();
+    let source = source.to_string_lossy().into_owned();
+    let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
+    assert_eq!(module, None);
+    let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover the written accessors of `doubled`"]
+    );
+}
+
+/// A `setparam:` annotation belongs to the setter's parameter, which the plugin IR does not carry.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_refuses_a_setter_parameter_annotation() {
+    let (runtime, _) = runtime();
+    let cases = [
+        "@setparam:Suppress(\"x\") var stored: Int = 1\n",
+        "class Holder(@setparam:Suppress(\"x\") var stored: Int)\n",
+        "class Holder {\n    @setparam:Suppress(\"x\") var stored: Int = 1\n}\n",
+    ];
+    for case in cases {
+        let source = temporary("krusty-setparam.kt");
+        std::fs::write(&source, case).unwrap();
+        let source = source.to_string_lossy().into_owned();
+        let (module, diags) = krusty_ir_at(&runtime, &source, std::slice::from_ref(&source), &[]);
+        assert_eq!(module, None, "{case}");
+        let messages: Vec<&str> = diags.diags.iter().map(|diag| diag.msg.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["compiler plugins cannot run on this code yet: krusty's plugin IR does not cover a `setparam:` annotation"],
+            "{case}"
+        );
+    }
+}
+
 /// Visibilities, each kind of constant, an extension, a member and a generic call with an explicit
 /// type argument, and offsets past characters that take two UTF-8 bytes.
 #[test]
@@ -970,7 +1556,11 @@ fn ir_the_host_cannot_build_is_refused_and_leaves_the_session_able_to_build_its_
     let mut host = host_with_dump(&runtime, &out);
     // `twice` calls `add` with one argument too few.
     let mut wrong = sample();
-    let StatementIr::Expression(statement) = &mut wrong.files[0].functions[0].body.statements[1]
+    let StatementIr::Expression(statement) = &mut wrong.files[0].functions[0]
+        .body
+        .as_mut()
+        .unwrap()
+        .statements[1]
     else {
         unreachable!()
     };
@@ -1043,9 +1633,9 @@ fn a_function_with_what_the_plugin_ir_does_not_carry_is_refused_where_it_is_writ
     // Each source, the text the refusal spans and what it names.
     let cases = [
         (
-            "@Deprecated(\"old\") fun f() {}\n",
+            "@Suppress(\"x\") fun f() {}\n",
             "fun f() {}",
-            "the annotations of `f`",
+            "the value of `names` of the annotation `kotlin/Suppress`",
         ),
         (
             "suspend fun f() {}\n",
@@ -1065,7 +1655,7 @@ fn a_function_with_what_the_plugin_ir_does_not_carry_is_refused_where_it_is_writ
         (
             "fun f(@Suppress(\"x\") n: Int) {}\n",
             "@Suppress(\"x\") n: Int",
-            "the annotations of the parameter `n` of `f`",
+            "the value of `names` of the annotation `kotlin/Suppress`",
         ),
         (
             "fun f(n: Int = 1) {}\n",
@@ -1257,6 +1847,21 @@ fn the_real_power_assert_plugin_rewrites_class_and_object_members_on_jvm_and_was
             "\nrequire(this.helper(a) == b)\n",
         ],
         normalize_suite_identity,
+    );
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable and power-assert"]
+fn the_real_power_assert_plugin_rewrites_calls_of_inherited_members_on_jvm_and_wasm() {
+    verify_real_power_assert_on_jvm_and_wasm(
+        power_assert_supertypes_source_path(),
+        "PowerAssertSupertypes",
+        "powerassert.PowerAssertSupertypesKt",
+        &[
+            "\nmyAssert(person.greeting() == expected)\n",
+            "\nmyAssert(loud.name() == expected)\n",
+        ],
+        str::to_string,
     );
 }
 
