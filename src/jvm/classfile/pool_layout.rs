@@ -39,7 +39,7 @@ mod ldc_width;
 use crate::fx_hash::HashMap;
 use std::ops::Range;
 
-use super::inner_classes::{place_launcher, TiedInnerRows};
+use super::inner_classes::{lead_group, TiedInnerRows};
 use index_slots::{ClassSlots, Holder, Part, Unread};
 
 /// A method a bytecode rewrite changed, with the pool entries it interned.
@@ -689,9 +689,8 @@ fn rewrite(
             let tied = TiedInnerRows {
                 rows: renumber(&tied.rows),
                 declarations: renumber(&tied.declarations),
-                launcher: tied.launcher.as_ref().map(|(row, continuations)| {
-                    (renumbered[usize::from(*row)], renumber(continuations))
-                }),
+                continuations: renumber(&tied.continuations),
+                launcher: tied.launcher.map(|row| renumbered[usize::from(row)]),
             };
             order_tied_rows(&mut out[rows..], &tied);
         }
@@ -745,13 +744,11 @@ fn order_tied_rows(table: &mut [u8], tied: &TiedInnerRows) {
     for (place, row) in declaration_places.into_iter().zip(declarations) {
         tied_rows[place] = row;
     }
-    if let Some((launcher, continuations)) = &tied.launcher {
-        place_launcher(
-            &mut tied_rows,
-            |row| inner(row) == *launcher,
-            |row| continuations.contains(&inner(row)),
-        );
-    }
+    lead_group(
+        &mut tied_rows,
+        |row| tied.continuations.contains(&inner(row)),
+        |row| tied.launcher == Some(inner(row)),
+    );
     for (place, row) in places.into_iter().zip(tied_rows) {
         rows[place * ROW..][..ROW].copy_from_slice(&row);
     }
