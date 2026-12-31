@@ -218,6 +218,7 @@ impl CheckedModuleTransform for CheckRefusalsTransform {
                         span: IrSpan::UNDEFINED,
                         kind: ExpressionKind::Constant(Constant::Int(1)),
                     }),
+                    origin: None,
                 },
             }),
             Err("plugin IR assigned immutable local slot 0".into())

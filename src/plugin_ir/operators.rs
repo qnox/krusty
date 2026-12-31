@@ -38,9 +38,8 @@ impl BodyEncoder<'_, '_> {
             FirUnaryOperation::Negate => "unaryMinus",
             FirUnaryOperation::Identity => "unaryPlus",
             FirUnaryOperation::BitwiseNot => "inv",
-            FirUnaryOperation::Increment | FirUnaryOperation::Decrement => {
-                return Err(self.refuse(span, format!("the unary operation {operation:?}")));
-            }
+            FirUnaryOperation::Increment => "inc",
+            FirUnaryOperation::Decrement => "dec",
         };
         let raw_operand = self.unwrap_numeric_widening(operand);
         let operand_ty = self

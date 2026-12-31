@@ -14,7 +14,7 @@ use krusty_plugin_api::ir::{
     Constant, ConstructorIr, ExpressionIr, ExpressionKind, FieldWriteIr, FileIr,
     FunctionExpressionIr, FunctionIr, InitializerIr, LoopBodyIr, LoopIr, Modality, ModuleIr,
     ParameterIr, PropertyIr, SecondaryConstructorIr, Span, StatementIr, TryIr, TypeOperator,
-    TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
+    TypeOperatorIr, UpdateOrigin, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -305,9 +305,15 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
             payload.push(13);
             put_u32(payload, value.0);
         }
-        ExpressionKind::SetValue { value, to } => {
+        ExpressionKind::GetUpdatedValue(value, origin) => {
+            payload.push(22);
+            put_u32(payload, value.0);
+            payload.push(update_origin_tag(*origin));
+        }
+        ExpressionKind::SetValue { value, to, origin } => {
             payload.push(2);
             put_u32(payload, value.0);
+            payload.push(origin.map_or(0, update_origin_tag));
             put_expression(payload, to);
         }
         ExpressionKind::Return(value) => {
@@ -338,6 +344,7 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
             payload.push(match block.origin {
                 BlockOrigin::None => 0,
                 BlockOrigin::When => 1,
+                BlockOrigin::Update(origin) => 1 + update_origin_tag(origin),
             });
             put_list(payload, &block.statements, put_statement);
         }
@@ -465,7 +472,41 @@ fn call_origin_tag(origin: CallOrigin) -> u8 {
         CallOrigin::NotIn => 16,
         CallOrigin::Range => 17,
         CallOrigin::RangeUntil => 18,
+        CallOrigin::Update(origin) => 18 + update_origin_tag(origin),
     }
+}
+
+/// The updates, in the order of their tags, which start at 1.
+const UPDATE_ORIGINS: [UpdateOrigin; 9] = [
+    UpdateOrigin::PrefixIncrement,
+    UpdateOrigin::PrefixDecrement,
+    UpdateOrigin::PostfixIncrement,
+    UpdateOrigin::PostfixDecrement,
+    UpdateOrigin::PlusAssign,
+    UpdateOrigin::MinusAssign,
+    UpdateOrigin::TimesAssign,
+    UpdateOrigin::DivideAssign,
+    UpdateOrigin::RemainderAssign,
+];
+
+fn update_origin_tag(origin: UpdateOrigin) -> u8 {
+    match origin {
+        UpdateOrigin::PrefixIncrement => 1,
+        UpdateOrigin::PrefixDecrement => 2,
+        UpdateOrigin::PostfixIncrement => 3,
+        UpdateOrigin::PostfixDecrement => 4,
+        UpdateOrigin::PlusAssign => 5,
+        UpdateOrigin::MinusAssign => 6,
+        UpdateOrigin::TimesAssign => 7,
+        UpdateOrigin::DivideAssign => 8,
+        UpdateOrigin::RemainderAssign => 9,
+    }
+}
+
+fn update_origin(tag: u8) -> io::Result<UpdateOrigin> {
+    tag.checked_sub(1)
+        .and_then(|index| UPDATE_ORIGINS.get(usize::from(index)).copied())
+        .ok_or_else(|| malformed(format!("unknown update origin {tag}")))
 }
 
 fn when_origin_tag(origin: WhenOrigin) -> u8 {
@@ -790,10 +831,18 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
     let kind = match payload.byte()? {
         0 => ExpressionKind::Constant(read_constant(payload)?),
         1 => ExpressionKind::GetValue(ValueId(payload.u32()?)),
-        2 => ExpressionKind::SetValue {
-            value: ValueId(payload.u32()?),
-            to: Box::new(read_expression(payload)?),
-        },
+        2 => {
+            let value = ValueId(payload.u32()?);
+            let origin = match payload.byte()? {
+                0 => None,
+                tag => Some(update_origin(tag)?),
+            };
+            ExpressionKind::SetValue {
+                value,
+                to: Box::new(read_expression(payload)?),
+                origin,
+            }
+        }
         3 => ExpressionKind::Return(Box::new(read_expression(payload)?)),
         4 => ExpressionKind::Call(Box::new(read_call(payload)?)),
         15 => ExpressionKind::DelegatingConstructorCall(Box::new(read_call(payload)?)),
@@ -807,7 +856,7 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
             origin: match payload.byte()? {
                 0 => BlockOrigin::None,
                 1 => BlockOrigin::When,
-                tag => return Err(malformed(format!("unknown block origin {tag}"))),
+                tag => BlockOrigin::Update(update_origin(tag - 1)?),
             },
             statements: payload.list(read_statement)?,
         })),
@@ -875,6 +924,10 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
         })),
         12 => ExpressionKind::GetImplicitArgument(ValueId(payload.u32()?)),
         13 => ExpressionKind::GetInitializerParameter(ValueId(payload.u32()?)),
+        22 => ExpressionKind::GetUpdatedValue(
+            ValueId(payload.u32()?),
+            update_origin(payload.byte()?)?,
+        ),
         tag => return Err(malformed(format!("unknown expression kind {tag}"))),
     };
     Ok(ExpressionIr { span, kind })
@@ -929,7 +982,7 @@ fn read_call_origin(tag: u8) -> io::Result<CallOrigin> {
         16 => CallOrigin::NotIn,
         17 => CallOrigin::Range,
         18 => CallOrigin::RangeUntil,
-        _ => return Err(malformed(format!("unknown call origin {tag}"))),
+        _ => CallOrigin::Update(update_origin(tag - 18)?),
     })
 }
 

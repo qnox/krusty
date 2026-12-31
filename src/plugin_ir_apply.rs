@@ -748,7 +748,8 @@ impl BodyDecoder<'_, '_> {
                 )
             }
             ExpressionKind::GetValue(ValueId(slot))
-            | ExpressionKind::GetImplicitArgument(ValueId(slot)) => {
+            | ExpressionKind::GetImplicitArgument(ValueId(slot))
+            | ExpressionKind::GetUpdatedValue(ValueId(slot), _) => {
                 let Some(local) = self
                     .values
                     .get(*slot as usize)
@@ -764,6 +765,7 @@ impl BodyDecoder<'_, '_> {
             ExpressionKind::SetValue {
                 value: ValueId(slot),
                 to,
+                origin: _,
             } => {
                 let (ir_slot, local_ty) = {
                     let Some(local) = self

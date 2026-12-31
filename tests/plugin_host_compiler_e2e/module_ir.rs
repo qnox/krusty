@@ -50,6 +50,17 @@ fn loops_path() -> &'static str {
     });
     &PATH
 }
+
+fn updates_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/Updates.kt"
+        )
+    });
+    &PATH
+}
 fn properties_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -704,6 +715,7 @@ fn sample() -> ModuleIr {
                     ExpressionKind::SetValue {
                         value: ValueId(1),
                         to: Box::new(int(179, 180, 2)),
+                        origin: None,
                     },
                 )),
             ],
@@ -920,6 +932,7 @@ fn rewritten_sample() -> ModuleIr {
     set.kind = ExpressionKind::SetValue {
         value: ValueId(1),
         to: Box::new(int(179, 180, 3)),
+        origin: None,
     };
     module
 }
@@ -2361,6 +2374,22 @@ fn krusty_builds_the_ir_of_loops_as_kotlinc_does() {
     let module = krusty_ir(&runtime, loops_path());
     let expected = kotlinc_dump(&runtime, loops_path());
     let out = temporary("krusty-loops-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// Increments and augmented assignments keep the origin of the operator written.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_updates_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, updates_path());
+    let expected = kotlinc_dump(&runtime, updates_path());
+    let out = temporary("krusty-updates-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)

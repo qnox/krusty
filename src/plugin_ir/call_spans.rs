@@ -3,9 +3,11 @@
 //! the span of its syntax. So does a property read through a receiver (`a.p`), the call of its getter, and a write to
 //! one (`a.p = v`), the call of its setter.
 
-use crate::ast::{Expr, ExprId, File, Stmt};
+use super::updates::Update;
+use crate::ast::{BinOp, Expr, ExprId, File, Stmt};
 use crate::diag::Span;
 use crate::fx_hash::{HashMap, HashSet};
+use krusty_plugin_api::ir::UpdateOrigin;
 
 pub(super) struct CallSpans {
     /// The IR span of each call by the span of its syntax, `None` where two calls share that span.
@@ -29,6 +31,8 @@ pub(super) struct CallSpans {
     membership_ranges: HashMap<Span, Option<Span>>,
     /// The label each labeled loop wrote, by the span of its statement.
     loop_labels: HashMap<Span, String>,
+    /// Each `++`, `--` and augmented assignment of a name, by the span of its syntax.
+    updates: HashMap<Span, Update>,
 }
 
 impl CallSpans {
@@ -42,6 +46,7 @@ impl CallSpans {
         let mut negated_memberships = HashSet::default();
         let mut membership_ranges = HashMap::default();
         let loop_labels = loop_labels(file);
+        let updates = updates(file);
         for (id, expr) in file.expr_arena.iter().enumerate() {
             let expr_id = ExprId(id as u32);
             if let Expr::Try { catches, .. } = expr {
@@ -128,11 +133,28 @@ impl CallSpans {
             let ir = Span::new(name.lo, span.hi);
             record_span(&mut spans, span, ir);
         }
+        // An operator an update selected is a call nothing writes as one.
+        for (&span, update) in &updates {
+            if update.is_increment() {
+                spans.insert(span, Some(update.operator_span(span)));
+            } else {
+                spans.insert(span, Some(span));
+            }
+        }
+        for (id, stmt) in file.stmt_arena.iter().enumerate() {
+            let (Stmt::Assign { value, .. }, Some(&span)) = (stmt, file.stmt_spans.get(id)) else {
+                continue;
+            };
+            if let (true, Some(operator)) = (updates.contains_key(&span), file.expr_span(*value)) {
+                spans.insert(operator, Some(span));
+            }
+        }
         Self {
             spans,
             receivers,
             expanded,
             outer_spans,
+            updates,
             catch_keywords,
             explicit_this,
             negated_memberships,
@@ -175,6 +197,11 @@ impl CallSpans {
     /// The `catch` keyword span for a `catch` clause with `param_span`, if unambiguous.
     pub(super) fn catch_keyword(&self, param_span: Span) -> Option<Span> {
         self.catch_keywords.get(&param_span).copied().flatten()
+    }
+
+    /// The `++`, `--` or augmented assignment written at `span`.
+    pub(super) fn update(&self, span: Span) -> Option<Update> {
+        self.updates.get(&span).copied()
     }
 
     /// Whether the negation at `span` is the one `!in` wrote.
@@ -303,6 +330,64 @@ fn compute_expression_spans(file: &File) -> (Vec<Option<Span>>, Vec<Option<Span>
         }
     }
     (effective, outer)
+}
+
+fn updates(file: &File) -> HashMap<Span, Update> {
+    let increment = |dec, prefix| match (dec, prefix) {
+        (false, true) => UpdateOrigin::PrefixIncrement,
+        (true, true) => UpdateOrigin::PrefixDecrement,
+        (false, false) => UpdateOrigin::PostfixIncrement,
+        (true, false) => UpdateOrigin::PostfixDecrement,
+    };
+    let mut updates = HashMap::default();
+    for (id, expr) in file.expr_arena.iter().enumerate() {
+        let Expr::IncDec {
+            target,
+            dec,
+            prefix,
+        } = expr
+        else {
+            continue;
+        };
+        let (Expr::Name(_), Some(span), Some(target)) = (
+            file.expr(*target),
+            file.expr_span(ExprId(id as u32)),
+            file.expr_span(*target),
+        ) else {
+            continue;
+        };
+        let origin = increment(*dec, *prefix);
+        updates.insert(span, Update { origin, target });
+    }
+    for (id, stmt) in file.stmt_arena.iter().enumerate() {
+        let (Some(&span), Some(&target)) = (
+            file.stmt_spans.get(id),
+            file.assignment_target_spans.get(&(id as u32)),
+        ) else {
+            continue;
+        };
+        let origin = match stmt {
+            Stmt::IncDec { dec, prefix, .. } => increment(*dec, *prefix),
+            Stmt::Assign { value, .. } => match file.expr(*value) {
+                Expr::Binary { op, lhs, .. }
+                    if file.compound_assignment_read_spans.contains_key(&lhs.0) =>
+                {
+                    match op {
+                        BinOp::Add => UpdateOrigin::PlusAssign,
+                        BinOp::Sub => UpdateOrigin::MinusAssign,
+                        BinOp::Mul => UpdateOrigin::TimesAssign,
+                        BinOp::Div => UpdateOrigin::DivideAssign,
+                        BinOp::Rem => UpdateOrigin::RemainderAssign,
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            },
+            _ => continue,
+        };
+        updates.insert(span, Update { origin, target });
+    }
+    updates
 }
 
 fn loop_labels(file: &File) -> HashMap<Span, String> {

@@ -1,5 +1,6 @@
 package krusty.pluginhost
 
+import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import java.io.DataInputStream
 import java.io.DataOutputStream
 
@@ -36,3 +37,16 @@ internal fun send(frames: DataOutputStream, body: DataOutputStream.() -> Unit) {
     payload.writeTo(frames)
     frames.flush()
 }
+
+/** The origins of `++`, `--` and the augmented assignments, in the order of their wire tags, which start at 1. */
+internal val UPDATE_ORIGINS: List<IrStatementOrigin> = listOf(
+    IrStatementOrigin.PREFIX_INCR,
+    IrStatementOrigin.PREFIX_DECR,
+    IrStatementOrigin.POSTFIX_INCR,
+    IrStatementOrigin.POSTFIX_DECR,
+    IrStatementOrigin.PLUSEQ,
+    IrStatementOrigin.MINUSEQ,
+    IrStatementOrigin.MULTEQ,
+    IrStatementOrigin.DIVEQ,
+    IrStatementOrigin.PERCEQ,
+)

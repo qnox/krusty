@@ -15,6 +15,7 @@ mod loops;
 mod operators;
 mod property;
 mod type_operator;
+mod updates;
 mod when;
 
 pub(crate) use encoder::{EncodedModule, ModuleIrEncoder};

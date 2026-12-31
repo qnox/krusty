@@ -273,7 +273,9 @@ impl Builder<'_> {
             ExpressionKind::GetInitializerParameter(_) => {
                 Err("a property initialized from a constructor parameter in a function body".into())
             }
-            ExpressionKind::GetValue(id) | ExpressionKind::GetImplicitArgument(id) => {
+            ExpressionKind::GetValue(id)
+            | ExpressionKind::GetImplicitArgument(id)
+            | ExpressionKind::GetUpdatedValue(id, _) => {
                 let value = self.value(*id)?;
                 let (symbol, ty) = (value.symbol.clone(), value.ty);
                 Ok(self.arena.push_expr(
@@ -284,7 +286,7 @@ impl Builder<'_> {
                     },
                 ))
             }
-            ExpressionKind::SetValue { value, to } => {
+            ExpressionKind::SetValue { value, to, .. } => {
                 let symbol = self.value(*value)?.symbol.clone();
                 let to = self.expression(to, function)?;
                 let unit = self.simple("kotlin/Unit");
@@ -540,6 +542,7 @@ mod tests {
                     StatementIr::Expression(at(ExpressionKind::SetValue {
                         value: ValueId(1),
                         to: Box::new(at(ExpressionKind::GetValue(ValueId(0)))),
+                        origin: None,
                     })),
                     StatementIr::Expression(at(ExpressionKind::Return(Box::new(at(
                         ExpressionKind::GetValue(ValueId(1)),

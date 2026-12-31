@@ -227,13 +227,14 @@ fn collect_in_expr(
         ExpressionKind::Constant(_) | ExpressionKind::GetObject(_) => Ok(()),
         ExpressionKind::GetValue(slot)
         | ExpressionKind::GetImplicitArgument(slot)
-        | ExpressionKind::GetInitializerParameter(slot) => {
+        | ExpressionKind::GetInitializerParameter(slot)
+        | ExpressionKind::GetUpdatedValue(slot, _) => {
             if (slot.0 as usize) < outer_len && !captures.contains(&slot.0) {
                 captures.push(slot.0);
             }
             Ok(())
         }
-        ExpressionKind::SetValue { value, to } => {
+        ExpressionKind::SetValue { value, to, .. } => {
             if (value.0 as usize) < outer_len {
                 return Err(format!(
                     "plugin IR lambda mutated captured outer local slot {}",

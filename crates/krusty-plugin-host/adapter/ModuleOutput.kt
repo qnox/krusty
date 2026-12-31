@@ -668,14 +668,17 @@ internal class ModuleWriter(
                     null -> 1
                     IrStatementOrigin.IMPLICIT_ARGUMENT -> 12
                     IrStatementOrigin.INITIALIZE_PROPERTY_FROM_PARAMETER -> 13
+                    in UPDATE_ORIGINS -> 22
                     else -> throw uncovered(expression, "a value read with origin ${expression.origin}")
                 }
                 writeByte(tag)
                 writeInt(valueId(expression, expression.symbol.owner, values))
+                if (tag == 22) writeByte(updateOriginTag(expression.origin))
             }
             is IrSetValue -> {
                 writeByte(2)
                 writeInt(valueId(expression, expression.symbol.owner, values))
+                writeByte(updateOriginTag(expression.origin))
                 writeExpression(expression.value, function, values)
             }
             is IrSetField -> {
@@ -726,7 +729,13 @@ internal class ModuleWriter(
                 writeType(expression.type, function)
                 // krusty lowers a block the same whatever its origin, so an origin a plugin chose
                 // for its own blocks is not sent back.
-                writeByte(if (expression.origin == IrStatementOrigin.WHEN) 1 else 0)
+                writeByte(
+                    when (val origin = expression.origin) {
+                        IrStatementOrigin.WHEN -> 1
+                        in UPDATE_ORIGINS -> 1 + updateOriginTag(origin)
+                        else -> 0
+                    },
+                )
                 withScope(values) {
                     writeStatements(expression.statements, function, values)
                 }
@@ -859,8 +868,12 @@ internal class ModuleWriter(
         IrStatementOrigin.NOT_IN -> 16
         IrStatementOrigin.RANGE -> 17
         IrStatementOrigin.RANGE_UNTIL -> 18
+        in UPDATE_ORIGINS -> 18 + updateOriginTag(origin)
         else -> 0
     }
+
+    /** The update [origin] stands for, 0 for an element that is not part of one. */
+    private fun updateOriginTag(origin: IrStatementOrigin?): Int = UPDATE_ORIGINS.indexOf(origin) + 1
 
     private fun valueId(at: IrElement, value: IrValueDeclaration, values: List<IrValueDeclaration>): Int {
         val id = values.indexOf(value)
