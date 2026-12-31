@@ -559,10 +559,9 @@ impl BodyFirChecker<'_> {
         let Some(selected) = self.info.resolved_sam_conversions.get(&argument).cloned() else {
             return Ok(None);
         };
-        let span = self.file.expr_span(argument);
         let nullable = self.info.semantic_ty(argument).is_nullable();
         let mut conversion = self.published_sam_conversion(
-            span,
+            argument,
             &selected.signature,
             nullable,
             selected.source_suspend,
@@ -2007,7 +2006,8 @@ impl BodyFirChecker<'_> {
             return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
         };
         let cause = self.expression_origin(expression)?;
-        let mut conversion = self.published_sam_conversion(span, &sam, false, source_suspend)?;
+        let mut conversion =
+            self.published_sam_conversion(expression, &sam, false, source_suspend)?;
         let value = self.expression(*operand)?;
         if let Some((argument, converted)) = converted {
             self.publish_sam_operand(&mut conversion, argument, value, converted)?;
@@ -2060,11 +2060,18 @@ impl BodyFirChecker<'_> {
     /// published without an identity cannot be named, so such a conversion is rejected.
     pub(super) fn published_sam_conversion(
         &self,
-        span: Option<Span>,
+        adapted: ExprId,
         sam: &crate::symbol_resolver::SamSignature,
         nullable: bool,
         source_suspend: bool,
     ) -> Result<FirSamConversion, BodyCheckFailure> {
+        let span = self.file.expr_span(adapted);
+        let local_site = self.file.local_lifting_owners.get(&adapted.0).map(|owner| {
+            crate::fir::FirLocalAdapterSite {
+                owner: owner.as_ref().into(),
+                adapted_end: span.map_or(0, |span| span.hi),
+            }
+        });
         let resolved = |ty| {
             ResolvedTy::new(ty)
                 .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
@@ -2162,6 +2169,7 @@ impl BodyFirChecker<'_> {
                     })
                 })
                 .collect::<Result<Box<[_]>, _>>()?,
+            local_site,
         })
     }
 }

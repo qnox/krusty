@@ -2,6 +2,7 @@
 
 use crate::fir::FirSamConversion;
 use crate::ir::{ExprId, IrExpr, IrSamTarget};
+use crate::lifting_provenance::source_position;
 use crate::types::Ty;
 
 pub(super) fn ir_sam_method(method: crate::fir::FirSamMethod) -> crate::ir::IrSamMethod {
@@ -164,7 +165,10 @@ impl BodyLowering<'_> {
         // lambda method, so kotlinc's `$lambda$N` sequence does not count it.
         if !conversion.kotlin_interface {
             self.record_sam_adapter_origin(implementation);
-            self.place_sam_adapter_in_lifting_sequence(implementation);
+            self.place_sam_adapter_in_lifting_sequence(
+                implementation,
+                conversion.local_site.as_ref(),
+            );
         }
         // The conversion's value is the interface, also for a call argument, which records no
         // type of its own.
@@ -224,12 +228,20 @@ impl BodyLowering<'_> {
     /// callable that lowering has already placed there. Source order is depth-first, so that
     /// frontier is the value the adapter wraps; later source callables keep their positions and
     /// take the next number.
-    fn place_sam_adapter_in_lifting_sequence(&mut self, function: crate::ir::FunId) {
-        let Some((sequence, parent_path, declaration, in_parameter_default)) =
+    fn place_sam_adapter_in_lifting_sequence(
+        &mut self,
+        function: crate::ir::FunId,
+        local_site: Option<&crate::fir::FirLocalAdapterSite>,
+    ) {
+        let Some((mut sequence, parent_path, declaration, in_parameter_default)) =
             self.sam_adapter_lifting_parent()
         else {
             return;
         };
+        // A local classifier's sequences are the ones the frontend's walk keys them by.
+        if let Some(site) = local_site {
+            sequence.owner = site.owner.clone();
+        }
         let lowered = self
             .ir
             .lifted_functions
@@ -237,27 +249,39 @@ impl BodyLowering<'_> {
             .filter(|(_, (existing, _))| existing == &sequence)
             .filter_map(|(_, (_, site))| site.path.last().map(|step| step.position))
             .collect::<crate::fx_hash::HashSet<_>>();
-        let owner_is_local = in_local_classifier(self.index, self.body);
+        let owner_is_local = local_site.is_some();
         let entries = self
             .ir
             .lifting_sequences
             .entry(sequence.clone())
             .or_default();
-        let frontier = entries
-            .iter()
-            .filter(|(position, _)| lowered.contains(position))
-            .map(|(_, entry)| entry.order)
-            .max();
-        let order = frontier.map_or(0, |order| order.saturating_add(1));
-        for entry in entries.values_mut() {
-            if entry.order >= order {
-                entry.order = entry.order.saturating_add(1);
+        // A local classifier's positions are source positions, which compare between its
+        // sequences: the adapter takes the one after the value it wraps, and is ordered by it.
+        // Elsewhere it takes the number after what lowering has placed in this sequence.
+        let (position, order) = if let Some(site) = local_site {
+            let mut position = source_position(site.adapted_end, 0);
+            while entries.contains_key(&position) {
+                position += 1;
             }
-        }
-        let position = entries
-            .keys()
-            .next_back()
-            .map_or(0, |key| key.saturating_add(1));
+            (position, position)
+        } else {
+            let frontier = entries
+                .iter()
+                .filter(|(position, _)| lowered.contains(position))
+                .map(|(_, entry)| entry.order)
+                .max();
+            let order = frontier.map_or(0, |order| order.saturating_add(1));
+            for entry in entries.values_mut() {
+                if entry.order >= order {
+                    entry.order = entry.order.saturating_add(1);
+                }
+            }
+            let position = entries
+                .keys()
+                .next_back()
+                .map_or(0, |key| key.saturating_add(1));
+            (position, order)
+        };
         let parent_position = parent_path.last().map(|step| step.position);
         let container = parent_position
             .and_then(|position| entries.get(&position))
@@ -369,21 +393,6 @@ impl BodyLowering<'_> {
             .copied()?;
         Some(self.ir.classes[class as usize].fq_name_id())
     }
-}
-
-/// Whether `body` is written in a local class or an anonymous object.
-fn in_local_classifier(
-    index: &crate::fir::ResolvedModuleIndex,
-    body: &crate::fir::FirBody,
-) -> bool {
-    body.lexical_class_owner()
-        .and_then(|owner| index.declaration_header(owner))
-        .is_some_and(|header| {
-            header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
-                || header
-                    .flags
-                    .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
-        })
 }
 
 /// The frontend's lifting owner for a declaration that lifts nothing else: a file member, or

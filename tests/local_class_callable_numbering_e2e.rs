@@ -9,3 +9,11 @@ fn a_local_class_numbers_its_callables_across_members() {
         "LocalClassCallableNumbering",
     );
 }
+
+#[test]
+fn a_local_class_numbers_a_functional_interface_adapter_in_source_order() {
+    common::expect_box_ok_with_stdlib(
+        include_str!("box_regressions/LocalClassSamAdapterNumbering.kt"),
+        "LocalClassSamAdapterNumbering",
+    );
+}

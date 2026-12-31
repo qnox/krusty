@@ -41,7 +41,9 @@ fun outer(p: Int): Int {
             var x by Delegates.notNull<Int>()
             val y by lazy { 2 }
             fun sum(): Int = run2 { x + y }
-            x = p
+            var z by Delegates.notNull<Int>()
+            ;{ p }.toString()
+            x = z
             return sum()
         }
     }

@@ -125,6 +125,16 @@ pub struct FirSamConversion {
     pub parameter_identities: Box<[super::ResolvedParameterIdentity]>,
     /// The interface's own type parameters in declaration order, which the declared shape names.
     pub type_parameters: Box<[FirSamTypeParameter]>,
+    /// Where a local classifier numbers an adapter wrapping this value; `None` outside one.
+    pub local_site: Option<FirLocalAdapterSite>,
+}
+
+/// The lifting sequence owner of the local classifier a conversion is written in, and the source
+/// offset the converted value ends at: its adapter follows every callable written in the value.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FirLocalAdapterSite {
+    pub owner: Box<str>,
+    pub adapted_end: u32,
 }
 
 /// A declaration implemented by the conversion, or a default it inherits. Unknown identities

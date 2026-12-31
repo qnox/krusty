@@ -1914,6 +1914,8 @@ pub struct File {
     /// Lifting provenance of each lambda literal, by expression id, from the file's local-function
     /// naming walk.
     pub lambda_lifting_sites: crate::fx_hash::HashMap<u32, LiftingSite>,
+    /// The lifting sequence owner of each expression a local classifier writes, by expression id.
+    pub local_lifting_owners: crate::fx_hash::HashMap<u32, std::sync::Arc<str>>,
     /// Lifting provenance of each local function declaration, by statement id.
     pub local_function_lifting_sites: crate::fx_hash::HashMap<StmtId, LiftingSite>,
     /// Generation provenance of each local delegated property, by statement id.
@@ -2112,6 +2114,7 @@ impl File {
         self.callable_reference_provenance = Default::default();
         self.generated_class_sequence_starts = Default::default();
         self.lambda_lifting_sites = Default::default();
+        self.local_lifting_owners = Default::default();
         self.local_function_lifting_sites = Default::default();
         self.local_delegates = Default::default();
         self.anon_fun_receivers = Default::default();

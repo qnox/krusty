@@ -12,3 +12,13 @@ pub enum LiftingCallableKind {
     LocalFunction,
     LocalDelegatedPropertyAccessor,
 }
+
+/// The position of a callable of a local classifier: the source offset it is numbered at, which
+/// compares between the classifier's sequences. `slot` orders callables written at one offset.
+pub(crate) fn source_position(offset: u32, slot: u32) -> u32 {
+    debug_assert!(slot < SLOTS_PER_OFFSET);
+    offset * SLOTS_PER_OFFSET + slot
+}
+
+/// A converted value's adapter, and the two accessors of a local delegated property.
+const SLOTS_PER_OFFSET: u32 = 4;

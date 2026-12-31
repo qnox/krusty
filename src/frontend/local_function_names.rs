@@ -27,7 +27,7 @@ use crate::ast::{
     ClassDecl, ClassInit, CtorDelegation, Decl, Expr, ExprId, File, FunBody, FunDecl, LiftingSite,
     LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
 };
-use crate::lifting_provenance::LiftingCallableKind;
+use crate::lifting_provenance::{source_position, LiftingCallableKind};
 
 /// The counters of one file, carried across its declaration units.
 #[derive(Default)]
@@ -44,6 +44,7 @@ pub(super) struct LiftingSites {
     pub lambdas: HashMap<u32, LiftingSite>,
     pub local_functions: HashMap<StmtId, LiftingSite>,
     pub local_delegates: HashMap<StmtId, LocalDelegateProvenance>,
+    pub local_owners: HashMap<u32, std::sync::Arc<str>>,
 }
 
 /// One sequence and the local callables enclosing the walk's current position in it.
@@ -155,8 +156,8 @@ impl Walker<'_> {
         }
     }
 
-    /// `scope` extended by the next position of its sequence, for the callable written at source
-    /// offset `written`.
+    /// `scope` extended by the next position of its sequence, for the callable a local classifier
+    /// numbers at `written` (see [`source_position`]).
     fn next(
         &mut self,
         scope: &Scope,
@@ -164,8 +165,8 @@ impl Walker<'_> {
         name: Option<&str>,
         written: u32,
     ) -> Scope {
-        // A local class numbers across its sequences in source order, so its positions are source
-        // offsets, which compare between sequences.
+        // A local class numbers across its sequences in source order, so its positions come from
+        // source offsets, which compare between sequences.
         let position = if scope.owner_is_local {
             written
         } else {
@@ -380,10 +381,15 @@ impl Walker<'_> {
         if !self.visited_exprs.insert(expression) {
             return;
         }
+        if scope.owner_is_local {
+            self.sites
+                .local_owners
+                .insert(expression.0, scope.owner.as_str().into());
+        }
         let file = self.file;
         match file.expr(expression) {
             Expr::Lambda { body, .. } => {
-                let written = file.expr_spans[expression.0 as usize].lo;
+                let written = source_position(file.expr_spans[expression.0 as usize].lo, 0);
                 let own = self.next(scope, LiftingCallableKind::Lambda, None, written);
                 self.sites.lambdas.insert(expression.0, Self::site(&own));
                 self.expr(*body, &own);
@@ -444,7 +450,7 @@ impl Walker<'_> {
                     scope,
                     LiftingCallableKind::LocalFunction,
                     Some(&function.name),
-                    file.stmt_spans[statement.0 as usize].lo,
+                    source_position(file.stmt_spans[statement.0 as usize].lo, 0),
                 );
                 self.sites
                     .local_functions
@@ -463,8 +469,9 @@ impl Walker<'_> {
                             scope,
                             LiftingCallableKind::LocalDelegatedPropertyAccessor,
                             None,
-                            // The accessors follow their delegate expression, the getter first.
-                            file.expr_spans[delegate.0 as usize].hi + accessor,
+                            // The accessors follow their delegate expression and any adapter
+                            // ending with it, the getter first.
+                            source_position(file.expr_spans[delegate.0 as usize].hi, 1 + accessor),
                         ))
                     })
                     .collect();

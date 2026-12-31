@@ -1229,6 +1229,8 @@ pub(super) fn compact(file: &mut File) {
     );
     file.lambda_lifting_sites =
         remap_u32_map(std::mem::take(&mut file.lambda_lifting_sites), &expressions);
+    file.local_lifting_owners =
+        remap_u32_map(std::mem::take(&mut file.local_lifting_owners), &expressions);
     file.lambda_labels = remap_u32_map(std::mem::take(&mut file.lambda_labels), &expressions);
     file.lambda_call_labels =
         remap_u32_map(std::mem::take(&mut file.lambda_call_labels), &expressions);
