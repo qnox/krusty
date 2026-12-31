@@ -662,6 +662,8 @@ fn publish_checked_local_signatures_selected(
         .local_class_declarations()
         .iter()
         .copied()
+        // A generated member its class replaces has no signature to publish.
+        .filter(|declaration| !index.is_suppressed_generated_callable(*declaration))
         .filter_map(|declaration| {
             let header = index.declaration_header(declaration)?;
             let subtree = inline_owners.is_some_and(|owners| {
