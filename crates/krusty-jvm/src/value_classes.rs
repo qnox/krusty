@@ -1570,7 +1570,7 @@ pub(crate) fn lower_value_classes(
     let mut sole_property_coercions = HashSet::default();
     // Member bodies keep a boxed `this`. A nested constructor still passes a non-null value-class
     // argument as its carrier; collect those edges with the pre-erasure target types. `carrier_unboxes`
-    // records sole-property reads and later `BoxOp::Unbox` results for the tail rewrites.
+    // records sole-property reads and later unboxed boundaries for the tail rewrites.
     let mut carrier_unboxes = CarrierUnboxes::default();
     let mut value_member_constructor_ops: Vec<(ExprId, BoxOp)> = Vec::new();
     let declared = per_branch_boxing::declared_values(&ir.exprs);
@@ -3246,10 +3246,9 @@ pub(crate) fn lower_value_classes(
             &ir.exprs[id as usize],
             op.name()
         );
-        // Box/unbox a value class at a boundary uniformly — a classpath value class (`kotlin/Result`) has
-        // `box-impl`/`unbox-impl` on the classpath and is boxed in reference slots and unboxed at its
-        // members like any user value class. (kotlinc observes the boxed form's `toString`/`equals`/
-        // `hashCode` for a `Result` in an `Object` slot too.)
+        // A classpath value class (`kotlin/Result`) crosses a boundary like any user value class: boxed
+        // in reference slots, unboxed at its members. (kotlinc observes the boxed form's `toString`/
+        // `equals`/`hashCode` for a `Result` in an `Object` slot too.)
         match op {
             BoxOp::Box(x) => per_branch_boxing::box_value(ir, id, x, &declared),
             BoxOp::BoxNull(x) => {
@@ -3269,6 +3268,7 @@ pub(crate) fn lower_value_classes(
             }
             BoxOp::UnboxNull(x) => {
                 unbox_wrap_nullable(ir, id, x, &under, fresh);
+                carrier_unboxes.insert(id, x);
                 fresh += 1;
             }
             BoxOp::Narrow(x) => narrow_wrap(ir, id, x),
