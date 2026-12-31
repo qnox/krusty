@@ -1014,14 +1014,9 @@ pub struct AstEnumEntry {
     /// Per-argument name for a NAMED argument (`RED(rgb = 0xFF0000)`), parallel to `args`; `None` for
     /// a positional argument. Lets the lowering reorder named/omitted arguments to constructor order.
     pub arg_names: Vec<Option<String>>,
-    /// Per-entry class-body method overrides (`RED { override fun m() = … }`) — the anonymous subclass
-    /// kotlinc emits as `Enum$RED`. Empty when the entry has no body.
-    pub methods: Vec<FunDecl>,
-    /// Per-entry class-body properties (`RED { val y = … }`) — backing fields + getters on the
-    /// `Enum$RED` subclass. Empty when the entry has none.
-    pub props: Vec<PropDecl>,
-    /// Source-ordered property initializers and `init` blocks of the entry's anonymous subclass.
-    pub init_order: Vec<ClassInit>,
+    /// The class body `RED { … }` wrote: the anonymous subclass of the enum that kotlinc emits as
+    /// `Enum$RED`. Its declaration lives in the arena and is not listed in `File::decls`.
+    pub body: Option<DeclId>,
 }
 
 pub type ClassTypeParameters = crate::types::TypeParameters<Vec<(String, TypeRef)>>;
@@ -1787,6 +1782,8 @@ pub struct File {
     /// range value or membership test, and the `in`/`!in` a `contains` call (and its negation)
     /// stands for, which marks that call as kotlinc's `IN`/`NOT_IN` origin. Kept sparse.
     pub operator_token_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The `in`/`!in` of each range membership test, whose operator span above is the range's.
+    pub membership_token_spans: crate::fx_hash::HashMap<u32, Span>,
     /// The assignment tokens kotlinc's binary-expression diagnostic positioning searches.
     pub binary_reference_tokens: BinaryReferenceTokens,
     /// Callable references whose classifier receiver was written nullable (`A?::member`). The
@@ -2077,6 +2074,7 @@ impl File {
         self.empty_call_open_paren_spans = Default::default();
         self.exact_member_name_spans = Default::default();
         self.operator_token_spans = Default::default();
+        self.membership_token_spans = Default::default();
         self.binary_reference_tokens = Default::default();
         self.nullable_callable_ref_receivers = Default::default();
         self.class_literal_references = Default::default();
@@ -2247,6 +2245,32 @@ impl File {
         id
     }
 
+    /// The declaration of an enum entry's class body.
+    pub fn enum_entry_body(&self, entry: &AstEnumEntry) -> Option<&ClassDecl> {
+        entry.body.map(|declaration| match self.decl(declaration) {
+            Decl::Class(body) => body,
+            Decl::Fun(_) | Decl::Property(_) => unreachable!("an enum-entry body is a class"),
+        })
+    }
+
+    /// The methods an enum entry's body declares.
+    pub fn enum_entry_methods(&self, entry: &AstEnumEntry) -> &[FunDecl] {
+        self.enum_entry_body(entry)
+            .map_or(&[], |body| body.methods.as_slice())
+    }
+
+    /// The properties an enum entry's body declares.
+    pub fn enum_entry_properties(&self, entry: &AstEnumEntry) -> &[PropDecl] {
+        self.enum_entry_body(entry)
+            .map_or(&[], |body| body.body_props.as_slice())
+    }
+
+    /// The property initializers and `init` blocks of an enum entry's body, in source order.
+    pub fn enum_entry_init_order(&self, entry: &AstEnumEntry) -> &[ClassInit] {
+        self.enum_entry_body(entry)
+            .map_or(&[], |body| body.init_order.as_slice())
+    }
+
     /// Evaluate the narrow AST-only string-constant language shared by lowering and native plugins.
     ///
     /// Keeping this traversal on [`File`] gives both consumers one definition of which syntax is
@@ -2290,7 +2314,7 @@ impl File {
     ) -> bool {
         match self.decl(declaration) {
             Decl::Fun(function) => any_fun_decl_expr(function, predicate),
-            Decl::Class(class) => any_class_decl_expr(class, predicate),
+            Decl::Class(class) => any_class_decl_expr(self, class, predicate),
             Decl::Property(property) => any_property_decl_expr(property, predicate),
         }
     }
