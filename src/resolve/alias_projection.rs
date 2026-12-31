@@ -11,10 +11,7 @@ use crate::ast::TypeRef;
 use crate::diag::{DiagnosticIdentity, Span};
 use crate::types::{Ty, TyKind, TypeName};
 
-use super::{
-    definitely_non_null_ty, function_type_ref_shape, inaccessible_classifier_message, Checker,
-    CheckerScope,
-};
+use super::{function_type_ref_shape, inaccessible_classifier_message, Checker, CheckerScope};
 
 /// The type arguments one use applies an alias to.
 #[derive(Clone, Copy)]
@@ -661,7 +658,7 @@ fn use_site_projection_span(
 
 fn apply_written_type_modifiers(syntax: &TypeRef, base: Ty) -> Ty {
     let base = if syntax.definitely_non_null() {
-        definitely_non_null_ty(base)
+        base.marked_definitely_not_null()
     } else {
         base
     };

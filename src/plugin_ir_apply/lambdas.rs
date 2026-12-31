@@ -9,7 +9,7 @@ use crate::fir_lower::{
     SynthesizedLambdaBody, SynthesizedLambdaDeclaration,
 };
 use crate::ir::{ExprId, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrParameterIdentity};
-use crate::plugin_ir::ty_from_identity;
+use crate::plugin_types::ty_from_identity;
 use crate::types::{Ty, TyKind};
 
 use super::{BodyDecoder, ScopedLocal};
@@ -130,6 +130,7 @@ impl BodyDecoder<'_, '_> {
                 lexical_owner: None,
                 enclosing_name: self.enclosing_name.clone(),
                 parent_lambdas: self.parent_lambdas,
+                enclosing_lambda: None,
                 source: self.source,
             },
         );
@@ -222,7 +223,9 @@ fn collect_in_expr(
 ) -> Result<(), String> {
     match &expression.kind {
         ExpressionKind::Constant(_) | ExpressionKind::GetObject(_) => Ok(()),
-        ExpressionKind::GetValue(slot) | ExpressionKind::GetImplicitArgument(slot) => {
+        ExpressionKind::GetValue(slot)
+        | ExpressionKind::GetImplicitArgument(slot)
+        | ExpressionKind::GetInitializerParameter(slot) => {
             if (slot.0 as usize) < outer_len && !captures.contains(&slot.0) {
                 captures.push(slot.0);
             }
@@ -239,6 +242,9 @@ fn collect_in_expr(
         }
         ExpressionKind::Return(inner) | ExpressionKind::Throw(inner) => {
             collect_in_expr(inner, outer_len, captures)
+        }
+        ExpressionKind::TypeOperator(operation) => {
+            collect_in_expr(&operation.argument, outer_len, captures)
         }
         ExpressionKind::Call(call) => {
             for arg in call.arguments.iter().flatten() {

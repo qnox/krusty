@@ -9,6 +9,11 @@ pub(super) fn checked_template_facts(
         .klib_body_callable()
         .expect("selected template has a KLIB body callable");
     let bodies: &KlibDeclarationBodies = libraries.declaration_bodies();
-    crate::resolve::for_checked_klib_bodies(libraries, bodies, [callable], &[])
-        .expect("selected template body graph has checked facts")
+    crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
+        libraries,
+        bodies,
+        [callable],
+        &[],
+    )
+    .expect("selected template body graph has checked facts")
 }

@@ -7,6 +7,8 @@
 //   box/jvm-byte-equality-<kotlin>/jvm-byte-equality.txt
 //                                                 JVM byte report      "<pct> <matched> <total>"
 //   box/native-pct-<kotlin>/native-pct.txt        Native case report   "<pct> <passed> <applicable>"
+//   box/plugin-pct-<kotlin>/plugins.txt           plugin corpora, one line per plugin and lane:
+//                                                 "<plugin> <lane> <passed> <applicable> <identical>"
 //   corpus/runs/<run id>/run.json                 one nightly `oss corpus` run on master:
 //                                                 {"databaseId", "headSha", "createdAt", "url", "conclusion"}
 //   corpus/runs/<run id>/summary.json             that run's `summary` artifact (summarize.py --json);
@@ -59,6 +61,46 @@ export function compareKotlinVersions(a, b) {
   return pa < pb ? -1 : 1;
 }
 
+/**
+ * The compiler plugins the plugin table lists, in order: the corpus's plugin name and the name
+ * shown. A report that names another plugin stops the build, so a new corpus gets its row.
+ */
+export const PLUGINS = [
+  ["serialization", "kotlinx.serialization"],
+  ["allopen", "all-open"],
+  ["noarg", "no-arg"],
+  ["sam-with-receiver", "sam-with-receiver"],
+  ["assignment", "assignment"],
+  ["powerassert", "Power-Assert"],
+  ["atomicfu", "atomicfu"],
+  ["compose", "Compose"],
+  ["parcelize", "Parcelize"],
+];
+
+/** What compiled a corpus's cases: krusty's own implementation of the plugin. */
+const PLUGIN_LANES = ["rewrite"];
+
+/** The plugin corpus report: per plugin and lane, its passing and byte-identical cases. */
+export function parsePluginReport(text, path) {
+  const known = new Set(PLUGINS.map(([id]) => id));
+  const seen = new Set();
+  return text
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const match = /^([a-z0-9-]+) ([a-z]+) (\d{1,9}) (\d{1,9}) (\d{1,9})$/.exec(line);
+      if (!match) throw new Error(`${path}: not a plugin line: ${JSON.stringify(line)}`);
+      const [, plugin, lane] = match;
+      const [passed, applicable, identical] = match.slice(3).map(Number);
+      if (!known.has(plugin)) throw new Error(`${path}: unknown plugin ${plugin}`);
+      if (!PLUGIN_LANES.includes(lane)) throw new Error(`${path}: unknown lane ${lane}`);
+      if (seen.has(`${plugin} ${lane}`)) throw new Error(`${path}: ${plugin} ${lane} listed twice`);
+      seen.add(`${plugin} ${lane}`);
+      if (passed > applicable || identical > passed) throw new Error(`${path}: ${plugin}: counts do not fit`);
+      return { plugin, lane, passed, applicable, identical };
+    });
+}
+
 function readJson(path) {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
@@ -75,14 +117,24 @@ function box(dir) {
     if (typeof run[key] !== "string") throw new Error(`ci-run.json: missing ${key}`);
   }
   const versions = new Map();
+  const entry = (version) => {
+    if (!versions.has(version)) versions.set(version, { version, jvm: null, bytes: null, native: null, plugins: null });
+    return versions.get(version);
+  };
   for (const artifact of readdirSync(reports)) {
+    if (artifact.startsWith("plugin-pct-")) {
+      const version = artifact.slice("plugin-pct-".length);
+      if (!KOTLIN_VERSION.test(version)) throw new Error(`box/${artifact}: not a box report artifact`);
+      const path = join(reports, artifact, "plugins.txt");
+      entry(version).plugins = parsePluginReport(readFileSync(path, "utf8"), path);
+      continue;
+    }
     const [kind, spec] = Object.entries(BOX_REPORTS).find(([, s]) => artifact.startsWith(s.prefix)) ?? [];
     const version = spec && artifact.slice(spec.prefix.length);
     if (!spec || !KOTLIN_VERSION.test(version)) throw new Error(`box/${artifact}: not a box report artifact`);
     const path = join(reports, artifact, spec.file);
     const { count, of } = parseBoxReport(readFileSync(path, "utf8"), path);
-    if (!versions.has(version)) versions.set(version, { version, jvm: null, bytes: null, native: null });
-    versions.get(version)[kind] = { [spec.count]: count, [spec.of]: of };
+    entry(version)[kind] = { [spec.count]: count, [spec.of]: of };
   }
   if (versions.size === 0) return null;
   return {

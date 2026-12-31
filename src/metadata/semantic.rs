@@ -483,7 +483,7 @@ impl AnnotationApplication {
 }
 
 /// Kotlin declaration modality, independent of a target's access flags.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KotlinModality {
     Final,
     Open,

@@ -5,3 +5,6 @@ plugin = powerassert
 directive = WITH_POWER_ASSERT
 plugin-jar = maven-kotlin:org.jetbrains.kotlin:kotlin-power-assert-compiler-plugin-embeddable
 plugin-option = org.jetbrains.kotlin.powerassert:function=kotlin.require
+# Functions the module itself declares, which the shared box regressions configure.
+plugin-option = org.jetbrains.kotlin.powerassert:function=powerAssertFixture.here
+plugin-option = org.jetbrains.kotlin.powerassert:function=powerAssertFixture.elsewhere

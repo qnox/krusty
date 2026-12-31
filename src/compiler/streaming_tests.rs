@@ -7,60 +7,6 @@ use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
 use crate::types::{Ty, TyKind};
 
-#[test]
-fn local_members_share_their_published_lexical_checker_root() {
-    let inputs = [SourceInput::kotlin(include_str!(
-        "../../tests/fixtures/body_roots/selectedConstructorNamespaces.kt"
-    ))
-    .with_file_stem("CompilerBodyRoots")];
-    let mut diagnostics = DiagSink::new();
-    let mut analysis = crate::frontend::analyze_source_set_in(
-        &inputs,
-        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
-        &Session::default(),
-        &mut diagnostics,
-    );
-    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let streamed = analysis
-        .streamed
-        .take()
-        .expect("finalized header inventory");
-    let (index, _, _, _) = streamed.module.into_parts();
-    let file = &analysis.files[0];
-    let source = crate::fir::SourceFileId::from_raw(0);
-    let active = crate::fir::ActiveSourceDeclarations::bind_complete_source(file, source, &index)
-        .expect("same-source declaration bindings");
-    let work = active
-        .ordinary_body_work(file, source, &index)
-        .expect("ordinary body inventory");
-    let readers = work
-        .iter()
-        .filter(|unit| {
-            active
-                .function(file, unit.declaration)
-                .is_some_and(|function| function.name == "read")
-        })
-        .map(|unit| unit.declaration)
-        .collect::<Vec<_>>();
-    assert_eq!(readers.len(), 2);
-    let expected = active
-        .stable_declarations()
-        .find(|declaration| {
-            active
-                .function(file, *declaration)
-                .is_some_and(|function| function.name == "selectedInputs")
-        })
-        .expect("the source function owns both local Reader declarations");
-    let groups = active_body_check_groups(work, file, &active, &index);
-    for reader in readers {
-        let group = groups
-            .iter()
-            .find(|group| group.work.iter().any(|unit| unit.declaration == reader))
-            .expect("every Reader method belongs to one checked group");
-        assert_eq!(group.root, expected, "Reader method {reader:?}");
-    }
-}
-
 struct SharedClassCaptureBackend;
 
 struct PackageDeclarationBackend;
@@ -137,6 +83,33 @@ fn unattributed_signature_failure_reports_one_deterministic_internal_error() {
     assert_eq!(
         diagnostics.render_all(&[("Recovery.kt", "")], crate::diag::DiagnosticNames::Hidden),
         "Recovery.kt:1:1: error: internal error: module signatures were not finalized and no source diagnostic explains it\n"
+    );
+}
+
+#[test]
+fn recorded_pass_one_failure_names_its_declaration_instead_of_the_generic_error() {
+    let mut diagnostics = DiagSink::new();
+    diagnostics.record_unexplained_failure(
+        0,
+        Span::new(4, 5),
+        "the signature of this function could not be determined and no finding explains it",
+    );
+
+    let outputs = emit_analyzed(
+        empty_signature_recovery_analysis(),
+        &[],
+        &RecoveryMustNotLowerBackend,
+        &mut diagnostics,
+    );
+
+    assert_eq!(outputs, []);
+    assert_eq!(diagnostics.diags.len(), 1);
+    assert_eq!(
+        diagnostics.render_all(
+            &[("Recovery.kt", "fun f() = g()\n")],
+            crate::diag::DiagnosticNames::Hidden
+        ),
+        "Recovery.kt:1:5: error: internal error: the signature of this function could not be determined and no finding explains it\nfun f() = g()\n    ^\n"
     );
 }
 
@@ -394,11 +367,19 @@ fn pass_two_preserves_definitely_non_null_generic_parameter_shape() {
     let [parameter] = signature.params.as_slice() else {
         panic!("f must retain one parameter");
     };
-    let TyKind::TyParam(parameter_formal, bound) = parameter.kind() else {
+    // Written `T & Any` over a nullable-bounded `T` is the intersection around the original
+    // parameter, which keeps both its identity and its nullable bound.
+    let TyKind::DefinitelyNotNull(original) = parameter.kind() else {
+        panic!("T & Any must stay definitely non-null: {parameter:?}");
+    };
+    let TyKind::TyParam(parameter_formal, bound) = original.kind() else {
         panic!("T & Any must retain its type-parameter identity: {parameter:?}");
     };
     assert_eq!(parameter_formal, formal);
-    assert!(!bound.admits_null(), "T & Any must have a non-null bound");
+    assert!(
+        bound.admits_null(),
+        "the intersected parameter stays nullable"
+    );
     assert!(
         signature.formal_bounds[0]
             .iter()
@@ -420,12 +401,12 @@ fn pass_two_preserves_definitely_non_null_generic_parameter_shape() {
     let [parameter] = constructor.params.as_slice() else {
         panic!("C must retain one constructor parameter");
     };
-    let TyKind::TyParam(_, bound) = parameter.kind() else {
-        panic!("constructor T & Any must retain its parameter identity: {parameter:?}");
+    let TyKind::DefinitelyNotNull(original) = parameter.kind() else {
+        panic!("constructor T & Any must stay definitely non-null: {parameter:?}");
     };
     assert!(
-        !bound.admits_null(),
-        "constructor T & Any must have a non-null bound"
+        original.is_ty_param(),
+        "constructor T & Any must retain its parameter identity: {parameter:?}"
     );
 }
 

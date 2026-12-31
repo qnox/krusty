@@ -22,6 +22,8 @@ on:
       - "docs/COMPATIBILITY.md"
       - "crates/krusty-core/src/kotlin_version/quirks.rs"
       - "kotlin-versions"
+      # The plugin table links each plugin's box suite from its corpus descriptor.
+      - "src/plugins/*/boxes/corpus.txt"
       # The badge endpoints are packaged by these scripts.
       - "scripts/package-release-badges.sh"
       - "scripts/conformance-badge.sh"
@@ -91,7 +93,8 @@ jobs:
           if [ -n "$run" ]; then
             printf '%s\n' "$run" > "$in/ci-run.json"
             gh run download -R "$GITHUB_REPOSITORY" "$(jq -r .databaseId <<<"$run")" -D "$in/box" \
-              -p 'pct-*' -p 'jvm-byte-equality-*' -p 'native-pct-*'
+              -p 'pct-*' -p 'jvm-byte-equality-*' -p 'native-pct-*' \
+              -p 'plugin-pct-*'
           fi
           echo "KRUSTY_METRICS_INPUT=$in" >> "$GITHUB_ENV"
       - name: build
