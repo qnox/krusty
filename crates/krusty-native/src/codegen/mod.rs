@@ -856,11 +856,9 @@ impl Backend for CraneliftBackend {
         for (class, record) in lowered.laid_out {
             state.laid_out.insert(class, record);
         }
-        for (interface, defaults) in lowered.interface_defaults {
-            state
-                .laid_out
-                .insert_interface_defaults(interface, defaults);
-        }
+        state
+            .laid_out
+            .insert_interface_defaults(lowered.interface_defaults);
         vec![(format!("{object_stem}.o"), lowered.object)]
     }
 

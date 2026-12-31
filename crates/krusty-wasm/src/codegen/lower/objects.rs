@@ -942,10 +942,21 @@ impl Body<'_> {
         receiver: u32,
         args: &[u32],
     ) -> Result<(), Unsupported> {
-        let (function, ty) = self
+        let function = self
             .file_classes()?
             .laid_out_method(callable)
             .ok_or("a `super` call to a member of another file")?;
+        self.other_file_super_call(function, (params, ret), receiver, args)
+    }
+
+    /// A call of `function`, of type `ty`, that an earlier file defines for a `super` access.
+    pub(super) fn other_file_super_call(
+        &mut self,
+        (function, ty): (u32, u32),
+        (params, ret): (&[Ty], Ty),
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<(), Unsupported> {
         let (carried, results) = self
             .module
             .func_signature(ty)
@@ -1129,13 +1140,17 @@ impl Body<'_> {
             Callee::Super {
                 owner,
                 kind: IrSuperCallKind::PropertyGetter(property),
+                params,
+                ret,
                 ..
-            } => self.super_property(*owner, *property, false, receiver, args),
+            } => self.super_property((*owner, params, *ret), *property, false, receiver, args),
             Callee::Super {
                 owner,
                 kind: IrSuperCallKind::PropertySetter(property),
+                params,
+                ret,
                 ..
-            } => self.super_property(*owner, *property, true, receiver, args),
+            } => self.super_property((*owner, params, *ret), *property, true, receiver, args),
             Callee::Super { .. } => Err("a `super` call to a library member".to_string()),
             _ => Err("a member call through this calling convention".to_string()),
         }

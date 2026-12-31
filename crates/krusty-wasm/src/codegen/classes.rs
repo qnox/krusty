@@ -54,6 +54,7 @@ use krusty::backend::class_tables::{
     self, AnyMember, LaidOutSuperclass, NumberedClassTables, Representation, Slot, SlotKey,
     ANY_SLOTS,
 };
+use krusty::backend::interface_defaults::InterfaceMember;
 use krusty::backend::local_properties::RealizedLocalPropertyAccess;
 use krusty::backend::BackendClassifierSource;
 use krusty::fir::{CallableId, PropertyId, ResolvedPropertyOverrideTarget};
@@ -311,7 +312,7 @@ pub(super) struct FileClasses {
     /// The record of every superclass an earlier file laid out that a class here extends.
     laid_out: HashMap<TypeName, LaidOutClass>,
     /// The default bodies of the interfaces earlier files declare.
-    interface_defaults: HashMap<CallableId, (u32, u32)>,
+    interface_defaults: HashMap<InterfaceMember, (u32, u32)>,
     /// The function each slot of each class's table holds; empty for an interface.
     entries: Vec<Vec<Option<u32>>>,
     /// Each class's struct, then every struct it is declared a subtype of, nearest first; empty
@@ -340,20 +341,13 @@ pub(super) fn interface_defaults(
     ir: &IrFile,
     functions: &[Option<u32>],
     signatures: &[Option<u32>],
-) -> Vec<(CallableId, (u32, u32))> {
-    ir.checked_callable_functions
-        .iter()
-        .filter_map(|(&callable, &method)| {
-            let declaration = &ir.functions[method as usize];
-            declaration.body?;
-            let owner = ir.class_id_by_name(declaration.dispatch_receiver?)?;
-            let class = &ir.classes[owner as usize];
-            if !class.is_interface || class.ownership == krusty::ir::ClassOwnership::EarlierUnit {
-                return None;
-            }
+) -> Vec<(InterfaceMember, (u32, u32))> {
+    krusty::backend::interface_defaults::interface_default_bodies(ir)
+        .into_iter()
+        .filter_map(|(member, method)| {
             let function = (*functions.get(method as usize)?)?;
             let ty = (*signatures.get(method as usize)?)?;
-            Some((callable, (function, ty)))
+            Some((member, (function, ty)))
         })
         .collect()
 }
@@ -430,13 +424,18 @@ impl FileClasses {
             .map(|name| &self.laid_out[&name])
     }
 
+    /// The function and type of `member`'s default body, of an interface an earlier file declares.
+    pub(super) fn interface_default(&self, member: InterfaceMember) -> Option<(u32, u32)> {
+        self.interface_defaults.get(&member).copied()
+    }
+
     /// The function and type of `callable`, a method with a body of a superclass an earlier file
     /// laid out, or of an interface it declares.
     pub(super) fn laid_out_method(&self, callable: CallableId) -> Option<(u32, u32)> {
         self.laid_out
             .values()
             .find_map(|superclass| superclass.methods.get(&callable).copied())
-            .or_else(|| self.interface_defaults.get(&callable).copied())
+            .or_else(|| self.interface_default(InterfaceMember::Function(callable)))
     }
 
     /// What a later file extending each class of this file reads of it. `functions` and

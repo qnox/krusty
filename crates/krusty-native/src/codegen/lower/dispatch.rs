@@ -3,6 +3,7 @@
 
 use super::objects::{any_member, ktype, CheckedProperty, TYPE_OFFSET};
 use super::*;
+use krusty::backend::interface_defaults::InterfaceMember;
 use krusty::types::TypeName;
 
 /// The declaration a `super` call names: its class, its member, and how the frontend selected it.
@@ -1078,8 +1079,28 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 owner.render()
             )
         };
-        if kind != krusty::ir::IrSuperCallKind::Function {
-            return Err(outside());
+        let accessor = match kind {
+            krusty::ir::IrSuperCallKind::Function => None,
+            krusty::ir::IrSuperCallKind::PropertyGetter(property) => {
+                Some(InterfaceMember::Getter(property))
+            }
+            krusty::ir::IrSuperCallKind::PropertySetter(property) => {
+                Some(InterfaceMember::Setter(property))
+            }
+        };
+        if let Some(accessor) = accessor {
+            let (function, params, result) = self
+                .file
+                .laid_out
+                .interface_default(accessor)
+                .cloned()
+                .ok_or_else(outside)?;
+            let selected_result = selected_result.ok_or_else(outside)?;
+            let value = self.enter_object_function(&function, &params, receiver, args)?;
+            return match value {
+                Some(value) => self.convert(value, Some(result), selected_result),
+                None => Ok(None),
+            };
         }
         // An interface has no layout to record; its default body is the export its module
         // publishes for the member, which a `super` call enters directly.
@@ -1113,7 +1134,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 .laid_out
                 .get(owner)
                 .and_then(|record| record.methods.get(&callable))
-                .or_else(|| self.file.laid_out.interface_default(owner, callable))
+                .or_else(|| {
+                    self.file
+                        .laid_out
+                        .interface_default(InterfaceMember::Function(callable))
+                })
                 .cloned()
                 .ok_or_else(|| {
                     declined!(
@@ -1262,12 +1287,23 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             None => return Err(outside()),
         };
-        let id = self.file.import_object_function(&function)?;
+        self.enter_object_function(&function, &params, receiver, args)
+    }
+
+    /// A direct call of `function`, which an earlier file's object defines, on `receiver`.
+    fn enter_object_function(
+        &mut self,
+        function: &ObjectFunction,
+        params: &[Ty],
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let id = self.file.import_object_function(function)?;
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
         let mut arguments = vec![object];
-        arguments.extend(self.arguments(args, &params)?);
+        arguments.extend(self.arguments(args, params)?);
         if self.terminated {
             return Ok(None);
         }

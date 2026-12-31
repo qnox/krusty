@@ -118,11 +118,8 @@ pub struct Lowered {
     pub laid_out: Vec<(TypeName, LaidOutClass)>,
     /// The default bodies of this file's interfaces, which a later file's `super` call enters.
     pub(crate) interface_defaults: Vec<(
-        TypeName,
-        krusty::fx_hash::HashMap<
-            krusty::fir::CallableId,
-            super::super::laid_out_classes::InterfaceDefault,
-        >,
+        krusty::backend::interface_defaults::InterfaceMember,
+        super::super::laid_out_classes::InterfaceDefault,
     )>,
     /// Actual externally linkable descriptor definitions, signed by their producer class records.
     pub class_descriptors: Vec<(krusty::backend::KlibClassIdentity, String)>,
