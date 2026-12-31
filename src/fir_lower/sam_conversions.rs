@@ -371,9 +371,6 @@ impl BodyLowering<'_> {
     }
 }
 
-/// The frontend's lifting owner for a declaration that lifts nothing else: a file member, or
-/// `class:<name>` for a classifier member. A body that already lifts a callable keeps that
-/// callable's owner instead.
 /// Whether `body` is written in a local class or an anonymous object.
 fn in_local_classifier(
     index: &crate::fir::ResolvedModuleIndex,
@@ -389,6 +386,9 @@ fn in_local_classifier(
         })
 }
 
+/// The frontend's lifting owner for a declaration that lifts nothing else: a file member, or
+/// `class:<name>` for a classifier member. A body that already lifts a callable keeps that
+/// callable's owner instead.
 fn lifting_owner_label(
     index: &crate::fir::ResolvedModuleIndex,
     body: &crate::fir::FirBody,
