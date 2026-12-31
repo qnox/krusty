@@ -59,7 +59,6 @@ inlineClasses/annotatedPropertyWithInlineClassTypeInSignature.kt
 inlineClasses/annotationsOnHiddenConstructor.kt
 inlineClasses/constructor.kt
 inlineClasses/inlineClassMembersVisibility.kt
-inlineClasses/inlineClassTypeParametersInConstructor.kt
 inlineClasses/inlineClassWithManyKindsOfMembers.kt
 inlineClasses/jvmExposeBoxed/directive/sealedConstructor.kt
 inlineClasses/jvmExposeBoxed/directive/valueClassSecondaryConstructor.kt

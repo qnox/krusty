@@ -140,7 +140,7 @@ impl BodyLowering<'_> {
                             // consumes this producer-owned type rather than rediscovering it.
                             let ty = self.converted_type(part.value, part.conversion)?;
                             self.ir.set_logical_type(lowered, ty);
-                            Ok(lowered)
+                            Ok(self.unboxed_part(lowered, part.unboxed_as))
                         }
                     })
                     .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
@@ -1843,10 +1843,20 @@ impl BodyLowering<'_> {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
             | FirConversionKind::NumericClassConversion { to } => {
-                // A value of a scalar-bounded type parameter is first the scalar its bound leads
-                // to, and that scalar is then converted.
+                // A platform receiver is read as its own primitive first, so kotlinc unboxes a
+                // `Double!` with `doubleValue()` whatever it converts to. A value of a
+                // scalar-bounded type parameter is first the scalar its bound leads to. That
+                // primitive is then converted.
+                let receiver = source_type.platform_lower_bound();
                 let scalar = source_type.through_scalar_bound();
-                let operand = self.coerce_to_declared(expression, source_type, scalar);
+                let operand = if source_type.is_platform_nullable()
+                    && receiver.is_jvm_scalar()
+                    && receiver != to.get()
+                {
+                    self.lower_numeric_conversion(expression, receiver)
+                } else {
+                    self.coerce_to_declared(expression, source_type, scalar)
+                };
                 if scalar != source_type && scalar == to.get() {
                     operand
                 } else {
