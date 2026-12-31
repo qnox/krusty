@@ -22,12 +22,11 @@ fun <V> safeCall(sink: Sink<V>, value: V): String = sink.put(value?.same())
 
 fun <V> present(sink: Sink<V>, value: V): String = sink.put(value.same())
 
-fun <K, V> drop(map: MutableMap<K, V>, key: K, value: V, back: (V) -> V): Boolean =
-    map.remove(key, value?.let(back))
+fun <V> transformed(sink: Sink<V>, value: V, back: (V) -> V): String =
+    sink.put(value?.let(back))
 
 fun box(): String {
-    val map = mutableMapOf("a" to 1, "b" to 2)
     val got = generic(Member(), "x") + safeCall(Member(), "x") + present(Member(), "x") +
-        drop(map, "a", 1) { it } + map.keys
-    return if (got == "extension extension member true[b]") "OK" else "fail: $got"
+        transformed(Member(), "x") { it }
+    return if (got == "extension extension member extension ") "OK" else "fail: $got"
 }
