@@ -4,6 +4,7 @@
 //! something at all — a `field` reference, a capture, a contract call. They are arena walks over the
 //! index-based AST and carry no semantics of their own, so they live apart from the node set.
 
+use super::File;
 use super::*;
 
 fn any_fun_body_expr(body: &FunBody, predicate: &mut impl FnMut(ExprId) -> bool) -> bool {
@@ -68,6 +69,7 @@ pub(super) fn any_property_decl_expr(
 }
 
 pub(super) fn any_class_decl_expr(
+    file: &File,
     class: &ClassDecl,
     predicate: &mut impl FnMut(ExprId) -> bool,
 ) -> bool {
@@ -105,10 +107,13 @@ pub(super) fn any_class_decl_expr(
                 .copied()
                 .chain(entry.args.iter().copied())
                 .any(&mut *predicate)
-                || entry.init_order.iter().any(|step| match step {
-                    ClassInit::Block(body) => predicate(*body),
-                    ClassInit::PropInit(_) => false,
-                })
+                || file
+                    .enum_entry_init_order(entry)
+                    .iter()
+                    .any(|step| match step {
+                        ClassInit::Block(body) => predicate(*body),
+                        ClassInit::PropInit(_) => false,
+                    })
         })
     {
         return true;
@@ -134,7 +139,7 @@ pub(super) fn any_class_decl_expr(
             class
                 .enum_entries
                 .iter()
-                .flat_map(|entry| entry.methods.iter()),
+                .flat_map(|entry| file.enum_entry_methods(entry).iter()),
         )
         .any(|function| any_fun_decl_expr(function, predicate))
         || class
@@ -144,7 +149,7 @@ pub(super) fn any_class_decl_expr(
                 class
                     .enum_entries
                     .iter()
-                    .flat_map(|entry| entry.props.iter()),
+                    .flat_map(|entry| file.enum_entry_properties(entry).iter()),
             )
             .any(|property| any_property_decl_expr(property, predicate))
 }
