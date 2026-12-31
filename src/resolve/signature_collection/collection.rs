@@ -87,6 +87,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
 
     // Pass 2: resolve signatures/properties against the now-complete type universe.
     let mut table = SymbolTable::for_sources(files, target, frontend_plugins);
+    libraries.set_function_type_kinds(table.function_type_kinds());
     table
         .source_fragments
         .publish_replaced_expects(replaced_expects.iter().copied());

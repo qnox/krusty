@@ -3,27 +3,27 @@
 
 use std::sync::Arc;
 
-use crate::types::{Ty, TyKind, TypeName};
+use super::{ty_map_functions, Ty, TyKind, TypeName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FunctionTypeKind {
+pub struct FunctionTypeKind {
     /// The annotation that makes a function type one of this kind.
-    pub(crate) annotation: TypeName,
+    pub annotation: TypeName,
     /// The kind's classifiers without their arity: `FooFunction` of `FooFunction0`.
-    pub(crate) classifier_prefix: TypeName,
+    pub classifier_prefix: TypeName,
 }
 
 /// One compilation's kinds, in the order the plugins registered them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FunctionTypeKinds(Arc<[FunctionTypeKind]>);
+pub struct FunctionTypeKinds(Arc<[FunctionTypeKind]>);
 
 impl FunctionTypeKinds {
-    pub(crate) fn new(kinds: Vec<FunctionTypeKind>) -> Self {
+    pub fn new(kinds: Vec<FunctionTypeKind>) -> Self {
         Self(kinds.into())
     }
 
     /// `ty`, of the kind its own type-use annotation names. Any other type unchanged.
-    pub(crate) fn apply(&self, ty: Ty) -> Ty {
+    pub fn apply(&self, ty: Ty) -> Ty {
         let TyKind::Fun(signature) = ty.kind() else {
             return ty;
         };
@@ -33,13 +33,18 @@ impl FunctionTypeKinds {
         }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    /// `ty` with every function type inside it of the kind its annotation names.
+    pub fn apply_within(&self, ty: Ty) -> Ty {
+        ty_map_functions(ty, &|function| self.apply(function))
+    }
+
+    pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The annotation of the kind `ty` took although it is also `suspend`, which asks one
     /// function type to be of two kinds.
-    pub(crate) fn suspend_conflict(&self, ty: Ty) -> Option<TypeName> {
+    pub fn suspend_conflict(&self, ty: Ty) -> Option<TypeName> {
         let TyKind::Fun(signature) = ty.non_null().kind() else {
             return None;
         };
@@ -51,10 +56,7 @@ impl FunctionTypeKinds {
     }
 
     /// The kind that the first of `annotations` naming one names.
-    pub(crate) fn named_by(
-        &self,
-        mut annotations: impl Iterator<Item = TypeName>,
-    ) -> Option<TypeName> {
+    pub fn named_by(&self, mut annotations: impl Iterator<Item = TypeName>) -> Option<TypeName> {
         annotations.find_map(|annotation| {
             self.0
                 .iter()

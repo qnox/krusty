@@ -7,9 +7,9 @@ use krusty_plugin_api::fir::{FirQueryPlugin, ModuleHeaders};
 use krusty_plugin_api::ir::ClassName;
 use krusty_plugin_api::ModuleIrRefusal;
 
-use super::function_type_kinds::{FunctionTypeKind, FunctionTypeKinds};
 use crate::fx_hash::HashMap;
 use crate::types::classifier_type_name_of;
+use crate::types::{FunctionTypeKind, FunctionTypeKinds};
 
 /// The hosted plugins' answers, shared by every phase of one compilation. A question the plugins
 /// refuse is answered as if they had no say, and the refusal is reported after analysis.

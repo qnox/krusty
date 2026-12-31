@@ -439,7 +439,7 @@ impl NativePlugins {
     }
 
     /// The function type kinds the hosted plugins register.
-    pub(crate) fn function_type_kinds(&self) -> super::function_type_kinds::FunctionTypeKinds {
+    pub(crate) fn function_type_kinds(&self) -> crate::types::FunctionTypeKinds {
         self.hosted_queries
             .as_ref()
             .map(super::hosted_queries::HostedQueries::function_type_kinds)

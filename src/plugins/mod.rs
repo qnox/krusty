@@ -22,7 +22,6 @@ pub mod command_line;
 pub mod compose;
 mod convention;
 pub mod deps;
-pub(crate) mod function_type_kinds;
 pub mod hosted_queries;
 pub mod module_functions;
 pub mod parcelize;
@@ -1652,7 +1651,7 @@ fn external_classifier_candidates_with(
 pub struct PluginHost {
     plugins: Vec<Box<dyn IrPlugin>>,
     /// The function type kinds the compilation's hosted plugins register.
-    function_type_kinds: function_type_kinds::FunctionTypeKinds,
+    function_type_kinds: crate::types::FunctionTypeKinds,
 }
 
 impl PluginHost {
@@ -1660,14 +1659,11 @@ impl PluginHost {
         Self::default()
     }
 
-    pub(crate) fn set_function_type_kinds(
-        &mut self,
-        kinds: function_type_kinds::FunctionTypeKinds,
-    ) {
+    pub(crate) fn set_function_type_kinds(&mut self, kinds: crate::types::FunctionTypeKinds) {
         self.function_type_kinds = kinds;
     }
 
-    pub(crate) fn function_type_kinds(&self) -> &function_type_kinds::FunctionTypeKinds {
+    pub(crate) fn function_type_kinds(&self) -> &crate::types::FunctionTypeKinds {
         &self.function_type_kinds
     }
 

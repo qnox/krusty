@@ -11,6 +11,10 @@ use crate::types::{type_name, Ty, TyKind, TypeName};
 const PLATFORM_DEFAULT_IMPORT_PACKAGES: &[&str] = &["java.lang", "kotlin.jvm"];
 
 impl SemanticPlatform for JvmLibraries {
+    fn set_function_type_kinds(&self, kinds: &crate::types::FunctionTypeKinds) {
+        self.function_kinds.set_kinds(kinds);
+    }
+
     fn declaration_header(
         &self,
         classifier: TypeName,
