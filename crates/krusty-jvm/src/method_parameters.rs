@@ -382,19 +382,23 @@ pub(super) fn secondary_constructor_identities(
         physical_parameters.len(),
         "secondary constructor identities must match its physical JVM parameters"
     );
-    let mut parameters = owner_prefix.parameters.clone();
-    parameters.extend(constructor_prefix(
-        ir,
-        class,
-        constructor.prefix_params.len(),
-    ));
-    parameters.extend(
+    // The captured prefix is the primary constructor's, and so are its local-variable spellings,
+    // which differ from the `MethodParameters` names.
+    let mut prefix = crate::parameter_names::constructor_local_variables(ir, class);
+    prefix.truncate(constructor.prefix_params.len());
+    let mut names = owner_prefix
+        .parameters
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    names.extend(crate::ir_emit::capture_order::physical(ir, class, prefix));
+    names.extend(
         constructor
             .named_params
             .iter()
-            .map(|(name, _)| parameter(name.clone(), 0)),
+            .map(|(name, _)| Some(name.clone())),
     );
-    parameters.into_iter().map(|(name, _)| name).collect()
+    names
 }
 
 pub(super) fn enum_constructor(class: &IrClass) -> Vec<MethodParameter> {

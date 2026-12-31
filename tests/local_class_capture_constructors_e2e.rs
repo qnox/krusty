@@ -703,3 +703,11 @@ fun box(): String {
         "ConstructorInitReceiverRemap",
     );
 }
+
+#[test]
+fn a_secondary_constructor_names_its_captured_receiver_as_the_primary_does() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/localClassSecondaryConstructorNamesItsCapturedReceiver.kt"),
+        "localClassSecondaryConstructorNamesItsCapturedReceiver",
+    );
+}
