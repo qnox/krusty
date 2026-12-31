@@ -433,6 +433,18 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<No
         return;
     }
     let mut method = body.snapshot();
+    let positions = Positions::new(&method);
+    let ids = body.insns.ids();
+    let around_saved_stack = method.inline_local_ranges.iter().any(|range| {
+        ids[positions.nodes(range.start, range.end)]
+            .iter()
+            .any(|id| saved.contains(id))
+    });
+    // A body the preprocessing still changes holds accesses kotlinc's sorter never meets. Its
+    // ranges wait for the pass that folds them, unless a saved operand stack was laid out here.
+    if !around_saved_stack && preprocess_spliced_bodies(&mut method.clone()) {
+        return;
+    }
     // The order is the one kotlinc's sorter meets after `preprocessNodeBeforeInline`: a temporary
     // folded later (an elvis temporary whose slot a following local reuses) must not be met first.
     let (changed, boundaries) = sort_ranges(&mut method, true);
