@@ -557,8 +557,17 @@ impl Body<'_> {
         }
         // The module's interface numbers hold what the checked plan places there
         // (`class_tables::lambda_object`), the same object every backend builds.
-        if let krusty::ir::IrSamMethod::Module(method) = target.method_target {
-            self.implement_lambda_object(record, invoke, method, target)?;
+        // An interface of the module whose converted member is the `invoke` of a function type it
+        // extends has numbers of its own too, for the members it declares with bodies.
+        let numbered = match target.method_target {
+            krusty::ir::IrSamMethod::Module(_) => true,
+            krusty::ir::IrSamMethod::FunctionTypeInvoke => {
+                self.numbers.interface(target.classifier).is_some()
+            }
+            krusty::ir::IrSamMethod::External(_) => false,
+        };
+        if numbered {
+            self.implement_lambda_object(record, invoke, target)?;
         } else if target
             .default_methods
             .iter()
@@ -673,7 +682,6 @@ impl Body<'_> {
         &mut self,
         record: crate::interface_dispatch::ClassRef,
         invoke: u32,
-        method: krusty::fir::CallableId,
         target: &krusty::ir::IrSamTarget,
     ) -> Result<(), Unsupported> {
         use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
@@ -689,11 +697,16 @@ impl Body<'_> {
             .find(|frame| frame.method == Some(target.method_target))
             .ok_or("a functional interface without its checked selected dispatch frame")?;
         let (frame_params, frame_result) = (frame.parameters.clone(), frame.result);
-        let (method_params, method_result) = self
-            .numbers
-            .function_carriers(PlanKey::Callable(method))
-            .map(|(params, result)| (params.to_vec(), result))
-            .ok_or("an interface member with no carriers")?;
+        // `None` for a function type's `invoke`, which the function value answers by itself.
+        let method_carriers = object
+            .method
+            .map(|method| {
+                self.numbers
+                    .function_carriers(PlanKey::Callable(method))
+                    .map(|(params, result)| (params.to_vec(), result))
+                    .ok_or("an interface member with no carriers")
+            })
+            .transpose()?;
         let ir = self.ir;
         for (number, entry) in object.entries {
             let function = |index: u32| {
@@ -705,8 +718,10 @@ impl Body<'_> {
             };
             let (member, function) = match entry {
                 LambdaEntry::Lambda => {
-                    let member =
-                        self.sam_numbered_member(number, method_params.clone(), method_result)?;
+                    let (params, result) = method_carriers
+                        .clone()
+                        .ok_or("a lambda entry without its converted member")?;
+                    let member = self.sam_numbered_member(number, params, result)?;
                     let thunk = self.sam_dispatch_thunk(
                         invoke,
                         member,
@@ -803,6 +818,34 @@ impl Body<'_> {
                 .objects
                 .interfaces
                 .implement(record, member, function)?;
+        }
+        for (arity, callable) in object.function_defaults {
+            let (params, result) = self
+                .numbers
+                .function_carriers(PlanKey::Callable(callable))
+                .map(|(params, result)| (params.to_vec(), result))
+                .ok_or("a function type's default with no carriers")?;
+            let body = match ir.checked_callable_functions.get(&callable) {
+                Some(&function) => self.functions.get(function as usize).copied().flatten(),
+                None => self.calls.module(callable),
+            }
+            .ok_or("an interface default with no emitted body")?;
+            let protocol = self
+                .runtime
+                .objects
+                .interfaces
+                .function_invoke(self.module, arity);
+            let any = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
+            let bridge = self.sam_default_bridge(
+                body,
+                protocol,
+                (&vec![any; arity], any),
+                (&params, result),
+            )?;
+            self.runtime
+                .objects
+                .interfaces
+                .implement(record, protocol, bridge)?;
         }
         Ok(())
     }

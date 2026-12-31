@@ -175,15 +175,10 @@ impl Filler<'_> {
             .laid_out_superclass
             .map(|name| &self.laid_out[&name]);
         // An object of this class can be made, so every number it implements has to reach a body.
-        // A class whose every enum entry has a body is not instantiable as itself: each entry is a
-        // subclass with a table of its own.
-        let entries_carry_it = class.superclass == crate::types::wk::kotlin_enum()
-            && !class.enum_entries.is_empty()
-            && class
-                .enum_entries
-                .iter()
-                .all(|entry| entry.subclass.is_some());
-        let instantiable = !class.is_interface && !class.is_abstract && !entries_carry_it;
+        // Where the enum entries are the only instances, each has a table of its own.
+        let instantiable = !class.is_interface
+            && !class.is_abstract
+            && !class.is_instantiated_only_by_enum_entries();
         let vtable = &self.tables[id as usize].vtable;
         let mut table = vec![InterfaceEntry::Slot(Slot::Abstract); last as usize + 1];
         let mut members = HashMap::default();

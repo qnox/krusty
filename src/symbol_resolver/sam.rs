@@ -80,6 +80,7 @@ pub(crate) struct SamMethodFrame {
     pub(crate) declaration: Option<SamMethodDeclaration>,
     pub(crate) parameters: Vec<Ty>,
     pub(crate) result: Ty,
+    pub(crate) answers_function_invoke: bool,
 }
 
 impl SamMethodFrame {
@@ -88,6 +89,7 @@ impl SamMethodFrame {
             declaration: declaration.declaration,
             parameters: declaration.member.params.clone(),
             result: declaration.member.ret,
+            answers_function_invoke: false,
         }
     }
 }
@@ -430,11 +432,17 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
             .iter()
             .any(|declaration| !declaration.member.is_abstract())
         {
+            let answers_function_invoke = overridden.iter().any(|declaration| {
+                declaration.declaration == Some(SamMethodDeclaration::FunctionTypeInvoke)
+            });
             default_methods.extend(
                 nearest
                     .iter()
                     .filter(|declaration| !declaration.member.is_abstract())
-                    .map(SamMethodFrame::of),
+                    .map(|declaration| SamMethodFrame {
+                        answers_function_invoke,
+                        ..SamMethodFrame::of(declaration)
+                    }),
             );
             continue;
         }
@@ -573,6 +581,7 @@ fn property_default_frames(property: &crate::libraries::PropertyInfo) -> Vec<Sam
             declaration: Some(SamMethodDeclaration::External(identity)),
             parameters: accessor.params.clone(),
             result: accessor.ret,
+            answers_function_invoke: false,
         })
     };
     frame(&property.getter)

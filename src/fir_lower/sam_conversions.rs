@@ -25,6 +25,7 @@ pub(super) fn ir_sam_frames(
             method: frame.method.map(ir_sam_method),
             parameters: frame.parameters.iter().map(|ty| ty.get()).collect(),
             result: frame.result.get(),
+            answers_function_invoke: frame.answers_function_invoke,
         })
         .collect()
 }

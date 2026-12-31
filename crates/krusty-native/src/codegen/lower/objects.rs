@@ -1047,7 +1047,7 @@ impl<'a> FileLowering<'a> {
                 interfaces.push(descriptor);
             }
         }
-        let function_invokes = self
+        let mut function_invokes = self
             .model
             .function_invokes(class)
             .iter()
@@ -1058,6 +1058,9 @@ impl<'a> FileLowering<'a> {
                     .ok_or_else(|| "a function bridge slot outside the class table".to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
+        if instantiable {
+            self.inherited_default_invokes(class, &base, &mut function_invokes)?;
+        }
         let walk = self.define_walk_members(class, &base)?;
         let (qualified_name, simple_name, class_names) = self.reflection_names(class);
         if instantiable {
