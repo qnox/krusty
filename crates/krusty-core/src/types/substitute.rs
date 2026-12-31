@@ -130,22 +130,29 @@ fn compose_out_projection(inner: Ty) -> Ty {
 enum BoundNarrowing {
     /// The binding was validated when its classifier was formed; read it unchanged.
     Keep,
-    /// Strip the binding's `?`.
+    /// Strip the binding's `?`, unless [`binding_satisfies_bound`].
     NonNull,
     /// The occurrence is a written `T & Any`: the binding becomes `binding & Any`, which keeps a
     /// type parameter's identity (`V` becomes `V & Any`).
     DefinitelyNonNull,
-    /// The occurrence is Java's flexible `T!`: a not-null reference binding becomes its flexible
-    /// `binding!`. A nullable or flexible binding already says all it can, and a type variable
-    /// binding keeps its own identity.
+    /// The occurrence is Java's flexible `T!`: a not-null binding becomes its flexible `binding!`,
+    /// a primitive one included, since a Java type variable holds its boxed form. A nullable or
+    /// flexible binding already says all it can, and a type variable binding keeps its own
+    /// identity.
     Flexible,
+}
+
+/// Whether a type parameter bounded by `bound` reads `binding` as it is: the bound admits `null`,
+/// or the binding is a flexible `T!`, which satisfies a not-null bound and keeps both of its faces.
+pub fn binding_satisfies_bound(binding: Ty, bound: Ty) -> bool {
+    bound.upper_bound_admits_null() || binding.is_platform_nullable()
 }
 
 /// A binding read at a flexible occurrence `T!`.
 fn flexible_binding(binding: Ty) -> Ty {
     if !binding.is_nullable()
         && !binding.is_platform_nullable()
-        && binding.is_reference()
+        && (binding.is_reference() || binding.scalar_value_repr().is_some())
         && !binding.is_ty_param()
     {
         Ty::platform_nullable(binding)
@@ -168,9 +175,10 @@ where
             .map(Ty::raw_binding_read)
             .map(|binding| match narrowing(name.as_str(), bound) {
                 BoundNarrowing::Flexible => flexible_binding(binding),
-                _ if bound.upper_bound_admits_null() => binding,
                 BoundNarrowing::Keep => binding,
+                BoundNarrowing::NonNull if binding_satisfies_bound(binding, bound) => binding,
                 BoundNarrowing::NonNull => binding.non_null(),
+                BoundNarrowing::DefinitelyNonNull if bound.upper_bound_admits_null() => binding,
                 BoundNarrowing::DefinitelyNonNull => binding.non_null().definitely_non_null(),
             })
             .unwrap_or_else(|| {
@@ -663,7 +671,10 @@ pub fn ty_replace_formals_along(
 
 /// The type parameters `ty` names outside the supplied declaration scope, each as the type that
 /// names it (its bound included), in first-occurrence order and without repeating the same name.
+/// When a shallower reference carries only the default `kotlin/Any?` bound and a later occurrence
+/// carries an explicit bound, the existing entry is upgraded in place.
 pub fn undeclared_type_parameters<F: TyParamKey>(ty: Ty, names: &[F], out: &mut Vec<Ty>) {
+    let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
     let found = std::cell::RefCell::new(Vec::new());
     ty.mentions_marker(&|occurrence| {
         if let TyKind::TyParam(name, _) = occurrence.kind() {
@@ -675,7 +686,16 @@ pub fn undeclared_type_parameters<F: TyParamKey>(ty: Ty, names: &[F], out: &mut 
     });
     for parameter in found.into_inner() {
         let name = parameter.ty_param_name();
-        if !out.iter().any(|existing| existing.ty_param_name() == name) {
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|existing| existing.ty_param_name() == name)
+        {
+            if existing.ty_param_bound() == Some(default_bound)
+                && parameter.ty_param_bound() != Some(default_bound)
+            {
+                *existing = parameter;
+            }
+        } else {
             out.push(parameter);
         }
     }
@@ -955,5 +975,21 @@ mod tests {
             ty_subst_applied_arguments(template, &bindings),
             Ty::obj_args("sample/Box", &[nullable])
         );
+    }
+
+    #[test]
+    fn undeclared_type_parameters_upgrades_default_bound_in_first_occurrence_order() {
+        let implicit = Ty::nullable(Ty::obj("kotlin/Any"));
+        let shallow_t = Ty::ty_param("T", implicit);
+        let bounded_t = Ty::ty_param("T", Ty::obj("kotlin/CharSequence"));
+        let other_u = Ty::ty_param("U", implicit);
+        let carrier = Ty::obj_args("sample/Pair", &[shallow_t, other_u]);
+        let bounded_carrier = Ty::obj_args("sample/Box", &[bounded_t]);
+
+        let mut found = Vec::new();
+        let none: &[String] = &[];
+        undeclared_type_parameters(carrier, none, &mut found);
+        undeclared_type_parameters(bounded_carrier, none, &mut found);
+        assert_eq!(found, vec![bounded_t, other_u]);
     }
 }

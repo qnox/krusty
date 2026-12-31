@@ -17,6 +17,16 @@ pub(super) struct SafeCallChainState {
     null_results: HashMap<Label, u32>,
     /// The safe-call blocks nested inside a chain whose outermost block already marked the chain.
     members: HashSet<u32>,
+    /// Safe-call receiver temporaries whose slot was reused from a stable local rather than
+    /// entered into `FrameMap`.
+    reused_receivers: HashSet<u32>,
+    /// The temporary a safe-call guard's selector result is stored in, keyed by that guard:
+    /// kotlinc declares it before the selector is evaluated, so the selector's own temporaries sit
+    /// above it.
+    selector_result_holds: HashMap<u32, (u32, Ty)>,
+    /// The declarations of the temporaries of the later links of folded elvis chains, found on
+    /// first use.
+    elvis_chain_links: std::cell::OnceCell<HashSet<u32>>,
 }
 
 impl SafeCallChainState {
@@ -53,6 +63,18 @@ impl SafeCallChainState {
         self.null_results.remove(&exit)
     }
 
+    pub(super) fn hold_selector_result(&mut self, guard: u32, temporary: u32, ty: Ty) {
+        self.selector_result_holds.insert(guard, (temporary, ty));
+    }
+
+    pub(super) fn take_selector_result_hold(&mut self, guard: u32) -> Option<(u32, Ty)> {
+        self.selector_result_holds.remove(&guard)
+    }
+
+    pub(super) fn elvis_chain_links(&self, find: impl FnOnce() -> HashSet<u32>) -> &HashSet<u32> {
+        self.elvis_chain_links.get_or_init(find)
+    }
+
     pub(super) fn mark_member(&mut self, block: u32) {
         self.members.insert(block);
     }
@@ -63,6 +85,14 @@ impl SafeCallChainState {
 
     pub(super) fn is_member(&self, block: u32) -> bool {
         self.members.contains(&block)
+    }
+
+    pub(super) fn mark_reused_receiver(&mut self, index: u32) {
+        self.reused_receivers.insert(index);
+    }
+
+    pub(super) fn is_reused_receiver(&self, index: u32) -> bool {
+        self.reused_receivers.contains(&index)
     }
 }
 
@@ -107,6 +137,7 @@ impl Emitter<'_> {
             return false;
         }
         self.slots.insert(temporary, (slot, ty));
+        self.safe_call_chains.mark_reused_receiver(temporary);
         true
     }
 
@@ -118,8 +149,17 @@ impl Emitter<'_> {
             {
                 return true;
             }
+            // A lambda's body is its own codegen in kotlinc (a spliced one is expanded where the
+            // call places it), so a suspension in it never sits between the guard's load and the
+            // selector's.
+            let body = match self.ir.expr(expression) {
+                IrExpr::Lambda { inline_body, .. } => *inline_body,
+                _ => None,
+            };
             krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
-                pending.push(child);
+                if Some(child) != body {
+                    pending.push(child);
+                }
             });
         }
         false
@@ -205,6 +245,42 @@ impl Emitter<'_> {
                     if safe_call_selector_boundary(self.ir, *selector) == value
             ) && crate::line_numbers::is_elvis_operand(self.ir, block)
         })
+    }
+
+    /// The call a discarded safe call's selector reads at its declared type, and the class its
+    /// erased generic result is narrowed to before the discard: kotlinc writes `checkcast T; pop`.
+    /// A scalar `T` is narrowed to its box, never unboxed.
+    pub(super) fn erased_selector_narrowing(&self, arm: u32, selector: u32) -> Option<(u32, Ty)> {
+        if arm != selector {
+            return None;
+        }
+        let mut current = arm;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(current)
+        {
+            let target = super::ir_ty_to_jvm(&type_operand);
+            let narrowed = if target.is_jvm_scalar() {
+                target.boxed_ref()
+            } else {
+                Some(target).filter(|ty| ty.is_reference() && !super::jvm_is_erased_top(*ty))
+            };
+            if let Some(narrowed) = narrowed.filter(|narrowed| {
+                (self.is_call_result_boundary(current, arg)
+                    || (matches!(self.ir.expr(arg), IrExpr::MethodCall { .. })
+                        && super::jvm_is_erased_top(self.value_ty(arg))))
+                    && self.value_ty(arg).is_reference()
+                    && !self.value_ty(arg).is_jvm_scalar()
+                    && !krusty::jvm::names::same_type_descriptor(self.value_ty(arg), *narrowed)
+            }) {
+                return Some((arg, narrowed));
+            }
+            current = arg;
+        }
+        None
     }
 
     /// Keep a discarded nullable scalar through the safe call's join. The JVM optimizer

@@ -6,7 +6,7 @@
 use super::{FnSig, IntersectionParts, Ty, TyList, TyParamName, TypeName};
 
 /// One layer of a [`Ty`], with its component types by value.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(crate::canonical::Canonical, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum TyKind {
     Unit,
     /// A reference type by internal name (e.g. `demo/Point`), with its generic type arguments
@@ -99,11 +99,11 @@ pub enum TyKind {
 }
 
 /// The identity of one capture of a projected type argument.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(crate::canonical::Canonical, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct CaptureId(pub u32);
 
 /// The resolved classifier parameter whose projection introduced a capture.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(crate::canonical::Canonical, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct CaptureOrigin {
     pub classifier: TypeName,
     pub argument: u32,
@@ -111,7 +111,7 @@ pub struct CaptureOrigin {
 
 /// The bounds a capture was made with: the use-site projection it replaces and the bounds that
 /// projection and the argument's formal give it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(crate::canonical::Canonical, Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct CaptureBounds {
     /// The projected argument as written (`StarProjection`, `OutProjection` or `InProjection`).
     pub projection: Ty,

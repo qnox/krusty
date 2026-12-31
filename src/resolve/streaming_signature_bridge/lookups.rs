@@ -1214,10 +1214,12 @@ impl ProductionSignatureSemantics<'_> {
                                 })
                                 .collect()
                         })
-                        .ok_or(super::super::MissingContextParameter {
-                            index: 0,
-                            ty: Ty::Error,
-                        })
+                        .ok_or(super::super::MissingContextParameters(vec![
+                            super::super::MissingContextParameter {
+                                index: 0,
+                                ty: Ty::Error,
+                            },
+                        ]))
                 },
                 is_spread_arg: &|argument| argument_kinds[argument].is_spread(),
                 unit_coerced_lambda: &|_, _, _| None,

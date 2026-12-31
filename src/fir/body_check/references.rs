@@ -72,7 +72,9 @@ impl BodyFirChecker<'_> {
                         span.ok_or_else(|| {
                             self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
                         })?,
-                        classifier,
+                        crate::libraries::function_classifiers::class_literal_classifier(
+                            classifier,
+                        ),
                     )?),
                     value: None,
                 }),

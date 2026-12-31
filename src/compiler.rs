@@ -5,13 +5,12 @@ mod backend_handoff;
 mod builtin_implementations;
 mod capture_storage;
 mod checked_body_observer;
+pub(crate) mod checked_klib_bodies;
 mod declaration_metadata;
 mod dependency_body_emission;
 mod dependency_inline_serialization;
 mod dependency_inline_templates;
-mod diagnostic_recovery;
 mod emission_session;
-mod local_visibility;
 mod lowering_failure;
 mod metadata_handoff;
 mod module_transform;
@@ -19,16 +18,17 @@ mod module_transform;
 mod streaming_tests;
 mod target_emission;
 
-use crate::ast::File;
 pub use crate::backend::{Artifact, Backend, CheckedIrFile};
 use crate::diag::{DiagSink, Span};
+use crate::frontend::pass_two::{active_body_check_groups, check_body_group, ActiveBodyGroup};
+use crate::frontend::recover_pass_two_diagnostics;
 use crate::frontend::StreamingSourceSetAnalysis;
+pub use crate::frontend::{check_frontend_only, FrontendCensus, FrontendFailure, FrontendStage};
 pub use artifact_origin::ArtifactOrigin;
 pub(crate) use checked_body_observer::{
     CheckedBodyObserver, NoObserver, ObservedBody, ObservedDeclarationUnit, ObservedModule,
     ObservedSource,
 };
-use diagnostic_recovery::recover_pass_two_diagnostics;
 pub use emission_session::{EmissionSession, EmittedDependencyModule};
 pub use module_transform::{
     inline_body_was_expanded, CheckedModuleTransform, ModuleFile, ModuleTransformContext,
@@ -199,28 +199,14 @@ fn emit_analyzed_module<B: Backend, O: CheckedBodyObserver, T: CheckedModuleTran
         match mode {
             ModuleTransformMode::None => {}
             ModuleTransformMode::Transform(transform) => {
-                module.transform(
-                    transform,
-                    &index,
-                    &backend.dispatched_dependency_classes(),
-                    backend.same_module_inlining(),
-                    backend.expands_dependency_inline_calls(),
-                    diags,
-                );
+                module.transform(transform, &index, backend, diags);
             }
             ModuleTransformMode::Observing {
                 observer,
                 into_transform,
             } => {
                 let mut transform = into_transform(observer);
-                module.transform(
-                    &mut transform,
-                    &index,
-                    &backend.dispatched_dependency_classes(),
-                    backend.same_module_inlining(),
-                    backend.expands_dependency_inline_calls(),
-                    diags,
-                );
+                module.transform(&mut transform, &index, backend, diags);
             }
         }
         crate::trace_compiler!("phase", "transform the module {:?}", phase_clock.elapsed());
@@ -764,10 +750,14 @@ fn emit_analyzed_into<B: Backend>(
                 text: source.text(),
                 stems,
                 origins: source_map.origins(),
+                index: &index,
                 source_annotation_defaults: source_annotation_defaults.as_ref(),
                 common_expect_aliases: source.is_common().then_some(&common_expect_aliases),
                 common_ir_coroutines: common_ir_preparation.is_some(),
                 dispatched_classes: &dispatched_classes,
+                added_constructors: common_ir_preparation
+                    .and_then(|preparation| preparation.target_calls)
+                    .and_then(|calls| calls.added_constructors),
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),
                 klib_first_stage_inlining: features
                     .has("IrIntraModuleInlinerBeforeKlibSerialization"),
@@ -1077,385 +1067,6 @@ pub(crate) fn lower_analyzed_observing(
     );
 }
 
-#[derive(Debug)]
-struct BodyCheckGroup {
-    root: crate::fir::DeclarationId,
-    bodies: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
-    work: Vec<crate::fir::BodyWorkItem>,
-    /// Local and anonymous classifiers declared inside this group's bodies. Checking those bodies
-    /// checks them, so their declaration metadata is handed off with this group's result.
-    local_classifiers: Vec<crate::fir::DeclarationId>,
-}
-
-/// Partition one active source's stable work by the parser declaration subtree needed to recreate
-/// its lexical scopes. Named classifiers are independently reparsed roots; local/anonymous
-/// classifiers remain with the enclosing callable that introduces them.
-fn body_check_groups(
-    work: Vec<(crate::fir::DeclarationId, crate::fir::BodyWorkItem)>,
-) -> Vec<BodyCheckGroup> {
-    let mut groups = Vec::<(crate::fir::DeclarationId, BodyCheckGroup)>::new();
-    for (root, unit) in work {
-        crate::trace_compiler!(
-            "fir",
-            "Pass 2 group body={:?} kind={:?} root={root:?}",
-            unit.declaration,
-            unit.kind,
-        );
-        let position = groups
-            .iter()
-            .position(|(candidate, _)| *candidate == root)
-            .unwrap_or_else(|| {
-                groups.push((
-                    root,
-                    BodyCheckGroup {
-                        root,
-                        bodies: crate::fx_hash::HashSet::default(),
-                        work: Vec::new(),
-                        local_classifiers: Vec::new(),
-                    },
-                ));
-                groups.len() - 1
-            });
-        let group = &mut groups[position].1;
-        group.bodies.insert(unit.declaration);
-        group.work.push(unit);
-    }
-    groups.into_iter().map(|(_, group)| group).collect()
-}
-
-/// Reconstruct checker roots from the one parser unit that is live now. Source containment is
-/// consulted only inside that unit to repair parser-hoisted local classifiers; no resulting root
-/// survives the callback.
-fn active_body_check_groups(
-    mut work: Vec<crate::fir::BodyWorkItem>,
-    file: &File,
-    active: &crate::fir::ActiveSourceDeclarations,
-    index: &crate::fir::ResolvedModuleIndex,
-) -> Vec<BodyCheckGroup> {
-    fn ordinary_root(
-        declaration: crate::fir::DeclarationId,
-        index: &crate::fir::ResolvedModuleIndex,
-    ) -> crate::fir::DeclarationId {
-        crate::fir::checker_root(
-            index,
-            declaration,
-            |declaration| index.declaration_anchor(declaration),
-            |declaration| index.local_classifier_lexical_root(declaration),
-        )
-    }
-
-    // Parser hoisting may enumerate a local classifier before the executable declaration that
-    // creates it. Check by the live unit's lexical order so the enclosing body publishes capture
-    // state before a nested member consumes it. This ordering is computed from the active AST and
-    // disappears with it; no Pass-1 coordinate participates.
-    work.sort_by_key(|unit| {
-        active
-            .span(file, unit.declaration)
-            .map_or((u32::MAX, u32::MAX, unit.declaration), |span| {
-                (span.lo, span.hi, unit.declaration)
-            })
-    });
-    let declarations = work.iter().map(|unit| unit.declaration).collect::<Vec<_>>();
-    let mut rooted = Vec::with_capacity(work.len());
-    for unit in work {
-        let mut root = ordinary_root(unit.declaration, index);
-        let root_is_orphaned_local_classifier =
-            index.declaration_anchor(root).is_some_and(|anchor| {
-                anchor.kind == crate::fir::DeclarationKind::Classifier
-                    && anchor.owner.is_none()
-                    && index.declaration_header(root).is_some_and(|header| {
-                        header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
-                    })
-            });
-        if root_is_orphaned_local_classifier {
-            if let Some(classifier_span) = active.span(file, root) {
-                if let Some(enclosing) = declarations
-                    .iter()
-                    .copied()
-                    .filter(|candidate| *candidate != root)
-                    .filter_map(|candidate| {
-                        active.span(file, candidate).map(|span| (candidate, span))
-                    })
-                    .filter(|(_, span)| {
-                        span.lo <= classifier_span.lo
-                            && classifier_span.hi <= span.hi
-                            && *span != classifier_span
-                    })
-                    .min_by_key(|(_, span)| span.hi - span.lo)
-                    .map(|(candidate, _)| candidate)
-                {
-                    root = ordinary_root(enclosing, index);
-                }
-            }
-        }
-        rooted.push((root, unit));
-    }
-    let mut groups = body_check_groups(rooted);
-    // Declaration annotations and other checked header metadata are consumed during this same
-    // bounded Pass-2 reparse. A classifier with no executable body (most notably an interface or
-    // annotation class) still needs one semantic group, and so does a top-level property or
-    // function without one (a `lateinit var`, an `external fun`); tying metadata handoff to body
-    // presence silently dropped their annotations, `@set:JvmName` among them. This group selects
-    // no body and retains no syntax/FIR after the callback.
-    for declaration in active.stable_declarations().filter(|declaration| {
-        index
-            .declaration_header(*declaration)
-            .is_some_and(|header| match header.kind {
-                crate::fir::DeclarationKind::Classifier => true,
-                crate::fir::DeclarationKind::Property | crate::fir::DeclarationKind::Function => {
-                    index
-                        .declaration_anchor(*declaration)
-                        .is_some_and(|anchor| anchor.owner.is_none())
-                }
-                _ => false,
-            })
-    }) {
-        if groups.iter().any(|group| group.root == declaration) {
-            continue;
-        }
-        // A local classifier is checked with the body that declares it, so its metadata belongs
-        // to the innermost group whose root encloses it. A group of its own would check nothing.
-        let local = index
-            .declaration_header(declaration)
-            .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS));
-        let enclosing = local
-            .then(|| active.span(file, declaration))
-            .flatten()
-            .and_then(|classifier_span| {
-                groups
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, group)| !group.work.is_empty())
-                    .filter_map(|(position, group)| {
-                        active.span(file, group.root).map(|span| (position, span))
-                    })
-                    .filter(|(_, span)| {
-                        span.lo <= classifier_span.lo && classifier_span.hi <= span.hi
-                    })
-                    .min_by_key(|(_, span)| span.hi - span.lo)
-                    .map(|(position, _)| position)
-            });
-        if let Some(position) = enclosing {
-            groups[position].local_classifiers.push(declaration);
-            continue;
-        }
-        groups.push(BodyCheckGroup {
-            root: declaration,
-            bodies: crate::fx_hash::HashSet::default(),
-            work: Vec::new(),
-            local_classifiers: Vec::new(),
-        });
-    }
-    groups.sort_by_key(|group| {
-        active
-            .span(file, group.root)
-            .map_or((u32::MAX, u32::MAX, group.root), |span| {
-                (span.lo, span.hi, group.root)
-            })
-    });
-    groups
-}
-
-fn check_body_group(
-    active_group: ActiveBodyGroup<'_>,
-    symbols: &crate::resolve::PassTwoSymbols,
-    index: &mut crate::fir::ResolvedModuleIndex,
-    diags: &mut DiagSink,
-) -> Option<crate::resolve::TypeInfo> {
-    let ActiveBodyGroup {
-        file: active_file,
-        declarations: active,
-        raw_source,
-        source: source_id,
-        group,
-        streamed_cache,
-    } = active_group;
-    let diagnostics_start = diags.diags.len();
-    let selected_roots =
-        crate::fx_hash::HashSet::from_iter([active.span(active_file, group.root)?]);
-    let body_spans = group
-        .bodies
-        .iter()
-        .filter_map(|declaration| active.span(active_file, *declaration))
-        .collect::<Vec<_>>();
-    if body_spans.len() != group.bodies.len() {
-        let missing = group
-            .bodies
-            .iter()
-            .filter(|declaration| active.span(active_file, **declaration).is_none())
-            .copied()
-            .collect::<Vec<_>>();
-        crate::trace_compiler!(
-            "fir",
-            "active body declarations without parser bindings root={:?} missing={missing:?}",
-            group.root,
-        );
-        diags.internal_error(
-            Span::new(0, 0),
-            "internal error: active body declaration has no parser binding",
-        );
-        return None;
-    }
-    // A constructor, initializer, accessor, and nested anonymous member can legitimately share the
-    // same enclosing expression span. The checker selects syntax regions, so deduplicate only after
-    // proving that every stable body declaration has an active parser binding.
-    let mut selected_bodies = body_spans
-        .into_iter()
-        .collect::<crate::fx_hash::HashSet<_>>();
-    if selected_bodies.len() != group.bodies.len() {
-        crate::trace_compiler!(
-            "fir",
-            "active body declarations share parser spans root={:?} bindings={:?}",
-            group.root,
-            group
-                .bodies
-                .iter()
-                .map(|declaration| (*declaration, active.span(active_file, *declaration)))
-                .collect::<Vec<_>>(),
-        );
-    }
-    // A local declaration's stable owner chain names the executable declarations whose lexical
-    // scopes introduce it. Re-enter those ancestor bodies during this active reparse so nested
-    // class headers, captures, and local bindings are checked on their real tower rungs. They are
-    // traversal-only: `group.work` still contains only the requested ordinary FIR bodies, and these
-    // transient parser spans disappear with the callback.
-    for &body in &group.bodies {
-        let mut current = body;
-        while let Some(owner) = index
-            .declaration_header(current)
-            .and_then(|header| header.owner)
-            .or_else(|| {
-                index
-                    .declaration_anchor(current)
-                    .and_then(|anchor| anchor.owner)
-            })
-        {
-            if owner == group.root {
-                if !index
-                    .declaration_header(owner)
-                    .is_some_and(|header| header.kind == crate::fir::DeclarationKind::Classifier)
-                {
-                    if let Some(span) = active.span(active_file, owner) {
-                        selected_bodies.insert(span);
-                    }
-                }
-                break;
-            }
-            if let Some(span) = active.span(active_file, owner) {
-                selected_bodies.insert(span);
-            }
-            current = owner;
-        }
-    }
-    let metadata_classifiers = std::iter::once(group.root)
-        .chain(group.local_classifiers.iter().copied())
-        .collect::<Vec<_>>();
-    let mut info = crate::resolve::check_selected_declarations_in_pass_two(
-        crate::resolve::SourceFileUnit {
-            file: active_file,
-            file_index: raw_source as u32,
-        },
-        crate::resolve::SpanBodySelection {
-            declarations: &selected_roots,
-            bodies: &selected_bodies,
-            stable_bodies: &group.bodies,
-            metadata_classifiers: &metadata_classifiers,
-        },
-        active,
-        symbols,
-        index,
-        streamed_cache,
-        diags,
-    );
-    // Capture discovery and the authoritative body check enter the same active lexical headers.
-    // Keep one exact source diagnostic when both observe the same invalid declaration.
-    diags.collapse_duplicates_from(diagnostics_start);
-    if diags.diags[diagnostics_start..]
-        .iter()
-        .any(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
-    {
-        return None;
-    }
-    if let Err(declarations) = crate::resolve::publish_checked_local_signatures_in_pass_two_root(
-        active_file,
-        active,
-        source_id,
-        symbols.semantic_platform(),
-        &info,
-        index,
-        group.root,
-        &group.bodies,
-    ) {
-        diags.internal_error(
-            Span::new(0, 0),
-            format!(
-                "internal error: checked local signatures were not publishable: {declarations:?}"
-            ),
-        );
-        return None;
-    }
-    // The body-local override plans published above can name external declarations no checked
-    // selection reached; freeze their builtin implementation facts with the unit's own.
-    if let Err(identity) = crate::resolve::record_override_edges(
-        &mut info.builtin_implementations,
-        index,
-        symbols.semantic_platform(),
-        raw_source as u32,
-    ) {
-        diags.internal_error(
-            Span::new(0, 0),
-            format!(
-                "internal error: selected external member has incomplete builtin implementation facts: {identity:?}"
-            ),
-        );
-        return None;
-    }
-    // Most local classifiers retain public/default visibility, so their first checked body is
-    // already final. Repeat the body check only when publishing an override plan actually made a
-    // modifier-less member non-public; that later access check must consume the corrected header.
-    // Re-entering every body that merely contains a local classifier makes already-published local
-    // inheritance edges look like a second declaration and produces spurious `overrides nothing`.
-    let inherited_local_visibility =
-        local_visibility::group_published_non_public_member(active_file, active, &info, index);
-    if !inherited_local_visibility {
-        return Some(info);
-    }
-
-    // A body-local classifier does not have a stable checked signature until the first traversal
-    // has entered its lexical statement and the bridge above has published that signature. The
-    // inherited override plan is part of that signature: member access later in the same enclosing
-    // body must therefore be checked against the published plan, not the provisional parser
-    // declaration. Repeat the ordinary checker after publication instead of duplicating access or
-    // override semantics at this orchestration boundary. The first traversal is discovery-only for
-    // this group, so replace its diagnostics with the authoritative traversal's exact sequence.
-    diags.diags.truncate(diagnostics_start);
-    let info = crate::resolve::check_selected_declarations_in_pass_two(
-        crate::resolve::SourceFileUnit {
-            file: active_file,
-            file_index: raw_source as u32,
-        },
-        crate::resolve::SpanBodySelection {
-            declarations: &selected_roots,
-            bodies: &selected_bodies,
-            stable_bodies: &group.bodies,
-            metadata_classifiers: &metadata_classifiers,
-        },
-        active,
-        symbols,
-        index,
-        streamed_cache,
-        diags,
-    );
-    diags.collapse_duplicates_from(diagnostics_start);
-    if diags.diags[diagnostics_start..]
-        .iter()
-        .any(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
-    {
-        return None;
-    }
-    Some(info)
-}
-
 #[derive(Default)]
 struct DeferredCheckedBodies(Vec<(crate::fir::BodyOwnerId, crate::fir::FirBody)>);
 
@@ -1463,15 +1074,6 @@ impl crate::fir::CheckedBodySink for DeferredCheckedBodies {
     fn accept_finalized(&mut self, owner: crate::fir::BodyOwnerId, body: crate::fir::FirBody) {
         self.0.push((owner, body));
     }
-}
-
-struct ActiveBodyGroup<'a> {
-    file: &'a File,
-    declarations: &'a crate::fir::ActiveSourceDeclarations,
-    raw_source: usize,
-    source: crate::fir::SourceFileId,
-    group: &'a BodyCheckGroup,
-    streamed_cache: &'a crate::fir::StreamedModuleProjectionCache,
 }
 
 struct BodyGroupConsumers<'a, 'ir> {
@@ -1671,319 +1273,6 @@ fn consume_body_group(
         );
     }
     true
-}
-
-/// Which Pass-1/Pass-2 step refused a declaration in a frontend-only census run.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FrontendStage {
-    /// Pass-1 signature solving never published a pending-free index for the module.
-    Signatures,
-    /// The active file was rejected before any body could be checked (lex, parse, or check).
-    Check,
-    /// Checked local signatures could not be published into the stable index.
-    LocalSignatures,
-    /// AST-to-FIR body checking refused a scheduled body unit.
-    FirCheck,
-}
-
-impl FrontendStage {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Signatures => "signatures",
-            Self::Check => "check",
-            Self::LocalSignatures => "local-signatures",
-            Self::FirCheck => "fir-check",
-        }
-    }
-}
-
-/// One frontend refusal, identified without any backend participation.
-#[derive(Clone, Debug)]
-pub struct FrontendFailure {
-    pub stage: FrontendStage,
-    pub source: u32,
-    pub span: Option<Span>,
-    /// Stable classifier for histogramming — a `BodyCheckFailureKind`-style discriminant, not a
-    /// user-facing message.
-    pub kind: String,
-    pub detail: String,
-}
-
-/// The result of streaming a source set through the production front end with no backend attached.
-#[derive(Clone, Debug, Default)]
-pub struct FrontendCensus {
-    /// Ordinary body units that produced checked FIR.
-    pub bodies: usize,
-    pub failures: Vec<FrontendFailure>,
-}
-
-impl FrontendCensus {
-    pub fn is_conformant(&self) -> bool {
-        self.failures.is_empty()
-    }
-}
-
-/// Every checked body is dropped immediately: a frontend census measures whether checked FIR can be
-/// CONSTRUCTED, so nothing downstream of construction may influence the result.
-struct DiscardCheckedBodies {
-    accepted: usize,
-}
-
-impl crate::fir::CheckedBodySink for DiscardCheckedBodies {
-    fn accept_finalized(&mut self, _owner: crate::fir::BodyOwnerId, _body: crate::fir::FirBody) {
-        self.accepted += 1;
-    }
-}
-
-/// Stream a source set through the production two-pass front end and report every frontend refusal,
-/// with no backend attached.
-///
-/// This is the measurement instrument for frontend conformance: `fir_lower`, the JVM realization
-/// passes, and emission are never constructed, so a backend gap cannot appear in the result and a
-/// backend refusal cannot mask a frontend one. Diagnostics reported by the front end itself are
-/// counted as refusals too — for a source the reference compiler accepts, a diagnostic IS a
-/// conformance failure.
-pub fn check_frontend_only(
-    analysis: impl Into<StreamingSourceSetAnalysis>,
-    diags: &mut DiagSink,
-) -> FrontendCensus {
-    let StreamingSourceSetAnalysis {
-        target: _,
-        symbols,
-        reparse_sources,
-        streamed,
-    } = analysis.into();
-    let mut census = FrontendCensus::default();
-    // A diagnostic the front end has ALREADY reported is the primary failure. Signature
-    // finalization also fails whenever an ordinary diagnostic made a signature unsolvable, so
-    // reporting the missing streamed index first would file every rejected source under the
-    // signature solver and hide the real cause.
-    let first_error = diags
-        .diags
-        .iter()
-        .find(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
-        .map(|diagnostic| (diagnostic.file, diagnostic.span, diagnostic.msg.clone()));
-    if first_error.is_some() {
-        // A failed stable signature cannot enter checked FIR, but it also must not prevent the
-        // normal second source pass from finding independent body diagnostics. Consume the compact
-        // partial module exactly as emission does, and discard every reparsed unit immediately;
-        // this is recovery inside Pass 2, not another source pass or a second checker.
-        if let Some(streamed) = streamed {
-            recover_pass_two_diagnostics(&reparse_sources, &symbols, streamed.module, diags);
-        }
-        let (source, span, message) = diags
-            .diags
-            .iter()
-            .find(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
-            .map(|diagnostic| (diagnostic.file, diagnostic.span, diagnostic.msg.clone()))
-            .expect("the preexisting frontend error remains after diagnostic recovery");
-        census.failures.push(FrontendFailure {
-            stage: if message.starts_with("internal error:") {
-                FrontendStage::Signatures
-            } else {
-                FrontendStage::Check
-            },
-            source,
-            span: Some(span),
-            kind: if message.starts_with("internal error:") {
-                "Internal".to_string()
-            } else {
-                "Rejected".to_string()
-            },
-            detail: message,
-        });
-        return census;
-    }
-    let Some(streamed) = streamed else {
-        census.failures.push(FrontendFailure {
-            stage: FrontendStage::Signatures,
-            source: 0,
-            span: None,
-            kind: "NotFinalized".to_string(),
-            detail: "module signatures were not finalized before body streaming".to_string(),
-        });
-        return census;
-    };
-    let crate::frontend::StreamedPassState {
-        module,
-        diagnostic_recovery,
-    } = streamed;
-    if diagnostic_recovery {
-        census.failures.push(FrontendFailure {
-            stage: FrontendStage::Signatures,
-            source: 0,
-            span: None,
-            kind: "MissingSignatureDiagnostic".to_string(),
-            detail: "signature recovery module had no reported source diagnostic".to_string(),
-        });
-        return census;
-    }
-    let (mut index, mut inline_bodies, mut default_arguments, mut source_map) = module.into_parts();
-
-    for (raw_source, source) in reparse_sources.iter().enumerate() {
-        if source.is_java() {
-            continue;
-        }
-        let source_id = crate::fir::SourceFileId::from_raw(raw_source as u32);
-        diags.set_file(raw_source as u32);
-        let streamed_cache = crate::fir::StreamedModuleProjectionCache::default();
-        let mut declaration_cursor = crate::fir::ActiveSourceCursor::new(source_id, &index);
-        let mut sink = DiscardCheckedBodies { accepted: 0 };
-        let mut body_session = crate::fir::BodyCheckSession::default();
-        for body in inline_bodies.retained_bodies_for_source(&index, source_id) {
-            body_session.absorb_retained_body(body);
-        }
-        for body in default_arguments.retained_bodies_for_source(&index, source_id) {
-            body_session.absorb_retained_body(body);
-        }
-        let source_diagnostic_start = diags.diags.len();
-        let mut source_failed = false;
-        let mut source_rejected = false;
-        source.visit_declaration_units(reparse_sources.features(), diags, |active_file, diags| {
-            if source_failed {
-                return;
-            }
-            let active = match declaration_cursor.bind_next(&active_file, source_id, &index) {
-                Ok(active) => active,
-                Err(error) => {
-                    census.failures.push(FrontendFailure {
-                        stage: FrontendStage::LocalSignatures,
-                        source: raw_source as u32,
-                        span: None,
-                        kind: "DeclarationBinding".to_string(),
-                        detail: format!("{error:?}"),
-                    });
-                    source_failed = true;
-                    return;
-                }
-            };
-            let work = match active.ordinary_body_work(&active_file, source_id, &index) {
-                Ok(work) => work,
-                Err(error) => {
-                    census.failures.push(FrontendFailure {
-                        stage: FrontendStage::LocalSignatures,
-                        source: raw_source as u32,
-                        span: None,
-                        kind: "BodyEnumeration".to_string(),
-                        detail: format!("{error:?}"),
-                    });
-                    source_failed = true;
-                    return;
-                }
-            };
-            for group in active_body_check_groups(work, &active_file, &active, &index) {
-                let before = diags.diags.len();
-                let Some(info) = check_body_group(
-                    ActiveBodyGroup {
-                        file: &active_file,
-                        declarations: &active,
-                        raw_source,
-                        source: source_id,
-                        group: &group,
-                        streamed_cache: &streamed_cache,
-                    },
-                    &symbols,
-                    &mut index,
-                    diags,
-                ) else {
-                    let reported = diags.diags[before..]
-                        .iter()
-                        .find(|diagnostic| diagnostic.severity == crate::diag::Severity::Error);
-                    let internal = reported
-                        .is_some_and(|diagnostic| diagnostic.msg.starts_with("internal error:"));
-                    census.failures.push(FrontendFailure {
-                        stage: if internal {
-                            FrontendStage::LocalSignatures
-                        } else {
-                            FrontendStage::Check
-                        },
-                        source: raw_source as u32,
-                        span: reported.map(|diagnostic| diagnostic.span),
-                        kind: "Rejected".to_string(),
-                        detail: reported
-                            .map(|diagnostic| diagnostic.msg.clone())
-                            .unwrap_or_default(),
-                    });
-                    if internal {
-                        source_failed = true;
-                        return;
-                    }
-                    // An ordinary semantic rejection invalidates only this bounded body group.
-                    // Keep binding and checking later declaration units so frontend diagnostics
-                    // are complete; the successful emission path follows the same rule.
-                    source_rejected = true;
-                    continue;
-                };
-                for body in group.work {
-                    if let Err(error) = crate::fir::check_and_dispatch_active_body_in_session(
-                        crate::fir::BodyCheckUnit {
-                            file: &active_file,
-                            info: &info,
-                            source: source_id,
-                            index: &index,
-                        },
-                        &active,
-                        body,
-                        source_map.origins_mut(),
-                        &mut inline_bodies,
-                        &mut sink,
-                        &mut body_session,
-                    ) {
-                        census.failures.push(FrontendFailure {
-                            stage: FrontendStage::FirCheck,
-                            source: raw_source as u32,
-                            span: match &error {
-                                crate::fir::CheckedBodyDriverFailure::Check(failure) => {
-                                    failure.span
-                                }
-                                _ => None,
-                            },
-                            kind: match &error {
-                                crate::fir::CheckedBodyDriverFailure::Check(failure) => {
-                                    format!("{:?}", failure.kind)
-                                }
-                                other => format!("{other:?}"),
-                            },
-                            detail: format!("{error:?}"),
-                        });
-                    }
-                }
-            }
-        });
-        if !source_failed && !declaration_cursor.is_finished() {
-            census.failures.push(FrontendFailure {
-                stage: FrontendStage::LocalSignatures,
-                source: raw_source as u32,
-                span: None,
-                kind: "UnconsumedHeaders".to_string(),
-                detail: "declaration header stream was not consumed by source reparsing"
-                    .to_string(),
-            });
-            source_failed = true;
-        }
-        if !source_failed && !source_rejected {
-            if let Some(reported) = diags.diags[source_diagnostic_start..]
-                .iter()
-                .find(|diagnostic| diagnostic.severity == crate::diag::Severity::Error)
-            {
-                census.failures.push(FrontendFailure {
-                    stage: FrontendStage::Check,
-                    source: raw_source as u32,
-                    span: Some(reported.span),
-                    kind: "Rejected".to_string(),
-                    detail: reported.msg.clone(),
-                });
-            }
-        }
-        for (_, body) in default_arguments.take_for_source(&index, source_id) {
-            let owner = body.owner();
-            crate::fir::CheckedBodySink::accept(&mut sink, owner, body);
-        }
-        diags.set_file(raw_source as u32);
-        census.bodies += sink.accepted;
-    }
-    assert!(default_arguments.is_empty());
-    census
 }
 
 #[cfg(test)]

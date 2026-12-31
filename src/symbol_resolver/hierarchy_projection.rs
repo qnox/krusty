@@ -89,6 +89,9 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
 /// Applied semantic hierarchy in breadth-first order. Providers expose only direct declarations;
 /// core owns the transitive walk and generic substitution for every declaration origin.
 pub(crate) fn applied_hierarchy(source: &dyn SymbolSource, root: Ty) -> Vec<(TypeName, Ty, usize)> {
+    // A function type is an instance of its `FunctionN` classifier, which is where its hierarchy
+    // starts; a type with no classifier would otherwise have no hierarchy at all.
+    let root = crate::libraries::function_classifiers::supertype_classifier(root);
     crate::assignable::applied_hierarchy_through(root, |_, applied| {
         direct_supertypes(source, applied)
     })
@@ -207,13 +210,18 @@ pub(crate) fn apply_subtype_arguments_from_supertype(
     if classifier.type_params.is_empty() {
         return subtype;
     }
-    let symbolic_args = classifier
-        .type_params
+    // Stand-ins no source parameter can spell: the supertype may be written in terms of
+    // `subtype`'s own formals (`c is Sub` inside `Sub<T>`, where `c: Base<T>`), and those are
+    // arguments to take, not formals still unbound.
+    let formals = (0..classifier.type_params.len())
+        .map(|index| format!("#{index}"))
+        .collect::<Vec<_>>();
+    let symbolic_args = formals
         .iter()
         .enumerate()
-        .map(|(index, name)| {
+        .map(|(index, formal)| {
             Ty::ty_param(
-                name,
+                formal,
                 classifier
                     .type_param_bounds
                     .get(index)
@@ -237,8 +245,9 @@ pub(crate) fn apply_subtype_arguments_from_supertype(
         .iter()
         .map(|argument| ty_subst_keep_unbound(*argument, &bindings))
         .collect::<Vec<_>>();
-    if arguments.iter().zip(&classifier.type_params).all(
-        |(argument, formal)| !matches!(argument.kind(), TyKind::TyParam(identity, _) | TyKind::Var(identity, _) if identity == formal),
+    let formals = crate::types::TyParamName::all(&formals);
+    if arguments.iter().zip(&formals).all(
+        |(argument, formal)| !matches!(argument.kind(), TyKind::TyParam(identity, _) | TyKind::Var(identity, _) if identity == *formal),
     ) {
         Ty::obj_args_name(subtype_name, &arguments)
     } else {

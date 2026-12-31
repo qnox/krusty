@@ -230,6 +230,15 @@ impl Emitter<'_> {
                 return;
             }
         }
+        // A smart cast to a primitive returned at a reference is the box it tested.
+        if let Some(boxed) = self
+            .smart_cast_box_read(value)
+            .filter(|_| !ir_ty_to_jvm(&ret).is_jvm_scalar())
+        {
+            let source = self.emit_consumed_operand(boxed, code);
+            self.adapt_physical_operand_for(value, source, ret, code);
+            return;
+        }
         let returned = self.value_ty(value);
         if returned.is_jvm_scalar()
             && !returned.is_unsigned()

@@ -575,14 +575,14 @@ pub fn classes_against_kotlinc_module_with_settings(
     sources: &[(&str, &str)],
     language_settings: &krusty::language_settings::LanguageSettings,
 ) -> ClassSets {
-    classes_against_kotlinc(sources, 0, true, &[], Some(language_settings))
+    classes_against_kotlinc(sources, 0, true, &[], Some(language_settings), None)
 }
 
 /// [`classes_against_kotlinc_module`] for a multiplatform JVM module whose first `common` sources
 /// are common sources: kotlinc gets `-Xmulti-platform -Xcommon-sources=…`, krusty marks the same
 /// sources common.
 pub fn classes_against_kotlinc_source_set(sources: &[(&str, &str)], common: usize) -> ClassSets {
-    classes_against_kotlinc(sources, common, true, &[], None)
+    classes_against_kotlinc(sources, common, true, &[], None, None)
 }
 
 /// Complete module inventory with the same dependency classpath on both compilers.
@@ -590,7 +590,16 @@ pub fn classes_against_kotlinc_module_cp(
     sources: &[(&str, &str)],
     classpath: &[PathBuf],
 ) -> ClassSets {
-    classes_against_kotlinc(sources, 0, true, classpath, None)
+    classes_against_kotlinc(sources, 0, true, classpath, None, None)
+}
+
+/// [`classes_against_kotlinc_module`] with both compilers reading the standard library from
+/// `stdlib` alone, as a build tool passes it: under any file name and without a distribution.
+pub fn classes_against_kotlinc_module_on_stdlib(
+    sources: &[(&str, &str)],
+    stdlib: &Path,
+) -> ClassSets {
+    classes_against_kotlinc(sources, 0, false, &[], None, Some(stdlib))
 }
 
 /// [`classes_against_kotlinc_module`] on a classpath of the standard library alone, without the
@@ -598,7 +607,7 @@ pub fn classes_against_kotlinc_module_cp(
 pub fn classes_against_kotlinc_module_without_script_runtime(
     sources: &[(&str, &str)],
 ) -> ClassSets {
-    classes_against_kotlinc(sources, 0, false, &[], None)
+    classes_against_kotlinc(sources, 0, false, &[], None, None)
 }
 
 /// Compile `sources` as one module with every script compiled against `script_definition`.
@@ -729,6 +738,7 @@ fn classes_against_kotlinc(
     script_runtime: bool,
     extra_classpath: &[PathBuf],
     language_settings: Option<&krusty::language_settings::LanguageSettings>,
+    stdlib_override: Option<&Path>,
 ) -> ClassSets {
     let common_root = super::common_core::scratch_dir().expect("allocate module class inventory");
     let output = common_root.join("reference");
@@ -746,7 +756,7 @@ fn classes_against_kotlinc(
         }
         paths.push(path.to_string_lossy().into_owned());
     }
-    let stdlib = super::common_core::stdlib_jar();
+    let stdlib = stdlib_override.map_or_else(super::common_core::stdlib_jar, Path::to_path_buf);
     let mut reference_classpath = extra_classpath.to_vec();
     if !script_runtime {
         arguments.push("-no-stdlib".to_owned());
