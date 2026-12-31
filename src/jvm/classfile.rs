@@ -44,6 +44,7 @@ mod source_map_annotation;
 mod stack_maps;
 mod stack_widths;
 mod type_annotations;
+mod unnamed_labels;
 use type_annotations::write_annotation_attr;
 mod utf8_pool;
 mod version;
@@ -2114,13 +2115,6 @@ impl CodeBuilder {
     pub fn mark_marker_end(&mut self) {
         if !self.dead {
             self.marker_ends.push(self.bytes.len());
-        }
-    }
-
-    /// A label nothing names stands here (see [`Self::unnamed_labels`]).
-    pub fn mark_unnamed_label(&mut self) {
-        if !self.dead {
-            self.unnamed_labels.push(self.bytes.len());
         }
     }
 
