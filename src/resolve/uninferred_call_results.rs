@@ -260,6 +260,46 @@ impl Checker<'_> {
         self.replace_call_type_arguments(call, arguments);
     }
 
+    /// Record the own type arguments a postponed lambda argument solved for a constructor call.
+    /// Selection leaves such a variable undetermined while the lambda is still unanalysed; the
+    /// checked `instance` carries what the lambda's result made of it, so the selected-call record
+    /// states it as well instead of reporting the variable as uninferred.
+    pub(super) fn record_lambda_solved_constructor_type_arguments(
+        &mut self,
+        call: ExprId,
+        internal: TypeName,
+        instance: Ty,
+    ) {
+        let Some(own) = self
+            .resolved_type_name(internal)
+            .map(|classifier| classifier.own_type_parameter_count)
+        else {
+            return;
+        };
+        let Some(recorded) = self.selected_call_type_arguments(call) else {
+            return;
+        };
+        let applied = instance.type_args();
+        if recorded.len() < own || applied.len() < own {
+            return;
+        }
+        let mut arguments = recorded.to_vec();
+        let mut solved = false;
+        for index in 0..own {
+            let argument = applied[index];
+            if arguments[index].is_none()
+                && !argument.mentions_pending()
+                && !argument.mentions_error()
+            {
+                arguments[index] = Some(argument);
+                solved = true;
+            }
+        }
+        if solved {
+            self.replace_call_type_arguments(call, arguments);
+        }
+    }
+
     /// Record the captured type arguments a construction bound in its checked `instance`. Captured
     /// parameters follow the classifier's own ones in the normalized layout and come from the
     /// outer receiver or the lexical declaration, never from the call's inference, so the
