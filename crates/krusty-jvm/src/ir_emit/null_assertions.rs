@@ -1,6 +1,6 @@
 //! The `Intrinsics` call a `!!` or a platform-value assertion writes over the value on the stack.
 
-use super::Emitter;
+use super::{load, Emitter};
 use krusty::ir::{ExprId, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
 
@@ -62,6 +62,9 @@ impl Emitter<'_> {
         // kotlinc lowers the implicit check to a temporary of the checked value
         // (`TypeOperatorLowering`), whose declaration marks the check's line once the
         // value is on the stack: after an inlined operand the mapper wrote nothing yet.
+        // The check's declaration marks the checked expression's own line first. A smart-cast read
+        // inside the value moves the line of the temporary's read: that entry stands between the
+        // store and the load, which keeps kotlinc's `astore; aload` pair from folding into a `dup`.
         if matches!(check, NullCheck::Named { .. })
             || (matches!(check, NullCheck::Source) && self.declared_assertion == Some(expression))
         {
@@ -75,7 +78,21 @@ impl Emitter<'_> {
                 .map(|line| self.mapped_expression_line(expression, line));
             self.operand_lines.discarded_values.dropped(line);
         }
-        code.dup();
+        let read_line = match check {
+            NullCheck::Named { line, .. } => *line,
+            _ => None,
+        };
+        let kept_temporary = read_line.map(|line| {
+            let ty = self.value_ty(operand);
+            let kept = self.spill_operand(operand, ty, code);
+            self.mark_expression_line(expression, line, code);
+            kept
+        });
+        if let Some((slot, ty, _)) = kept_temporary {
+            load(ty, slot, code);
+        } else {
+            code.dup();
+        }
         // A platform value narrowed to a declared non-null type names the checked expression
         // in its failure (`getenv(...) must not be null`); `x!!` has no such name and uses the
         // one-argument form. Both consume the duplicate and leave the value in place.
@@ -131,5 +148,9 @@ impl Emitter<'_> {
             1
         };
         code.invokestatic(m, arguments, 0);
+        if let Some((slot, ty, lease)) = kept_temporary {
+            load(ty, slot, code);
+            self.release_temporary(lease);
+        }
     }
 }

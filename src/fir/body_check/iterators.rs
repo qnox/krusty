@@ -120,6 +120,7 @@ impl BodyFirChecker<'_> {
                     message: Some(message),
                     kotlin_property: None,
                     site: crate::fir::FirPlatformNarrowingSite::Value,
+                    smart_cast_line: None,
                 }),
         )
     }
