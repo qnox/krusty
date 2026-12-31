@@ -64,10 +64,12 @@ impl Emitter<'_> {
     ) {
         // A discarded `Unit` is no code at all, so it marks no line either.
         // An `if` dispatching through a type switch marks its line on the switch instead.
-        if !matches!(node, IrExpr::UnitInstance) && self.if_type_switch_line(expression).is_none() {
+        let active_chain = if !matches!(node, IrExpr::UnitInstance)
+            && self.if_type_switch_line(expression).is_none()
+        {
             // A folded chain of safe calls writes its innermost selector's line first, as when its
             // value is used.
-            self.mark_safe_call_chain_start(expression, code);
+            let active_chain = self.mark_safe_call_chain_start(expression, code);
             if crate::line_numbers::marks_line_at_start(self.ir, expression) {
                 self.mark_expression_start(expression, code);
             } else if crate::line_numbers::marks_line_before_operands(
@@ -77,8 +79,21 @@ impl Emitter<'_> {
             ) {
                 self.mark_line_before_operands(expression, code);
             }
-        }
+            active_chain
+        } else {
+            None
+        };
         self.mark_suspend_call_line(expression, code);
+        self.emit_discarding_node_body(expression, node, code);
+        self.finish_safe_call_chain(active_chain);
+    }
+
+    fn emit_discarding_node_body(
+        &mut self,
+        expression: u32,
+        node: &IrExpr,
+        code: &mut CodeBuilder,
+    ) {
         if self.emit_discarded_safe_call(expression, node, code) {
             return;
         }

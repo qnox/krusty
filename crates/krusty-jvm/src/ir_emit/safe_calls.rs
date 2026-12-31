@@ -3,6 +3,12 @@
 use super::{when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Label, Ty};
 use krusty::fx_hash::{HashMap, HashSet};
 
+/// Scope guard for a started safe-call chain whose tracking must be cleared once emitted.
+pub(super) struct ActiveSafeCallChain {
+    head: u32,
+    added_members: Vec<u32>,
+}
+
 /// Folded safe-call chain state tracked across one method body.
 #[derive(Default)]
 pub(super) struct SafeCallChainState {
@@ -77,12 +83,35 @@ impl SafeCallChainState {
         self.elvis_chain_links.get_or_init(find)
     }
 
-    pub(super) fn mark_member(&mut self, block: u32) {
-        self.members.insert(block);
+    /// Enter a safe-call chain headed by `head` with trailing `members`, returning `None` if a
+    /// copy of that chain is already active.
+    pub(super) fn enter_chain(
+        &mut self,
+        head: u32,
+        members: impl IntoIterator<Item = u32>,
+    ) -> Option<ActiveSafeCallChain> {
+        if !self.started.insert(head) {
+            return None;
+        }
+        let mut added_members = Vec::new();
+        for member in members {
+            if self.members.insert(member) {
+                added_members.push(member);
+            }
+        }
+        Some(ActiveSafeCallChain {
+            head,
+            added_members,
+        })
     }
 
-    pub(super) fn mark_members(&mut self, blocks: impl IntoIterator<Item = u32>) {
-        self.members.extend(blocks);
+    /// Leave an active safe-call chain so a later emission of the same IR (for example, another
+    /// copy of a `finally` block) marks its start line again.
+    pub(super) fn leave_chain(&mut self, active: ActiveSafeCallChain) {
+        self.started.remove(&active.head);
+        for member in active.added_members {
+            self.members.remove(&member);
+        }
     }
 
     pub(super) fn is_member(&self, block: u32) -> bool {
@@ -95,11 +124,6 @@ impl SafeCallChainState {
 
     pub(super) fn is_reused_receiver(&self, index: u32) -> bool {
         self.reused_receivers.contains(&index)
-    }
-
-    /// Record that the chain `block` heads has its start line written; `false` when it had.
-    pub(super) fn start_chain(&mut self, block: u32) -> bool {
-        self.started.insert(block)
     }
 }
 
@@ -180,8 +204,6 @@ impl Emitter<'_> {
         node: &IrExpr,
         code: &mut CodeBuilder,
     ) -> bool {
-        // A discarded chain keeps its own line rows.
-        self.safe_call_chains.mark_member(expression);
         if let IrExpr::Block {
             value: Some(value), ..
         } = node
@@ -405,9 +427,13 @@ impl Emitter<'_> {
     /// own marks, and again at the chain's shared null exit (the `null` of that innermost guard).
     /// This marks the first on entry to the outermost block of a chain of two or more safe calls.
     /// A chain an elvis folds starts on its outermost selector's line instead.
-    pub(super) fn mark_safe_call_chain_start(&mut self, block: u32, code: &mut CodeBuilder) {
+    pub(super) fn mark_safe_call_chain_start(
+        &mut self,
+        block: u32,
+        code: &mut CodeBuilder,
+    ) -> Option<ActiveSafeCallChain> {
         if !self.ir.safe_calls.contains(&block) || self.safe_call_chains.is_member(block) {
-            return;
+            return None;
         }
         let elvis_operand = self.safe_call_chain_is_elvis_operand(block);
         let mut members = Vec::new();
@@ -420,12 +446,9 @@ impl Emitter<'_> {
             current = next;
         }
         if members.is_empty() {
-            return;
+            return None;
         }
-        if !self.safe_call_chains.start_chain(block) {
-            return;
-        }
-        self.safe_call_chains.mark_members(members);
+        let active = self.safe_call_chains.enter_chain(block, members)?;
         // An elvis folds the chain into its own marks: the chain starts on the line of its
         // outermost selector, and the innermost one marks after its receiver as in any chain.
         let start = if elvis_operand {
@@ -435,6 +458,14 @@ impl Emitter<'_> {
         };
         if let Some(line) = start.and_then(|start| self.expression_start_line(start, code)) {
             code.mark_line(line);
+        }
+        Some(active)
+    }
+
+    /// Release an active safe-call chain started for the current expression emission.
+    pub(super) fn finish_safe_call_chain(&mut self, active: Option<ActiveSafeCallChain>) {
+        if let Some(active) = active {
+            self.safe_call_chains.leave_chain(active);
         }
     }
 

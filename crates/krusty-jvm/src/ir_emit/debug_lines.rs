@@ -140,11 +140,26 @@ impl Emitter<'_> {
         // lowered to a temporary and a branch, still starts on a source line.
         let entry = rooted.unwrap_or_else(|| {
             let first = first_statement(self.ir, block);
+            let mut candidate = first;
+            let anchor = loop {
+                if let Some(anchor) = self.safe_call_chain_start_anchor(candidate) {
+                    break anchor;
+                }
+                let IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } = *self.ir.expr(candidate)
+                else {
+                    break first;
+                };
+                candidate = arg;
+            };
             self.ir
-                .start_line(first)
-                .or_else(|| self.ir.source_line(first))
+                .start_line(anchor)
+                .or_else(|| self.ir.source_line(anchor))
                 .filter(|&line| line != 0)
-                .map(|line| (first, line))
+                .map(|line| (anchor, line))
         });
         if let Some((expression, line)) = entry {
             self.note_inlined_expression(expression, code);
@@ -216,14 +231,19 @@ impl Emitter<'_> {
     /// Mark the lines a value expression owns on entry, before it emits anything: its start when
     /// its kind marks there, then a suspend callee's call line (see
     /// [`Self::mark_suspend_call_line`]).
-    pub(super) fn mark_value_entry_lines(&mut self, expression: ExprId, code: &mut CodeBuilder) {
-        self.mark_safe_call_chain_start(expression, code);
+    pub(super) fn mark_value_entry_lines(
+        &mut self,
+        expression: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<super::safe_calls::ActiveSafeCallChain> {
+        let active_chain = self.mark_safe_call_chain_start(expression, code);
         // The innermost selector of a folded chain marks after its receiver is evaluated (its
         // guard), not before it.
         if !self.is_innermost_safe_call_chain_member(expression) {
             self.mark_value_expression_start(expression, code);
         }
         self.mark_suspend_call_line(expression, code);
+        active_chain
     }
 
     /// Mark a suspend callee's call line before anything its call generates, receiver and
@@ -309,11 +329,12 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
-        if crate::line_numbers::is_in_place_expansion(self.ir, e) {
+        let active_chain = if crate::line_numbers::is_in_place_expansion(self.ir, e) {
             self.mark_suspend_call_line(e, code);
+            None
         } else {
-            self.mark_value_entry_lines(e, code);
-        }
+            self.mark_value_entry_lines(e, code)
+        };
         // Mark a machine-owned suspension at its post-splice location.
         let suspension = self.machine_before(e, code);
         self.open_transformed_suspension(e, code);
@@ -329,6 +350,7 @@ impl Emitter<'_> {
                 code.nop();
             }
         }
+        self.finish_safe_call_chain(active_chain);
     }
 
     /// Mark `expression`'s own line, mapping a same-module inline copy through the class's SMAP.

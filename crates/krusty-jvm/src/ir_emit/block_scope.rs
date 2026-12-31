@@ -27,11 +27,12 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         // A folded chain of safe calls writes its innermost selector's line first.
-        self.mark_safe_call_chain_start(block, code);
+        let active_chain = self.mark_safe_call_chain_start(block, code);
         if crate::line_numbers::marks_line_at_start(self.ir, block) {
             self.mark_expression_start(block, code);
         }
         self.emit_statement_block(block, stmts, value, code);
+        self.finish_safe_call_chain(active_chain);
     }
 
     /// Emit a block in statement position within its own lexical slot scope. Restoring the slot
@@ -1889,7 +1890,7 @@ impl Emitter<'_> {
             // generated store inside the lambda frame's mapped line interval.
             self.mark_statement_line(statement, code);
             // A folded chain of safe calls writes its innermost selector's line first.
-            self.mark_safe_call_chain_start(statement, code);
+            let active_chain = self.mark_safe_call_chain_start(statement, code);
             // A statement that states its own line before its operands (a safe call, an
             // intrinsic call) keeps that entry where an operand marks another line.
             if crate::line_numbers::marks_line_before_operands(
@@ -1915,6 +1916,7 @@ impl Emitter<'_> {
             bound_operands = self.emit_invocation_operand_bindings(&stmts[index..], code);
             if bound_operands > 0 {
                 bound_operands -= 1;
+                self.finish_safe_call_chain(active_chain);
                 code.restore_stack(&base);
                 continue;
             }
@@ -1927,6 +1929,7 @@ impl Emitter<'_> {
                 && self.is_unit_switch(statement)
             {
                 self.emit_unit_switch_value(statement, code);
+                self.finish_safe_call_chain(active_chain);
                 if code.is_dead() {
                     dead = true;
                 } else {
@@ -1944,6 +1947,7 @@ impl Emitter<'_> {
                 && !lambda_frame_open
                 && self.feeds_lambda_receiver(&stmts[index..], value);
             self.emit(statement, code);
+            self.finish_safe_call_chain(active_chain);
             self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
                 self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
