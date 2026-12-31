@@ -416,6 +416,7 @@ pub(super) fn build_continuation_class(
         has_primary_ctor: true,
         applied_annotations: krusty::ir::DeclarationAnnotations::default(),
         primary_ctor_annotations: krusty::ir::DeclarationAnnotations::default(),
+        primary_ctor_spellings: None,
         field_annotations: Vec::new(),
         property_annotations: Vec::new(),
         annotation_retention: None,

@@ -2962,3 +2962,37 @@ fn jvm_class_initialization_follows_the_jvm_order() {
         Some("OK".to_string())
     );
 }
+
+#[test]
+fn compose_rejects_a_composable_constructor_parameter_it_does_not_retype() {
+    let source = r#"// WITH_STDLIB
+// WITH_COMPOSE
+import androidx.compose.runtime.Composable
+
+class Plain(content: @Composable () -> Unit) {
+    private val stored: Any = content
+}
+
+class Ordinary(val label: String)
+"#;
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let Err(CompileFailure::Rejected { errors, .. }) = compile_box_case(
+        &source,
+        "composableConstructorParameter",
+        &classpath,
+        Some(jdk.as_path()),
+        &|_| {},
+    ) else {
+        panic!("the Compose transform rejects a composable constructor parameter");
+    };
+    assert_eq!(
+        errors,
+        [
+            "krusty's Compose compiler plugin does not support the composable function type in \
+        `Plain` yet; compile this module with kotlinc"
+        ]
+    );
+}
