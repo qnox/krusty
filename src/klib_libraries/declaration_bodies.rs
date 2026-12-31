@@ -41,7 +41,7 @@ mod stock_only;
 
 pub(crate) use file_local_members::{FileLocalFunctionKind, KlibCalleeOrigin};
 pub(crate) use inheritance::member_signature;
-use signature_conversion::declaration_signature;
+pub(super) use signature_conversion::declaration_signature;
 use signature_conversion::ir_signature;
 pub use signature_links::KlibSignatureLink;
 pub(super) use stock_only::parse as parse_stock_only;
@@ -830,22 +830,6 @@ impl KlibDeclarationBodies {
         reachable
     }
 
-    /// The exact callable references of the tree that declares `identity`: every call,
-    /// construction and callable reference of the function and of what is nested in it. No
-    /// inherited alias enters the declaration index or the narrower intrinsic-support call graph.
-    pub(crate) fn tree_references(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Vec<KlibDeclarationSignature> {
-        let Some((arena, _)) = self.function(identity) else {
-            return Vec::new();
-        };
-        arena
-            .callable_symbols_of_every_function()
-            .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .collect()
-    }
-
     /// Every exact callable reference these bodies serialize, by the module serializing them,
     /// decoding every tree.
     #[cfg(test)]
@@ -1401,6 +1385,25 @@ impl KlibDeclarationBodies {
                 .module_inherited_file_private_function(&identity.module, &signature)
                 .is_some()
             || self.is_private_member(identity)
+    }
+
+    /// Whether `identity` is a function the library serializes, as opposed to a constructor.
+    pub(crate) fn is_serialized_function(&self, identity: &KlibDependencyCallable) -> bool {
+        self.function(identity)
+            .is_some_and(|(_, function)| !function.constructor)
+    }
+
+    /// Whether the unit lowers `identity` itself, with its class, instead of reading the
+    /// provider's declaration for it. Only a serialized function the provider publishes (storage a
+    /// target lays out itself, or an external its runtime implements) is read as that declaration;
+    /// a constructor is always the unit's, so every walk of the library's bodies reaches the
+    /// class's members with it.
+    pub(crate) fn is_lowered_by_the_unit(
+        &self,
+        identity: &KlibDependencyCallable,
+        provider_publishes: bool,
+    ) -> bool {
+        !provider_publishes || !self.is_serialized_function(identity)
     }
 
     /// Whether `identity` is a member its class declares `private`. A class publishes no private
