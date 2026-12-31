@@ -178,7 +178,12 @@ impl BodyFirChecker<'_> {
                 )
             })?;
         let read_ty = self.expression_type(read)?;
-        let first_read = self.expression(read)?;
+        // Only the value a postfix update keeps is committed to a type here.
+        let first_read = if access.prefix {
+            self.expression(read)?
+        } else {
+            self.value_at_selected_boundary(read, read_ty)?
+        };
         let mut checked = Vec::new();
         let (operand, old_value) = if access.prefix {
             (first_read, None)

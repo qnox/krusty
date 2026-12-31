@@ -4,30 +4,33 @@
 // PLATFORM-SPECIFIC: `@JvmStatic` exists only on the JVM, where kotlinc makes a named object's
 // property accessors statics of the object, so the reference's carrier calls them as statics.
 
-var sideEffects = ""
+var trace = ""
 
-object O {
-    var storage = ""
+object Registry {
+    var stored = "unset"
 
     @JvmStatic
-    context(c: Int)
-    var prop: String
-        get() = storage + c
+    context(scale: Int)
+    var label: String
+        get() = stored + "x" + scale
         set(value) {
-            storage = value
+            stored = value + scale
         }
 }
 
-fun makeO(): O {
-    sideEffects += "makeO;"
-    return O
+fun registry(): Registry {
+    trace += "registry;"
+    return Registry
 }
 
-fun box(): String = context(1) {
-    val ref = makeO()::prop
-    if (sideEffects != "makeO;") return@context "FAIL 0: $sideEffects"
-    ref.set("O")
-    if (O.storage != "O") return@context "FAIL 1: ${O.storage}"
-    if (ref.get() != "O1") return@context "FAIL 2: ${ref.get()}"
+fun box(): String = context(7) {
+    val reference = registry()::label
+    if (trace != "registry;") return@context "Fail: the receiver is evaluated where the reference is written: $trace"
+    reference.set("O")
+    if (Registry.stored != "O7") return@context "Fail set: ${Registry.stored}"
+    if (reference.get() != "O7x7") return@context "Fail get: ${reference.get()}"
+    reference.set("K")
+    if (reference.get() != "K7x7") return@context "Fail second get: ${reference.get()}"
+    if (trace != "registry;") return@context "Fail: the receiver was evaluated again: $trace"
     "OK"
 }

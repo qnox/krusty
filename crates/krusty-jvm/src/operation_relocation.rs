@@ -38,6 +38,10 @@ pub(super) fn clone_below_representation_wrapper(ir: &mut IrFile, source: ExprId
     if let Some(line) = ir.whens.source_lines.remove(&source) {
         ir.whens.source_lines.insert(target, line);
     }
+    // The written cast is the relocated node; the wrapper only converts its result.
+    if ir.written_casts.remove(&source) {
+        ir.written_casts.insert(target);
+    }
     // CPS and bytecode specialization consume the selected call, not its result wrapper.
     move_fact!(suspend_calls);
     move_fact!(suspend_call_overridden_results);
