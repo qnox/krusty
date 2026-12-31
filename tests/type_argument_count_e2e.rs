@@ -204,3 +204,41 @@ fun <T> generic() {
         ],
     );
 }
+
+/// A class literal whose classifier is written with the wrong number of type arguments reports
+/// only that number, simple or qualified. With the right number it is still not a class.
+#[test]
+fn a_class_literal_with_the_wrong_number_of_type_arguments_reports_only_the_number() {
+    assert_errors_match_kotlinc(
+        "\
+class Outer<A> {
+    class Nested
+    inner class Inner<B>
+}
+class Plain
+class Gen<T>
+fun test() {
+    Plain<Int>::class
+    Outer.Nested<Int>::class
+    Gen<Int, Int>::class
+    Array<Int, Int>::class
+    kotlin.Array<Int, Int>::class
+    Outer<Int, Int>::class
+    Outer<Int>.Inner<Int, Int>::class
+    Gen<Int>::class
+    Outer<Int>.Inner<Int>::class
+}
+",
+        &[
+            "8:10: no type arguments expected for 'class Plain : Any'.",
+            "9:17: no type arguments expected for 'class Nested : Any'.",
+            "10:8: one type argument expected for 'class Gen<T> : Any'.",
+            "11:10: one type argument expected for 'class Array<T> : Any, Cloneable, Serializable'.",
+            "12:17: one type argument expected for 'class Array<T> : Any, Cloneable, Serializable'.",
+            "13:10: one type argument expected for 'class Outer<A> : Any'.",
+            "14:21: one type argument expected for 'inner class Inner<B, Outer(A)> : Any'.",
+            "15:5: only classes are allowed on the left-hand side of a class literal.",
+            "16:5: only classes are allowed on the left-hand side of a class literal.",
+        ],
+    );
+}

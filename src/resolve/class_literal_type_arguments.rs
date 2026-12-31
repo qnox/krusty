@@ -213,6 +213,10 @@ impl Checker<'_> {
         let Some(alias) = alias else {
             // The selected declaration is an ordinary classifier. Apply the already-selected
             // identity directly; do not reopen classifier lookup merely to resolve its arguments.
+            // A wrong count of them is the only error, as in kotlinc.
+            if !self.check_reference_lhs_arity(receiver, classifier) {
+                return Some(Ty::Error);
+            }
             let reference = TypeRef {
                 name: name.to_string(),
                 flags: TrFlags::default().with_class_literal_lhs(true),

@@ -4891,7 +4891,6 @@ compiler/testData/diagnostics/tests/typeArguments/inNestedObject.kt
 compiler/testData/diagnostics/tests/typeArguments/inQualifiersBeforeStaticMembers.kt
 compiler/testData/diagnostics/tests/typeArguments/inQualifiersInPackages.kt
 compiler/testData/diagnostics/tests/typeArguments/inTypeAliasChainToObject.kt
-compiler/testData/diagnostics/tests/typeArguments/inTypeAliasToArrayInGetClass.kt
 compiler/testData/diagnostics/tests/typeArguments/inTypeRefsInPackages.kt
 compiler/testData/diagnostics/tests/typeArguments/inTypeRefsInPackagesInternalError.kt
 compiler/testData/diagnostics/tests/typeArguments/inUnit.kt
