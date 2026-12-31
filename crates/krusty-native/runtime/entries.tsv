@@ -146,7 +146,9 @@ kt_exit_process	yields
 kt_fail_cast	yields
 kt_gc_add_global_root	locked
 kt_gc_allocate	allocates
+kt_gc_allocate_in_window	locked
 kt_gc_collect	locked
+kt_gc_count_allocated	locked
 kt_gc_global_roots	locked
 kt_gc_heap_bytes	locked
 kt_gc_live_bytes	locked
@@ -463,6 +465,9 @@ kt_units_from	yields
 kt_unsigned_array_wrap	allocates
 kt_ushort_to_string	yields
 kt_walk_next_long	yields
+kt_window_close	yields
+kt_window_open	yields
+kt_window_poll	yields
 kt_workers_thread_ended	locked
 kt_wrap_initialization_failure	yields
 kt_wrap_legacy_file_initialization_failure	yields

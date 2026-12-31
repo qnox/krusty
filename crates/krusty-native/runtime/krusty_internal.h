@@ -135,6 +135,8 @@ struct KThread {
     /* The chunk this thread allocates each size class from once more than one thread exists: no
        other thread takes from it until a collection or this thread's end returns it. */
     struct KChunk *alloc_lease[KT_ALLOC_CLASSES];
+    /* Bytes allocated inside an unlocked window, added to the heap's count when the window closes. */
+    uint64_t window_bytes;
 };
 
 /* The roots a collection finds outside its own stack, which `krusty_threads.c` knows and
@@ -163,6 +165,10 @@ KRef *kt_thread_pending(void);
    reaches it only through this, so the two cannot disagree. */
 static inline KRef *kt_pending_slot(void) { return kt_parallel ? kt_thread_pending() : &kt_pending; }
 #define KT_PENDING (*kt_pending_slot())
+/* Add bytes a window allocated to the count that decides when the next collection comes. */
+void kt_gc_count_allocated(uint64_t bytes);
+void kt_world_stop(void);
+void kt_world_resume(void);
 /* The collector returns every lease, with every thread stopped; a thread's end returns its own. */
 void kt_threads_forget_leases(void);
 void kt_gc_release_leases(KThread *thread);

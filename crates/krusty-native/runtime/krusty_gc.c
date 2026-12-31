@@ -604,6 +604,7 @@ void kt_gc_collect(void) {
     if (kt_collecting) {
         KT_SYS_FAIL("krusty: a collection started during a collection\n");
     }
+    kt_world_stop();
     kt_collecting = true;
     int64_t started = kt_monotonic_ns();
     size_t objects_before = 0;
@@ -656,6 +657,7 @@ void kt_gc_collect(void) {
     size_t next = live_bytes + live_bytes / 2;
     kt_next_collect_at = next > KT_MIN_COLLECT_BYTES ? next : KT_MIN_COLLECT_BYTES;
     kt_collecting = false;
+    kt_world_resume();
 }
 
 /* ---- allocation ------------------------------------------------------------------------------ */
@@ -686,8 +688,7 @@ static void *kt_take_from(KChunk *chunk) {
 
 /* A taken slot, cleared and stamped with its type. Every slot size is a multiple of 16, so
    clearing by words covers it exactly. */
-static void *kt_initialize(uint8_t *object, uint32_t object_size, const KType *type) {
-    kt_allocated_since_collect += object_size;
+static void *kt_stamp(uint8_t *object, uint32_t object_size, const KType *type) {
     typedef long long KZeroGranule __attribute__((vector_size(16), aligned(16), may_alias));
     KZeroGranule *granules = (KZeroGranule *)object;
     /* Objects are mostly two to four granules, so a plain loop beats an unrolled one with a remainder. */
@@ -697,6 +698,38 @@ static void *kt_initialize(uint8_t *object, uint32_t object_size, const KType *t
     }
     ((KObjectHeader *)object)->type = type;
     return object;
+}
+
+static void *kt_initialize(uint8_t *object, uint32_t object_size, const KType *type) {
+    kt_allocated_since_collect += object_size;
+    return kt_stamp(object, object_size, type);
+}
+
+void kt_gc_count_allocated(uint64_t bytes) { kt_allocated_since_collect += (size_t)bytes; }
+
+/* An allocation from the thread's own lease without the lock (see "unlocked windows" in
+   krusty_internal.h). The chunk is the thread's alone until a collection, so taking a slot touches
+   nothing another thread reads; the bytes are counted on the thread and added to the heap's count
+   when the window closes. */
+void *kt_gc_allocate_in_window(KThread *thread, const KType *type, uint32_t size) {
+    if (__atomic_load_n(&kt_collecting, __ATOMIC_RELAXED)) {
+        KT_SYS_FAIL("krusty: a thread allocated in a window during a collection\n");
+    }
+    if (size > kt_size_classes[KT_CLASS_COUNT - 1]) {
+        return NULL;
+    }
+    uint32_t class_index =
+        kt_class_for(size < sizeof(KObjectHeader) ? (uint32_t)sizeof(KObjectHeader) : size);
+    KChunk *chunk = thread->alloc_lease[class_index];
+    if (chunk == NULL) {
+        return NULL;
+    }
+    uint8_t *object = (uint8_t *)kt_take_from(chunk);
+    if (object == NULL) {
+        return NULL;
+    }
+    thread->window_bytes += chunk->object_size;
+    return kt_stamp(object, chunk->object_size, type);
 }
 
 /* `chunk` becomes the one `thread` allocates `class_index` from, and the one it had is let go. */
