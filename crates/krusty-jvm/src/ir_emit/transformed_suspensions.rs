@@ -59,6 +59,9 @@ pub(super) struct TransformedSuspensions {
     /// The `nop` of a copied body's closing line, owed to the fall-through return that follows:
     /// kotlinc writes the function's own closing line before it.
     owed_closing_nop: Option<usize>,
+    /// A conditional's closing line, owed inside its last branch to that branch's suspension call:
+    /// kotlinc writes it before the resumed value's cast, which the transformer inserts after.
+    pub(super) closing_line_before_cast: Option<(ExprId, ExprId, u32)>,
 }
 
 /// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
@@ -283,6 +286,29 @@ impl Emitter<'_> {
 
     /// Whether `e` is a `suspendCoroutineUninterceptedOrReturn` block the transformer takes, whose
     /// probe reads the fake continuation.
+    /// The suspension call a conditional's last branch ends in, through the blocks and coercions
+    /// around its value.
+    pub(super) fn last_branch_suspension(&self, conditional: ExprId) -> Option<ExprId> {
+        let IrExpr::When { branches, .. } = self.ir.expr(conditional) else {
+            return None;
+        };
+        let mut value = branches.last()?.1;
+        loop {
+            match self.ir.expr(value) {
+                IrExpr::Block {
+                    value: Some(inner), ..
+                } => value = *inner,
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => value = *arg,
+                _ => break,
+            }
+        }
+        self.transformed_result(value).map(|_| value)
+    }
+
     pub(super) fn is_transformed_block(&self, e: ExprId) -> bool {
         self.transformed_result(e).is_some() && self.ir.is_unintercepted_suspension(e)
     }
@@ -635,6 +661,15 @@ impl Emitter<'_> {
             // The block was an inlined body: the line is written afresh after it.
             code.forget_line();
         }
+        if let Some((call, owner, line)) = self.transformed_suspensions.closing_line_before_cast {
+            if call == e && !code.is_dead() {
+                self.transformed_suspensions.closing_line_before_cast = None;
+                self.mark_expression_line(owner, line, code);
+                // The branch's locals end before the cast the transformer inserts after it.
+                self.close_scope_locals(code, false);
+                self.operand_lines.omitted_evaluated_result_end = Some(owner);
+            }
+        }
         if leave == SuspensionResult::Erased {
             return;
         }
@@ -736,6 +771,7 @@ impl Emitter<'_> {
             inlined: HashSet::default(),
             spliced: HashSet::default(),
             initializer: DeclaredInitializer::default(),
+            closing_line_before_cast: None,
             placed_lambda: false,
             inline_lambda_frames: None,
             kept_for_inlining: false,
