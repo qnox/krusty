@@ -2242,6 +2242,7 @@ mod tests {
                 declares_parameter_defaults: false,
                 default_parameters: Default::default(),
                 composable_parameters: Default::default(),
+                companion_extension: false,
                 target_scheme: None,
             },
         )]);
