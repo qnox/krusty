@@ -327,6 +327,16 @@ pub(super) fn box_nullable_vc_tail(
                 }
                 box_nullable_vc_tail(ir, body, x, inputs, fresh, is_tail);
             }
+            // The branches now yield the box, so the carrier they merged to is no longer the
+            // conditional's type: left there, emission unboxes the box again.
+            if is_tail
+                && ir
+                    .logical_type(id)
+                    .and_then(|t| t.non_null().obj_internal())
+                    == Some(x)
+            {
+                super::boxing_rewrites::rejoin(ir, id, Some(x));
+            }
         }
         IrExpr::Block { stmts, value } => {
             let n = stmts.len();
