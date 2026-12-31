@@ -13,6 +13,7 @@
 
 mod inherited;
 mod inherited_forwarders;
+mod overridden_forwarders;
 
 use crate::backend::SkipReason;
 use krusty::ir::{
@@ -22,6 +23,7 @@ use krusty::jvm::bridge_erasure::bridge_erasure;
 use krusty::jvm::names::method_descriptor;
 use krusty::names::{property_getter_name, property_setter_name};
 use krusty::types::Ty;
+use overridden_forwarders::Overridden;
 
 /// Per-derived-bridge classification kept alongside `IrClass::bridges` during `derive_bridges`
 /// so [`inherited::finalize_inherited_bridges`] can distinguish bridges for members declared on the
@@ -101,22 +103,26 @@ pub(super) fn plan_class_bridges(
     bridges: &mut Vec<Bridge>,
     meta: &mut Vec<DerivedBridgeMeta>,
 ) -> Result<Vec<BridgePosition>, SkipReason> {
-    let function_key = |edge: &krusty::ir::IrFunctionOverride| {
+    let function_key = |overridden: &Overridden<'_, krusty::ir::IrFunctionOverride>| {
+        let edge = &overridden.edge;
         (
             edge.implementation,
             edge.implementation_owner,
             edge.implementation_function,
         )
     };
-    let property_key = |edge: &krusty::ir::IrPropertyOverride| {
+    let property_key = |overridden: &Overridden<'_, krusty::ir::IrPropertyOverride>| {
+        let edge = &overridden.edge;
         (
             edge.implementation,
             edge.implementation_owner,
             edge.implementation_getter,
         )
     };
-    let needs_preorder = has_multi_edge_group(target.function_overrides, function_key)
-        || has_multi_edge_group(target.property_overrides, property_key);
+    let overridden_functions = overridden_forwarders::functions(ir, target, superclasses);
+    let overridden_properties = overridden_forwarders::properties(ir, target, superclasses);
+    let needs_preorder = has_multi_edge_group(&overridden_functions, function_key)
+        || has_multi_edge_group(&overridden_properties, property_key);
     let preorder = needs_preorder
         .then(|| {
             crate::member_dispatch::declaration_supertype_preorder(
@@ -127,16 +133,16 @@ pub(super) fn plan_class_bridges(
         })
         .transpose()?;
     let function_overrides = order_override_edges(
-        target.function_overrides,
+        &overridden_functions,
         preorder.as_deref(),
         function_key,
-        |edge| edge.overridden_owner,
+        |overridden| overridden.edge.overridden_owner,
     );
     let property_overrides = order_override_edges(
-        target.property_overrides,
+        &overridden_properties,
         preorder.as_deref(),
         property_key,
-        |edge| edge.overridden_owner,
+        |overridden| overridden.edge.overridden_owner,
     );
     // An interface writes no forwarder for a default it inherits.
     let forwarders = InheritedForwarders {
@@ -719,7 +725,7 @@ pub(super) struct OverrideBridgeFacts<'a> {
 fn superclass_method_bridges(
     ir: &IrFile,
     target: &BridgeTargetClass<'_>,
-    function_overrides: &[&krusty::ir::IrFunctionOverride],
+    function_overrides: &[&Overridden<'_, krusty::ir::IrFunctionOverride>],
     facts: &OverrideBridgeFacts<'_>,
     superclasses: &SuperclassSources<'_>,
     mut argument_arrays: Option<&mut crate::function_argument_arrays::FunctionArgumentArrays>,
@@ -736,7 +742,9 @@ fn superclass_method_bridges(
             !function.is_reflective() && krusty::jvm::names::uses_function_n(function.arity())
         })
     };
-    for &edge in function_overrides {
+    for overridden in function_overrides {
+        let edge = &*overridden.edge;
+        let forwarder_result = overridden.forwarder_result;
         let own_fid = target
             .active_cid
             .and_then(|_| implementation_function(ir, edge));
@@ -784,40 +792,44 @@ fn superclass_method_bridges(
         // through that wrapper. Dependency representation comes only from the exact frozen
         // callable fact; a missing fact fails this pass instead of falling back to the semantic
         // result.
-        match edge.overridden {
-            krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
-                if override_results
-                    .boxed_callable_result(ir, callable)
-                    .is_some()
-                {
-                    declared_result = Ty::nullable(declared_result);
-                }
-                if declared_parameters.len() == 1
-                    && override_results
-                        .collection_boxed_parameters
-                        .module_callable_semantic_parameter(ir, callable)
+        if let Some(result) = forwarder_result {
+            declared_result = result;
+        } else {
+            match edge.overridden {
+                krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                    if override_results
+                        .boxed_callable_result(ir, callable)
                         .is_some()
-                {
-                    declared_parameters[0] = Ty::nullable(declared_parameters[0]);
+                    {
+                        declared_result = Ty::nullable(declared_result);
+                    }
+                    if declared_parameters.len() == 1
+                        && override_results
+                            .collection_boxed_parameters
+                            .module_callable_semantic_parameter(ir, callable)
+                            .is_some()
+                    {
+                        declared_parameters[0] = Ty::nullable(declared_parameters[0]);
+                    }
                 }
-            }
-            krusty::fir::ResolvedFunctionOverrideTarget::External(target) => {
-                if crate::override_results::external_boxed_result(
-                    callables,
-                    target,
-                    edge.declared_result,
-                )?
-                .is_some()
-                {
-                    declared_result = Ty::nullable(declared_result);
-                }
-                if crate::collection_boxed_parameters::CollectionBoxedParameters::external_callable_boxes_int_param(
+                krusty::fir::ResolvedFunctionOverrideTarget::External(target) => {
+                    if crate::override_results::external_boxed_result(
+                        callables,
+                        target,
+                        edge.declared_result,
+                    )?
+                    .is_some()
+                    {
+                        declared_result = Ty::nullable(declared_result);
+                    }
+                    if crate::collection_boxed_parameters::CollectionBoxedParameters::external_callable_boxes_int_param(
                     ir,
                     callables,
                     edge.overridden,
                     &declared_parameters,
                 ) {
                     declared_parameters[0] = Ty::nullable(declared_parameters[0]);
+                }
                 }
             }
         }
@@ -961,14 +973,6 @@ fn superclass_method_bridges(
             .map(bridge_erasure)
             .collect::<Vec<_>>();
         let own_ret = bridge_erasure(concrete_ret);
-        let bridge_name = match edge.overridden {
-            krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
-                module_function_name(ir, callable).unwrap_or_else(|| edge.name.clone())
-            }
-            krusty::fir::ResolvedFunctionOverrideTarget::External(target) => {
-                external_function_name(ir, callables, target)?
-            }
-        };
         let target_name = if let Some(function) = own_fid {
             ir.functions[function as usize].name.clone()
         } else {
@@ -979,6 +983,15 @@ fn superclass_method_bridges(
                 krusty::fir::ResolvedFunctionOverrideTarget::External(target) => {
                     external_function_name(ir, callables, target)?
                 }
+            }
+        };
+        let bridge_name = match edge.overridden {
+            _ if forwarder_result.is_some() => target_name.clone(),
+            krusty::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                module_function_name(ir, callable).unwrap_or_else(|| edge.name.clone())
+            }
+            krusty::fir::ResolvedFunctionOverrideTarget::External(target) => {
+                external_function_name(ir, callables, target)?
             }
         };
         // A public override of an internal member keeps the Kotlin name. The internal declaration's
@@ -995,7 +1008,8 @@ fn superclass_method_bridges(
                 krusty::fir::ResolvedFunctionOverrideTarget::External(_)
             ),
         );
-        let overridden_internal = function_target_is_internal(ir, callables, edge.overridden)?;
+        let overridden_internal = forwarder_result.is_none()
+            && function_target_is_internal(ir, callables, edge.overridden)?;
         if !sees_internal && overridden_internal {
             continue;
         }
@@ -1171,14 +1185,16 @@ fn superclass_method_bridges(
 fn property_bridges(
     ir: &IrFile,
     target: &BridgeTargetClass<'_>,
-    property_overrides: &[&krusty::ir::IrPropertyOverride],
+    property_overrides: &[&Overridden<'_, krusty::ir::IrPropertyOverride>],
     facts: &OverrideBridgeFacts<'_>,
     superclasses: &SuperclassSources<'_>,
     sink: &mut DerivedBridgeSink<'_>,
 ) -> Result<(), SkipReason> {
     let OverrideBridgeFacts { callables, .. } = *facts;
     let internal_name = target.fq_name;
-    for &edge in property_overrides {
+    for overridden in property_overrides {
+        let edge = &*overridden.edge;
+        let forwarder_result = overridden.forwarder_result;
         let implementation_property = match edge.implementation.checked() {
             Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(declaration)) => {
                 ir.checked_properties.get(&declaration)
@@ -1203,16 +1219,6 @@ fn property_bridges(
             continue;
         }
         let source_getter = property_getter_name(&edge.name);
-        let bridge_getter = match edge.overridden {
-            krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
-                property_accessor(ir, property, false)
-                    .map(|function| ir.functions[function as usize].name.clone())
-                    .unwrap_or_else(|| source_getter.clone())
-            }
-            krusty::fir::ResolvedPropertyOverrideTarget::External(target) => {
-                external_method_name(callables, target)?
-            }
-        };
         let target_getter = if let Some(function) = edge.implementation_getter {
             ir.functions[function as usize].name.clone()
         } else {
@@ -1228,6 +1234,17 @@ fn property_bridges(
                 None => return Err(SkipReason::Bridges),
             }
         };
+        let bridge_getter = match edge.overridden {
+            _ if forwarder_result.is_some() => target_getter.clone(),
+            krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+                property_accessor(ir, property, false)
+                    .map(|function| ir.functions[function as usize].name.clone())
+                    .unwrap_or_else(|| source_getter.clone())
+            }
+            krusty::fir::ResolvedPropertyOverrideTarget::External(target) => {
+                external_method_name(callables, target)?
+            }
+        };
         let sees_internal = sees_internal_member(
             superclasses.classpath,
             edge.overridden_owner,
@@ -1236,10 +1253,10 @@ fn property_bridges(
                 krusty::fir::ResolvedPropertyOverrideTarget::External(_)
             ),
         );
-        let overridden_getter_internal =
-            property_target_is_internal(ir, callables, edge.overridden, false)?;
-        let overridden_setter_internal =
-            property_target_is_internal(ir, callables, edge.overridden, true)?;
+        let overridden_getter_internal = forwarder_result.is_none()
+            && property_target_is_internal(ir, callables, edge.overridden, false)?;
+        let overridden_setter_internal = forwarder_result.is_none()
+            && property_target_is_internal(ir, callables, edge.overridden, true)?;
         let internal_getter_bridge = sees_internal
             && overridden_getter_internal
             && !property_implementation_is_internal(ir, callables, edge, false)?;
@@ -1266,7 +1283,8 @@ fn property_bridges(
         );
         let declared_receiver = edge.declared_receiver.map(bridge_erasure);
         let implementation_receiver = edge.implementation_receiver.map(bridge_erasure);
-        let getter_results = PropertyGetterResults::of(ir, target, edge, facts, superclasses)?;
+        let getter_results =
+            PropertyGetterResults::of(ir, target, overridden, facts, superclasses)?;
         let contexts = if target.active_cid.is_some() {
             implementation_context_parameter_types(ir, edge)
         } else {
@@ -1790,10 +1808,11 @@ impl PropertyGetterResults {
     fn of(
         ir: &IrFile,
         target: &BridgeTargetClass<'_>,
-        edge: &krusty::ir::IrPropertyOverride,
+        overridden: &Overridden<'_, krusty::ir::IrPropertyOverride>,
         facts: &OverrideBridgeFacts<'_>,
         superclasses: &SuperclassSources<'_>,
     ) -> Result<Self, SkipReason> {
+        let edge = &*overridden.edge;
         let OverrideBridgeFacts {
             callables,
             override_results,
@@ -1831,10 +1850,13 @@ impl PropertyGetterResults {
             }
         };
         Ok(Self {
-            declared: physical(
-                edge.declared_type,
-                boxes(edge.overridden, edge.declared_type)?,
-            ),
+            declared: match overridden.forwarder_result {
+                Some(result) => result,
+                None => physical(
+                    edge.declared_type,
+                    boxes(edge.overridden, edge.declared_type)?,
+                ),
+            },
             implementation: physical(edge.implementation_type, implementation_boxed),
         })
     }
