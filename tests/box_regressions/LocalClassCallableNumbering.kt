@@ -31,8 +31,9 @@ fun outer(p: Int): Int {
             var x by Delegates.notNull<Int>()
             val y by lazy { 2 }
             fun sum(): Int = run2 { x + y }
-            var z by Delegates.notNull<Int>()
-            ;{ p }.toString()
+            // The lambda starts right after the setter's delegate expression.
+            var z by Delegates.notNull<Int>();{ p }.toString()
+            z = p
             x = z
             return sum()
         }
