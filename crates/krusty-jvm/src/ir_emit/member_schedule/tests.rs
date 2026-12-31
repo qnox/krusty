@@ -96,6 +96,7 @@ fn super_accessors_follow_lifted_functions() {
                 path: Box::new([]),
                 lifted: true,
                 in_parameter_default: false,
+                owner_is_local: false,
             },
         ),
     );

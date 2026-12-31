@@ -50,6 +50,7 @@ pub(super) struct LiftingSites {
 #[derive(Clone)]
 struct Scope {
     owner: String,
+    owner_is_local: bool,
     container: String,
     path: Vec<LiftingStep>,
     in_parameter_default: bool,
@@ -59,11 +60,21 @@ impl Scope {
     fn new(owner: &str, container: impl Into<String>) -> Self {
         Self {
             owner: owner.to_string(),
+            owner_is_local: is_local_owner(owner),
             container: container.into(),
             path: Vec::new(),
             in_parameter_default: false,
         }
     }
+}
+
+/// Separates the kind from the position in the owner of a local class or anonymous object. A
+/// top-level or nested classifier's owner is its `class:` name, which cannot contain it, and an
+/// enum entry's owner keeps its enum's.
+const LOCAL_OWNER_MARK: char = '@';
+
+fn is_local_owner(owner: &str) -> bool {
+    owner.contains(LOCAL_OWNER_MARK)
 }
 
 enum Child {
@@ -125,15 +136,29 @@ impl Walker<'_> {
         }
     }
 
-    /// `scope` extended by the next position of its sequence.
-    fn next(&mut self, scope: &Scope, kind: LiftingCallableKind, name: Option<&str>) -> Scope {
-        let counter = self
-            .counters
-            .sequences
-            .entry((scope.owner.clone(), scope.container.clone()))
-            .or_insert(0);
-        let position = *counter;
-        *counter += 1;
+    /// `scope` extended by the next position of its sequence, for the callable written at source
+    /// offset `written`.
+    fn next(
+        &mut self,
+        scope: &Scope,
+        kind: LiftingCallableKind,
+        name: Option<&str>,
+        written: u32,
+    ) -> Scope {
+        // A local class numbers across its sequences in source order, so its positions are source
+        // offsets, which compare between sequences.
+        let position = if scope.owner_is_local {
+            written
+        } else {
+            let counter = self
+                .counters
+                .sequences
+                .entry((scope.owner.clone(), scope.container.clone()))
+                .or_insert(0);
+            let position = *counter;
+            *counter += 1;
+            position
+        };
         let mut path = scope.path.clone();
         path.push(LiftingStep {
             kind,
@@ -142,6 +167,7 @@ impl Walker<'_> {
         });
         Scope {
             owner: scope.owner.clone(),
+            owner_is_local: scope.owner_is_local,
             container: scope.container.clone(),
             path,
             in_parameter_default: scope.in_parameter_default,
@@ -151,6 +177,7 @@ impl Walker<'_> {
     fn site(scope: &Scope) -> LiftingSite {
         LiftingSite {
             owner: scope.owner.clone(),
+            owner_is_local: scope.owner_is_local,
             container: scope.container.clone(),
             path: scope.path.clone(),
             in_parameter_default: scope.in_parameter_default,
@@ -333,7 +360,8 @@ impl Walker<'_> {
         let file = self.file;
         match file.expr(expression) {
             Expr::Lambda { body, .. } => {
-                let own = self.next(scope, LiftingCallableKind::Lambda, None);
+                let written = file.expr_spans[expression.0 as usize].lo;
+                let own = self.next(scope, LiftingCallableKind::Lambda, None, written);
                 self.sites.lambdas.insert(expression.0, Self::site(&own));
                 self.expr(*body, &own);
             }
@@ -375,7 +403,7 @@ impl Walker<'_> {
     /// A declaration id is only unique within its declaration unit, while the sequences span the
     /// whole file: two units' anonymous objects would otherwise share one owner and number on.
     fn local_owner(kind: &str, written: crate::diag::Span) -> String {
-        format!("{kind}@{}", written.lo)
+        format!("{kind}{LOCAL_OWNER_MARK}{}", written.lo)
     }
 
     fn stmt(&mut self, statement: StmtId, scope: &Scope) {
@@ -386,6 +414,7 @@ impl Walker<'_> {
                     scope,
                     LiftingCallableKind::LocalFunction,
                     Some(&function.name),
+                    file.stmt_spans[statement.0 as usize].lo,
                 );
                 self.sites
                     .local_functions
@@ -399,11 +428,13 @@ impl Walker<'_> {
                 // Its accessors are local functions without a source name.
                 let accessors = if *is_var { 2 } else { 1 };
                 let accessors = (0..accessors)
-                    .map(|_| {
+                    .map(|accessor| {
                         Self::site(&self.next(
                             scope,
                             LiftingCallableKind::LocalDelegatedPropertyAccessor,
                             None,
+                            // The accessors follow their delegate expression, the getter first.
+                            file.expr_spans[delegate.0 as usize].hi + accessor,
                         ))
                     })
                     .collect();

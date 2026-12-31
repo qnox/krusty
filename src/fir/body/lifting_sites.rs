@@ -7,6 +7,8 @@
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FirLiftingSite {
     pub owner: Box<str>,
+    /// See [`crate::ast::LiftingSite::owner_is_local`].
+    pub owner_is_local: bool,
     pub container: Box<str>,
     pub path: Box<[FirLiftingStep]>,
     pub lifted: bool,
@@ -28,6 +30,7 @@ impl FirLiftingSite {
     pub fn from_source(site: &crate::ast::LiftingSite, lifted: bool) -> Self {
         Self {
             owner: site.owner.as_str().into(),
+            owner_is_local: site.owner_is_local,
             container: site.container.as_str().into(),
             path: site
                 .path

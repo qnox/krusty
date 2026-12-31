@@ -2015,6 +2015,7 @@ mod method_domain_tests {
                     sequence.clone(),
                     FirLiftingSite {
                         owner: sequence.owner.clone(),
+                        owner_is_local: false,
                         container: sequence.container.clone(),
                         path: path.into_boxed_slice(),
                         lifted: true,
