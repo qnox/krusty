@@ -109,12 +109,12 @@ impl GeneratedSupertypes {
             let Some(classifier) = supertype.kotlin_class_internal() else {
                 continue;
             };
-            let classifier = classifier.render();
-            if interfaces.contains(&classifier) {
+            if interfaces.iter().any(|listed| classifier.matches(listed)) {
                 continue;
             }
             arguments.push((interfaces.len(), supertype.type_args().to_vec()));
-            interfaces.push(classifier);
+            // The classifier signature lists its interfaces as text.
+            interfaces.push(classifier.render());
         }
         Self { arguments }
     }
