@@ -63,3 +63,25 @@ inline fun baz(crossinline block: () -> String) = object : C() {
 "#,
     )]);
 }
+
+#[test]
+fn anonymous_object_members_inside_inline_functions_compile_like_kotlinc() {
+    common::assert_accepted_like_kotlinc(
+        r#"public inline fun outerPublic(x: String): String =
+    object {
+        private fun helper() = x
+        inline fun wrap(block: () -> String) = block()
+        fun run() = wrap { helper() }
+    }.run()
+
+internal class Holder {
+    inline fun outerInternal(x: String): String =
+        object {
+            private fun helper() = x
+            inline fun wrap(block: () -> String) = block()
+            fun run() = wrap { helper() }
+        }.run()
+}
+"#,
+    );
+}

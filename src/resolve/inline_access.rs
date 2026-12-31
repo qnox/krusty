@@ -126,6 +126,32 @@ impl Checker<'_> {
         })
     }
 
+    /// Whether `classifier` is a local class or anonymous object (Kotlin's `Local` visibility).
+    /// Its members and constructors belong to the enclosing body rather than an external
+    /// non-public-API declaration, so kotlinc skips both `NON_PUBLIC_CALL_FROM_PUBLIC_INLINE`
+    /// and `LESS_VISIBLE_TYPE_IN_INLINE_ACCESSED_SIGNATURE_ERROR` for calls targeting it.
+    fn classifier_is_local(&self, classifier: TypeName) -> bool {
+        if self.exact_anonymous_class_roots.contains(&classifier)
+            || self
+                .checked_local_classifier_identities
+                .values()
+                .any(|&local| local == classifier)
+        {
+            return true;
+        }
+        let declaration = self
+            .resolved_index
+            .and_then(|index| index.classifier_declaration(classifier))
+            .or_else(|| {
+                self.resolver()
+                    .classifier(classifier)
+                    .and_then(|class| class.stable_declaration)
+            });
+        declaration
+            .and_then(|id| self.resolved_index?.declaration_header(id))
+            .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS))
+    }
+
     /// Whether `classifier` and all of its enclosing classifiers are public API.
     pub(super) fn classifier_is_public_api(&self, classifier: TypeName) -> bool {
         let mut current = Some(classifier);
@@ -514,6 +540,14 @@ impl Checker<'_> {
             let owner = index.declaration_header(declaration)?.owner?;
             Some(index.classifier_header(owner)?.classifier)
         });
+        if owner_classifier.is_some_and(|owner| self.classifier_is_local(owner))
+            || selected
+                .stable_declaration
+                .and_then(|id| self.resolved_index?.declaration_header(id))
+                .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS))
+        {
+            return;
+        }
         let callee_is_public_api = owner_classifier
             .is_none_or(|o| self.classifier_is_public_api(o))
             && Self::is_public_api_for_inline_access(
@@ -578,6 +612,9 @@ impl Checker<'_> {
             .owner
             .or_else(|| selected.declaring_receiver.and_then(|ty| ty.obj_internal()))
             .or_else(|| selected.receiver.obj_internal());
+        if owner_classifier.is_some_and(|owner| self.classifier_is_local(owner)) {
+            return;
+        }
         let callee_is_public_api = owner_classifier
             .is_none_or(|o| self.classifier_is_public_api(o))
             && Self::is_public_api_for_inline_access(
@@ -635,6 +672,9 @@ impl Checker<'_> {
             return;
         }
         let owner = target.owner();
+        if self.classifier_is_local(owner) {
+            return;
+        }
         let (visibility, annotations, stable_declaration, params, param_names): (
             Visibility,
             &[TypeName],
