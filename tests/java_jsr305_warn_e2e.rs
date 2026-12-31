@@ -529,6 +529,7 @@ const MAYBE_RESULTS: &[(&str, &str)] = &[
         "package lib;\n\
          public class Source {\n\
          \x20   @MaybeResults public static String maybe() { return null; }\n\
+         \x20   @MaybeResults public static <T> T pick() { return null; }\n\
          }\n",
     ),
 ];
@@ -908,6 +909,74 @@ fn a_type_parameter_takes_a_possibly_null_value_like_kotlinc() {
         unsafe_receiver("20:10", "String?"),
         mismatch("21:21", "String?", "String"),
         unsafe_receiver("24:26", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
+/// A function value is judged by the inputs of the function type it is passed as, as a lambda's
+/// parameters would be marked there.
+#[test]
+fn a_function_value_that_rejects_a_possibly_null_input_is_reported() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        import lib.Source.pick\n\
+        \n\
+        class M { fun m(s: String) = 1; fun <T : Any> genM(t: T) = 1 }\n\
+        class Box<T : Any> { fun m(t: T) = 1 }\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        fun len(s: String) = s.length\n\
+        fun <T : Any> gen2(t: T) = 1\n\
+        fun <T : CharSequence> gen3(t: T) = 1\n\
+        fun <T> genDnn(t: T & Any) = 1\n\
+        fun <T : Any> T.extGen() = 1\n\
+        \n\
+        fun values(f: (String) -> Int, g: String.() -> Int, open: (String?) -> Int, m: M, b: Box<String>) {\n\
+        \x20   keep(maybe().let(f))\n\
+        \x20   keep(maybe().run(g))\n\
+        \x20   keep(maybe().let(::len))\n\
+        \x20   keep(listOf(maybe()).map(f))\n\
+        \x20   listOf(maybe()).forEach(::len)\n\
+        \x20   keep(maybe().also(::len))\n\
+        \x20   keep(maybe().let(fun(s: String) = s.length))\n\
+        \x20   keep(maybe().let(open))\n\
+        \x20   keep(\"\".let(f))\n\
+        \x20   keep(listOf(\"\").map(f))\n\
+        \x20   keep(maybe()?.let(m::m))\n\
+        \x20   keep(maybe().let(m::m))\n\
+        \x20   keep(maybe().let(::gen2))\n\
+        \x20   keep(maybe().also(::gen2))\n\
+        \x20   keep(maybe().let(::gen3))\n\
+        \x20   keep(maybe().let(m::genM))\n\
+        \x20   keep(maybe().let(::genDnn))\n\
+        \x20   keep(maybe().let(b::m))\n\
+        \x20   keep(maybe().let(String::extGen))\n\
+        \x20   keep(maybe().let(String::length))\n\
+        \x20   keep(with(maybe(), String::length))\n\
+        \x20   keep(maybe().runCatching(String::length))\n\
+        \x20   listOf(maybe()).takeIf { true }?.forEach(m::m)\n\
+        \x20   take(pick<(String) -> Unit>())\n\
+        }\n\
+        \n\
+        fun take(f: (String) -> Unit) {}\n";
+    let expected = [
+        mismatch("15:22", "(String) -> Int", "(String?) -> Int"),
+        mismatch("16:22", "String.() -> Int", "String?.() -> Int"),
+        mismatch("17:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("18:30", "(String) -> Int", "(String?) -> Int"),
+        mismatch("19:29", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("20:23", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("21:22", "(String) -> Int", "(String?) -> Int"),
+        mismatch("26:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("32:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("33:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("34:22", "KProperty1<String, Int>", "(String?) -> Int"),
+        mismatch("35:24", "KProperty1<String, Int>", "String?.() -> Int"),
+        mismatch("36:30", "KProperty1<String, Int>", "String?.() -> Int"),
+        mismatch("37:46", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("38:10", "((String) -> Unit)?", "(String) -> Unit"),
     ];
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
