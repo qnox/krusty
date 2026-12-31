@@ -40,6 +40,7 @@ fn kotlin_only_members_are_unresolved_on_explicit_platform_classes() {
 /// An explicit `java.lang.Throwable` is not a `kotlin.Throwable`, so it cannot be caught.
 #[test]
 fn an_explicit_java_throwable_cannot_be_caught() {
-    const SOURCE: &str = "fun use() {\n    try {\n    } catch (e: java.lang.Throwable) {\n    }\n}\n";
+    const SOURCE: &str =
+        "fun use() {\n    try {\n    } catch (e: java.lang.Throwable) {\n    }\n}\n";
     common::assert_named_error_blocks_match_kotlinc(&[("CatchJavaThrowable.kt", SOURCE)]);
 }
