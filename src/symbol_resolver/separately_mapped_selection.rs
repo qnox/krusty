@@ -218,6 +218,24 @@ fn most_specific_separately_mapped(
             + args.iter().filter(|arg| arg.is_omitted_default()).count();
         shaped.push((projected, index, omitted));
     }
+    // Declarations compare by their own declared receiver and the parameters this call maps to,
+    // the one rule every selection shares, before a default or a type parameter separates them.
+    let declaration_shapes = shaped
+        .iter()
+        .map(|(projected, index, _)| {
+            Some(mapped_call_shape(
+                &entries[*index].function.semantic_signature(),
+                projected.clone(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    let maximal = declaration_dominance_maxima(src, &declaration_shapes);
+    let mut position = 0;
+    shaped.retain(|_| {
+        let keep = maximal.contains(&position);
+        position += 1;
+        keep
+    });
     let preferred = shaped
         .iter()
         .filter(|(shape, index, omitted)| {
@@ -245,28 +263,7 @@ fn most_specific_separately_mapped(
             .formals
             .is_empty()
     };
-    // Declarations still tied compare by their own declared receiver and the parameters this call
-    // maps to, the one rule every selection shares (`declaration_dominance_maxima`).
-    let by_declaration = |selection: CandidateSelectionWithTies<usize>| match selection {
-        CandidateSelectionWithTies::Ambiguous(tied) => {
-            let shapes = tied
-                .iter()
-                .map(|&index| {
-                    let (projected, ..) = shaped.iter().find(|(_, other, _)| *other == index)?;
-                    Some(mapped_call_shape(
-                        &entries[index].function.semantic_signature(),
-                        projected.clone(),
-                    ))
-                })
-                .collect::<Vec<_>>();
-            match declaration_dominance_maxima(src, &shapes).as_slice() {
-                [selected] => CandidateSelectionWithTies::Selected(tied[*selected]),
-                _ => CandidateSelectionWithTies::Ambiguous(tied),
-            }
-        }
-        decided => decided,
-    };
-    match by_declaration(discriminate_generics(
+    match discriminate_generics(
         integer_literal_overload_with_ties(
             preferred.iter().cloned(),
             source,
@@ -279,11 +276,11 @@ fn most_specific_separately_mapped(
             distinct_declarations,
         ),
         generic,
-    )) {
+    ) {
         CandidateSelectionWithTies::None => {}
         selection => return selection,
     }
-    by_declaration(discriminate_generics(
+    discriminate_generics(
         unique_most_specific_with_conflicts_and_ties(
             preferred,
             |position, left, right| {
@@ -299,5 +296,5 @@ fn most_specific_separately_mapped(
             distinct_declarations,
         ),
         generic,
-    ))
+    )
 }
