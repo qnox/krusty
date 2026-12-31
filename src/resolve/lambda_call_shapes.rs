@@ -799,6 +799,11 @@ impl Checker<'_> {
                                 argument_expr,
                                 expected,
                                 declared.map(|declared| (declared, unbound_formals.as_slice())),
+                            ) || self.reference_fits_with_open_result(
+                                scope,
+                                argument_expr,
+                                (declared, &semantic.formals),
+                                expected,
                             );
                         };
                         let Some(expected) = expected else {
@@ -958,6 +963,48 @@ impl Checker<'_> {
                 .unwrap_or(true)
             },
         )
+    }
+
+    /// Whether a callable reference fits once it contributes to a result the call's other
+    /// arguments bind only from below: in `list.fold(Empty, Context::plus)` the result `R` is a
+    /// supertype of `Empty` that the referenced `plus` still supplies. The inputs stay as
+    /// `expected` has them and the result is left as `declared` names the callee's variable.
+    pub(super) fn reference_fits_with_open_result(
+        &self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        (declared, formals): (Option<Ty>, &[crate::types::TyParamName]),
+        expected: Option<Ty>,
+    ) -> bool {
+        let Expr::CallableRef { receiver, name } = self.file.expr(argument) else {
+            return false;
+        };
+        let (Some(declared), Some(expected)) = (declared, expected) else {
+            return false;
+        };
+        let (TyKind::Fun(declared), TyKind::Fun(expected)) =
+            (declared.non_null().kind(), expected.non_null().kind())
+        else {
+            return false;
+        };
+        if !ty_mentions_param(declared.ret, formals) {
+            return false;
+        }
+        let open = Ty::fun_with_shape(
+            expected.params.clone(),
+            declared.ret,
+            expected.context_count,
+            expected.has_receiver,
+            expected.suspend,
+        );
+        let Some(receiver) = receiver else {
+            return self.callable_reference_adapts_to(scope, argument, open);
+        };
+        let TyKind::Fun(open) = open.kind() else {
+            unreachable!("a function type with an open result")
+        };
+        self.receiver_qualified_callable_reference_adapts_to(scope, *receiver, name, open)
+            == Some(true)
     }
 
     pub(super) fn lambda_shape_for_overload(
@@ -1246,7 +1293,14 @@ impl Checker<'_> {
             .collect::<Vec<_>>();
         let expected_types = argument_parameters
             .iter()
-            .map(|&argument_parameter| {
+            .enumerate()
+            .map(|(argument, &argument_parameter)| {
+                // A callable reference contributes its result to the variable it returns, so
+                // only an explicit type argument fixes that position: what the other arguments
+                // supplied is a lower bound (`fold(Empty, Context::plus)`).
+                let is_reference = args
+                    .get(argument)
+                    .is_some_and(|&arg| matches!(self.file.expr(arg), Expr::CallableRef { .. }));
                 Some(argument_parameter)
                     .map(|parameter| {
                         let wrapper = match parameter.kind() {
@@ -1280,10 +1334,25 @@ impl Checker<'_> {
                                     )
                                 })
                                 .collect(),
-                            crate::symbol_resolver::ty_subst_keep_unbound(
-                                function.ret,
-                                &expectation_binds,
-                            ),
+                            if is_reference {
+                                let mut open = expectation_binds.clone();
+                                for (index, formal) in semantic.formals.iter().enumerate() {
+                                    if type_args.get(index).is_none_or(|ty| *ty == Ty::Error)
+                                        && ty_mentions_param(
+                                            function.ret,
+                                            std::slice::from_ref(formal),
+                                        )
+                                    {
+                                        open.remove(formal.as_str());
+                                    }
+                                }
+                                crate::symbol_resolver::ty_subst_keep_unbound(function.ret, &open)
+                            } else {
+                                crate::symbol_resolver::ty_subst_keep_unbound(
+                                    function.ret,
+                                    &expectation_binds,
+                                )
+                            },
                         );
                         wrapper.map_or(callable, |wrap| wrap(callable))
                     })
