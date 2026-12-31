@@ -39258,6 +39258,10 @@ impl<'a> Checker<'a> {
         else {
             return UnboundRefSelection::NotClassifier;
         };
+        // The walk reported what makes the left-hand side an error type; nothing is looked up on it.
+        if receiver_ty == Ty::Error {
+            return UnboundRefSelection::Selected(Ty::Error);
+        }
         // `C::name` naming one of `C`'s associated declarations binds no receiver.
         let associated = {
             let resolver = self.resolver();
@@ -39301,9 +39305,6 @@ impl<'a> Checker<'a> {
         let mut inner_alias_receiver_mismatch = None;
         let selected = (|| {
             let receiver_ty = callable_reference_lhs::unbound_ref_receiver_ty(receiver_ty);
-            if receiver_ty == Ty::Error {
-                return None;
-            }
             // A nullable classifier LHS cannot dispatch an instance member without a safe call.
             // It can, however, select an extension declared for the nullable receiver and exposes
             // that nullable type as the unbound reference's leading parameter. Keep the nullable

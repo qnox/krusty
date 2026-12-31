@@ -424,6 +424,21 @@ pub(super) fn classifier_access_display_from_shape(
     internal: TypeName,
     shape: &crate::libraries::LibraryType,
 ) -> String {
+    classifier_header_display(internal.nested_segment_ref(), shape, &[])
+}
+
+/// A classifier declaration's header under `name`, listing `captured` after its own type
+/// parameters. A classifier that captures an enclosing instance renders as `inner`.
+pub(super) fn classifier_header_display(
+    name: &str,
+    shape: &crate::libraries::LibraryType,
+    captured: &[String],
+) -> String {
+    let inner = if shape.outer_instance.is_some() {
+        "inner "
+    } else {
+        ""
+    };
     let kind = match shape.kind {
         crate::libraries::TypeKind::Class => "class",
         crate::libraries::TypeKind::Interface => "interface",
@@ -464,15 +479,12 @@ pub(super) fn classifier_access_display_from_shape(
                 crate::types::type_parameter_source_name(name)
             )
         })
+        .chain(captured.iter().cloned())
         .collect::<Vec<_>>();
     let type_parameters = if own_type_parameters.is_empty() {
         String::new()
     } else {
         format!("<{}>", own_type_parameters.join(", "))
     };
-    format!(
-        "{} {}{type_parameters}{supertypes}",
-        kind,
-        internal.nested_segment_ref()
-    )
+    format!("{inner}{kind} {name}{type_parameters}{supertypes}")
 }
