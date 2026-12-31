@@ -744,7 +744,7 @@ fn emit_sam_bridge(
             (omits_unnamed, target.parameter_identities.get(index))
         {
             locals.push((
-                crate::parameter_names::unnamed_bridge_parameter(*ordinal as u32),
+                crate::parameter_names::unnamed_bridge_parameter(*ordinal),
                 type_descriptor(slot_ty),
                 slot,
             ));

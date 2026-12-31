@@ -2,7 +2,7 @@
 //! or SAM slot carries a value class boxed; a typed lambda-class `invoke` takes its carrier.
 
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::IrFile;
+use krusty::ir::{ExprId, IrFile};
 use krusty::types::{Ty, TyKind, TypeName};
 use krusty::value_classes::UnderlyingTypes as Under;
 
@@ -73,4 +73,124 @@ pub(super) fn flexible_boxed_parameter(parameter: &Ty, under: &Under) -> bool {
             .is_some_and(|classifier| {
                 under.contains_key(&classifier) && super::nullable_is_boxed(classifier, under)
             })
+}
+
+/// The `invoke` functions belonging to lambda classes.
+pub(super) fn lambda_class_invokes(ir: &IrFile) -> HashSet<u32> {
+    ir.classes
+        .iter()
+        .filter_map(|class| class.lambda.as_ref().map(|lambda| lambda.invoke))
+        .collect()
+}
+
+/// The slot type for parameter `index` of function `fid`, boxing own value-class parameters that
+/// arrive through a generic or matching boxed SAM slot, and flexible value classes on lambda-class
+/// `invoke` implementations.
+pub(super) fn parameter_slot_ty(
+    fid: u32,
+    index: usize,
+    param: Ty,
+    sam_slot: Option<(u32, Option<&[Ty]>)>,
+    lambda_invokes: &HashSet<u32>,
+    callable_under: &Under,
+    under: &Under,
+) -> Ty {
+    let boxed_own = sam_slot.is_some_and(|(own_from, sam_params)| {
+        index as u32 >= own_from
+            && !param.is_nullable()
+            && param.non_null().obj_internal().is_some_and(|fq| {
+                callable_under.contains_key(&fq)
+                    && lambda_slot_is_boxed(
+                        sam_params.and_then(|declared| declared.get(index - own_from as usize)),
+                        fq,
+                    )
+            })
+    });
+    let flexible_boxed = lambda_invokes.contains(&fid) && flexible_boxed_parameter(&param, under);
+    if boxed_own {
+        Ty::nullable(param)
+    } else if flexible_boxed {
+        Ty::nullable(param.non_null())
+    } else {
+        param
+    }
+}
+
+/// When `fid` is a lambda-class `invoke` whose parameter `param` is a flexible value class over a
+/// boxed-nullable carrier, return the nullable value-class slot type it takes; otherwise `None`.
+pub(super) fn flexible_boxed_invoke_parameter(
+    fid: u32,
+    param: Ty,
+    lambda_invokes: &HashSet<u32>,
+    under: &Under,
+) -> Option<Ty> {
+    (lambda_invokes.contains(&fid) && flexible_boxed_parameter(&param, under))
+        .then(|| Ty::nullable(param.non_null()))
+}
+
+/// Whether the lambda `impl_fn` was SAM-converted to a method whose DECLARED return is the very value
+/// class the lambda declares — in which case the JVM return is that class's erased underlying and the
+/// body's tail already produces it.
+pub(super) fn sam_declares_vc_return(
+    ir: &IrFile,
+    orig_rets: &[Ty],
+    impl_fn: u32,
+    under: &Under,
+) -> bool {
+    let Some(x) = orig_rets
+        .get(impl_fn as usize)
+        .and_then(|t| t.non_null().obj_internal())
+        .filter(|fq| under.contains_key(fq))
+    else {
+        return false;
+    };
+    ir.lambda_sam_signature
+        .get(&impl_fn)
+        .is_some_and(|(_, ret)| ret.non_null().obj_internal() == Some(x))
+}
+
+/// From 2.5 a lambda class over a flexible value class returns a value-class result of a generic
+/// Java interface method as the box, where its bridge would otherwise box the carrier.
+pub(super) fn box_flexible_lambda_class_results(
+    ir: &mut IrFile,
+    orig_rets: &[Ty],
+    callable_under: &Under,
+    lambda_impls: &mut Vec<(u32, ExprId)>,
+) {
+    if !ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::SamLambdaOverFlexibleValueClassIsAClass)
+    {
+        return;
+    }
+    let class_results = ir
+        .classes
+        .iter()
+        .filter_map(|class| class.lambda.as_ref())
+        .filter(|lambda| {
+            lambda
+                .bridge
+                .param_tys
+                .iter()
+                .any(|parameter| flexible_boxed_parameter(parameter, callable_under))
+                && ir.lambda_sam_signature.contains_key(&lambda.invoke)
+                && !sam_declares_vc_return(ir, orig_rets, lambda.invoke, callable_under)
+        })
+        .map(|lambda| lambda.invoke)
+        .collect::<Vec<_>>();
+    for invoke in class_results {
+        if let Some(body) = ir.functions[invoke as usize].body {
+            if !lambda_impls.iter().any(|(function, _)| *function == invoke) {
+                lambda_impls.push((invoke, body));
+            }
+        }
+        if let Some(lambda) = ir
+            .classes
+            .iter_mut()
+            .filter_map(|class| class.lambda.as_mut())
+            .find(|lambda| lambda.invoke == invoke)
+        {
+            lambda.bridge.box_ret = None;
+        }
+    }
 }
