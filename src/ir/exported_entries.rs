@@ -12,6 +12,17 @@ pub enum RuntimeBinding {
     Export(String),
 }
 
+/// A realized enum's initializer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnumInitializer {
+    /// The function that builds the enum.
+    pub function: FunId,
+    /// The static slot of the flag the function sets once the enum is built, so a backend that
+    /// guards the initializer reads the flag by identity, not by its generated name (a user's
+    /// top-level property can spell the same name).
+    pub initialized_flag: u32,
+}
+
 impl IrFile {
     /// Allocating and singleton entries, keyed by their realized function identity.
     pub fn construction_entries(&self) -> &HashMap<FunId, ClassId> {
@@ -24,13 +35,7 @@ impl IrFile {
     }
 
     /// Enum initialization entries, keyed by the exact realized enum class.
-    pub fn enum_initializers(&self) -> &HashMap<ClassId, FunId> {
+    pub fn enum_initializers(&self) -> &HashMap<ClassId, EnumInitializer> {
         &self.enum_initializers
-    }
-
-    /// The static slot of the flag an enum's initializer sets once the enum is built, keyed by the
-    /// exact realized enum class.
-    pub fn enum_initialized_flags(&self) -> &HashMap<ClassId, u32> {
-        &self.enum_initialized_flags
     }
 }
