@@ -407,9 +407,9 @@ impl BodyLowering<'_> {
                     crate::fir::FirPropertyDispatch::Ordinary => {
                         crate::ir::IrPropertyDispatch::Ordinary
                     }
-                    crate::fir::FirPropertyDispatch::Super { owner, interface } => {
-                        crate::ir::IrPropertyDispatch::Super { owner, interface }
-                    }
+                    crate::fir::FirPropertyDispatch::Super {
+                        owner, interface, ..
+                    } => crate::ir::IrPropertyDispatch::Super { owner, interface },
                 },
                 receiver,
                 arguments,
@@ -425,9 +425,9 @@ impl BodyLowering<'_> {
                     crate::fir::FirPropertyDispatch::Ordinary => {
                         crate::ir::IrPropertyDispatch::Ordinary
                     }
-                    crate::fir::FirPropertyDispatch::Super { owner, interface } => {
-                        crate::ir::IrPropertyDispatch::Super { owner, interface }
-                    }
+                    crate::fir::FirPropertyDispatch::Super {
+                        owner, interface, ..
+                    } => crate::ir::IrPropertyDispatch::Super { owner, interface },
                 },
                 receiver,
                 arguments,

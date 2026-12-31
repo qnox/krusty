@@ -860,7 +860,10 @@ fn external_super_property_dispatch_survives_common_lowering() {
                 result: resolved(Ty::Int),
                 extension_receiver_parameter: None,
                 dispatch: crate::fir::FirPropertyDispatch::Super {
+                    qualifier: owner,
                     owner,
+                    dispatch_owner: owner,
+                    enclosing_dispatch: false,
                     interface: false,
                 },
 

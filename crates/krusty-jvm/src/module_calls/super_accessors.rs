@@ -2,15 +2,15 @@
 
 use super::ModuleRealizationTarget;
 use krusty::backend::BackendClassifierSource;
-use krusty::fir::ResolvedFunctionOverrideTarget;
+use krusty::fir::{ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
 use krusty::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrSuperCallKind};
 use krusty::types::{Ty, TypeName};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Target {
     Function(ResolvedFunctionOverrideTarget),
-    Getter(krusty::fir::PropertyId),
-    Setter(krusty::fir::PropertyId),
+    Getter(ResolvedPropertyOverrideTarget),
+    Setter(ResolvedPropertyOverrideTarget),
 }
 
 /// The selected operation plus its required JVM ABI. Call-site operand expressions are never

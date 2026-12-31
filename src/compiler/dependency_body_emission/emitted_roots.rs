@@ -175,7 +175,8 @@ pub(super) fn emitted_inherited_default_targets(
 }
 
 /// The dependency interface defaults the emitted bodies of `ir` enter through a `super` call: the
-/// call runs the body of the declaration it selected, an emitted use no dispatch record names.
+/// call runs the body of the declaration it selected, an emitted use no dispatch record names. A
+/// call into a class that delegates the member runs that class's forwarder instead.
 pub(super) fn emitted_super_default_targets(
     ir: &IrFile,
 ) -> impl Iterator<Item = crate::fir::ExternalCallableId> + '_ {
@@ -186,6 +187,7 @@ pub(super) fn emitted_super_default_targets(
             IrExpr::Call { callee, .. } => match &**callee {
                 Callee::Super {
                     declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::External(target)),
+                    forwarder: None,
                     ..
                 } => Some(*target),
                 _ => None,

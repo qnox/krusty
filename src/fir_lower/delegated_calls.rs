@@ -2,13 +2,13 @@
 //! against the selected forwarder's own signature.
 
 use crate::fir::{
-    FirCall, FirCallTarget, FirConversion, FirExprId, FirSuperCallKind, ResolvedDelegatedMemberId,
-    ResolvedTy,
+    FirCall, FirCallTarget, FirConversion, FirExprId, FirPropertyDispatch, FirPropertyTarget,
+    FirReceiver, FirSuperCallKind, ResolvedDelegatedMemberId, ResolvedTy,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::{
-    Callee, ClassId, ExprId, IrCheckedArgument, IrExpr, IrFile, IrForwarderResults, IrTypeOp,
-    IrVirtualTarget,
+    Callee, ClassId, ExprId, IrCheckedArgument, IrExpr, IrFile, IrForwarderResults,
+    IrSuperCallKind, IrSuperForwarder, IrTypeOp, IrVirtualTarget,
 };
 use crate::types::{stored_value_ty, Ty};
 
@@ -56,9 +56,53 @@ fn getter_results(property: &crate::fir::ResolvedDelegatedProperty) -> IrForward
 /// The signature of the forwarder a `super` access enters; see
 /// [`BodyLowering::delegated_super_member`].
 pub(super) struct DelegatedSuperMember {
+    pub(super) name: String,
     pub(super) parameters: Vec<Ty>,
     pub(super) result: Ty,
-    pub(super) results: IrForwarderResults,
+    pub(super) forwarder: Box<IrSuperForwarder>,
+}
+
+/// The class instance a `super` access of a property dispatches on.
+pub(super) struct SuperSite {
+    pub(super) qualifier: crate::types::TypeName,
+    pub(super) owner: crate::types::TypeName,
+    pub(super) dispatch_owner: crate::types::TypeName,
+    pub(super) enclosing_dispatch: bool,
+}
+
+impl SuperSite {
+    /// The site of a `super` access of a dependency's property, `None` for any other access.
+    pub(super) fn of_property(target: &FirPropertyTarget) -> Option<Self> {
+        match *target {
+            FirPropertyTarget::External {
+                dispatch:
+                    FirPropertyDispatch::Super {
+                        qualifier,
+                        owner,
+                        dispatch_owner,
+                        enclosing_dispatch,
+                        interface: _,
+                    },
+                ..
+            } => Some(Self {
+                qualifier,
+                owner,
+                dispatch_owner,
+                enclosing_dispatch,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl From<FirSuperCallKind> for DelegatedCallKind {
+    fn from(kind: FirSuperCallKind) -> Self {
+        match kind {
+            FirSuperCallKind::Function => Self::Function,
+            FirSuperCallKind::PropertyGetter(_) => Self::PropertyGetter,
+            FirSuperCallKind::PropertySetter(_) => Self::PropertySetter,
+        }
+    }
 }
 
 impl BodyLowering<'_> {
@@ -66,50 +110,139 @@ impl BodyLowering<'_> {
     pub(super) fn delegated_super_member(
         &self,
         forwarder: ResolvedDelegatedMemberId,
-        kind: FirSuperCallKind,
+        kind: DelegatedCallKind,
     ) -> Result<DelegatedSuperMember, FirLoweringFailure> {
         let missing = || FirLoweringFailure::MissingDelegatedForwarder(forwarder);
-        let (call, results) = match kind {
-            FirSuperCallKind::Function => {
+        let class = self
+            .index
+            .classifier_header(forwarder.classifier)
+            .ok_or_else(missing)?
+            .classifier;
+        let property = || self.index.delegated_property(forwarder).ok_or_else(missing);
+        let (name, call, results) = match kind {
+            DelegatedCallKind::Function => {
                 let function = self
                     .index
                     .delegated_function(forwarder)
                     .ok_or_else(missing)?;
-                (&function.call, function_results(function))
+                let name = function.name.to_string();
+                (name, &function.call, function_results(function))
             }
-            FirSuperCallKind::PropertyGetter(_) => {
-                let property = self
-                    .index
-                    .delegated_property(forwarder)
-                    .ok_or_else(missing)?;
-                (&property.getter, getter_results(property))
+            DelegatedCallKind::PropertyGetter => {
+                let property = property()?;
+                let name = crate::names::property_getter_name(&property.name);
+                (name, &property.getter, getter_results(property))
             }
-            FirSuperCallKind::PropertySetter(_) => {
-                let property = self
-                    .index
-                    .delegated_property(forwarder)
-                    .ok_or_else(missing)?;
+            DelegatedCallKind::PropertySetter => {
+                let property = property()?;
                 let setter = property.setter.as_ref().ok_or_else(missing)?;
                 let results = IrForwarderResults {
                     declared: setter.result.get(),
                     overridden: Box::default(),
                 };
-                (setter, results)
+                let name = crate::names::property_setter_name(&property.name);
+                (name, setter, results)
             }
         };
         // A parameter holds a value, and a getter answers one: typed `Unit`, it is the singleton.
         Ok(DelegatedSuperMember {
+            name,
             parameters: call
                 .parameters
                 .iter()
                 .map(|ty| stored_value_ty(ty.get()))
                 .collect(),
             result: match kind {
-                FirSuperCallKind::PropertyGetter(_) => stored_value_ty(call.result.get()),
-                _ => call.result.get(),
+                DelegatedCallKind::PropertyGetter => stored_value_ty(call.result.get()),
+                DelegatedCallKind::Function | DelegatedCallKind::PropertySetter => {
+                    call.result.get()
+                }
             },
-            results,
+            forwarder: Box::new(IrSuperForwarder {
+                class,
+                member: forwarder,
+                function: None,
+                results,
+            }),
         })
+    }
+
+    /// A `super` access of a dependency's property that a class of this module supplies by
+    /// delegation: a nonvirtual call of the forwarder. Any other dependency property reached
+    /// through `super` is a property operation, which names no forwarder.
+    pub(super) fn delegated_super_property(
+        &mut self,
+        forwarder: ResolvedDelegatedMemberId,
+        site: SuperSite,
+        dispatch_receiver: Option<FirReceiver>,
+        write_value: Option<(FirExprId, Option<FirConversion>)>,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let missing = || FirLoweringFailure::MissingDelegatedForwarder(forwarder);
+        let property = self
+            .index
+            .delegated_property(forwarder)
+            .ok_or_else(missing)?;
+        let edge = property.overridden.first().ok_or_else(missing)?;
+        // `Unit` substituted for a type parameter is coerced to at the read, as the read of any
+        // generic member is.
+        let substituted_unit = write_value.is_none()
+            && property.ty.get() == Ty::Unit
+            && edge.ty.get().canonical_semantic() != Ty::Unit;
+        let (kind, ir_kind) = match write_value {
+            Some(_) => (
+                DelegatedCallKind::PropertySetter,
+                IrSuperCallKind::PropertySetter(edge.target),
+            ),
+            None => (
+                DelegatedCallKind::PropertyGetter,
+                IrSuperCallKind::PropertyGetter(edge.target),
+            ),
+        };
+        let member = self.delegated_super_member(forwarder, kind)?;
+        let dispatch_receiver = self.receiver(dispatch_receiver)?.ok_or_else(missing)?;
+        let args = write_value
+            .map(|(value, conversion)| self.expression_with_conversion(value, conversion))
+            .transpose()?
+            .into_iter()
+            .collect::<Vec<_>>();
+        if args.len() != member.parameters.len() {
+            return Err(missing());
+        }
+        let result = member.result;
+        let declared_parameters = member.parameters.clone().into_boxed_slice();
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Super {
+                qualifier: site.qualifier,
+                owner: site.owner,
+                dispatch_owner: site.dispatch_owner,
+                enclosing_dispatch: site.enclosing_dispatch,
+                kind: ir_kind,
+                name: member.name,
+                params: member.parameters,
+                ret: result,
+                interface: false,
+                realization: IrSuperForwarder::REALIZATION,
+                descriptor: String::new(),
+                declaration: None,
+                forwarder: Some(member.forwarder),
+                defaults: Vec::new(),
+                source_member: None,
+            }),
+            dispatch_receiver: Some(dispatch_receiver),
+            args,
+        });
+        self.ir
+            .call_declared_params
+            .insert(call, declared_parameters);
+        self.ir.call_declared_ret.insert(call, result);
+        if substituted_unit {
+            return Ok(self.ir.add_expr(IrExpr::type_op(
+                IrTypeOp::ImplicitCoercion,
+                call,
+                Ty::Unit,
+            )));
+        }
+        Ok(call)
     }
 
     pub(super) fn checked_delegated_function_call(
@@ -399,6 +532,8 @@ impl BodyLowering<'_> {
     }
 }
 
+/// Name the method of each forwarder this file generates at the calls that enter it: a call by
+/// dispatch becomes a call of the method, and a `super` call keeps its nonvirtual form.
 pub(super) fn rewrite_same_file_delegated_calls(
     ir: &mut IrFile,
     forwarder_methods: &ForwarderMethodMap,
@@ -415,6 +550,22 @@ pub(super) fn rewrite_same_file_delegated_calls(
         else {
             continue;
         };
+        if let Callee::Super {
+            kind,
+            forwarder: Some(forwarder),
+            ..
+        } = &mut **callee
+        {
+            let kind = match kind {
+                IrSuperCallKind::Function => DelegatedCallKind::Function,
+                IrSuperCallKind::PropertyGetter(_) => DelegatedCallKind::PropertyGetter,
+                IrSuperCallKind::PropertySetter(_) => DelegatedCallKind::PropertySetter,
+            };
+            if let Some(&(class, index)) = forwarder_methods.get(&(forwarder.member, kind)) {
+                forwarder.function = Some(ir.classes[class as usize].methods[index as usize]);
+            }
+            continue;
+        }
         let Callee::Virtual {
             target: Some(target),
             ..

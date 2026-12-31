@@ -396,7 +396,7 @@ pub(super) fn install_inherited_type_parameter_serializers(
             declaration: Some(crate::ir::ResolvedFunctionOverrideTarget::External(
                 default.target,
             )),
-            delegated_results: None,
+            forwarder: None,
             defaults: Vec::new(),
             source_member: None,
         }),

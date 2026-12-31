@@ -1023,7 +1023,7 @@ impl BodyLowering<'_> {
             declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::External(
                 declaration,
             )),
-            delegated_results: None,
+            forwarder: None,
             defaults: Vec::new(),
             source_member: None,
         }))
@@ -1061,7 +1061,7 @@ impl BodyLowering<'_> {
             realization: crate::libraries::MemberRealization::Dispatch,
             descriptor: String::new(),
             declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::External(target)),
-            delegated_results: None,
+            forwarder: None,
             defaults: Vec::new(),
             source_member: None,
         })

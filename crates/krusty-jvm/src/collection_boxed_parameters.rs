@@ -89,6 +89,32 @@ pub(crate) fn overrides_int_boxed_collection_declaration(
     .is_some()
 }
 
+/// Box the parameter of an interface-delegation forwarder that inherits kotlinc's rule from one of
+/// the declarations it `realizes`.
+pub(crate) fn box_int_carried_forwarder_parameter(
+    ir: &IrFile,
+    classpath: &Classpath,
+    parameters: &mut [Ty],
+    realizes: impl FnOnce() -> Vec<IrFunctionOverride>,
+) {
+    let [parameter] = parameters else {
+        return;
+    };
+    if is_int_carried_parameter(ir, *parameter)
+        && realizes().iter().any(|declaration| {
+            overrides_int_boxed_collection_declaration(
+                classpath,
+                declaration.overridden_owner,
+                &declaration.name,
+                &declaration.declared_parameters,
+                declaration.declared_result,
+            )
+        })
+    {
+        *parameter = Ty::nullable(*parameter);
+    }
+}
+
 /// Functions and module callables of this file whose parameter 0 is boxed instead of unboxed `int`.
 #[derive(Default)]
 pub(crate) struct CollectionBoxedParameters {

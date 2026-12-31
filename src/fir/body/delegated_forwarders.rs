@@ -6,7 +6,8 @@ use super::super::{
 };
 use super::{
     FirBody, FirCall, FirCallArgument, FirCallTarget, FirConversion, FirConversionKind, FirExprId,
-    FirExprKind, FirPropertyTarget, FirReceiver, FirStatementKind, FirSuperCallKind, InlineKind,
+    FirExprKind, FirPropertyDispatch, FirPropertyTarget, FirReceiver, FirStatementKind,
+    FirSuperCallKind, InlineKind,
 };
 use crate::types::{value_conversion, TypeName, ValueConversion};
 
@@ -47,7 +48,8 @@ fn realized_property(index: &ResolvedModuleIndex, property: PropertyId) -> Prope
 }
 
 /// The forwarder a `super` access enters: the one `owner`, or a class above it, writes for the
-/// interface member the access selected, when that class supplies the member by delegation.
+/// interface member the access selected, when that class supplies the member by delegation. The
+/// access names that class's own member, so no bridge that also answers for the member is entered.
 fn super_delegated_forwarder(
     index: &ResolvedModuleIndex,
     owner: TypeName,
@@ -56,7 +58,7 @@ fn super_delegated_forwarder(
 ) -> Option<ResolvedDelegatedMemberId> {
     let property = |property, write| {
         let target = DelegatedPropertyLookup::Module(realized_property(index, property));
-        index.delegated_property_for_receiver(owner, target, write)
+        super_property_forwarder(index, owner, target, write)
     };
     match kind {
         FirSuperCallKind::Function => {
@@ -66,10 +68,41 @@ fn super_delegated_forwarder(
                 }
                 external => external,
             };
-            index.delegated_function_for_receiver(owner, target)
+            index.function_forwarder(owner, target)
         }
         FirSuperCallKind::PropertyGetter(target) => property(target, false),
         FirSuperCallKind::PropertySetter(target) => property(target, true),
+    }
+}
+
+/// As [`super_delegated_forwarder`], for an accessor of a property.
+fn super_property_forwarder(
+    index: &ResolvedModuleIndex,
+    owner: TypeName,
+    target: DelegatedPropertyLookup,
+    write: bool,
+) -> Option<ResolvedDelegatedMemberId> {
+    let forwarder = index.property_forwarder(owner, target)?;
+    let property = index.delegated_property(forwarder)?;
+    (!write || property.setter.is_some()).then_some(forwarder)
+}
+
+/// The forwarder a property access reaches: by dispatch on its receiver, or in the class a `super`
+/// access names.
+fn property_access_forwarder(
+    body: &FirBody,
+    index: &ResolvedModuleIndex,
+    access: &FirPropertyTarget,
+    receiver: Option<FirReceiver>,
+    write: bool,
+) -> Option<ResolvedDelegatedMemberId> {
+    let target = realized_property_target(index, access)?;
+    match access {
+        FirPropertyTarget::External {
+            dispatch: FirPropertyDispatch::Super { owner, .. },
+            ..
+        } => super_property_forwarder(index, *owner, target, write),
+        _ => index.delegated_property_for_receiver(receiver_class(body, receiver)?, target, write),
     }
 }
 
@@ -160,20 +193,12 @@ impl FirBody {
                         target,
                         dispatch_receiver,
                         ..
-                    } => {
-                        let receiver = receiver_class(self, *dispatch_receiver)?;
-                        let target = realized_property_target(index, target)?;
-                        index.delegated_property_for_receiver(receiver, target, false)?
-                    }
+                    } => property_access_forwarder(self, index, target, *dispatch_receiver, false)?,
                     FirExprKind::PropertyWrite {
                         target,
                         dispatch_receiver,
                         ..
-                    } => {
-                        let receiver = receiver_class(self, *dispatch_receiver)?;
-                        let target = realized_property_target(index, target)?;
-                        index.delegated_property_for_receiver(receiver, target, true)?
-                    }
+                    } => property_access_forwarder(self, index, target, *dispatch_receiver, true)?,
                     _ => return None,
                 };
                 Some((raw, id))

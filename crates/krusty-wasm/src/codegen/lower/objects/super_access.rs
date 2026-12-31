@@ -2,6 +2,8 @@
 //! `super` property access. Neither dispatches.
 
 use krusty::backend::class_tables::module_slots::PlannedMember;
+use krusty::fir::ResolvedPropertyOverrideTarget::{External, Module};
+use krusty::ir::IrSuperForwarder;
 
 use super::*;
 
@@ -25,6 +27,7 @@ impl Body<'_> {
             owner,
             kind,
             declaration,
+            forwarder,
             params,
             ret,
             ..
@@ -32,7 +35,18 @@ impl Body<'_> {
         else {
             return Err("a `super` access through another calling convention".to_string());
         };
-        if let Some(ResolvedFunctionOverrideTarget::External(target)) = declaration {
+        // A member a class supplies by delegation is the method that class generates for it.
+        let owner = match forwarder.as_deref() {
+            Some(IrSuperForwarder {
+                function: Some(method),
+                ..
+            }) => return self.super_method(*method, *ret, receiver, args),
+            Some(forwarder) => &forwarder.class,
+            None => owner,
+        };
+        if let (Some(ResolvedFunctionOverrideTarget::External(target)), None) =
+            (declaration, forwarder)
+        {
             return match self.ir.dependency_methods.get(target) {
                 // The dependency member is a method of a class this file materializes.
                 Some(&function) => self.direct_member_call(function, receiver, args),
@@ -44,7 +58,7 @@ impl Body<'_> {
         }
         if self.ir.class_id_by_name(*owner).is_none() {
             if let Some(member) = self.plan.super_member(*owner, *kind, *declaration)? {
-                return self.laid_out_super_access(member, callee, receiver, args);
+                return self.laid_out_super_access((*owner, member), callee, receiver, args);
             }
         }
         match (*kind, declaration) {
@@ -57,12 +71,17 @@ impl Body<'_> {
                     None => self.laid_out_super_call(*callable, (params, *ret), receiver, args),
                 }
             }
-            (IrSuperCallKind::PropertyGetter(property), _) => {
+            (IrSuperCallKind::PropertyGetter(Module(property)), _) => {
                 self.super_property((*owner, *ret), property, false, receiver, args)
             }
-            (IrSuperCallKind::PropertySetter(property), _) => {
+            (IrSuperCallKind::PropertySetter(Module(property)), _) => {
                 self.super_property((*owner, *ret), property, true, receiver, args)
             }
+            (
+                IrSuperCallKind::PropertyGetter(External(_))
+                | IrSuperCallKind::PropertySetter(External(_)),
+                _,
+            ) => Err("a `super` access to a dependency's property no class delegates".to_string()),
             (IrSuperCallKind::Function, _) => {
                 Err("a `super` call without its selected declaration".to_string())
             }
@@ -72,13 +91,12 @@ impl Body<'_> {
     /// A `super` access to `member` of the class it names, which an earlier file laid out.
     fn laid_out_super_access(
         &mut self,
-        member: PlannedMember<'_>,
+        (owner, member): (TypeName, PlannedMember<'_>),
         callee: &Callee,
         receiver: u32,
         args: &[u32],
     ) -> Result<(), Unsupported> {
         let Callee::Super {
-            owner,
             kind,
             declaration,
             params,
@@ -99,13 +117,13 @@ impl Body<'_> {
             ) => {
                 let function = self
                     .laid_out_classes
-                    .get(*owner)
+                    .get(owner)
                     .and_then(|class| class.entries.get(slot as usize).copied().flatten())
                     .ok_or("a `super` access to a slot its class's record does not hold")?;
                 if parameters.len() != args.len() {
                     return Err("a `super` access whose arguments do not match its member".into());
                 }
-                self.value(receiver, Ty::obj_name(*owner))?;
+                self.value(receiver, Ty::obj_name(owner))?;
                 for (&arg, &parameter) in args.iter().zip(parameters) {
                     self.argument(arg, parameter)?;
                 }
@@ -121,7 +139,7 @@ impl Body<'_> {
                 }
                 _ => Err("a `super` call without its selected declaration".to_string()),
             },
-            (PlannedMember::Final, IrSuperCallKind::PropertyGetter(property)) => {
+            (PlannedMember::Final, IrSuperCallKind::PropertyGetter(Module(property))) => {
                 self.property_read(None, property, Some(receiver))?;
                 let declared = self
                     .ir
@@ -134,12 +152,17 @@ impl Body<'_> {
                 }
                 self.coerce_emitted_value(declared, *ret)
             }
-            (PlannedMember::Final, IrSuperCallKind::PropertySetter(property)) => {
+            (PlannedMember::Final, IrSuperCallKind::PropertySetter(Module(property))) => {
                 let &[value] = args else {
                     return Err("a `super` write of a property with other operands".to_string());
                 };
                 self.property_write(None, property, Some(receiver), value)
             }
+            (
+                PlannedMember::Final,
+                IrSuperCallKind::PropertyGetter(External(_))
+                | IrSuperCallKind::PropertySetter(External(_)),
+            ) => Err("a `super` access to a dependency's property its class does not hold".into()),
         }
     }
 

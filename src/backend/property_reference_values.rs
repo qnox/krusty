@@ -602,7 +602,9 @@ fn read(
 fn property_dispatch(dispatch: &FirPropertyDispatch) -> IrPropertyDispatch {
     match dispatch {
         FirPropertyDispatch::Ordinary => IrPropertyDispatch::Ordinary,
-        FirPropertyDispatch::Super { owner, interface } => IrPropertyDispatch::Super {
+        FirPropertyDispatch::Super {
+            owner, interface, ..
+        } => IrPropertyDispatch::Super {
             owner: *owner,
             interface: *interface,
         },

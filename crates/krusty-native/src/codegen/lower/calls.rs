@@ -374,6 +374,7 @@ impl BodyLowering<'_, '_, '_> {
                 name,
                 kind,
                 declaration,
+                forwarder,
                 params,
                 ret,
                 ..
@@ -387,6 +388,7 @@ impl BodyLowering<'_, '_, '_> {
                     name,
                     kind: *kind,
                     declaration: *declaration,
+                    forwarder: forwarder.as_deref(),
                     parameters: Some(params.clone()),
                     result: Some(*ret),
                 };
@@ -477,6 +479,7 @@ impl BodyLowering<'_, '_, '_> {
                     name,
                     kind: krusty::ir::IrSuperCallKind::Function,
                     declaration: source.map(krusty::fir::ResolvedFunctionOverrideTarget::Module),
+                    forwarder: None,
                     parameters: None,
                     result: None,
                 };

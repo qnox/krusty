@@ -13,6 +13,8 @@ pub(super) struct SuperTarget<'c> {
     pub(super) name: &'c str,
     pub(super) kind: krusty::ir::IrSuperCallKind,
     pub(super) declaration: Option<krusty::fir::ResolvedFunctionOverrideTarget>,
+    /// The forwarder the call enters, where a class supplies the selected member by delegation.
+    pub(super) forwarder: Option<&'c krusty::ir::IrSuperForwarder>,
     /// Checked call-site frame for a dependency super call, including class substitutions.
     pub(super) parameters: Option<Vec<krusty::types::Ty>>,
     pub(super) result: Option<krusty::types::Ty>,
@@ -810,15 +812,21 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: u32,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
+        use krusty::fir::ResolvedPropertyOverrideTarget::{External, Module};
         let SuperTarget {
             site,
             owner,
             name,
             kind,
             declaration,
+            forwarder,
             parameters,
             result,
         } = target;
+        if let Some(method) = forwarder.and_then(|forwarder| forwarder.function) {
+            return self.enter_method(method, result, receiver, args);
+        }
+        let owner = forwarder.map_or(owner, |forwarder| forwarder.class);
         if self.file.ir.class_id_by_name(owner).is_none() {
             use krusty::backend::class_tables::module_slots::PlannedMember;
             use krusty::ir::IrSuperCallKind;
@@ -842,7 +850,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     };
                     return self.enter(entered, result, receiver, args);
                 }
-                (Some(PlannedMember::Final), IrSuperCallKind::PropertyGetter(property)) => {
+                (Some(PlannedMember::Final), IrSuperCallKind::PropertyGetter(Module(property))) => {
                     let value = self.module_property_read(&property, Some(receiver), args)?;
                     return match (value, self.module_property_ty(&property), result) {
                         (Some(value), Some(declared), Some(result)) => {
@@ -851,12 +859,23 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         _ => Ok(value),
                     };
                 }
-                (Some(PlannedMember::Final), IrSuperCallKind::PropertySetter(property)) => {
+                (Some(PlannedMember::Final), IrSuperCallKind::PropertySetter(Module(property))) => {
                     let Some((&value, declared)) = args.split_last() else {
                         return Err(declined!("a `super` write of `{name}` without a value"));
                     };
                     self.module_property_write(&property, Some(receiver), declared, value)?;
                     return Ok(None);
+                }
+                (
+                    Some(PlannedMember::Final),
+                    IrSuperCallKind::PropertyGetter(External(_))
+                    | IrSuperCallKind::PropertySetter(External(_)),
+                ) => {
+                    return Err(declined!(
+                        "a `super` access to `{name}`, a dependency's property `{}` lays out no \
+                         member for",
+                        owner.render()
+                    ));
                 }
                 (Some(PlannedMember::Final), IrSuperCallKind::Function) | (None, _) => {}
             }
@@ -901,6 +920,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     name,
                     kind,
                     declaration,
+                    forwarder,
                     parameters,
                     result,
                 },
@@ -909,7 +929,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             );
         }
         match kind {
-            krusty::ir::IrSuperCallKind::PropertyGetter(property) => {
+            krusty::ir::IrSuperCallKind::PropertyGetter(Module(property)) => {
                 return match self.inherited_accessor(
                     owner,
                     property,
@@ -919,7 +939,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     None => self.direct_property(property, false, receiver, args),
                 };
             }
-            krusty::ir::IrSuperCallKind::PropertySetter(property) => {
+            krusty::ir::IrSuperCallKind::PropertySetter(Module(property)) => {
                 return match self.inherited_accessor(
                     owner,
                     property,
@@ -928,6 +948,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     Some(method) => self.enter_method(method, result, receiver, args),
                     None => self.direct_property(property, true, receiver, args),
                 };
+            }
+            krusty::ir::IrSuperCallKind::PropertyGetter(External(_))
+            | krusty::ir::IrSuperCallKind::PropertySetter(External(_)) => {
+                return Err(declined!(
+                    "a `super` access to `{name}`, a dependency's property no class delegates"
+                ));
             }
             krusty::ir::IrSuperCallKind::Function => {}
         }
@@ -1155,6 +1181,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             name,
             kind,
             declaration,
+            forwarder: _,
             parameters,
             result: selected_result,
         } = target;
@@ -1183,6 +1210,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                         name,
                         kind,
                         declaration,
+                        forwarder: None,
                         parameters,
                         result: selected_result,
                     },

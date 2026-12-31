@@ -1738,6 +1738,11 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
+        crate::forwarder_super_calls::realize_parameters(
+            &mut file.ir,
+            &self.cp,
+            file.classifiers.module(),
+        );
         if let Err(target) = crate::module_calls::realize(
             &mut file.ir,
             &file_classes,

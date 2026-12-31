@@ -970,7 +970,7 @@ fn a_plugin_added_dependency_super_call_is_frozen_once() {
             declaration: Some(krusty::fir::ResolvedFunctionOverrideTarget::External(
                 target,
             )),
-            delegated_results: None,
+            forwarder: None,
             defaults: Vec::new(),
             source_member: None,
         }),
