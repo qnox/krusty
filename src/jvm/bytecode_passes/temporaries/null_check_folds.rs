@@ -452,7 +452,14 @@ pub(super) fn place_after_pops(
             .iter()
             .position(|&at| *body.list.node(at) == Node::Label(target.label))
             .expect("the folded jumps' label stands in front of its pop");
-        let held = held_at_pop(body, method, &run, own);
+        let mut held = held_at_pop(body, method, &run, own);
+        // A protected range that starts at the target starts after the `pop`, on the instruction
+        // kotlinc keeps a `nop` for; only the label the jumps reach stays in front of it.
+        for block in &method.try_catch_blocks {
+            if block.start != target.label {
+                held.remove(&block.start);
+            }
+        }
         // A line starting at a label the `pop` stands at still follows the `pop` in the list, as
         // kotlinc's line node follows the label it inserted the `pop` after.
         let mut late: Vec<Node> = Vec::new();
@@ -471,7 +478,12 @@ pub(super) fn place_after_pops(
                     if k >= own {
                         at_or_after_own.push(label);
                     }
-                    if k > own {
+                    let protected_start = label != target.label
+                        && method
+                            .try_catch_blocks
+                            .iter()
+                            .any(|block| block.start == label);
+                    if k > own || protected_start {
                         pinned.insert(label);
                         late.push(Node::Label(label));
                         body.list.remove(at);

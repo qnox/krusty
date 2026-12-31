@@ -34,6 +34,23 @@ class Cache {
     }
 }
 
+suspend fun fallback(): String = "f"
+
+suspend fun asStatements(w: Slot<String>?): String {
+    val s = w
+    if (s != null) return s.await()
+    try {
+        return fallback()
+    } catch (e: Exception) {
+        return "e"
+    }
+}
+
+suspend fun asExpression(w: Slot<String>?): String {
+    val s = w
+    return if (s != null) s.await() else try { fallback() } catch (e: Exception) { "e" }
+}
+
 fun <T> run(block: suspend () -> T): T {
     var result: Result<T>? = null
     block.startCoroutine(Continuation(EmptyCoroutineContext) { result = it })
@@ -49,5 +66,8 @@ fun box(): String {
     } catch (e: IllegalStateException) {
         e.message
     }
+    val forms = "${run { asStatements(Filled("a")) }}${run { asStatements(null) }}" +
+        "${run { asExpression(Filled("b")) }}${run { asExpression(null) }}"
+    if (forms != "afbf") return forms
     return if (first == "computed" && second == "computed" && failed == "no" && cache.failures == listOf("bad")) "OK" else "$first $second $failed ${cache.failures}"
 }
