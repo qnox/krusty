@@ -10,14 +10,15 @@ use super::*;
 
 impl Checker<'_> {
     /// Type the arguments of a receiver-less qualified call (`package.name(args)`, or a
-    /// classifier's associated function) against its function family, holding the lambda
-    /// diagnostics aside.
+    /// classifier's associated function) before it selects, returning the mark from which
+    /// [`Checker::retire_selected_lambda_probe`] drops what the selected commit supersedes.
     ///
-    /// The lambdas take their shape from the candidates and the call's expected result, through
-    /// the same derivation as a provider member family's: judged with no shape, the last
-    /// expression of `p.mine { listOf(1) }` would ignore the `List<Long>` the call owes. The
-    /// returned mark is where the diagnostics were taken from, so anything authoritative can be
-    /// returned there in source order.
+    /// A sole declaration shapes its lambdas from its parameters and the call's expected result:
+    /// judged with no shape, the last expression of `p.mine { listOf(1) }` would ignore the
+    /// `List<Long>` the call owes. That check is the one the commit keeps, so its diagnostics
+    /// stay in the sink. An overload family is judged with no shape, because the lambda's own
+    /// result or written parameter types may be what picks the declaration, and those
+    /// diagnostics are held aside.
     pub(super) fn probe_function_family_arguments(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -26,19 +27,37 @@ impl Checker<'_> {
         expected: Option<Ty>,
     ) -> (Vec<Ty>, usize) {
         let probe_mark = self.diags.diags.len();
+        let [sole] = candidates else {
+            let arg_tys = self.arg_tys(scope, args);
+            self.postponed_diagnostics
+                .capture_since(call, self.diags, probe_mark);
+            return (arg_tys, probe_mark);
+        };
         let family = ProviderMemberFamily {
             result_constraint: CallResultConstraint::direct(expected),
             receiver: None,
-            members: candidates.to_vec(),
+            members: vec![sole.clone()],
         };
-        let arg_tys = self
-            .provider_member_lambda_arg_kinds(scope, call, family, name, args, type_args)
+        let kinds =
+            self.provider_member_lambda_arg_kinds(scope, call, family, name, args, type_args);
+        let shaped_mark = self.diags.diags.len();
+        let arg_tys = kinds
             .iter()
-            .map(CallArgKind::ty)
+            .zip(args)
+            .map(|(kind, &argument)| {
+                // A lambda the declaration cannot take gets no shape from it. It is typed as
+                // written, so the inapplicable call is reported against what it is.
+                if kind.ty() == Ty::Error && matches!(self.file.expr(argument), Expr::Lambda { .. })
+                {
+                    self.expr(scope, argument)
+                } else {
+                    kind.ty()
+                }
+            })
             .collect();
         self.postponed_diagnostics
-            .capture_since(call, self.diags, probe_mark);
-        (arg_tys, probe_mark)
+            .capture_since(call, self.diags, shaped_mark);
+        (arg_tys, shaped_mark)
     }
 
     /// Retire exactly the lambda diagnostics from a successful argument probe.
