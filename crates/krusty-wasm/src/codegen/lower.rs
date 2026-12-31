@@ -893,9 +893,10 @@ fn expression_type(
         }
         // Common lowering leaves the inner call at its declaration's result, and records the
         // selected result on a separate coercion. Consume that exact provenance, not a type
-        // reconstructed from the callee, operands or an enclosing use.
+        // reconstructed from the callee, operands or an enclosing use. A `Unit` recorded on the
+        // call itself names what the use selected: the call still leaves the declaration's result.
         IrExpr::Call { .. }
-            if ir.checked_type(id).is_none()
+            if ir.checked_type(id).is_none_or(|selected| selected == Ty::Unit)
                 && let Some(&result) = ir.call_declared_ret.get(&id) =>
         {
             result
