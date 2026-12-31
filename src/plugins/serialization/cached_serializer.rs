@@ -9,12 +9,10 @@
 //! a generated `$serializer` class.
 
 use super::class_ty;
-use super::runtime_bindings::{SerializationRuntime, POLYMORPHIC_SERIALIZER};
 use crate::ir::{Callee, ClassId, ExprId, FunId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp};
 use crate::libraries::InlineKind;
 use crate::types::{type_name, Ty, TypeName};
 
-const OBJECT_SERIALIZER_FQ: &str = "kotlinx/serialization/internal/ObjectSerializer";
 const CACHED_SERIALIZER_DELEGATE: &str = "$cachedSerializer$delegate";
 
 fn companion_or_self(ir: &IrFile, class_id: ClassId) -> ClassId {
@@ -352,12 +350,12 @@ pub(super) fn polymorphic_serializer(
     annotations: ExprId,
 ) -> ExprId {
     let kclass = kclass_literal(ir, classifier);
-    let serializer = crate::types::type_name(POLYMORPHIC_SERIALIZER);
-    let runtime = SerializationRuntime::of(ir);
-    SerializationRuntime::construct(
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    let class = type_name(super::runtime_bindings::POLYMORPHIC_SERIALIZER);
+    super::runtime_bindings::SerializationRuntime::construct(
         ir,
-        serializer,
-        runtime.standard_constructor(serializer, 2),
+        class,
+        runtime.standard_constructor(class, 2),
         vec![kclass, annotations],
     )
 }
@@ -439,9 +437,12 @@ pub(super) fn object_serializer(
 ) -> ExprId {
     let instance = ir.add_expr(IrExpr::SingletonValue { classifier: object });
     let annotations = serial_info_annotations(ir, object, serial_info_unsupported);
-    ir.new_external(
-        OBJECT_SERIALIZER_FQ,
-        "(Ljava/lang/String;Ljava/lang/Object;[Ljava/lang/annotation/Annotation;)V",
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    let class = type_name(super::runtime_bindings::OBJECT_SERIALIZER);
+    super::runtime_bindings::SerializationRuntime::construct(
+        ir,
+        class,
+        runtime.standard_constructor(class, 3),
         vec![name, instance, annotations],
     )
 }
@@ -778,6 +779,32 @@ mod tests {
             .filter(|expr| matches!(expr, IrExpr::GetStatic(index) if *index == delegate))
             .count();
         assert_eq!(static_reads, 1);
+    }
+
+    #[test]
+    fn a_serial_info_runtime_serializer_is_constructed_through_its_bound_declaration() {
+        let mut ir = IrFile::default();
+        super::super::runtime_bindings::record_for_test(&mut ir);
+        let name = ir.add_expr(IrExpr::Const(IrConst::String("sample.Single".into())));
+        let annotations = serial_info_annotations(&mut ir, type_name("sample/Single"), false);
+
+        let object = object_serializer(&mut ir, type_name("sample/Single"), name, false);
+        let polymorphic = polymorphic_serializer(&mut ir, type_name("sample/Shape"), annotations);
+
+        for (expression, class) in [
+            (object, "kotlinx/serialization/internal/ObjectSerializer"),
+            (polymorphic, "kotlinx/serialization/PolymorphicSerializer"),
+        ] {
+            assert!(matches!(
+                ir.expr(expression),
+                IrExpr::New {
+                    internal,
+                    ctor_desc: None,
+                    external_target: Some(_),
+                    ..
+                } if *internal == type_name(class)
+            ));
+        }
     }
 
     #[test]
