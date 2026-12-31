@@ -147,7 +147,12 @@ impl Checker<'_> {
         } = lambda;
         let bounded = self.delegate_receiver_expectation != Some(call)
             && declared
-                .and_then(Ty::fun_ret)
+                .and_then(|parameter| {
+                    parameter.fun_ret().or_else(|| {
+                        crate::symbol_resolver::function_shape(&self.fed_source(), parameter)
+                            .and_then(Ty::fun_ret)
+                    })
+                })
                 .is_some_and(|result| ty_mentions_param(result, expected_only));
         // Only the still-open declaration variables belong to the postponed frame; freshening a
         // formal already replaced by an enclosing type parameter turns that fixed caller identity

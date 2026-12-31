@@ -648,6 +648,7 @@ pub struct GenericMethod {
 pub(super) struct GenericMemberPlan {
     pub(super) method: GenericMethod,
     pub(super) call_bindings: crate::types::TyParamBindings,
+    pub(super) expected_only_formals: Vec<crate::types::TyParamName>,
 }
 
 pub(super) struct GenericMemberQuery<'a> {

@@ -6,7 +6,8 @@ use crate::types::{Ty, TyKind};
 
 use super::{
     call_argument_parameter_indices, generic_member_lambda_params, is_packed_vararg_argument,
-    module_member_lambda_params, packed_vararg_element, ContextualCallShape, GenericMemberPlan,
+    module_member_lambda_params, packed_vararg_element, CheckerScope, ContextualCallShape,
+    GenericMemberPlan, GenericMemberQuery, GenericMethod,
 };
 
 /// The source parameter layout of one expected function shape.
@@ -111,6 +112,9 @@ pub(super) struct MemberLambdaShape {
     pub(super) expected_types: Vec<Option<Ty>>,
     pub(super) signatures: Vec<Option<&'static crate::types::FnSig>>,
     pub(super) receivers: Vec<Option<Ty>>,
+    /// Per source argument, whether its lambda result is bounded only from above by the call's
+    /// expected type, so the lambda keeps its own inferred result type.
+    pub(super) bounded_results: Vec<bool>,
     /// Per argument, whether the selected parameter inlines a lambda into the caller's frame.
     pub(super) inlined: Vec<bool>,
     /// The same shape as the call's open generic formals see it, for a generic member whose
@@ -203,6 +207,25 @@ pub(super) fn module_member_lambda_shape(
                 .map(|expected| lambda_function_expectation(source, expected))
         })
         .collect();
+    let bounded_results: Vec<bool> = indices
+        .iter()
+        .zip(&packed)
+        .map(|(&parameter, &packed)| {
+            generic_member.is_some_and(|plan| {
+                plan.method
+                    .signature
+                    .params
+                    .get(parameter)
+                    .copied()
+                    .map(|declared| packed_vararg_element(declared, packed))
+                    .and_then(|declared| crate::symbol_resolver::function_shape(source, declared))
+                    .and_then(Ty::fun_ret)
+                    .is_some_and(|ret| {
+                        crate::types::ty_mentions_param(ret, &plan.expected_only_formals)
+                    })
+            })
+        })
+        .collect();
     let mut shape = MemberLambdaShape {
         references: generic_member.and_then(|plan| {
             MemberReferenceShape::from_member(
@@ -260,6 +283,7 @@ pub(super) fn module_member_lambda_shape(
                     .flatten()
             })
             .collect(),
+        bounded_results: bounded_results.clone(),
         inlined: indices
             .iter()
             .map(|&parameter| {
@@ -277,6 +301,18 @@ pub(super) fn module_member_lambda_shape(
         // the lambda on the ordinary path would hide that mismatch.
         let argument_parameters =
             postponed_argument_parameters(&plan.method.signature.params, &indices, &packed);
+        let fixed_expected_types = shape
+            .expected_types
+            .iter()
+            .map(|expected| {
+                (*expected).filter(|parameter| {
+                    let TyKind::Fun(function) = parameter.non_null().kind() else {
+                        return false;
+                    };
+                    !crate::types::ty_mentions_param(function.ret, &plan.method.signature.formals)
+                })
+            })
+            .collect();
         LambdaCallShape {
             generic_formals: plan
                 .method
@@ -297,9 +333,9 @@ pub(super) fn module_member_lambda_shape(
                     .collect(),
             ),
             expected_types: Some(shape.expected_types.clone()),
-            fixed_expected_types: None,
-            expected_only_formals: Vec::new(),
-            bounded_results: None,
+            fixed_expected_types: Some(fixed_expected_types),
+            expected_only_formals: plan.expected_only_formals.clone(),
+            bounded_results: Some(bounded_results),
             receivers: Some(shape.receivers.clone()),
             // The context parameters of each expected function type; a parameter that is not
             // function-typed has none.
@@ -598,6 +634,183 @@ impl<'a> super::Checker<'a> {
         let allow = any_shaped_argument_inlined(module, extension, argument_count);
         std::mem::replace(&mut self.allow_lambda_mutation, allow)
     }
+
+    /// For the already-selected generic higher-order member (`box.map { it.length }` where
+    /// `box: Box<String>`), produce its lambda-shaping plan: the member's [`GenericMethod`] shape
+    /// paired with the receiver class bindings, explicit/contextual/partial argument bindings, and
+    /// any enclosing postponed call constraints. Returns `None` when the selected member carries no
+    /// generic signature, belongs to an unreachable owner (e.g. a nested constructor), or needs no
+    /// symbolic signature inference.
+    pub(super) fn plan_generic_member(
+        &self,
+        rt: Ty,
+        member: &crate::libraries::LibraryMember,
+        query: GenericMemberQuery<'_>,
+    ) -> Option<GenericMemberPlan> {
+        let GenericMemberQuery {
+            args,
+            partial_args,
+            partial_arg_names,
+            explicit_type_args,
+            expected_result,
+        } = query;
+        let signature = member.generic_sig.as_ref()?.clone();
+        let selected_owner = member.owner?;
+        let source = self.fed_source();
+        let (owner, owner_ty, _) = crate::symbol_resolver::applied_hierarchy(&source, rt)
+            .into_iter()
+            .find(|(owner, _, _)| *owner == selected_owner)?;
+        let class = source.classifier(owner)?;
+        let mut class_binds = crate::symbol_resolver::classifier_bindings(&class, owner_ty);
+        // A raw/projected receiver has no denotable argument in `owner_ty`. Keep the stable
+        // classifier parameter identity while contextually checking a callable that mentions
+        // it, so every declared upper bound remains available in the lambda scope. Erasing the
+        // slot to its first bound here loses the rest of an intersection before the selected
+        // SAM/function shape can consume it.
+        for (index, formal) in class.type_params().iter().enumerate() {
+            if owner_ty.type_args().get(index).is_some() {
+                continue;
+            }
+            let bound = class
+                .type_param_bounds()
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .filter(|bound| *bound != Ty::Error)
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+            class_binds.insert(
+                crate::types::TyParamName::new(formal),
+                Ty::ty_param(formal, bound),
+            );
+        }
+        let gm = GenericMethod {
+            signature,
+            params: member.params.clone(),
+            param_names: member.call_sig.param_names.clone(),
+        };
+        let has_symbolic_signature =
+            gm.signature.params.iter().any(|parameter| {
+                parameter.is_fun()
+                    || crate::types::ty_mentions_param(*parameter, class.type_params())
+                    || crate::types::ty_mentions_param(*parameter, &gm.signature.formals)
+            }) || crate::types::ty_mentions_param(gm.signature.ret, class.type_params())
+                || crate::types::ty_mentions_param(gm.signature.ret, &gm.signature.formals);
+        crate::trace_compiler!(
+            "expected_call",
+            "generic member plan name={} ret_shape={:?} method_tparams={:?} class_tparams={:?} symbolic={has_symbolic_signature} expected={expected_result:?}",
+            member.name,
+            gm.signature.ret,
+            gm.signature.formals,
+            class.type_params(),
+        );
+        if !has_symbolic_signature && !self.symbolic_signature_inference {
+            return None;
+        }
+        let mut input_subst = class_binds;
+        for (formal, actual) in gm.signature.formals.iter().zip(explicit_type_args) {
+            input_subst.insert(crate::types::TyParamName::new(formal), *actual);
+        }
+        let mut expected_only_formals = Vec::new();
+        if let Some(expected) = expected_result.filter(|expected| *expected != Ty::Error) {
+            let source = self.fed_source();
+            let contextual = crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
+                &source,
+                &gm.signature,
+                expected,
+                |actual, bound| self.receiver_is_assignable(actual, bound),
+            );
+            crate::trace_compiler!(
+                "expected_call",
+                "generic member result shape={:?} expected={expected:?} contextual={contextual:?}",
+                gm.signature.ret,
+            );
+            if let Some(bindings) = contextual {
+                let equality = crate::symbol_resolver::expected_result_equality_formals(
+                    &source,
+                    &gm.signature,
+                    expected,
+                    &bindings,
+                );
+                expected_only_formals = super::lambda_returns::merge_expected_result_bindings(
+                    &mut input_subst,
+                    None,
+                    bindings,
+                );
+                expected_only_formals.retain(|formal| !equality.contains(formal));
+            }
+        }
+        let typed = partial_args.unwrap_or_default();
+        for (formal, actual) in
+            self.typed_member_argument_bindings(member, &gm, args, typed, partial_arg_names)
+        {
+            input_subst.entry(formal).or_insert(actual);
+        }
+        let mut call_bindings = input_subst;
+        // The receiver may itself contain an enclosing postponed-call variable. Keep
+        // declaration/class substitution and the enclosing call's current solution in
+        // one semantic map so a following lambda is shaped from the accumulated
+        // constraints rather than from the variable's erased upper bound.
+        for constraints in &self.postponed_call_constraints {
+            call_bindings.extend(
+                constraints
+                    .lower
+                    .iter()
+                    .map(|(formal, actual)| (*formal, *actual)),
+            );
+        }
+        Some(GenericMemberPlan {
+            method: gm,
+            call_bindings,
+            expected_only_formals,
+        })
+    }
+
+    /// Check one lambda argument shaped by a selected module member.
+    pub(super) fn check_module_member_lambda(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        shape: &MemberLambdaShape,
+        index: usize,
+        argument: ExprId,
+        label: Option<&str>,
+    ) -> Option<Ty> {
+        let pt = shape.param_types.get(index).and_then(Option::as_deref)?;
+        let receiver = shape.receivers.get(index).copied().flatten();
+        if let Some(signature) = shape.signatures.get(index).copied().flatten() {
+            let bounded = self.delegate_receiver_expectation != Some(call)
+                && shape.bounded_results.get(index) == Some(&true);
+            let result_constraint =
+                if bounded && Self::type_is_lexically_fixed(scope, signature.ret) {
+                    self.lambda_result_constraint(scope, argument, signature.ret, true)
+                } else {
+                    self.function_result_constraint(scope, signature.ret)
+                };
+            return Some(
+                self.check_lambda_with_function_type_and_params_mode_labeled(
+                    scope,
+                    argument,
+                    super::FunctionLambdaShape {
+                        signature,
+                        specialized_params: pt,
+                        has_receiver: receiver.is_some(),
+                        result_constraint,
+                    },
+                    label,
+                ),
+            );
+        }
+        if let Some(receiver) = receiver {
+            return Some(self.check_lambda_with_receiver_labeled(
+                scope,
+                argument,
+                receiver,
+                pt.get(1..).unwrap_or_default(),
+                label,
+            ));
+        }
+        Some(self.check_lambda_with_types_labeled(scope, argument, pt, label))
+    }
 }
 
 #[cfg(test)]
@@ -669,5 +882,117 @@ mod tests {
     #[should_panic(expected = "a generic member plan covers every selected parameter")]
     fn a_plan_that_misses_a_selected_parameter_is_rejected() {
         postponed_argument_parameters(&[Ty::Int], &[1], &[false]);
+    }
+
+    #[test]
+    fn member_calls_solve_bounded_lambda_results_and_raise_null_only_lower_bounds() {
+        let source = "\
+interface Out<out T>
+interface Both<T>
+class O<out T>(val f: () -> T) : Out<T>
+class B<T>(val f: () -> T) : Both<T>
+interface An
+class Cat : An
+class Fac {
+    fun <T> o(f: () -> T): Out<T> = O(f)
+    fun <T> b(f: () -> T): Both<T> = B(f)
+    fun <T> two(f: () -> T, g: () -> T): Out<T> = O(f)
+}
+val fc = Fac()
+fun fail(): Nothing = fail()
+fun <T> mk(): T = fail()
+
+fun cov(): Out<An> = fc.o { Cat() }
+fun inv(): Both<An> = fc.b { Cat() }
+fun nullAny(): Out<Any?> = fc.o { null }
+fun nullStr(): Out<String?> = fc.o { null }
+fun nothingAny(): Out<Any?> = fc.o { fail() }
+fun mkStr(): Out<String> = fc.o { mk() }
+fun twoNullCat(): Out<Any?> = fc.two({ null }, { Cat() })
+fun longLit(): Out<Long> = fc.o { 1 }
+fun byteNull(): Out<Byte?> = fc.o { 1 }
+";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+
+        let selected_arg = |fun_name: &str, call_name: &str| {
+            let fundecl = file
+                .decls
+                .iter()
+                .find_map(|id| match file.decl(*id) {
+                    crate::ast::Decl::Fun(f) if f.name == fun_name => Some(f),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing function {fun_name}"));
+            let call = file
+                .expr_arena
+                .iter()
+                .enumerate()
+                .find_map(|(index, expr)| match expr {
+                    Expr::Call { callee, .. } => {
+                        let span = file.expr_spans[index];
+                        (span.lo >= fundecl.span.lo
+                            && span.hi <= fundecl.span.hi
+                            && matches!(
+                                file.expr(*callee),
+                                Expr::Member { name, .. } if name == call_name
+                            ))
+                        .then_some(ExprId(index as u32))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing call {call_name} in {fun_name}"));
+            info.selected_generic_calls
+                .get(&call)
+                .and_then(|selected| selected.arguments().first().copied().flatten())
+                .unwrap_or_else(|| panic!("missing generic call arg for {fun_name}"))
+        };
+
+        let any = Ty::obj("kotlin/Any");
+        assert_eq!(selected_arg("cov", "o"), Ty::obj("Cat"));
+        assert_eq!(selected_arg("inv", "b"), Ty::obj("An"));
+        assert_eq!(selected_arg("nullAny", "o"), Ty::nullable(any));
+        assert_eq!(selected_arg("nullStr", "o"), Ty::nullable(Ty::String));
+        assert_eq!(selected_arg("nothingAny", "o"), Ty::Nothing);
+        assert_eq!(selected_arg("mkStr", "o"), Ty::String);
+        assert_eq!(
+            selected_arg("twoNullCat", "two"),
+            Ty::nullable(Ty::obj("Cat"))
+        );
+        assert_eq!(selected_arg("longLit", "o"), Ty::Long);
+        assert_eq!(selected_arg("byteNull", "o"), Ty::Byte);
+    }
+
+    #[test]
+    fn non_null_expectation_rejects_null_only_member_lambda_result() {
+        let source = "\
+interface Out<out T>
+class O<out T>(val f: () -> T) : Out<T>
+class Fac { fun <T> o(f: () -> T): Out<T> = O(f) }
+val fc = Fac()
+fun bad(): Out<String> = fc.o { null }
+";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let actual: Vec<_> = diagnostics
+            .diags
+            .iter()
+            .map(|d| {
+                (
+                    d.severity,
+                    d.message(crate::diag::DiagnosticNames::default())
+                        .into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            vec![(
+                crate::diag::Severity::Error,
+                "null cannot be a value of a non-null type 'String'.".to_string()
+            )]
+        );
     }
 }
