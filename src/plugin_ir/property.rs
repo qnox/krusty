@@ -5,12 +5,12 @@ use super::function::{
     member_modality, plugin_span, type_annotation, BodyEncoder, BodyScope, OwnerClass,
     WrittenModality,
 };
-use super::types::{identity, TypeParameters};
 use super::{Refusal, SourceFileId};
 use crate::ast::{File, PropDecl};
 use crate::diag::kotlinc_offsets::Utf16Offsets;
 use crate::diag::Span;
 use crate::fir::{DeclarationId, FirStatementKind, ResolvedModuleIndex};
+use crate::plugin_types::{identity, TypeParameters};
 use krusty_plugin_api::ir::{ClassKind, ExpressionKind, PropertyIr, Visibility};
 
 /// What a property's declaration says, without its initializer.
