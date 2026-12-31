@@ -138,14 +138,12 @@ fn a_non_unit_classpath_member_lambda_still_needs_an_exhaustive_when() {
         (
             1,
             format!(
-                "{path}:3:12: error: 'when' expression must be exhaustive. Add an 'else' \
-                 branch.\n  e.pick {{ when {{ flag -> \"a\" }} }}\n{}{}\n",
-                " ".repeat(11),
-                "^".repeat(4)
+                "{path}:3:12: error: return type mismatch: expected 'String', actual \
+                 'Unit'.\n  e.pick {{ when {{ flag -> \"a\" }} }}\n           ^^^^^^^^^^^^^^^^^^^^\n"
             )
             .as_str()
         ),
-        "krusty must still reject a non-exhaustive `when` in a value position"
+        "krusty reports the lambda result mismatch like kotlinc"
     );
     let _ = std::fs::remove_dir_all(library);
 }

@@ -220,9 +220,9 @@ fn assume_not_null(slot: u16) -> Vec<Node> {
         insn(Insn::Var { op: ALOAD, slot }),
         insn(Insn::Method {
             op: INVOKESTATIC,
-            owner: PSEUDO_INSN_OWNER.to_string(),
-            name: "AS_NOT_NULL".to_string(),
-            desc: AS_NOT_NULL_DESC.to_string(),
+            owner: PSEUDO_INSN_OWNER.to_string().into(),
+            name: "AS_NOT_NULL".to_string().into(),
+            desc: AS_NOT_NULL_DESC.to_string().into(),
             interface: false,
         }),
         insn(Insn::Var { op: ASTORE, slot }),

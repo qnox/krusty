@@ -8,6 +8,7 @@
 //! gives the static members this pass synthesizes (`constructor-impl`, the `-impl` statics) the
 //! contracts of the declarations they realize.
 
+use super::member_names::value_class_bound_occurrence;
 use super::{erase, is_ref, jvm_tys, vc_underlying_nullable, Under};
 use krusty::ir::{IrFunction, IrSecondaryCtor};
 use krusty::types::Ty;
@@ -15,7 +16,31 @@ use krusty::types::Ty;
 /// Whether a parameter declared as `declared` keeps its non-null contract on the JVM: it is still a
 /// reference, and no value class it unwraps admits a null carrier (`X(val v: String?)`).
 pub(super) fn carrier_keeps_guard(declared: &Ty, under: &Under) -> bool {
-    is_ref(&erase(declared, under)) && !vc_underlying_nullable(declared, under)
+    occurrence_keeps_guard(&value_class_bound_occurrence(*declared, under), under)
+}
+
+/// [`carrier_keeps_guard`] for a type that is already the occurrence the parameter is represented
+/// as: a type parameter bounded by a value class is that value class.
+fn occurrence_keeps_guard(occurrence: &Ty, under: &Under) -> bool {
+    let carrier = erase(occurrence, under);
+    // `Unit` and `Nothing` are reference classes on the JVM (`kotlin/Unit`, `java/lang/Void`).
+    (is_ref(&carrier) || matches!(carrier, Ty::Unit | Ty::Nothing))
+        && !vc_underlying_nullable(occurrence, under)
+}
+
+fn names_value_class(occurrence: &Ty, under: &Under) -> bool {
+    occurrence
+        .non_null()
+        .obj_internal()
+        .is_some_and(|name| under.contains_key(&name))
+}
+
+/// Whether a parameter declared as `declared` loses its null-check: it is a value class (or a type
+/// parameter bounded by one) whose carrier kotlinc leaves unguarded (`X(val v: Int?)`, a primitive
+/// carrier).
+pub(super) fn declared_drops_guard(declared: &Ty, under: &Under) -> bool {
+    let occurrence = value_class_bound_occurrence(*declared, under);
+    names_value_class(&occurrence, under) && !occurrence_keeps_guard(&occurrence.non_null(), under)
 }
 
 /// Whether a physical parameter of type `parameter` holds a reference. A flexible `T!` parameter
@@ -51,11 +76,8 @@ pub(super) fn retain_secondary_constructor_guards(
         .iter()
         .zip(constructor.param_checks.iter_mut())
     {
-        let value_class = declared
-            .non_null()
-            .obj_internal()
-            .is_some_and(|name| under.contains_key(&name));
-        if value_class && !carrier_keeps_guard(declared, under) {
+        let occurrence = value_class_bound_occurrence(*declared, under);
+        if names_value_class(&occurrence, under) && !occurrence_keeps_guard(&occurrence, under) {
             *check = None;
         }
     }

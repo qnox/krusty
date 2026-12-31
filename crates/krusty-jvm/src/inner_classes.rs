@@ -116,7 +116,7 @@ impl InnerClasses {
             }
             // An annotation implementation is anonymous and synthetic too: its `$annotationImpl$`
             // name is a generated spelling, not a member of any class.
-            if class.annotation_impl_of.is_some() {
+            if class.annotation_impl_of.is_some() && !class.annotation_impl_is_member {
                 specs.push(InnerClassSpec {
                     inner: identity.render(),
                     outer: None,
@@ -209,7 +209,10 @@ impl InnerClasses {
                 inner: identity.render(),
                 outer: (!coroutine && !local).then_some(outer),
                 name: (!coroutine).then_some(name),
-                access: if coroutine {
+                access: if class.annotation_impl_is_member {
+                    // kotlinc marks the `Impl` it generates synthetic in this table too.
+                    0x1000 | 0x0019
+                } else if coroutine {
                     let class_id =
                         u32::try_from(class_id).expect("too many classes for a class id");
                     let public = u16::from(
@@ -1073,7 +1076,9 @@ mod tests {
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         ir.add_expr(krusty::ir::IrExpr::Lambda {

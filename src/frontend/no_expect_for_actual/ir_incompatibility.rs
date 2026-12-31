@@ -274,7 +274,7 @@ fn report_incompatible_classifiers_from(
 /// pairing the two, and the classifiers around a member. A top-level callable is named at its
 /// `expect` keyword and a member at its own name.
 pub(in crate::frontend) fn report_weak_incompatibilities(
-    results: &crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
+    weak: &crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::WeakIncompatibilities>,
     files: &[crate::ast::File],
     headers: &crate::fir::StreamedHeaderModule,
     session: &Session,
@@ -282,7 +282,7 @@ pub(in crate::frontend) fn report_weak_incompatibilities(
     modules: &ModuleNames<'_>,
     diags: &mut DiagSink,
 ) {
-    if !session.actualizes_past_frontend_errors() || results.is_empty() {
+    if !session.actualizes_past_frontend_errors() || weak.is_empty() {
         return;
     }
     let naming = Naming {
@@ -293,16 +293,21 @@ pub(in crate::frontend) fn report_weak_incompatibilities(
         modules,
     };
     let sites = &naming.sites;
-    let mut pairs = results.iter().collect::<Vec<_>>();
-    pairs.sort_by_key(|(actual, expect)| (**expect, **actual));
-    for (&actual, &expect) in pairs {
+    let mut pairs = weak.iter().collect::<Vec<_>>();
+    pairs.sort_by_key(|(actual, weak)| (weak.expect, **actual));
+    for (&actual, weak) in pairs {
+        let expect = weak.expect;
+        // The reference compiler names an `expect` once, whichever of its differences it lists.
+        let Some(&first) = weak.reasons.first() else {
+            continue;
+        };
         let (Some(actual_anchor), Some(expect_anchor)) = (
             headers.declarations.anchor(actual),
             headers.declarations.anchor(expect),
         ) else {
             continue;
         };
-        let reason = crate::diagnostic_wording::RETURN_TYPE_REASON;
+        let (_, reason) = crate::diagnostic_wording::weak_incompatibility(first);
         let name = match expect_anchor.owner {
             None => {
                 let (Some(&keyword), Some(stub)) = (

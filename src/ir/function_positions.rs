@@ -7,7 +7,7 @@
 use super::{FunId, IrFile};
 
 /// The source position of one function declaration. `None` is a function without that position.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IrFunctionPosition {
     /// The line the method body maps to: the `fun` declaration's line, or an expression body's own
     /// line. A function with this line is a source declaration whose body has a line.
@@ -30,12 +30,15 @@ pub struct IrFunctionPosition {
     pub name_offset: Option<u32>,
     /// The start of the source declaration, including annotations and modifiers.
     pub declaration_offset: Option<u32>,
+    /// The line each declared parameter stands on, in declaration order (an extension receiver is
+    /// not among them). Empty for a function without a source declaration.
+    pub parameter_lines: Vec<u32>,
 }
 
 impl IrFunctionPosition {
     /// The line the declaration's header stands on: its signature line, or the line of a declaration
     /// that records only one (an accessor's header line is its declaration line).
-    pub fn header_line(self) -> Option<u32> {
+    pub fn header_line(&self) -> Option<u32> {
         self.signature_line.or(self.decl_line)
     }
 }
@@ -50,7 +53,7 @@ impl IrFunctionPositions {
     fn get(&self, function: FunId) -> IrFunctionPosition {
         self.functions
             .get(function as usize)
-            .copied()
+            .cloned()
             .unwrap_or_default()
     }
 
@@ -108,8 +111,9 @@ mod tests {
             signature_offset: Some(41),
             name_offset: Some(45),
             declaration_offset: Some(28),
+            parameter_lines: vec![3, 3],
         };
-        *ir.function_position_mut(0) = source;
+        *ir.function_position_mut(0) = source.clone();
         ir.function_position_mut(1).end_line = Some(2);
 
         ir.copy_function_position(0, 1);
