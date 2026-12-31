@@ -10,9 +10,7 @@
 
 use super::default_parameter_representation::primitive_wrapper;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{
-    primary_bound, EqualityMode, ExprId, IrBinOp, IrExpr, IrFile, IrTypeOp, IrTypeParameter,
-};
+use krusty::ir::{primary_bound, IrFile, IrTypeParameter};
 use krusty::types::{wk, Ty, TyKind};
 
 pub(super) fn declared_primary_bound(parameter: &IrTypeParameter) -> Option<Ty> {
