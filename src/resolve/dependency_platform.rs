@@ -661,6 +661,10 @@ impl SemanticPlatform for DependencyPlatform {
         self.platform.canonical_source_type_name(internal)
     }
 
+    fn mapped_kotlin_class(&self, internal: TypeName) -> Option<TypeName> {
+        self.platform.mapped_kotlin_class(internal)
+    }
+
     fn type_alias_expansion(&self, internal: TypeName) -> Option<crate::libraries::AliasExpansion> {
         self.source_alias_expansion(internal)
             .or_else(|| self.platform.type_alias_expansion(internal))
