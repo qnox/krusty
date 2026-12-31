@@ -508,3 +508,25 @@ fun local() {
 ";
     assert_kinds_match_kotlinc("suspend-conflict", PROGRAM, 4);
 }
+
+/// A function value passed as an argument keeps its kind: it does not fit a parameter of another.
+#[test]
+fn a_function_value_argument_of_another_kind_is_rejected() {
+    const PROGRAM: &str = "\
+package p
+
+import androidx.compose.runtime.Composable
+
+fun composable(content: @Composable () -> Unit) {}
+
+fun plain(content: () -> Unit) {}
+
+fun pass(kinded: @Composable () -> Unit, regular: () -> Unit) {
+    composable(kinded)
+    composable(regular)
+    plain(regular)
+    plain(kinded)
+}
+";
+    assert_kinds_match_kotlinc("argument", PROGRAM, 2);
+}

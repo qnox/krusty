@@ -191,7 +191,9 @@ impl Checker<'_> {
         let (TyKind::Fun(expected), TyKind::Fun(actual)) = (expected.kind(), actual.kind()) else {
             return false;
         };
-        expected.params.len() == actual.params.len()
+        // Function types of different kinds are unrelated.
+        expected.kind == actual.kind
+            && expected.params.len() == actual.params.len()
             // Suspend conversion is one-way: a regular function value may be wrapped as suspend;
             // a suspend value cannot flow to a regular function parameter.
             && (!actual.suspend || expected.suspend)
