@@ -158,15 +158,23 @@ impl Checker<'_> {
             }
         }
 
-        let mut result = body_ty;
+        let written_types = std::iter::once((body, body_ty))
+            .chain(
+                checked_catches
+                    .iter()
+                    .map(|checked| (checked.body, checked.ty)),
+            )
+            .collect::<Vec<_>>();
+        let facets = self.branch_join_facets(scope, &written_types);
+        let mut result = facets[0];
         let mut branch_types = vec![(body, body_ty)];
         let mut exits = vec![body_exit];
         let mut all_exit_writes = TryBodyWrites::default();
-        for checked in checked_catches {
-            let ht = checked.ty;
+        for (checked, &facet) in checked_catches.into_iter().zip(&facets[1..]) {
+            let ht = facet;
             all_exit_writes.extend(checked.writes);
             exits.push(checked.exit);
-            branch_types.push((checked.body, ht));
+            branch_types.push((checked.body, checked.ty));
             // In VALUE position, REFERENCE branches use the same full join as other conditional
             // expressions: `try { x } catch { null }` is `T?`, and different reference classes
             // join to `Any`. Two primitive branches deliberately do not take it: an integer

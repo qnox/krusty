@@ -143,7 +143,7 @@ impl Checker<'_> {
 
     /// The constituents of the intersection `receiver` is known to have: its own inferred
     /// intersection, else the incomparable types a smart cast proved for its access path.
-    fn explicit_receiver_intersection(
+    pub(super) fn explicit_receiver_intersection(
         &self,
         scope: &CheckerScope<'_>,
         receiver: ExprId,

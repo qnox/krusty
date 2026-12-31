@@ -92,7 +92,16 @@ pub(super) fn join_adapted_branches(
 ) -> Ty {
     let adapted = integer_constant_branch_types(
         checker,
-        &[(left.expression, left.ty), (right.expression, right.ty)],
+        &[
+            (
+                left.expression,
+                checker.branch_join_facet(scope, left.expression, left.ty, &[right.ty]),
+            ),
+            (
+                right.expression,
+                checker.branch_join_facet(scope, right.expression, right.ty, &[left.ty]),
+            ),
+        ],
     );
     // A constant conditional that took its sibling's primitive adapts its own leaves.
     for (branch, adapted) in [(left, adapted[0]), (right, adapted[1])] {
@@ -195,6 +204,18 @@ pub(super) fn join_results(
     results: impl IntoIterator<Item = (Ty, ExprId)>,
 ) -> Option<Ty> {
     let results = results.into_iter().collect::<Vec<_>>();
+    let facets = checker.branch_join_facets(
+        scope,
+        &results
+            .iter()
+            .map(|(ty, expression)| (*expression, *ty))
+            .collect::<Vec<_>>(),
+    );
+    let results = facets
+        .into_iter()
+        .zip(results)
+        .map(|(facet, (_, expression))| (facet, expression))
+        .collect::<Vec<_>>();
     let adapted = integer_constant_branch_types(
         checker,
         &results
@@ -545,6 +566,61 @@ impl Checker<'_> {
 
     /// A branch's type as evidence for its siblings. An open branch offers no type to rebind a
     /// sibling against (see [`Self::branch_result_is_open`]).
+    /// The type a branch brings to a join. A smart cast to an unrelated type leaves the value
+    /// both that type and its declared one, and kotlinc joins the whole intersection: where the
+    /// cast type is related to no sibling, a constituent that is stands for the branch.
+    pub(super) fn branch_join_facet(
+        &self,
+        scope: &CheckerScope<'_>,
+        branch: ExprId,
+        ty: Ty,
+        siblings: &[Ty],
+    ) -> Ty {
+        let related = |candidate: Ty| {
+            siblings.iter().all(|&sibling| {
+                matches!(sibling.non_null(), Ty::Nothing | Ty::Error)
+                    || sibling == Ty::Null
+                    || self.receiver_is_assignable(candidate.non_null(), sibling.non_null())
+                    || self.receiver_is_assignable(sibling.non_null(), candidate.non_null())
+            })
+        };
+        if related(ty) {
+            return ty;
+        }
+        let value = branch_value_expression(self.file, branch);
+        self.explicit_receiver_intersection(scope, value)
+            .into_iter()
+            .find(|&constituent| related(constituent))
+            .map_or(ty, |constituent| {
+                if ty.is_nullable() {
+                    Ty::nullable(constituent)
+                } else {
+                    constituent
+                }
+            })
+    }
+
+    /// [`Self::branch_join_facet`] of every branch beside all the others.
+    pub(super) fn branch_join_facets(
+        &self,
+        scope: &CheckerScope<'_>,
+        branches: &[(ExprId, Ty)],
+    ) -> Vec<Ty> {
+        branches
+            .iter()
+            .enumerate()
+            .map(|(index, &(branch, ty))| {
+                let siblings = branches
+                    .iter()
+                    .enumerate()
+                    .filter(|&(other, _)| other != index)
+                    .map(|(_, &(_, ty))| ty)
+                    .collect::<Vec<_>>();
+                self.branch_join_facet(scope, branch, ty, &siblings)
+            })
+            .collect()
+    }
+
     pub(super) fn branch_sibling_type(&self, branch: ExprId, ty: Ty) -> Ty {
         if self.branch_result_is_open(branch) {
             Ty::Error
