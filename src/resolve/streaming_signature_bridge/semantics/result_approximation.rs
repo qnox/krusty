@@ -20,15 +20,11 @@ pub(super) fn declaration_result(
     {
         return Err(semantics.record_missing_signature(declaration));
     }
-    let anchor = semantics
+    let scope = semantics
         .headers
         .declarations
-        .anchor(declaration)
+        .scope(declaration)
         .ok_or_else(super::ProductionSignatureSemantics::failure)?;
-    let scope = crate::fir::SignatureScope {
-        owner: declaration,
-        source: anchor.source,
-    };
     let denotable = semantics.with_signature_type_scope(scope, |lexical| {
         lexical
             .lexical_tparam_identities()

@@ -170,8 +170,11 @@ impl ProductionSignatureSemantics<'_> {
         let constraints = self.scoped_frames.active.borrow();
         let inputs = self.scoped_frames.inputs.borrow();
         // A frame solves type variables; the scope's own type parameters are fixed types.
-        let mentions_variable =
-            |input: &Ty| !self.names_only_declared_type_parameters(declaration, *input);
+        let mentions_variable = |input: &Ty| {
+            !self
+                .undeclared_type_parameters(declaration, *input)
+                .is_empty()
+        };
         let mut current = Some(declaration);
         while let Some(declaration) = current {
             if let (Some(constraint_stack), Some(input_stack)) =

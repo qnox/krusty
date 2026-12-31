@@ -348,6 +348,14 @@ impl DeclarationIds {
         None
     }
 
+    /// The scope `id` opens for the types and calls written inside it.
+    pub fn scope(&self, id: DeclarationId) -> Option<super::SignatureScope> {
+        self.anchor(id).map(|anchor| super::SignatureScope {
+            owner: id,
+            source: anchor.source,
+        })
+    }
+
     pub fn anchor(&self, id: DeclarationId) -> Option<DeclarationAnchor> {
         let index = id.raw() as usize;
         let anchor = *self.anchors.get(index)?;

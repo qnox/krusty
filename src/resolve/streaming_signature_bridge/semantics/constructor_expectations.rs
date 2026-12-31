@@ -48,7 +48,7 @@ impl ProductionSignatureSemantics<'_> {
         } = call;
         let expected_result = result_constraint
             .expected()
-            .filter(|expected| self.names_only_declared_type_parameters(scope.owner, *expected));
+            .filter(|ty| self.undeclared_type_parameters(scope.owner, *ty).is_empty());
         let family = self.with_resolver(scope, |resolver| {
             Some(
                 self.receiver_member_level(scope, resolver, receiver, spelling)

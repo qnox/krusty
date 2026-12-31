@@ -258,15 +258,11 @@ impl ProductionSignatureSemantics<'_> {
         declaration: crate::fir::DeclarationId,
         signature: &crate::fir::ResolvedSignature,
     ) -> Result<crate::libraries::GenericSig, crate::fir::DiagnosticId> {
-        let anchor = self
+        let scope = self
             .headers
             .declarations
-            .anchor(declaration)
+            .scope(declaration)
             .ok_or_else(Self::failure)?;
-        let scope = crate::fir::SignatureScope {
-            owner: declaration,
-            source: anchor.source,
-        };
         self.with_signature_type_scope(scope, |lexical| {
             let visible = lexical.visible_tparams();
             let mut formals = Vec::new();
