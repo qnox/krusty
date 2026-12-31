@@ -100,6 +100,11 @@ impl CodeBuilder {
             .push((self.bytes.len(), first_local));
     }
 
+    /// Whether the code being written is an inlined lambda's body.
+    pub(super) fn inside_inlined_lambda(&self) -> bool {
+        !self.inline_scopes.open_local_ranges.is_empty()
+    }
+
     /// Close the inline-local ranges opened inside the lexical scope, innermost first.
     pub fn close_inline_local_ranges(&mut self, depth: usize) {
         let scopes = &mut self.inline_scopes;

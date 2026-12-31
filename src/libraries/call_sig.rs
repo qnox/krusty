@@ -83,6 +83,11 @@ impl CallSig {
             vararg: self.vararg,
             vararg_index: self.vararg_index.and_then(|index| index.checked_sub(start)),
             result_is_own_type_parameter: self.result_is_own_type_parameter,
+            flexible_formal_params: self
+                .flexible_formal_params
+                .get(start..)
+                .unwrap_or_default()
+                .into(),
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }
@@ -128,6 +133,7 @@ impl CallSig {
             vararg: vararg_index.is_some(),
             vararg_index,
             result_is_own_type_parameter: self.result_is_own_type_parameter,
+            flexible_formal_params: selected(&self.flexible_formal_params, parameters).into(),
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }

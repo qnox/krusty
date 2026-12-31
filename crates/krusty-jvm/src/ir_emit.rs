@@ -158,6 +158,7 @@ pub(crate) use lambda_class_lookup::{ClassLambdaMethods, LambdaClassLookup};
 mod method_access;
 pub(crate) use method_access::is_reifiable;
 mod method_defaults;
+pub(crate) use method_defaults::is_value_class_box_result;
 pub(crate) use method_defaults::{
     body_has_reified_markers, default_stub_descriptor, default_stub_mask_count,
 };
@@ -4018,6 +4019,12 @@ struct Emitter<'a> {
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
     /// Invocations, coercions and copied bodies whose consumer takes the erased `Object` as is.
     erased_results: HashSet<krusty::ir::ExprId>,
+    /// Invokes of inline lambda parameters whose erased result is already held in a local while
+    /// the operand that contains them is emitted: the invoke reads it instead of running again.
+    held_invoke_results: HashMap<krusty::ir::ExprId, (u16, Ty)>,
+    /// The types already on the stack beneath the operand sequence about to be emitted, which an
+    /// inlined invoke inside it saves together with its own prefix.
+    operand_base: Vec<Ty>,
     polymorphic_results: discarding::PolymorphicResults,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
     /// inlined type-parameter value (`b.also { }`). A read unboxes the value.
@@ -4223,6 +4230,8 @@ impl<'a> Emitter<'a> {
             transformed_suspensions: Default::default(),
             suspend_lambda_parameter_reads: HashSet::default(),
             erased_results: HashSet::default(),
+            held_invoke_results: HashMap::default(),
+            operand_base: Vec::new(),
             polymorphic_results: Default::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,
@@ -4721,25 +4730,9 @@ impl<'a> Emitter<'a> {
                 ..
             }
         );
-        // A value that cannot carry the operand stack (a handler, suspension, or loop transfer)
-        // spills BOTH operands in source order (receiver, then value), then reloads them. Spilling
-        // only the value would reverse observable side effects. An ordinary branchy value keeps the
-        // receiver on the stack, as kotlinc does.
-        let spilled = if takes_receiver && self.spills_operand_prefix(value) {
-            Some(
-                self.spill_to_temps(
-                    &[
-                        operation
-                            .receiver
-                            .expect("instance property writes have a dispatch receiver"),
-                        value,
-                    ],
-                    code,
-                ),
-            )
-        } else {
-            None
-        };
+        let plan =
+            self.plan_property_write_operands(operation.receiver, takes_receiver, value, code);
+        let spilled = plan.spilled;
         if let Some(temps) = &spilled {
             let (slot, receiver_ty, _) = temps[0];
             load(receiver_ty, slot, code);
@@ -4776,11 +4769,19 @@ impl<'a> Emitter<'a> {
         // The assigned value is bridged to what the realization stores, the mirror of the read's bridge.
         let target = property_access::property_store_slot(&access, *operation.ty);
         if let Some(temps) = &spilled {
-            let (slot, value_ty, _) = temps[1];
-            load(value_ty, slot, code);
+            if let Some(scalar) = plan.erased_scalar {
+                self.load_unboxed_invoke_result(*operation.ty, temps[1], scalar, code);
+            } else {
+                let (slot, value_ty, _) = temps[1];
+                load(value_ty, slot, code);
+            }
             self.release_operand_spills(temps);
         } else {
+            if plan.receiver_below {
+                self.operand_base = vec![accessor_receiver_ty(&access, access_owner)];
+            }
             self.emit_value(value, code);
+            self.operand_base.clear();
         }
         let source = self.value_ty(value);
         if source.is_jvm_scalar() && !target.is_jvm_scalar() && target.is_reference() {
