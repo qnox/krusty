@@ -75,6 +75,11 @@ impl Checker<'_> {
     ) {
         let mut nearer: Vec<TypeName> = Vec::new();
         for receiver in receivers.iter_mut() {
+            // The class a constructor header is still initializing is not a receiver of the
+            // header, so it neither is shadowed nor shadows an enclosing receiver.
+            if receiver.unavailable {
+                continue;
+            }
             let mut markers = self.dsl_markers(receiver.declared_ty);
             for &annotation in scope.implicit_receiver_type_annotations(receiver.identity) {
                 if self.is_dsl_marker(annotation) && !markers.contains(&annotation) {

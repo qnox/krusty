@@ -29,6 +29,7 @@ mod declarations;
 mod inline_library_calls;
 mod plain_lambdas;
 mod property_reads;
+mod returned_lambdas;
 mod static_values;
 pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
@@ -38,8 +39,8 @@ use callback_parameters::{
     reject_result_callback_arguments,
 };
 use composable_types::{
-    composable_arity, composable_return_arity, declared_composable_callback,
-    reject_composable_types,
+    composable_arity, composable_property_arity, composable_return_arity,
+    declared_composable_callback, reject_composable_types,
 };
 use declarations::{
     composable_declarations, signature_string, simple_type_name, unsupported_defaults,
@@ -47,6 +48,10 @@ use declarations::{
 };
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
+};
+pub(super) use returned_lambdas::LambdaSite;
+use returned_lambdas::{
+    getter_lambda_names, getter_lambda_taker, returned_lambda, returned_lambda_of,
 };
 use static_values::StaticValues;
 
@@ -147,12 +152,12 @@ impl RestartableFunction {
     }
 }
 
-/// A composable lambda passed to a composable call, which kotlinc's `ComposerLambdaMemoization`
-/// memoizes.
+/// A composable lambda passed to a composable call or returned, which kotlinc's
+/// `ComposerLambdaMemoization` memoizes.
 pub(super) struct ComposableLambda {
-    /// The lambda expression, an argument of the composable call `call`.
+    /// The lambda expression, at `site`.
     pub(super) lambda: ExprId,
-    pub(super) call: ExprId,
+    pub(super) site: LambdaSite,
     pub(super) memoization: Memoization,
     /// The values it captures, which lead its function's parameters.
     pub(super) captures: u32,
@@ -199,6 +204,30 @@ impl ComposableLambda {
             .iter()
             .map(|parameter| parameter.ty)
             .collect()
+    }
+
+    /// Use `replacement` where the lambda is used: as the argument of its call, or as the result
+    /// its function returns.
+    pub(super) fn replace_with(&self, ir: &mut IrFile, replacement: ExprId) {
+        match self.site {
+            LambdaSite::Argument(call) => {
+                let IrExpr::Call { args, .. } = &mut ir.exprs[call as usize] else {
+                    unreachable!("a composable lambda is a call's argument");
+                };
+                let argument = args
+                    .iter_mut()
+                    .find(|argument| **argument == self.lambda)
+                    .expect("the call passes the lambda");
+                *argument = replacement;
+            }
+            LambdaSite::Returned(returned) => {
+                let IrExpr::Return(Some(result)) = &mut ir.exprs[returned as usize] else {
+                    unreachable!("a returned composable lambda is a return's operand");
+                };
+                debug_assert_eq!(*result, self.lambda);
+                *result = replacement;
+            }
+        }
     }
 }
 
@@ -568,10 +597,13 @@ pub(super) fn record(
             })
             .collect::<Vec<_>>();
         let lambda_arguments = lambda_arguments(ir, source, &passing, composable);
-        if let Some(argument) = lambda_arguments
-            .iter()
-            .find(|argument| argument.captures && !direct.contains(&argument.call))
-        {
+        if let Some(argument) = lambda_arguments.iter().find(|argument| {
+            argument.captures
+                && argument
+                    .site
+                    .call()
+                    .is_some_and(|call| !direct.contains(&call))
+        }) {
             rejections.push(PluginRejection {
                 refusal: true,
                 span: source
@@ -713,10 +745,10 @@ pub(super) fn record(
                     lambda_arguments
                         .iter()
                         .filter(|argument| {
-                            argument.call == call
+                            argument.site == LambdaSite::Argument(call)
                                 && argument.captures
                                 && argument.result == Ty::Unit
-                                && !scope.places_lambda(ir, argument.call, argument.lambda)
+                                && !scope.places_lambda(ir, call, argument.lambda)
                         })
                         .filter_map(|argument| source.expression_span(ir, argument.lambda))
                         .map(|lambda| call_location(&positions, lambda)),
@@ -734,6 +766,7 @@ pub(super) fn record(
             declaration,
             &package,
             &lambdas[usize::from(declaration.receiver.is_some())..],
+            composable_return_arity(ir, declaration.function, composable),
         );
         targets.insert(
             declaration.function,
@@ -812,6 +845,7 @@ pub(super) fn record(
                 .member
                 .as_ref()
                 .map(|member| member.simple.as_str()),
+            property: None,
         };
         scope.register_lambdas(
             ir,
@@ -887,7 +921,8 @@ pub(super) fn record(
             .into_iter()
             .filter(|&statement| matches!(ir.exprs[statement as usize], IrExpr::Call { .. }))
             .collect::<Vec<_>>();
-        let lambda_arguments = lambda_arguments(ir, source, &direct, composable);
+        let mut lambda_arguments = lambda_arguments(ir, source, &direct, composable);
+        lambda_arguments.extend(returned_lambda(ir, declaration.function, composable));
         answered_lambdas.extend(lambda_arguments.iter().map(|argument| argument.lambda));
         // The transform retypes the function's composable parameters, so it covers only the uses
         // that see the composer-taking function: passing one to a composable lambda parameter.
@@ -994,13 +1029,20 @@ pub(super) fn record(
             qualified,
             signature,
             ..
-        } = FunctionNames::of(ir, &Declaration::package(declaration), &package, &arities);
+        } = FunctionNames::of(
+            ir,
+            &Declaration::package(declaration),
+            &package,
+            &arities,
+            returned,
+        );
         let path = KeyPath {
             signature: &signature,
             package: &package,
             file_name: source.file_name,
             within: None,
             class: None,
+            property: None,
         };
         scope.register_lambdas(
             ir,
@@ -1011,6 +1053,54 @@ pub(super) fn record(
                 caller_parameters: ir.functions[declaration.function as usize].params.len() as u32,
                 direct: &direct,
                 arguments: &lambda_arguments,
+                composable: false,
+            },
+            &mut direct_calls,
+            rejections,
+            &mut composable_lambdas,
+        );
+    }
+    // A getter that is not composable returns a composable lambda as a function does.
+    for property in &ir.package_properties {
+        let Some(crate::ir::IrLocalPropertyLayout::TopLevelAccessor {
+            getter,
+            setter: None,
+            receiver: None,
+            ..
+        }) = ir.local_property_layouts.get(&property.property)
+        else {
+            continue;
+        };
+        let Some(arity) = composable_property_arity(property, composable) else {
+            continue;
+        };
+        let Some(lambda) = returned_lambda_of(ir, *getter) else {
+            continue;
+        };
+        answered_lambdas.insert(lambda.lambda);
+        lambda_takers.push(getter_lambda_taker(*getter));
+        let (qualified, signature) = getter_lambda_names(
+            &package,
+            &property.name,
+            (ir.functions[*getter as usize].ret, Some(arity)),
+        );
+        let path = KeyPath {
+            signature: &signature,
+            package: &package,
+            file_name: source.file_name,
+            within: None,
+            class: None,
+            property: Some(&property.name),
+        };
+        scope.register_lambdas(
+            ir,
+            LambdaOwner {
+                path: &path,
+                qualified: &qualified,
+                caller: *getter,
+                caller_parameters: 0,
+                direct: &[],
+                arguments: &[lambda],
                 composable: false,
             },
             &mut direct_calls,
@@ -1060,7 +1150,10 @@ pub(super) fn record(
                     .iter()
                     .enumerate()
                     .map(|(index, &ty)| (ty, composable_arity(ir, function, index, composable))),
-                declared.ret,
+                (
+                    declared.ret,
+                    composable_return_arity(ir, function, composable),
+                ),
             );
             let qualified = if package.is_empty() {
                 format!("{simple}.{name}")
@@ -1073,6 +1166,7 @@ pub(super) fn record(
                 file_name: source.file_name,
                 within: None,
                 class: Some(simple),
+                property: None,
             };
             scope.register_lambdas(
                 ir,
@@ -1575,12 +1669,12 @@ fn include_calls_of(
 
 /// A lambda passed to a composable lambda parameter of a composable call.
 pub(super) struct LambdaArgument {
-    call: ExprId,
+    site: LambdaSite,
     lambda: ExprId,
     implementation: FunId,
     /// Whether it captures values.
     captures: bool,
-    /// The callee's parameter it is passed to.
+    /// The callee's parameter it is passed to; zero for a returned lambda.
     parameter: u32,
     /// The anonymous function's `signatureString`, which its durable key names it by.
     signature: String,
@@ -1609,7 +1703,7 @@ fn lambda_arguments(
             {
                 if let Some(result) = callback_result(ir, source, callee, parameter, composable) {
                     arguments.push(LambdaArgument {
-                        call,
+                        site: LambdaSite::Argument(call),
                         lambda: argument,
                         implementation: *impl_fn,
                         captures: !captures.is_empty(),
@@ -1890,36 +1984,38 @@ impl BodyScope<'_> {
         lambdas: &mut Vec<ComposableLambda>,
     ) {
         for argument in owner.arguments {
-            let callee = callee_name(ir, self.source, argument.call);
-            let variable = self
-                .initialized_locals
-                .get(&argument.call)
+            let call = argument.site.call();
+            let callee = call.and_then(|call| callee_name(ir, self.source, call));
+            let variable = call
+                .and_then(|call| self.initialized_locals.get(&call))
                 .map(String::as_str);
             // A call under a local is the only child of that scope; the others count the earlier
             // calls of their callee among the body's own statements.
-            let sibling = if variable.is_some() {
-                0
-            } else {
-                owner
+            let sibling = match (call, variable) {
+                (Some(at), None) => owner
                     .direct
                     .iter()
-                    .take_while(|&&call| call != argument.call)
+                    .take_while(|&&call| call != at)
                     .filter(|&&call| {
                         callee.is_some()
                             && !self.initialized_locals.contains_key(&call)
                             && callee_name(ir, self.source, call) == callee
                     })
-                    .count() as u32
+                    .count() as u32,
+                _ => 0,
             };
-            let key = owner.path.lambda_key(
-                &argument.signature,
-                callee.unwrap_or_default(),
-                sibling,
-                argument.parameter,
-                variable,
-            );
+            let key = match argument.site {
+                LambdaSite::Argument(_) => owner.path.lambda_key(
+                    &argument.signature,
+                    callee.unwrap_or_default(),
+                    sibling,
+                    argument.parameter,
+                    variable,
+                ),
+                LambdaSite::Returned(_) => owner.path.returned_lambda_key(&argument.signature),
+            };
             let memoization = match (
-                self.places_lambda(ir, argument.call, argument.lambda),
+                call.is_some_and(|call| self.places_lambda(ir, call, argument.lambda)),
                 argument.result != Ty::Unit,
                 argument.captures,
                 owner.composable,
@@ -2358,13 +2454,16 @@ impl BodyScope<'_> {
             include_lambda_calls(ir, &nested, self.calls, direct_calls);
             return None;
         }
-        let path = identity.path.lambda_path(
-            &argument.signature,
-            identity.callee.unwrap_or_default(),
-            identity.sibling,
-            argument.parameter,
-            identity.variable,
-        );
+        let path = match argument.site {
+            LambdaSite::Argument(_) => identity.path.lambda_path(
+                &argument.signature,
+                identity.callee.unwrap_or_default(),
+                identity.sibling,
+                argument.parameter,
+                identity.variable,
+            ),
+            LambdaSite::Returned(_) => identity.path.returned_lambda_path(&argument.signature),
+        };
         let inner_owner = match memoization {
             Memoization::Singleton => format!("{}.lambda${key}", self.singletons),
             Memoization::DirectResult
@@ -2379,6 +2478,7 @@ impl BodyScope<'_> {
             file_name: "",
             within: Some(&path),
             class: None,
+            property: None,
         };
         self.register_lambdas(
             ir,
@@ -2425,10 +2525,10 @@ impl BodyScope<'_> {
                     nested
                         .iter()
                         .filter(|inner| {
-                            inner.call == call
+                            inner.site == LambdaSite::Argument(call)
                                 && inner.captures
                                 && inner.result == Ty::Unit
-                                && !self.places_lambda(ir, inner.call, inner.lambda)
+                                && !self.places_lambda(ir, call, inner.lambda)
                         })
                         .filter_map(|inner| self.source.expression_span(ir, inner.lambda))
                         .map(|lambda| call_location(self.positions, lambda)),
@@ -2485,7 +2585,7 @@ impl BodyScope<'_> {
         };
         Some(ComposableLambda {
             lambda: argument.lambda,
-            call: argument.call,
+            site: argument.site,
             memoization,
             captures,
             parameters,
