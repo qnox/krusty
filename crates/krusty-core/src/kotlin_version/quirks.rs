@@ -930,6 +930,17 @@ quirks! {
         kind: NativeRuntime,
         platforms: [Native],
     }
+    /// Kotlin/Native 2.4.21 tests the identity of two locals that hold boxes of a scalar by the
+    /// scalars: boxes made from one scalar, or from a scalar and the box it was read out of, are
+    /// identical. A box that came out of a call, a field or a cast is not folded, and 2.5.0 folds
+    /// nothing, so the same program answers a second box there. krusty's Native runtime tests the
+    /// boxes it has, which is kotlinc-native 2.5.0's answer once the scalar is boxed again.
+    NativeBoxedLocalsAreIdenticalByValue {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
     /// Kotlin/Native keeps the box a boxed `Int` came in when it is added to a list, so reading it
     /// back answers the same box (`===`). krusty's Native runtime keeps the numbers of an
     /// `ArrayList<Int>` in a primitive array and boxes the one element a read answers, so a box

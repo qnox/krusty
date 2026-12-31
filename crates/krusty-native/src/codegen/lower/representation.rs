@@ -254,6 +254,15 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// An expression in a position that requires a reference, boxing a scalar if necessary.
+    /// The value a checked cast of an object answers is that object again: every value naming it
+    /// has the same root, so what is known of one is known of the others.
+    pub(super) fn object_root(&self, mut value: Value) -> Value {
+        while let Some(&checked_from) = self.same_object.get(&value) {
+            value = checked_from;
+        }
+        value
+    }
+
     pub(super) fn reference(&mut self, id: u32) -> Result<Value, Unsupported> {
         match self.coerce(id, any())? {
             Some(value) => Ok(value),
@@ -764,12 +773,16 @@ impl BodyLowering<'_, '_, '_> {
                         }
                     }
                 }
-                self.runtime_call(
+                let boxed = self.runtime_call(
                     &format!("kt_box_{suffix}"),
                     &[ty],
                     Ty::obj("kotlin/Any"),
                     &[value],
-                )
+                )?;
+                if let Some(boxed) = boxed {
+                    self.box_payload.insert(boxed, (value, ty));
+                }
+                Ok(boxed)
             }
             (Some(Carrier::Ref), Carrier::Scalar(_, _)) => {
                 // The TARGET's own type, not one recovered from its carrier: a carrier cannot tell
@@ -804,6 +817,8 @@ impl BodyLowering<'_, '_, '_> {
                 };
                 if let Some(scalar) = unboxed {
                     self.unboxed_from.insert(scalar, (value, ty));
+                    let object = self.object_root(value);
+                    self.box_payload.entry(object).or_insert((scalar, ty));
                 }
                 match (converts_from, unboxed) {
                     (Some(bound), Some(unboxed)) if !self.terminated => {

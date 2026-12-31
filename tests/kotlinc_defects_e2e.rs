@@ -1157,6 +1157,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         // A Native runtime detail has its program in `runtime_detail`.
         | Quirk::SingleElementListIsArrayList
         | Quirk::NativeUnboxedScalarIsReboxed
+        | Quirk::NativeBoxedLocalsAreIdenticalByValue
         | Quirk::ArrayListAddAllAsksItsArgumentsSize
         | Quirk::NativeListKeepsBoxedInts
         | Quirk::NativeLibraryLoopHandsOnTheBoxItRead => None,
@@ -1171,6 +1172,10 @@ struct RuntimeDetail {
     kotlinc_native: &'static str,
     /// `box()`'s answer from krusty by default.
     krusty: &'static str,
+    /// `box()`'s answer from kotlinc-native in a release that has left the detail out, and from
+    /// krusty under `-Xkotlinc-native-runtime` there, when that is not krusty's default answer:
+    /// another runtime detail of that release shows through the program.
+    kotlinc_native_without: Option<&'static str>,
 }
 
 fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
@@ -1179,16 +1184,25 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
             source: include_str!("kotlinc_native_runtime/singleElementListIsArrayList.kt"),
             kotlinc_native: "grew to 2; grew to 2",
             krusty: "read-only; read-only",
+            kotlinc_native_without: None,
         }),
         Quirk::NativeUnboxedScalarIsReboxed => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
             kotlinc_native: "new box",
             krusty: "same box",
+            kotlinc_native_without: None,
+        }),
+        Quirk::NativeBoxedLocalsAreIdenticalByValue => Some(RuntimeDetail {
+            source: include_str!("kotlinc_native_runtime/boxedLocalsAreIdenticalByValue.kt"),
+            kotlinc_native: "same, same, same, new, same, same, identical, same, same",
+            krusty: "same, new, new, new, same, same, identical, same, same",
+            kotlinc_native_without: Some("new, new, new, new, new, new, differs, new, new"),
         }),
         Quirk::NativeLibraryLoopHandsOnTheBoxItRead => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/libraryLoopHandsOnTheBoxItRead.kt"),
             kotlinc_native: "same box",
             krusty: "new box",
+            kotlinc_native_without: None,
         }),
         Quirk::ArrayListAddAllAsksItsArgumentsSize => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/arrayListAddAllAsksItsArgumentsSize.kt"),
@@ -1202,11 +1216,13 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
                      addAll iterator hasNext next hasNext next hasNext ; \
                      addAll at size iterator next next [5, 6, 1, 5, 6]; \
                      failing iterator: no iterator, size 1",
+            kotlinc_native_without: None,
         }),
         Quirk::NativeListKeepsBoxedInts => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/nativeListKeepsBoxedInts.kt"),
             kotlinc_native: "same box",
             krusty: "new box",
+            kotlinc_native_without: None,
         }),
         _ => None,
     }
@@ -1241,6 +1257,8 @@ fn krusty_reproduces_a_native_runtime_detail_only_when_asked() {
         );
         let (kotlinc_native, krusty) = if asked.has(quirk) {
             (detail.kotlinc_native, detail.krusty)
+        } else if let Some(without) = detail.kotlinc_native_without {
+            (without, detail.krusty)
         } else {
             // A release without the detail agrees with krusty in every mode.
             (detail.krusty, detail.krusty)
@@ -1258,7 +1276,14 @@ fn krusty_reproduces_a_native_runtime_detail_only_when_asked() {
             (&[reproduce][..], kotlinc_native),
             (&[named.as_str()][..], kotlinc_native),
             (&["-Xfix-kotlinc-defects"][..], krusty),
-        ] {
+        ]
+        .into_iter()
+        // Naming a detail the release has left out changes nothing, and what the program answers
+        // then is what that release's other details make of it.
+        .filter(|(arguments, _)| {
+            asked.has(quirk) || detail.kotlinc_native_without.is_none() || arguments.first() != Some(&named.as_str())
+        })
+        {
             if let Some(outcome) = krusty_native_outcome(detail.source, together, arguments) {
                 assert_eq!(
                     outcome,

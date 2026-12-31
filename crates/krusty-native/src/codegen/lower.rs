@@ -1039,6 +1039,8 @@ impl<'a> FileLowering<'a> {
                     scope: krusty::ir::IrEnclosure::File,
                     frame: frame_objects::FrameFacts::default(),
                     unboxed_from: krusty::fx_hash::HashMap::default(),
+                    box_payload: krusty::fx_hash::HashMap::default(),
+                    same_object: krusty::fx_hash::HashMap::default(),
                     scalar_reads: scalar_handover::ScalarReads::default(),
                     enum_base: None,
                 };
@@ -1274,6 +1276,14 @@ struct BodyLowering<'a, 'b, 'c> {
     /// allocate on every move. The unboxing dominates every use of its scalar, and so does the
     /// box it read, so the reuse is valid wherever the scalar is.
     unboxed_from: krusty::fx_hash::HashMap<Value, (Value, Ty)>,
+    /// The scalar a box of this body is known to hold: the one it was made from, or the first one
+    /// it was unboxed into, with its type. An identity test of two locals that hold such boxes
+    /// compares those scalars where kotlinc-native reproduces the fold
+    /// (`Quirk::NativeBoxedLocalsAreIdenticalByValue`).
+    box_payload: krusty::fx_hash::HashMap<Value, (Value, Ty)>,
+    /// The object a checked cast answered, by the value the cast answered: the same object as the
+    /// one it was asked of.
+    same_object: krusty::fx_hash::HashMap<Value, Value>,
     /// The locals and calls of this body that answer a scalar in place of a reference.
     scalar_reads: scalar_handover::ScalarReads,
     /// The enum constant whose construction is being lowered, taken by that construction: its
