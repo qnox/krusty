@@ -8,7 +8,7 @@ use crate::ir::type_reflection::type_parameters_named_by;
 use crate::ir::IrTypeParameter;
 use crate::metadata::protobuf::Pb;
 use crate::metadata::type_encoder::{
-    encode_declared_type, encode_metadata_type_parameter, encode_type, MetadataTypeParameter,
+    encode_metadata_type_parameter, encode_type, MetadataTypeParameter,
     StringTable, TypeParameterRef, TypeParameters,
 };
 use crate::spelling::Spelled;
