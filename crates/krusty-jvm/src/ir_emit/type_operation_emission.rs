@@ -764,6 +764,10 @@ impl Emitter<'_> {
         // A source scalar first crosses the reference boundary as its own box. A cast to another
         // scalar must then fail the target wrapper check instead of becoming a numeric conversion.
         if physical_arg.is_jvm_scalar() {
+            // An inlined operand leaves the line forgotten, so the cast's row opens at the box.
+            if let Some(line) = self.ir.source_line(expression).filter(|&line| line != 0) {
+                self.mark_expression_line(expression, line, code);
+            }
             box_prim_free(
                 self.cw,
                 code,
