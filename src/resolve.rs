@@ -41366,7 +41366,7 @@ impl<'a> Checker<'a> {
         // Only a check under closed inputs supersedes a probe verdict; a second probe of the same
         // lambda leaves the first verdict standing (a repeated diagnostic collapses later).
         if !open_input {
-            self.postponed_diagnostics.discard(e);
+            self.supersede_probe_verdicts(e);
         }
         let probe_mark = open_input.then_some(self.diags.diags.len());
         let checked =
