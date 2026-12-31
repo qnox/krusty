@@ -74,6 +74,8 @@ pub(super) struct SerializationRuntime {
 #[derive(Clone, Debug)]
 struct StandardConstructor {
     class: TypeName,
+    /// The constructor's own parameter count, which selects among a class's constructors.
+    operands: usize,
     function: BoundRuntimeFunction,
 }
 
@@ -116,6 +118,8 @@ pub(super) const POLYMORPHIC_SERIALIZER: &str = "kotlinx/serialization/Polymorph
 pub(super) const REFERENCE_ARRAY_SERIALIZER: &str =
     "kotlinx/serialization/internal/ReferenceArraySerializer";
 
+pub(super) const CONTEXTUAL_SERIALIZER: &str = "kotlinx/serialization/ContextualSerializer";
+
 /// The runtime serializers constructed over the serializers of a type's arguments, with how many
 /// `KSerializer` operands each constructor takes.
 const STANDARD_SERIALIZER_CONSTRUCTORS: [(&str, usize); 6] = [
@@ -149,6 +153,20 @@ fn standard_constructor_signatures() -> Vec<(&'static str, Vec<Ty>)> {
         vec![
             Ty::obj_args("kotlin/reflect/KClass", &[element_class]),
             Ty::obj_args(KSERIALIZER, &[element]),
+        ],
+    ));
+    // `ContextualSerializer<T : Any>(KClass<T>)` and
+    // `ContextualSerializer<T : Any>(KClass<T>, KSerializer<T>?, Array<KSerializer<*>>)`.
+    let contextual_class = Ty::ty_param("T", Ty::obj("kotlin/Any"));
+    let class_of = || Ty::obj_args("kotlin/reflect/KClass", &[contextual_class]);
+    let star = Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
+    signatures.push((CONTEXTUAL_SERIALIZER, vec![class_of()]));
+    signatures.push((
+        CONTEXTUAL_SERIALIZER,
+        vec![
+            class_of(),
+            Ty::nullable(Ty::obj_args(KSERIALIZER, &[contextual_class])),
+            Ty::obj_args("kotlin/Array", &[Ty::obj_args(KSERIALIZER, &[star])]),
         ],
     ));
     // `PolymorphicSerializer<T : Any>(KClass<T>, Array<Annotation>)`, the constructor the plugin
@@ -482,6 +500,7 @@ impl SerializationRuntime {
                     let class = type_name(class);
                     Ok(StandardConstructor {
                         class,
+                        operands: params.len(),
                         function: runtime.function(&RuntimeFunction {
                             declaration: RuntimeDeclaration::Constructor(class),
                             name: CONSTRUCTOR_NAME,
@@ -495,13 +514,21 @@ impl SerializationRuntime {
         })
     }
 
-    /// The bound constructor of the runtime serializer `class`.
-    pub(super) fn standard_constructor(&self, class: TypeName) -> &BoundRuntimeFunction {
+    /// The bound constructor of the runtime serializer `class` taking `operands` parameters.
+    pub(super) fn standard_constructor(
+        &self,
+        class: TypeName,
+        operands: usize,
+    ) -> &BoundRuntimeFunction {
         self.standard_constructors
             .iter()
-            .find(|constructor| constructor.class == class)
+            .find(|constructor| constructor.class == class && constructor.operands == operands)
             .map(|constructor| &constructor.function)
-            .unwrap_or_else(|| panic!("`{class}` is not a bound runtime serializer"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "`{class}` has no bound runtime serializer constructor of {operands} operands"
+                )
+            })
     }
 
     /// The bindings recorded for the file.
@@ -819,6 +846,7 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             .enumerate()
             .map(|(index, (class, params))| StandardConstructor {
                 class: type_name(class),
+                operands: params.len(),
                 function: bound(Ty::obj(class), params, 200 + index as u32),
             })
             .collect(),

@@ -111,8 +111,62 @@ fn a_compilation_gets_the_body_facts_its_own_roots_reach() {
         reached_first.0.len() > alone.0.len() && reached_first.1.len() > alone.1.len(),
         "the first root must reach member edges and classes the second does not"
     );
+    // A third compilation walks only kept records and gets what the second one derived.
+    let third = shared.for_compilation();
+    assert_eq!(facts(&third, coerce(&third)), after);
+
     // The fresh state numbered its declarations in another order, so compare members by count.
     assert_eq!(after.0, alone.0);
     assert_eq!(after.1, alone.1);
     assert_eq!(after.2.len(), alone.2.len());
+}
+
+/// What a body contributes to the walk is kept with the libraries: another compilation reaching the
+/// same declarations derives no record again and freezes the same facts.
+#[test]
+fn a_later_compilation_reuses_each_walked_declaration() {
+    let path =
+        crate::toolchain::kotlin_stdlib_klib(crate::compilation_target::CompilationTarget::WasmJs)
+            .expect("the exact Wasm stdlib is provisioned");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+        path,
+        KlibStdlibSemantics::Wasm,
+    )])
+    .unwrap_or_else(|error| panic!("{error}"))
+    .with_isolated_derived_state();
+    let walk = || {
+        let compilation = libraries.for_compilation();
+        let symbols = compilation.symbols(
+            SymbolNamespace::Package(type_name("kotlin/collections")),
+            "listOf",
+        );
+        let selected = symbols
+            .callables
+            .functions()
+            .iter()
+            .filter_map(|function| function.callable.external_identity)
+            .filter_map(|identity| compilation.external_callable(identity))
+            .collect::<Vec<_>>();
+        let facts = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
+            &compilation,
+            compilation.declaration_bodies(),
+            selected
+                .iter()
+                .filter_map(|selected| selected.klib_body_callable()),
+            &[],
+        )
+        .expect("listOf has complete checked declarations");
+        let kept = crate::compiler::checked_klib_bodies::kept_walk_records(&compilation);
+        let mut edges = facts
+            .member_edges()
+            .iter()
+            .map(|(identity, edge)| format!("{identity:?} {edge:?}"))
+            .collect::<Vec<_>>();
+        edges.sort();
+        (kept, edges, facts.reached_constructors().len())
+    };
+
+    let first = walk();
+    assert!(first.0 .0 > 0, "the walk keeps its declaration records");
+    assert_eq!(walk(), first);
 }
