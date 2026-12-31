@@ -6,6 +6,7 @@
 //! it performs no source lookup and no spelling-based matching.
 
 mod plugin_declared_classes;
+pub(in crate::resolve) use plugin_declared_classes::has_backing_field;
 
 use super::{Signature, SymbolTable};
 use crate::fir::{DeclarationId, ResolvedModuleIndex};
@@ -701,7 +702,7 @@ fn single_abbreviation_spelling(
 
 /// The types `ty`'s spelling carries arguments for: a classifier's arguments, or a function type's
 /// parameters followed by its result.
-fn spelled_children(ty: crate::types::Ty) -> Vec<crate::types::Ty> {
+pub(super) fn spelled_children(ty: crate::types::Ty) -> Vec<crate::types::Ty> {
     match ty.non_null().kind() {
         crate::types::TyKind::Fun(function) if !function.suspend => function
             .params

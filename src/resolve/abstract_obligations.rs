@@ -24,6 +24,14 @@ pub(super) struct UnimplementedMember {
 }
 
 impl UnimplementedMember {
+    fn is_declared_by(&self, class: TypeName) -> bool {
+        let declaring = match &self.declaration {
+            UnimplementedDeclaration::Function(function) => function.callable.owner_type(),
+            UnimplementedDeclaration::Property(property) => property.owner,
+        };
+        declaring == class
+    }
+
     /// Whether the member is package-private to a package other than `class`'s own, so no
     /// subclass there can implement it.
     pub(super) fn is_invisible_from(&self, class: TypeName) -> bool {
@@ -524,7 +532,11 @@ fn unimplemented_abstract_members_in_source(
     // still implemented: the unresolved type is its own diagnostic. Its stable declaration,
     // not a signature key, is the identity, because a failed signature is re-projected with
     // error types in every position and would not match the declaration's real parameters.
-    let mut delegated_functions = crate::fx_hash::HashSet::<FunctionKey>::default();
+    let mut delegated_functions = crate::fx_hash::HashMap::<FunctionKey, Vec<Ty>>::default();
+    // The declarations a delegation overrides, by identity: a subclass states the member in its
+    // own type arguments, which the signature above does not follow.
+    let mut delegated_targets =
+        crate::fx_hash::HashSet::<crate::fir::ResolvedFunctionOverrideTarget>::default();
     let mut delegated_properties = crate::fx_hash::HashSet::<PropertyKey>::default();
     let mut error_signature_delegations =
         crate::fx_hash::HashSet::<crate::fir::DeclarationId>::default();
@@ -544,7 +556,10 @@ fn unimplemented_abstract_members_in_source(
                         crate::fir::ResolvedDelegatedMember::Function(function) => {
                             for overridden in &function.overridden {
                                 delegated_functions
-                                    .insert(delegated_function_key(function, overridden));
+                                    .entry(delegated_function_key(function, overridden))
+                                    .or_default()
+                                    .push(overridden.applied_result.get());
+                                delegated_targets.insert(overridden.target);
                             }
                         }
                         crate::fir::ResolvedDelegatedMember::Property(property) => {
@@ -594,7 +609,16 @@ fn unimplemented_abstract_members_in_source(
                 continue;
             }
             let key = function_key(function);
-            if delegated_functions.contains(&key)
+            // A forwarder with the same inputs implements the member when its result refines the
+            // member's own: a clashing result is its own diagnostic, not an implementation.
+            let declared_result = function.ret.apply(function.callable.ret);
+            if delegated_functions.get(&key).is_some_and(|results| {
+                results.iter().any(|&result| {
+                    crate::symbol_resolver::resolution_subtype(source, result, declared_result)
+                })
+            }) || resolved_index
+                .and_then(|index| super::override_plans::function_target(index, function))
+                .is_some_and(|target| delegated_targets.contains(&target))
                 || function
                     .stable_declaration
                     .is_some_and(|declaration| error_signature_delegations.contains(&declaration))
@@ -726,7 +750,10 @@ fn unimplemented_abstract_members_in_source(
         owner.render(),
         unresolved.len(),
     );
+    // A member the class declares abstract itself is its own diagnostic (`abstract function in
+    // non-abstract class`), not an unimplemented inherited one.
     let mut members = unresolved;
+    members.retain(|member| !member.is_declared_by(owner));
     members.sort_by_key(|member| member.order);
     members
 }

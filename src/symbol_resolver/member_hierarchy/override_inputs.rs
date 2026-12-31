@@ -18,18 +18,25 @@ pub(crate) fn inherited_override_inputs(inherited: &FunctionInfo) -> std::borrow
                     .params
                     .iter()
                     .zip(specialized.iter())
-                    .map(|(declared, specialized)| {
-                        crate::symbol_resolver::member_specialization::retain_flexible_type_arguments(
-                            *declared,
-                            *specialized,
-                            crate::symbol_resolver::member_specialization::BoundTypeParameters::Rigid,
-                        )
-                    })
+                    .map(|(&declared, &specialized)| flexible_input(declared, specialized))
                     .collect(),
             )
         }
         _ => specialized,
     }
+}
+
+/// One inherited input with its Java flexibility. A `T!` input bound to the implementing
+/// declaration's own type parameter is still flexible, so `T & Any` overrides it too.
+fn flexible_input(declared: Ty, specialized: Ty) -> Ty {
+    if declared.is_platform_nullable() && specialized.is_ty_param() {
+        return Ty::platform_nullable(specialized);
+    }
+    crate::symbol_resolver::member_specialization::retain_flexible_type_arguments(
+        declared,
+        specialized,
+        crate::symbol_resolver::member_specialization::BoundTypeParameters::Rigid,
+    )
 }
 
 /// A `vararg x: T` parameter is an `Array<out T>` inside its declaration whichever provider
