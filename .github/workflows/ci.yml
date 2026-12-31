@@ -421,18 +421,16 @@ jobs:
           bash scripts/run-jvm-build.sh analysis-api
           tools/krusty-analysis-api/gradlew --no-daemon -p tools/krusty-analysis-api test
       - name: require every check of this job
-        if: always()
+        # Without a checkout (a run cancelled before it) there is nothing to require.
+        if: always() && hashFiles('scripts/require-checks.sh') != ''
+        env:
+          RUN_CANCELLED: ${{ cancelled() }}
         run: |
-          status=0
-          for check in \
+          scripts/require-checks.sh \
             "plugin host tests=${{ steps.plugin-host-tests.outcome }}" \
             "Gradle plugin build=${{ steps.gradle-plugin.outcome }}" \
             "Maven plugin build=${{ steps.maven-plugin.outcome }}" \
-            "Analysis API session provider=${{ steps.analysis-api.outcome }}"; do
-            echo "${check%=*}: ${check##*=}"
-            [ "${check##*=}" = success ] || status=1
-          done
-          exit "$status"
+            "Analysis API session provider=${{ steps.analysis-api.outcome }}"
       - *collect-reports
       - *upload-reports
 
@@ -1191,7 +1189,7 @@ jobs:
           key: ${{ steps.maven-deps.outputs.cache-primary-key }}
       # Folding the samples never costs a required lane: a slow or stuck fold loses only the profile.
       - name: stop CPU sampling
-        if: always()
+        if: always() && hashFiles('scripts/ci-perf.sh') != ''
         timeout-minutes: 5
         continue-on-error: true
         run: scripts/ci-perf.sh stop "$RUNNER_TEMP/ci-perf" e2e
@@ -1212,7 +1210,7 @@ jobs:
           path: test-failures/
           if-no-files-found: ignore
       - name: runner profile
-        if: always()
+        if: always() && hashFiles('scripts/runner-profile.sh') != ''
         run: scripts/runner-profile.sh report "$RUNNER_TEMP/runner-profile"
       - *collect-reports
       - *upload-reports
@@ -1941,7 +1939,7 @@ jobs:
           key: ${{ steps.box-corpus.outputs.cache-primary-key }}
       # Folding the samples never costs a required lane: a slow or stuck fold loses only the profile.
       - name: stop CPU sampling
-        if: always()
+        if: always() && hashFiles('scripts/ci-perf.sh') != ''
         timeout-minutes: 5
         continue-on-error: true
         run: scripts/ci-perf.sh stop "$RUNNER_TEMP/ci-perf" conformance-${{ matrix.version }}-${{ matrix.target }}
@@ -1962,7 +1960,7 @@ jobs:
           path: test-failures/
           if-no-files-found: ignore
       - name: runner profile
-        if: always()
+        if: always() && hashFiles('scripts/runner-profile.sh') != ''
         run: scripts/runner-profile.sh report "$RUNNER_TEMP/runner-profile"
       - *collect-reports
       - *upload-reports
@@ -2429,18 +2427,16 @@ jobs:
           kotlinc=$(just kotlinc "${{ steps.max-version.outputs.version }}")
           scripts/bazel-smoke.sh "$PWD/krusty" "$(dirname "$kotlinc")/../lib/kotlin-stdlib.jar"
       - name: require every check of this job
-        if: always()
+        # Without a checkout (a run cancelled before it) there is nothing to require.
+        if: always() && hashFiles('scripts/require-checks.sh') != ''
+        env:
+          RUN_CANCELLED: ${{ cancelled() }}
         run: |
-          status=0
-          for check in \
+          scripts/require-checks.sh \
             "build-tools=${{ steps.build-tools.outcome }}" \
             "Maven verify goal=${{ steps.maven.outcome }}" \
             "Bazel 8.4.2=${{ steps.bazel-8-4-2.outcome }}" \
-            "Bazel 9.3.1=${{ steps.bazel-9-3-1.outcome }}"; do
-            echo "${check%=*}: ${check##*=}"
-            [ "${check##*=}" = success ] || status=1
-          done
-          exit "$status"
+            "Bazel 9.3.1=${{ steps.bazel-9-3-1.outcome }}"
       - *collect-reports
       - *upload-reports
 
