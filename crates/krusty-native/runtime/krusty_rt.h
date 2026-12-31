@@ -494,6 +494,8 @@ extern const KType kt_type_suspend_function22;
    has a type of its own — one per property — so an `is` against `KProperty0` cannot ask about that
    type and asks about these instead. The whole chain is named on each descriptor, because
    `KType.interfaces` is flattened and an interface's own bases are not walked. */
+extern const KType kt_type_kannotated_element;
+extern const KType kt_type_kdeclaration_container;
 extern const KType kt_type_kcallable;
 extern const KType kt_type_kfunction;
 extern const KType kt_type_kproperty;
@@ -539,6 +541,8 @@ extern const KType kt_type_sub_list;
 extern const KType kt_type_mutable_sub_list;
 
 KRef kt_list_of(KRef elements);
+/* The same list over an array the program can still write, whose writes the list shows. */
+KRef kt_list_viewing(KRef elements);
 KRef kt_list_empty(void);
 /* `E.entries`: the read-only list over a fresh array of the constants, as a
    `kotlin.enums.EnumEntriesList`. Each enum's initializer builds one and keeps it. An `is` against
@@ -612,6 +616,7 @@ KRef kt_mutable_list_build(KRef self);
 /* A growable list holding a COPY of an array's elements. */
 KRef kt_mutable_list_of(KRef elements);
 KRef kt_mutable_list_single(KRef value);
+KRef kt_iterable_read_only_list(KRef iterable);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
@@ -1430,6 +1435,8 @@ KRef kt_box_ulong(kt_long value);
 
 kt_byte    kt_unbox_byte(KRef value);
 kt_short   kt_unbox_short(KRef value);
+/* Throws `ClassCastException`: `object` is not an instance of `type`. */
+void       kt_fail_cast(KRef object, const KType *type);
 kt_int     kt_unbox_int(KRef value);
 kt_long    kt_unbox_long(KRef value);
 kt_char    kt_unbox_char(KRef value);

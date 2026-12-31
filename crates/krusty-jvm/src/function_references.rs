@@ -1024,6 +1024,11 @@ fn realize_own_invoke(
         return;
     };
     let expressions = krusty::ir::value_namespace_expressions(ir, body);
+    // The body belongs to the carrier: what it reaches of the referring class's private members it
+    // reaches from outside.
+    for &moved in &expressions {
+        ir.expression_owners.insert(moved, internal);
+    }
     // The adapter takes its captured values first, then the bound receiver, then the function
     // type's parameters. The carrier keeps each captured value in a field of its own and the bound
     // receiver in the runtime base class's; its `invoke` takes `this` and the parameters.
