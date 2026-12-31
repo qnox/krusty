@@ -70,6 +70,202 @@ struct RecordedLocalProperty {
 }
 
 impl Checker<'_> {
+    /// Retry unresolved inferred local-property signatures after direct nested classifiers publish
+    /// their checked members. It owns receiver-less properties such as `val value = Inner().x`,
+    /// which cannot be inferred on the first sweep when `Inner.x` is body-local. This fixpoint keeps
+    /// every result in the active checker's stable declaration overlay; no syntax or side table
+    /// survives the unit.
+    pub(super) fn retry_body_local_properties_after_nested(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        declaration: DeclId,
+        class: &ClassDecl,
+        properties: &mut [ScopedProperty],
+    ) {
+        let property_scope = scope.child(ScopeKind::Block);
+        for property in properties.iter() {
+            if property.ty != Ty::Error {
+                self.declare_scoped_property(&property_scope, property, false);
+            }
+        }
+        let primary_parameter_count = class.props.len();
+        let primary_parameter_types = self
+            .checked_primary_constructor_shapes(Some(class))
+            .filter(|parameters| parameters.len() == primary_parameter_count)
+            .map(|parameters| parameters.into_iter().map(|(ty, _)| ty).collect::<Vec<_>>())
+            .unwrap_or_else(|| {
+                class
+                    .props
+                    .iter()
+                    .map(|parameter| self.type_ref_ty(&property_scope, &parameter.ty))
+                    .collect()
+            });
+        self.declare_initializer_parameters(&property_scope, &class.props, primary_parameter_types);
+        self.check_initializers_declaring_unsolved_members(&property_scope, class);
+
+        loop {
+            let mut progressed = false;
+            for (property_index, property) in class.body_props.iter().enumerate() {
+                if property.declared_ty().is_some() || property.receiver.is_some() {
+                    continue;
+                }
+                let source_member = crate::libraries::SourceMember::ClassProperty {
+                    file: self.file_index,
+                    owner: declaration.0,
+                    property: (class.props.len() + property_index) as u32,
+                };
+                // Prefer the exact coordinate; the name fallback is only for a transient view.
+                let exact = properties
+                    .iter()
+                    .position(|candidate| candidate.source_member == Some(source_member));
+                let unresolved = match exact {
+                    Some(index) => (properties[index].ty == Ty::Error).then_some(index),
+                    None => properties.iter().position(|candidate| {
+                        candidate.ty == Ty::Error && candidate.name == property.name
+                    }),
+                };
+                let Some(unresolved) = unresolved else {
+                    continue;
+                };
+                let expression = property.init.or(match property.getter.as_ref() {
+                    Some(FunBody::Expr(getter)) => Some(*getter),
+                    Some(FunBody::Block(_) | FunBody::None) | None => None,
+                });
+                let Some(expression) = expression else {
+                    continue;
+                };
+                let inferred = self.expr(&property_scope, expression);
+                let inferred = self.inferred_declaration_value_ty(expression, inferred);
+                if inferred == Ty::Error || inferred.mentions_pending() {
+                    continue;
+                }
+                let stable_declaration = self
+                    .resolved_index
+                    .and_then(|index| {
+                        let owner = self
+                            .active_classifier_internal(declaration, class)
+                            .and_then(|owner| index.classifier_declaration(owner))?;
+                        index.owned_declaration(
+                            owner,
+                            crate::fir::DeclarationKind::Property,
+                            u32::try_from(primary_parameter_count + property_index)
+                                .expect("too many local class properties"),
+                        )
+                    })
+                    .or(properties[unresolved].stable_declaration);
+                self.property_decl_types
+                    .insert((property.span.lo, property.span.hi), inferred);
+                self.record_checked_source_member_result(
+                    source_member,
+                    stable_declaration,
+                    inferred,
+                );
+                let scoped = &mut properties[unresolved];
+                debug_assert_eq!(scoped.ty, Ty::Error);
+                scoped.ty = inferred;
+                if scoped.owner_storage_ty == Some(Ty::Error) {
+                    scoped.owner_storage_ty = Some(inferred);
+                }
+                self.declare_scoped_property(&property_scope, scoped, false);
+                progressed = true;
+            }
+            if !progressed {
+                break;
+            }
+        }
+    }
+
+    /// Check each inferred property's initializer that declares an anonymous object with a member
+    /// whose result is still to be inferred from its body. The class's methods may read that
+    /// member, and it is not on demand from them: an object's members are only checked where the
+    /// object is constructed. Such a member can depend on a nested classifier, so this runs once
+    /// those are checked.
+    fn check_initializers_declaring_unsolved_members(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        class: &ClassDecl,
+    ) {
+        let anonymous = self
+            .file
+            .anonymous_object_classes
+            .keys()
+            .copied()
+            .collect::<crate::fx_hash::HashSet<_>>();
+        for property in &class.body_props {
+            if property.declared_ty().is_some() || property.receiver.is_some() {
+                continue;
+            }
+            let Some(expression) = property.init.or(match property.getter.as_ref() {
+                Some(FunBody::Expr(getter)) => Some(*getter),
+                Some(FunBody::Block(_) | FunBody::None) | None => None,
+            }) else {
+                continue;
+            };
+            let mut constructions = crate::fx_hash::HashSet::default();
+            super::record_expression_targets(
+                self.file,
+                &anonymous,
+                [expression],
+                &mut constructions,
+            );
+            if constructions
+                .into_iter()
+                .any(|construction| self.declares_unsolved_member(&anonymous, construction))
+            {
+                self.expr(scope, expression);
+            }
+        }
+    }
+
+    /// Whether the object `construction` declares, or one its properties declare, has a member
+    /// whose result the module signatures do not carry.
+    fn declares_unsolved_member(
+        &self,
+        anonymous: &crate::fx_hash::HashSet<ExprId>,
+        construction: ExprId,
+    ) -> bool {
+        let Some(&declaration) = self.file.anonymous_object_classes.get(&construction) else {
+            return false;
+        };
+        let Decl::Class(class) = self.file.decl(declaration) else {
+            return false;
+        };
+        let owner = self.active_classifier_internal(declaration, class);
+        let unsolved_method = class.methods.iter().enumerate().any(|(index, method)| {
+            method.ret.is_none()
+                && !self.has_finalized_signature(self.member_declaration(declaration, owner, index))
+        });
+        unsolved_method
+            || class
+                .body_props
+                .iter()
+                .enumerate()
+                .any(|(index, property)| {
+                    let stable = self.active_declarations.and_then(|active| {
+                        active.class_body_property_declaration(
+                            declaration,
+                            u32::try_from(index).expect("too many class properties"),
+                        )
+                    });
+                    if property.declared_ty().is_none() && !self.has_finalized_signature(stable) {
+                        return true;
+                    }
+                    let Some(initializer) = property.init else {
+                        return false;
+                    };
+                    let mut nested = crate::fx_hash::HashSet::default();
+                    super::record_expression_targets(
+                        self.file,
+                        anonymous,
+                        [initializer],
+                        &mut nested,
+                    );
+                    nested
+                        .into_iter()
+                        .any(|construction| self.declares_unsolved_member(anonymous, construction))
+                })
+    }
+
     /// Install one deferred explicit body-property header before nested classifiers and sibling
     /// methods are checked. The active overlay is the same normalized candidate boundary used by
     /// ordinary selection; no declaration is published to the immutable module index here.
