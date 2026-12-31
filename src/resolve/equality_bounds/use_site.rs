@@ -450,7 +450,7 @@ impl Checker<'_> {
         })
     }
 
-    pub(in crate::resolve) fn equality_comparison_head(
+    fn equality_comparison_head(
         &self,
         scope: &CheckerScope<'_>,
         ty: Ty,

@@ -17,7 +17,6 @@ basics/unchecked_cast11.kt
 basics/unchecked_cast5.kt
 basics/unchecked_cast6x.kt
 binaryOp/eqNullableDoublesWithTP.kt
-binaryOp/kt44402.kt
 bridges/genericProperty.kt
 bridges/internalMethodOverrideInFriendModule.kt
 bridges/internalMethodOverrideMultipleInheritance.kt
@@ -60,15 +59,12 @@ fullValueClasses/inapplicableTypes.kt
 function/eqeq.kt
 functions/bigArity/subclass.kt
 functions/kt1199.kt
-ieee754/equalsNaN_properIeeeComparisons.kt
 inference/overrideDefaultProperty.kt
 inference/pcla/memberScope.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
 inline/typeParameterSymbolIsUnbound.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
-inlineClasses/UIntArraySortExampleGeneric.kt
-inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
 innerClass/noPrimaryConstructor.kt

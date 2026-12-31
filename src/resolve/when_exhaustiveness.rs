@@ -47,12 +47,12 @@ impl Checker<'_> {
         match (subject, condition.is_predicate()) {
             // A call's result is typed as an `==` operand is: the subject's type binds it only
             // where the call can take that expectation, so a generic `run { "yes" }` stays
-            // `String`. So is every condition of a type parameter subject, which no literal is
-            // made a value of by being compared with it. Other literals and names keep the
-            // expectation the plans are recorded against.
+            // `String`. So is every condition of a type parameter subject: a bound gives a literal
+            // no type, so `1` stays `Int` beside a `T : Long` subject. Other literals and names
+            // keep the expectation the plans are recorded against.
             (Some(subject), false)
                 if matches!(self.file.expr(cnd), Expr::Call { .. })
-                    || subject.non_null().is_ty_param() =>
+                    || self.when_subject_bounds(subject) != [subject] =>
             {
                 self.equality_operand_type(scope, subject, cnd)
             }
@@ -163,7 +163,7 @@ impl Checker<'_> {
                             if ct != Ty::Null
                                 && st != Ty::Error
                                 && ct != Ty::Error
-                                && !self.when_values_comparable(cond_scope, st, ct) =>
+                                && !self.when_values_comparable(st, ct) =>
                         {
                             self.diags.error(
                                 self.span(cnd),
@@ -527,9 +527,14 @@ impl Checker<'_> {
         }
     }
 
-    /// An actual can add sealed descendants that the common fragment cannot know about.
+    /// An actual can add sealed descendants that the common fragment cannot know about. A type
+    /// parameter is not itself such a subject, whatever bounds it: kotlinc treats its `when` as any
+    /// other non-exhaustive one.
     fn is_expect_sealed_subject(&self, ty: Ty) -> bool {
         use crate::fir::DeclarationFlags;
+        if self.when_subject_bounds(ty) != [ty] {
+            return false;
+        }
         let Some(index) = self.resolved_index else {
             return false;
         };
@@ -569,15 +574,52 @@ impl Checker<'_> {
         subject_ty: Option<Ty>,
         arms: &[WhenArm],
     ) -> Option<Vec<String>> {
+        // Only a type check is read against a type parameter itself. Otherwise its values have
+        // the branches of any one of its bounds, and the ones reported missing are the first
+        // bound's. An `expect sealed` bound lends it none: the actual may add subclasses the
+        // common fragment cannot name.
         self.when_type_check_missing_branches(subject_ty, arms)
             .or_else(|| {
-                self.when_sealed_missing_branches(scope, subject_expression, subject_ty, arms)
+                let bounds = match subject_ty {
+                    Some(subject) => self.when_subject_bounds(subject),
+                    None => Vec::new(),
+                };
+                let through_bounds = subject_ty.is_some_and(|subject| bounds != [subject]);
+                let mut first_missing = None;
+                for (position, &bound) in bounds.iter().enumerate() {
+                    if through_bounds && self.is_expect_sealed_subject(bound) {
+                        continue;
+                    }
+                    let missing = self.when_classifier_missing_branches(
+                        scope,
+                        subject_expression,
+                        bound,
+                        arms,
+                    );
+                    if missing.as_ref().is_some_and(Vec::is_empty) {
+                        return missing;
+                    }
+                    if position == 0 {
+                        first_missing = missing;
+                    }
+                }
+                first_missing
             })
+    }
+
+    /// The branches a sealed hierarchy, an enum or `Boolean` still lacks for `subject`.
+    fn when_classifier_missing_branches(
+        &self,
+        scope: &CheckerScope<'_>,
+        subject_expression: Option<ExprId>,
+        subject: Ty,
+        arms: &[WhenArm],
+    ) -> Option<Vec<String>> {
+        let subject = Some(subject);
+        self.when_sealed_missing_branches(scope, subject_expression, subject, arms)
+            .or_else(|| self.when_enum_missing_branches(scope, subject_expression, subject, arms))
             .or_else(|| {
-                self.when_enum_missing_branches(scope, subject_expression, subject_ty, arms)
-            })
-            .or_else(|| {
-                self.when_boolean_missing_branches(scope, subject_expression, subject_ty, arms)
+                self.when_boolean_missing_branches(scope, subject_expression, subject, arms)
             })
     }
 

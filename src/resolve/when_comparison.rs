@@ -1,8 +1,6 @@
 //! Whether a `when` subject and a condition value can be compared with Kotlin equality.
 
 use super::*;
-use crate::fx_hash::HashSet;
-use crate::resolve::equality_bounds::equality_types_compatible;
 use crate::types::TyKind;
 
 impl Checker<'_> {
@@ -28,33 +26,85 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether subject and condition values can be compared with Kotlin equality.
-    pub(super) fn when_values_comparable(
-        &self,
-        scope: &CheckerScope<'_>,
-        subject: Ty,
-        condition: Ty,
-    ) -> bool {
-        let subject = subject.non_null();
-        let condition = condition.non_null();
-        if subject == condition {
-            return true;
+    /// The types whose values a `when` subject or condition of type `ty` has: every upper bound
+    /// of a type parameter, followed through the parameters those bounds name and nullable when
+    /// the occurrence or a bound along the way is. Every other type is itself.
+    pub(super) fn when_subject_bounds(&self, ty: Ty) -> Vec<Ty> {
+        let mut bounds = Vec::new();
+        self.collect_when_subject_bounds(ty, &mut Vec::new(), &mut bounds);
+        bounds
+    }
+
+    fn collect_when_subject_bounds(&self, ty: Ty, visiting: &mut Vec<Ty>, bounds: &mut Vec<Ty>) {
+        match ty.kind() {
+            TyKind::DefinitelyNotNull(inner) => {
+                let start = bounds.len();
+                self.collect_when_subject_bounds(inner, visiting, bounds);
+                for bound in &mut bounds[start..] {
+                    *bound = bound.definitely_non_null();
+                }
+            }
+            TyKind::Nullable(inner) if inner.is_ty_param() => {
+                let start = bounds.len();
+                self.collect_when_subject_bounds(inner, visiting, bounds);
+                for bound in &mut bounds[start..] {
+                    *bound = Ty::nullable(*bound);
+                }
+            }
+            TyKind::TyParam(identity, first) | TyKind::Var(identity, first) => {
+                // A cycle of parameters is already diagnosed; it names no further bound.
+                if visiting.contains(&ty) {
+                    return;
+                }
+                visiting.push(ty);
+                let mut declared = self.declared_tparam_bounds(identity.as_str());
+                if declared.is_empty() {
+                    declared.push(first);
+                }
+                // `T & Any` is spelled as `T` over its narrowed first bound.
+                let narrowed =
+                    !first.upper_bound_admits_null() && declared[0].upper_bound_admits_null();
+                let start = bounds.len();
+                for bound in declared {
+                    self.collect_when_subject_bounds(bound, visiting, bounds);
+                }
+                if narrowed {
+                    for bound in &mut bounds[start..] {
+                        *bound = bound.definitely_non_null();
+                    }
+                }
+                visiting.pop();
+            }
+            _ => bounds.push(ty),
         }
-        // A type parameter is compared as the types its bounds admit, by the rule `==` uses.
-        let is_bounded = |ty: Ty| {
-            matches!(
-                ty.kind(),
-                TyKind::TyParam(..)
-                    | TyKind::Var(..)
-                    | TyKind::DefinitelyNotNull(_)
-                    | TyKind::Intersection(_)
-            )
+    }
+
+    /// Whether subject and condition values can be compared with Kotlin equality. A value of a
+    /// type parameter has all of its bounds, so a builtin scalar or `String` must be comparable
+    /// with every one of them. Any other classifier need only be comparable with one: kotlinc
+    /// accepts an object that implements just some of the interfaces bounding the parameter.
+    /// Two numbers are promoted to a common type only when neither is read through a parameter.
+    pub(super) fn when_values_comparable(&self, subject: Ty, condition: Ty) -> bool {
+        let conditions = self.when_subject_bounds(condition);
+        let subjects = self.when_subject_bounds(subject);
+        let through_bounds = conditions != [condition] || subjects != [subject];
+        let builtin = conditions.iter().any(|condition| {
+            let condition = condition.non_null();
+            condition.is_builtin_scalar() || condition == Ty::String
+        });
+        let comparable = |subject: &Ty| {
+            let subject = subject.non_null();
+            conditions.iter().any(|condition| {
+                let condition = condition.non_null();
+                subject == condition
+                    || (!through_bounds && Ty::promote(subject, condition).is_some())
+                    || self.when_objs_comparable(subject, condition)
+            })
         };
-        if is_bounded(subject) || is_bounded(condition) {
-            let [subject, condition] = [subject, condition]
-                .map(|ty| self.equality_comparison_head(scope, ty, &mut HashSet::default()));
-            return equality_types_compatible(self, subject, condition);
+        if builtin {
+            subjects.iter().all(comparable)
+        } else {
+            subjects.iter().any(comparable)
         }
-        Ty::promote(subject, condition).is_some() || self.when_objs_comparable(subject, condition)
     }
 }

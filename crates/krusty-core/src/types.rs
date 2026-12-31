@@ -1151,6 +1151,20 @@ impl Ty {
         }
     }
 
+    /// The builtin scalar a type parameter's bounds lead to (`T : Int`, or `U : T`), which is how
+    /// an operator reads a value of that parameter. Every other type is itself.
+    pub fn through_scalar_bound(self) -> Ty {
+        let mut bound = self;
+        while let Some(next) = bound.ty_param_bound() {
+            bound = next.canonical_semantic();
+        }
+        if bound.is_builtin_scalar() {
+            bound
+        } else {
+            self
+        }
+    }
+
     /// The upper bound carried by an occurrence of the type parameter identified by `name`.
     pub fn type_parameter_occurrence_bound(self, name: &str) -> Option<Ty> {
         match self.kind() {

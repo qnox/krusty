@@ -1813,8 +1813,6 @@ compiler/testData/diagnostics/tests/exceptions/transformErrorTypeChildrenWhileTr
 compiler/testData/diagnostics/tests/exceptions/uninitializedTypeArgumentsMappingIfErrorCandidates.kt
 compiler/testData/diagnostics/tests/exceptions/unresolvedReferenceDuringProjectionRelationChecking.kt
 compiler/testData/diagnostics/tests/exceptions/unresolvedTypeWithIllegalSelector.kt
-compiler/testData/diagnostics/tests/exhaustiveness/negative/exhaustiveWithNegativeBounds.kt
-compiler/testData/diagnostics/tests/exhaustiveness/negative/exhaustiveWithNegativeContextParameters.kt
 compiler/testData/diagnostics/tests/exhaustiveness/negative/exhaustiveWithNegativeContract.kt
 compiler/testData/diagnostics/tests/exhaustiveness/negative/exhaustiveWithNegativeContractDifferentInvocationKinds.kt
 compiler/testData/diagnostics/tests/exhaustiveness/negative/exhaustiveWithNegativeEnums.kt
@@ -4641,7 +4639,6 @@ compiler/testData/diagnostics/tests/smartCasts/publicVals/accessThrowOtherModule
 compiler/testData/diagnostics/tests/smartCasts/publicVals/otherModule.kt
 compiler/testData/diagnostics/tests/smartCasts/publicVals/otherModuleInheritance.kt
 compiler/testData/diagnostics/tests/smartCasts/publicVals/otherModuleOpenVal.kt
-compiler/testData/diagnostics/tests/smartCasts/qualifiedObjectAfterSmartCast.kt
 compiler/testData/diagnostics/tests/smartCasts/receivers/implicitReceiverAsWhenSubject.kt
 compiler/testData/diagnostics/tests/smartCasts/receivers/implicitReceivers.kt
 compiler/testData/diagnostics/tests/smartCasts/safeAs.kt

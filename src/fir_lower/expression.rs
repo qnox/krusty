@@ -1824,7 +1824,11 @@ impl BodyLowering<'_> {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
             | FirConversionKind::NumericClassConversion { to } => {
-                self.lower_numeric_conversion(expression, to.get())
+                // A value of a scalar-bounded type parameter is first the scalar its bound leads
+                // to, and that scalar is then converted.
+                let scalar = source_type.through_scalar_bound();
+                let operand = self.coerce_to_declared(expression, source_type, scalar);
+                self.lower_numeric_conversion(operand, to.get())
             }
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit
