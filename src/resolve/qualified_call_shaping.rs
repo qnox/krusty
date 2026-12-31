@@ -124,17 +124,17 @@ impl Checker<'_> {
         false
     }
 
-    /// [`Self::probe_function_family_arguments`] for `Outer.Nested(args)` with a lambda among its
-    /// arguments, whose candidates are the classifier's constructors. Returns the probe's
-    /// diagnostics mark.
-    pub(super) fn probe_constructor_lambdas(
+    /// Select a constructor for `Outer.Nested(args)`. A lambda among the arguments takes its
+    /// shape from the classifier's constructors, as a qualified function call's does.
+    pub(super) fn record_nested_library_constructor(
         &mut self,
         scope: &CheckerScope<'_>,
         (call, name, args): (ExprId, &str, &[ExprId]),
         internal: TypeName,
-        expected: Option<Ty>,
-    ) -> Option<usize> {
-        args.iter()
+        options: LibraryConstructorOptions<'_>,
+    ) -> Result<LibraryConstructorSelection, LibraryConstructorFailure> {
+        let probe_mark = args
+            .iter()
             .any(|&argument| matches!(self.file.expr(argument), Expr::Lambda { .. }))
             .then(|| {
                 let candidates = self.scope_constructor_candidates(scope, internal, call);
@@ -143,9 +143,17 @@ impl Checker<'_> {
                     scope,
                     (call, name, args),
                     (&candidates, &type_args),
-                    expected,
+                    options.expected,
                 )
                 .1
-            })
+            });
+        let selection =
+            self.record_resolved_library_constructor(scope, call, internal, args, options);
+        if let (Ok(LibraryConstructorSelection::Selected), Some(probe_mark)) =
+            (&selection, probe_mark)
+        {
+            self.retire_selected_lambda_probe(call, args, probe_mark);
+        }
+        selection
     }
 }
