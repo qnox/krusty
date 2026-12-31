@@ -22,6 +22,7 @@ pub mod command_line;
 pub mod compose;
 mod convention;
 pub mod deps;
+pub mod module_functions;
 pub mod parcelize;
 pub mod plugin_order;
 pub mod powerassert;
@@ -1049,6 +1050,12 @@ pub trait CheckedSourceFacts {
         &self,
         operation: &crate::ir::IrCheckedOperation,
     ) -> Option<DependencyGetter>;
+    /// The module function the call at `expression` selected, when it selected one.
+    fn module_callee(
+        &self,
+        ir: &IrFile,
+        expression: crate::ir::ExprId,
+    ) -> Option<module_functions::ModuleCallee<'_>>;
     /// The declaration shape of the dependency function a call selected by `callable`.
     fn dependency_shape(
         &self,
@@ -1197,6 +1204,22 @@ pub fn complete_enabled_for_klib(
 }
 
 fn complete_in(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    ctx: PluginContext,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
+    generate_in(ir, plugins, module_name, ctx, classifiers);
+    // The plugins have now added every consumer they synthesize, so the capture storage their
+    // files still leave unread can go. A plugin-less file retired it at the handoff.
+    if !plugins.is_empty() {
+        let captures = std::mem::take(&mut ir.deferred_capture_storage);
+        ir.retire_unread_capture_storage(&captures);
+    }
+}
+
+fn generate_in(
     ir: &mut IrFile,
     plugins: &registry::NativePlugins,
     module_name: &str,

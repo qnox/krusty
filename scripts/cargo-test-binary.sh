@@ -24,9 +24,12 @@ shift
 
 messages=$(mktemp)
 trap 'rm -f "$messages"' EXIT
-cargo "${command[@]}" --profile gate "$@" --message-format=json \
+if ! cargo "${command[@]}" --profile gate "$@" --message-format=json \
   | tee >(jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' >&2) \
-  > "$messages"
+  > "$messages"; then
+  "$(dirname "$0")/sarif-report.sh" "build-$target_name" "$messages"
+  exit 101
+fi
 
 bin=$(
   jq -r --arg target "$target_name" \

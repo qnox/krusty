@@ -311,7 +311,7 @@ kt_boolean kt_is_instance(KRef object, const KType *type) {
 
    Every intermediate stays in a local across the allocations that follow it, so the collector sees
    each as a root while the next piece is built. */
-static void kt_fail_cast(KRef object, const KType *type) {
+void kt_fail_cast(KRef object, const KType *type) {
     KRef from = object == NULL
                     ? kt_string_utf8("null", 4)
                     : kt_string_utf8(object->header.type->name, object->header.type->name_length);
@@ -319,6 +319,13 @@ static void kt_fail_cast(KRef object, const KType *type) {
     message = kt_string_plus(message, kt_string_utf8(" cannot be cast to class ", 25));
     message = kt_string_plus(message, kt_string_utf8(type->name, type->name_length));
     kt_throw(kt_throwable_new(&kt_type_class_cast_exception, message));
+}
+
+/* Whether the runtime made `object`, which is to say that no class of the program stands behind
+   it: every class of the program that implements an interface records the table its members are
+   reached through, and the runtime's own types record none. */
+kt_boolean kt_has_no_interface_table(KRef object) {
+    return object != NULL && object->header.type->itable == NULL;
 }
 
 /* The types whose order the runtime defines, which `kt_compare_any` below implements: text, the

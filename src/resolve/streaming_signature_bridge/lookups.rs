@@ -163,7 +163,7 @@ impl ProductionSignatureSemantics<'_> {
         if lexical.tparam_contains(&reference.name) {
             let bound = lexical.tparam_bound(&reference.name);
             let resolved = if reference.definitely_non_null() {
-                super::super::definitely_non_null_ty(bound)
+                bound.marked_definitely_not_null()
             } else if reference.nullable() {
                 Ty::nullable(bound)
             } else {
@@ -1214,10 +1214,12 @@ impl ProductionSignatureSemantics<'_> {
                                 })
                                 .collect()
                         })
-                        .ok_or(super::super::MissingContextParameter {
-                            index: 0,
-                            ty: Ty::Error,
-                        })
+                        .ok_or(super::super::MissingContextParameters(vec![
+                            super::super::MissingContextParameter {
+                                index: 0,
+                                ty: Ty::Error,
+                            },
+                        ]))
                 },
                 is_spread_arg: &|argument| argument_kinds[argument].is_spread(),
                 unit_coerced_lambda: &|_, _, _| None,
