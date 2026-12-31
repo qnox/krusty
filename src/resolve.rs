@@ -41813,56 +41813,6 @@ impl<'a> Checker<'a> {
     /// Commit source arguments against the declaration selected for an ordinary dependency
     /// constructor. Positional and named calls differ only in their source-to-parameter mapping;
     /// both must record that mapping and whole-array vararg arguments before lowering.
-    fn expect_selected_constructor_args(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        args: &[ExprId],
-        arg_names: Option<&[Option<String>]>,
-        target: &ResolvedConstructor,
-    ) -> bool {
-        let member = match target {
-            ResolvedConstructor::Plain { member, .. }
-            | ResolvedConstructor::PlainSlots { member, .. } => member,
-            ResolvedConstructor::Synthetic { ctor, .. } => &ctor.declaration,
-            ResolvedConstructor::Source { .. } => return true,
-        };
-        let arg_tys = args
-            .iter()
-            .map(|argument| self.expr_types[argument.0 as usize])
-            .collect::<Vec<_>>();
-        let Some(contextual) = self.contextual_call_shape(
-            scope,
-            &member.params,
-            &member.call_sig,
-            member.context_count,
-            arg_names,
-        ) else {
-            return false;
-        };
-        let declared = member
-            .generic_sig
-            .as_ref()
-            .map(|signature| &signature.params[..]);
-        let declared = declared.filter(|declared| declared.len() == member.params.len());
-        self.expect_selected_call_args(
-            scope,
-            CallArgs {
-                call,
-                args,
-                arg_tys: &arg_tys,
-            },
-            SelectedParameters::new(
-                CalleeDeclaration::Constructor(member),
-                &contextual.params,
-                &contextual.declared_params(declared.unwrap_or(&member.params)),
-                None,
-            ),
-            &contextual.call_sig,
-            None,
-        )
-    }
-
     /// Check lambda arguments that deliberately remained probes until constructor selection.
     ///
     /// Both bare and qualified/named construction reach this operation with the same selected target;
