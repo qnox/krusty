@@ -145,8 +145,10 @@ impl Checker<'_> {
                 );
                 // A constant fallback takes the type the join adapted it to (`n ?: if (c) 0 else 1`
                 // is `Long`), so the literals under it are that type's constants.
-                let adapted = conditional_branch::integer_constant_branch_types(
+                let adapted = conditional_branch::adapted_branch_types(
                     self,
+                    scope,
+                    (e, conditional_expected),
                     &[(lhs, lt), (rhs, rt)],
                 );
                 if adapted[1] != rt {

@@ -44,6 +44,54 @@ pub(super) fn integer_constant_branch_types(
         .collect()
 }
 
+/// [`integer_constant_branch_types`] for the branches of `conditional`, which keep their own types
+/// where kotlinc fixes them against a declared expectation that is no number primitive.
+///
+/// `val n: Number = if (c) 1 else 2L` types its `1` as `Int`: the declared upper bound closes the
+/// conditional's type variable before a sibling's `Long` can pull the literal along. A declared
+/// `Long` or `Long?` still does, and so does a conditional with no declaration (`if (c) 1 else 2L`
+/// is `Long`; so is the same conditional as a call argument).
+pub(super) fn adapted_branch_types(
+    checker: &Checker<'_>,
+    scope: &CheckerScope<'_>,
+    (conditional, expected): (ExprId, Option<Ty>),
+    branches: &[(ExprId, Ty)],
+) -> Vec<Ty> {
+    if declared_expectation_keeps_literals(checker, scope, conditional, expected) {
+        return branches.iter().map(|(_, ty)| *ty).collect();
+    }
+    integer_constant_branch_types(checker, branches)
+}
+
+fn declared_expectation_keeps_literals(
+    checker: &Checker<'_>,
+    scope: &CheckerScope<'_>,
+    conditional: ExprId,
+    expected: Option<Ty>,
+) -> bool {
+    let declared = checker
+        .conditional_flow
+        .expectation_frames
+        .last()
+        .is_some_and(|frame| frame.expression == conditional && frame.declared);
+    // A lambda's result expression is checked against the lambda's result type, which kotlinc
+    // infers rather than declares: a declared block forwarding it adapts the literal.
+    let forwarded = checker
+        .conditional_flow
+        .expectation_frames
+        .iter()
+        .rev()
+        .nth(1)
+        .is_some_and(|parent| {
+            parent.declared && matches!(checker.file.expr(parent.expression), Expr::Block { .. })
+        });
+    let Some(expected) = usable_expected(scope, expected).filter(|_| declared && !forwarded) else {
+        return false;
+    };
+    let target = expected.non_null();
+    !(target.is_numeric_or_char() || target == Ty::Boolean || target.is_unsigned())
+}
+
 /// The primitive every integer-constant branch fits, taken from the non-constant branches.
 fn integer_constant_sibling_primitive(
     checker: &Checker<'_>,
@@ -92,8 +140,10 @@ pub(super) fn join_adapted_branches(
     right: BranchValue,
     expression: ExprId,
 ) -> Ty {
-    let adapted = integer_constant_branch_types(
+    let adapted = adapted_branch_types(
         checker,
+        scope,
+        (expression, expected),
         &[(left.expression, left.ty), (right.expression, right.ty)],
     );
     // A constant conditional that took its sibling's primitive adapts its own leaves.
@@ -193,12 +243,14 @@ pub(super) fn join_types(
 pub(super) fn join_results(
     checker: &mut Checker<'_>,
     scope: &CheckerScope<'_>,
-    expected: Option<Ty>,
+    (conditional, expected): (ExprId, Option<Ty>),
     results: impl IntoIterator<Item = (Ty, ExprId)>,
 ) -> Option<Ty> {
     let results = results.into_iter().collect::<Vec<_>>();
-    let adapted = integer_constant_branch_types(
+    let adapted = adapted_branch_types(
         checker,
+        scope,
+        (conditional, expected),
         &results
             .iter()
             .map(|(ty, expression)| (*expression, *ty))
