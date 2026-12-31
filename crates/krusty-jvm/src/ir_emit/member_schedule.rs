@@ -555,6 +555,30 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
     }
 }
 
+/// An enum's source-ordered members: the declared ones, and the `by` delegation forwarders, which
+/// kotlinc adds after the enum's `values`/`valueOf`/`entries`.
+pub(super) fn enum_source_members<'a>(
+    ir: &'a IrFile,
+    class: &'a IrClass,
+    schedule: &EnumMemberSchedule,
+    env: &EmitEnv,
+) -> (Vec<SourceOrderedMember<'a>>, Vec<SourceOrderedMember<'a>>) {
+    let forwards = |function: &u32| ir.interface_delegation_forwarders.contains(function);
+    delegated_members_in_java_order(ir, class, None, env)
+        .into_iter()
+        .filter(|member| {
+            !matches!(member, SourceOrderedMember::Function(function) if !schedule.declared.contains(function))
+        })
+        .partition(|member| match member {
+            SourceOrderedMember::Function(function) => !forwards(function),
+            SourceOrderedMember::Property(property) => !property
+                .getter
+                .or(property.setter)
+                .is_some_and(|accessor| forwards(&accessor)),
+            _ => true,
+        })
+}
+
 /// Where kotlinc writes the no-argument constructor an all-default primary constructor gets: before
 /// the lambdas it lifts for the class, after the local functions. `None` when no lambda follows, so
 /// the constructor ends the class's members.
@@ -665,10 +689,12 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
             // they follow the declared members in source order.
             _ => (
                 0,
-                declaring_member_order(ir, function).map_or_else(
-                    || sequence_rank(sequence).unwrap_or(usize::MAX),
-                    |order| order as usize,
-                ),
+                added_member_order(ir, function)
+                    .or_else(|| declaring_member_order(ir, function))
+                    .map_or_else(
+                        || sequence_rank(sequence).unwrap_or(usize::MAX),
+                        |order| order as usize,
+                    ),
             ),
         }
     };
@@ -698,6 +724,18 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
     {
         members[slot] = function;
     }
+}
+
+/// Where `function` sorts among a class's members when a compiler plugin wrote it in a member it
+/// added: after every source member.
+fn added_member_order(ir: &IrFile, function: &u32) -> Option<u32> {
+    let (sequence, site) = &ir.lifted_functions[function];
+    let entry = own_position(&site.path)
+        .and_then(|position| ir.lifting_sequences.get(sequence)?.get(&position))?;
+    Some(match entry.added_member? {
+        krusty::ir::AddedMember::Function => u32::MAX - 1,
+        krusty::ir::AddedMember::Constructor => u32::MAX,
+    })
 }
 
 /// The source order of the declared member whose body writes `function`, a lifted lambda: its

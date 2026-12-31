@@ -54,9 +54,9 @@ impl Body {
     fn call(&mut self, op: u8, owner: &str, name: &str, desc: &str) -> &mut Self {
         self.insn(Insn::Method {
             op,
-            owner: owner.to_string(),
-            name: name.to_string(),
-            desc: desc.to_string(),
+            owner: owner.to_string().into(),
+            name: name.to_string().into(),
+            desc: desc.to_string().into(),
             interface: false,
         })
     }
@@ -262,7 +262,7 @@ fn two_suspension_points() -> MethodNode {
     let a_start = body.line(5);
     body.insn(Insn::Type {
         op: NEW,
-        class: STRING_BUILDER.to_string(),
+        class: STRING_BUILDER.to_string().into(),
     })
     .op(DUP)
     .call(INVOKESPECIAL, STRING_BUILDER, "<init>", "()V")
@@ -293,9 +293,9 @@ fn two_suspension_points() -> MethodNode {
     let dead_start = body.line(6);
     body.insn(Insn::Field {
         op: GETSTATIC,
-        owner: "java/lang/System".to_string(),
-        name: "out".to_string(),
-        desc: "Ljava/io/PrintStream;".to_string(),
+        owner: "java/lang/System".to_string().into(),
+        name: "out".to_string().into(),
+        desc: "Ljava/io/PrintStream;".to_string().into(),
     })
     .var(ALOAD, 3)
     .call(
@@ -316,7 +316,7 @@ fn two_suspension_points() -> MethodNode {
     )
     .insn(Insn::Type {
         op: CHECKCAST,
-        class: "java/lang/Number".to_string(),
+        class: "java/lang/Number".to_string().into(),
     })
     .call(INVOKEVIRTUAL, "java/lang/Number", "intValue", "()I")
     .var(ISTORE, 4);
@@ -596,7 +596,7 @@ fn a_value_on_the_stack_across_a_suspension_point_is_spilled() {
         )
         .insn(Insn::Type {
             op: CHECKCAST,
-            class: "java/lang/Number".to_string(),
+            class: "java/lang/Number".to_string().into(),
         })
         .call(INVOKEVIRTUAL, "java/lang/Number", "intValue", "()I")
         .op(IADD)
@@ -672,7 +672,7 @@ fn a_suspension_point_in_constructor_arguments_moves_the_allocation_after_it() {
     let start = body.line(3);
     body.insn(Insn::Type {
         op: NEW,
-        class: "P".to_string(),
+        class: "P".to_string().into(),
     })
     .op(DUP)
     .var(ILOAD, 0)
@@ -687,7 +687,7 @@ fn a_suspension_point_in_constructor_arguments_moves_the_allocation_after_it() {
     )
     .insn(Insn::Type {
         op: CHECKCAST,
-        class: "java/lang/Number".to_string(),
+        class: "java/lang/Number".to_string().into(),
     })
     .call(INVOKEVIRTUAL, "java/lang/Number", "intValue", "()I")
     .call(INVOKESPECIAL, "P", "<init>", "(II)V")
@@ -743,14 +743,14 @@ fn inline_class_unboxing_is_moved_to_the_resume_path_without_removing_a_node_twi
         .nodes(mark(SuspendMarker::BeforeUnboxInlineClass))
         .insn(Insn::Type {
             op: CHECKCAST,
-            class: "sample/Value".to_string(),
+            class: "sample/Value".to_string().into(),
         })
         .call(INVOKEVIRTUAL, "sample/Value", "unbox-impl", "()I")
         // This artificial cast is the end-exclusive sentinel used by kotlinc: the resume path
         // copies the real unboxing above, while marker cleanup removes this cast.
         .insn(Insn::Type {
             op: CHECKCAST,
-            class: "java/lang/Object".to_string(),
+            class: "java/lang/Object".to_string().into(),
         })
         .nodes(mark(SuspendMarker::AfterUnboxInlineClass))
         .op(ICONST_1)
@@ -808,7 +808,7 @@ fn a_suspension_point_rejects_an_unnormalized_operand_prefix() {
         .nodes(mark(SuspendMarker::AfterSuspend))
         .insn(Insn::Type {
             op: CHECKCAST,
-            class: "java/lang/Number".to_string(),
+            class: "java/lang/Number".to_string().into(),
         })
         .call(INVOKEVIRTUAL, "java/lang/Number", "intValue", "()I")
         .op(IADD)
@@ -885,9 +885,9 @@ fn unspill_lambda_parameters(body: &mut Body, class: &str, parameters: &[(&str, 
         body.var(ALOAD, 0)
             .insn(Insn::Field {
                 op: GETFIELD,
-                owner: class.to_string(),
-                name: field.to_string(),
-                desc: "I".to_string(),
+                owner: class.to_string().into(),
+                name: field.to_string().into(),
+                desc: "I".to_string().into(),
             })
             .var(ISTORE, slot)
             .nodes(mark(SuspendMarker::SuspendLambdaParameter));
@@ -901,7 +901,7 @@ fn call_leaf(body: &mut Body) {
         |body| {
             body.var(ALOAD, 0).insn(Insn::Type {
                 op: CHECKCAST,
-                class: CONTINUATION.to_string(),
+                class: CONTINUATION.to_string().into(),
             });
         },
         true,
@@ -1096,7 +1096,7 @@ fn a_lambda_declares_only_the_spill_fields_past_its_parameters() {
     body.line(15);
     body.insn(Insn::Type {
         op: NEW,
-        class: STRING_BUILDER.to_string(),
+        class: STRING_BUILDER.to_string().into(),
     })
     .op(DUP)
     .call(INVOKESPECIAL, STRING_BUILDER, "<init>", "()V")
@@ -1195,13 +1195,13 @@ fn a_dead_reference_parameter_is_spilled_back_into_its_field() {
     body.var(ALOAD, 0)
         .insn(Insn::Field {
             op: GETFIELD,
-            owner: CLASS.to_string(),
-            name: "L$0".to_string(),
-            desc: OBJECT.to_string(),
+            owner: CLASS.to_string().into(),
+            name: "L$0".to_string().into(),
+            desc: OBJECT.to_string().into(),
         })
         .insn(Insn::Type {
             op: CHECKCAST,
-            class: STRING.to_string(),
+            class: STRING.to_string().into(),
         })
         .var(ASTORE, 2)
         .nodes(mark(SuspendMarker::SuspendLambdaParameter));
@@ -1214,9 +1214,9 @@ fn a_dead_reference_parameter_is_spilled_back_into_its_field() {
     body.line(6);
     body.insn(Insn::Field {
         op: GETSTATIC,
-        owner: "kotlin/Unit".to_string(),
-        name: "INSTANCE".to_string(),
-        desc: "Lkotlin/Unit;".to_string(),
+        owner: "kotlin/Unit".to_string().into(),
+        name: "INSTANCE".to_string().into(),
+        desc: "Lkotlin/Unit;".to_string().into(),
     })
     .op(ARETURN);
     let end = body.label();
@@ -1272,7 +1272,7 @@ fn pop2_of_a_category_2_value_above_an_uninitialized_object_is_accepted() {
     let end = body.method.new_label();
     body.insn(Insn::Type {
         op: NEW,
-        class: "C".to_string(),
+        class: "C".to_string().into(),
     })
     .op(DUP)
     .op(LCONST_0)

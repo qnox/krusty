@@ -142,7 +142,7 @@ impl JvmLibraries {
 
     fn qualify_java_class(&self, class: &ClassInfo) -> Option<ClassInfo> {
         let containers = self.class_defaults(class);
-        let fields: Vec<Option<JavaNullability>> = class
+        let fields: Vec<(Option<JavaNullability>, bool)> = class
             .fields
             .iter()
             .map(|field| self.field_qualifier(field, containers))
@@ -156,7 +156,7 @@ impl JvmLibraries {
             .fields
             .iter()
             .zip(&fields)
-            .all(|(field, stated)| field.nullability == *stated)
+            .all(|(field, stated)| (field.nullability, field.warns_nullable) == *stated)
             && class.methods.iter().zip(&methods).all(|(method, stated)| {
                 method.return_nullability == stated.result
                     && method.return_warns_nullable == stated.result_warns
@@ -168,7 +168,7 @@ impl JvmLibraries {
         }
         let mut qualified = class.clone();
         for (field, stated) in qualified.fields.iter_mut().zip(fields) {
-            field.nullability = stated;
+            (field.nullability, field.warns_nullable) = stated;
         }
         for (method, stated) in qualified.methods.iter_mut().zip(methods) {
             method.return_nullability = stated.result;
@@ -179,12 +179,22 @@ impl JvmLibraries {
         Some(qualified)
     }
 
-    fn field_qualifier(&self, field: &FieldSig, containers: Defaults) -> Option<JavaNullability> {
-        field.nullability.or_else(|| {
-            self.declared_nickname(&field.annotations)
-                .or(containers.field)
-                .and_then(Qualifier::enhances)
-        })
+    /// The qualifier `field` takes, and whether it only warns that the field may be `null`.
+    fn field_qualifier(
+        &self,
+        field: &FieldSig,
+        containers: Defaults,
+    ) -> (Option<JavaNullability>, bool) {
+        let defaults = self.merged_defaults(containers, field.annotations.iter().copied());
+        let qualifier = field.nullability.map(Qualifier::strict).or_else(|| {
+            self.recently_nullable(&field.annotations)
+                .or_else(|| self.declared_nickname(&field.annotations))
+                .or(defaults.field)
+        });
+        (
+            qualifier.and_then(Qualifier::enhances),
+            qualifier.is_some_and(Qualifier::warns_nullable),
+        )
     }
 
     /// The result and parameter qualifiers of `method`, and where they only warn.

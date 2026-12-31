@@ -73,11 +73,11 @@ pub fn synthesize_property_annotation_markers(ir: &mut IrFile) {
             if let Some(visibility) = marker_visibility(ir, class_index, property.source_order) {
                 ir.set_method_visibility(marker, visibility);
             }
-            let methods = &mut ir.classes[class_index].methods;
-            match after {
+            let class = u32::try_from(class_index).expect("class arena exceeds u32");
+            ir.rearrange_class_methods(class, |methods| match after {
                 Some(index) => methods.insert(index + 1, marker),
                 None => methods.push(marker),
-            }
+            });
         }
     }
 

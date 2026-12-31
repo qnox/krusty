@@ -8,7 +8,7 @@ use crate::ir::{
     IrSecondaryConstructorRole, IrSecondaryCtor, IrStatic,
 };
 use crate::kt_string::KtString;
-use crate::types::{type_name, Ty, TypeName, Visibility};
+use crate::types::{type_name, Ty, TyKind, TypeName, Visibility};
 
 /// Required-element masks in the serialization constructor's ABI shape. kotlinc keeps an extra
 /// zero mask at every exact 32-field boundary, so the word count is `len / 32 + 1`.
@@ -539,7 +539,7 @@ pub(super) fn complete_deserialization_constructor(
                     // receiver is still the initializer's own.
                     read_line: Some(ir.classes[class_id as usize].decl_start_line)
                         .filter(|line| *line != 0),
-                    ..constructor_frame(mask_count, wire.len(), &mut read_field)
+                    ..constructor_frame(class_id, ordinal, mask_count, wire.len(), &mut read_field)
                 },
             )
             // A default reading a constructor parameter that is not a property has no argument
@@ -610,7 +610,7 @@ pub(super) fn complete_deserialization_constructor(
             ir,
             class_id,
             initializer,
-            constructor_frame(mask_count, wire.len(), &mut read_field),
+            constructor_frame(class_id, ordinal, mask_count, wire.len(), &mut read_field),
         )
         // A block reading a constructor parameter that is not a property has nothing to read here.
         // Decline the file rather than build a constructor that skips the block.
@@ -705,11 +705,18 @@ fn own_field_read(ir: &mut IrFile, class_id: ClassId, field: usize) -> Option<cr
 /// is read off the object, which this constructor has already stored, as kotlinc does, and the
 /// initializer's own locals move above the constructor's parameters (the marker included).
 fn constructor_frame<'a>(
+    class_id: ClassId,
+    ordinal: u32,
     mask_count: usize,
     element_count: usize,
     read_field: &'a mut dyn FnMut(&mut IrFile, usize) -> Option<crate::ir::ExprId>,
 ) -> super::property_default::DefaultFrame<'a> {
     super::property_default::DefaultFrame {
+        destination: crate::ir::InitializerDestination::Constructor {
+            class: class_id,
+            // The primary constructor precedes the secondary ones.
+            ordinal: ordinal + 1,
+        },
         first_free_local: u32::try_from(mask_count + element_count + 2)
             .expect("a constructor's parameters fit u32"),
         read_field,
@@ -749,11 +756,43 @@ fn store_field_default(
 /// The deserialization constructor's parameter type for an element of type `ty`; a provider
 /// authenticating a dependency's constructor expects exactly these.
 pub(crate) fn deserialization_parameter_ty(ty: Ty) -> Ty {
+    let ty = without_type_annotations(ty);
     // An unsigned type is a value class, so it is taken nullable (boxed) like any other.
     if ty.is_jvm_scalar() && !ty.is_unsigned() {
         ty
     } else {
         Ty::nullable(ty.non_null())
+    }
+}
+
+/// kotlinc declares the deserialization constructor's parameters without type annotations, at any
+/// depth. A function type's extension receiver and context parameters are recorded as two of them,
+/// so there it is the plain function type of the same parameters.
+fn without_type_annotations(ty: Ty) -> Ty {
+    match ty.kind() {
+        TyKind::Fun(signature) => Ty::fun_with_shape(
+            signature
+                .params
+                .iter()
+                .map(|parameter| without_type_annotations(*parameter))
+                .collect(),
+            without_type_annotations(signature.ret),
+            0,
+            false,
+            signature.suspend,
+        ),
+        TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
+            classifier,
+            &arguments
+                .iter()
+                .map(|argument| without_type_annotations(*argument))
+                .collect::<Vec<_>>(),
+        ),
+        TyKind::Nullable(inner) => Ty::nullable(without_type_annotations(inner)),
+        TyKind::PlatformNullable(inner) => Ty::platform_nullable(without_type_annotations(inner)),
+        TyKind::InProjection(inner) => Ty::in_projection(without_type_annotations(inner)),
+        TyKind::OutProjection(inner) => Ty::out_projection(without_type_annotations(inner)),
+        _ => ty,
     }
 }
 

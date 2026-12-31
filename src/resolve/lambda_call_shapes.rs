@@ -2340,6 +2340,16 @@ impl Checker<'_> {
             {
                 *fixed = None;
             }
+            // No tied candidate accepted the probed result, so no tied candidate's result is the
+            // lambda's expectation: it is checked open and the call's own selection refines the tie
+            // (`maxOf { it.length }` leaves the `Double` and `Float` forms for the generic one).
+            if let Some(expected) = shape
+                .expected_types
+                .as_mut()
+                .and_then(|expected| expected.get_mut(position))
+            {
+                *expected = None;
+            }
             return MemberExtensionLambdaShape::Selected(Box::new(shape));
         };
         MemberExtensionLambdaShape::Selected(Box::new(tied.swap_remove(chosen)))

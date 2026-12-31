@@ -56,7 +56,7 @@ fn official_mixed_element_membership_lowers_as_its_calls() {
         .external_callable(function.callable.external_identity.unwrap())
         .unwrap();
     let callable = selected.klib_body_callable().unwrap();
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [callable],
@@ -125,7 +125,7 @@ fn char_range_body_graph_freezes_its_exact_initializer_conversion_edge() {
         constructor.klib_body_callable().unwrap(),
         membership.klib_body_callable().unwrap(),
     ] {
-        let facts = crate::resolve::for_checked_klib_bodies(
+        let facts = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
             &libraries,
             libraries.declaration_bodies(),
             [selected],
