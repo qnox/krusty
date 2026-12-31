@@ -4,7 +4,8 @@
 //! A condition form this does not cover yet is rejected, never compiled without its diagram.
 
 use crate::ir::{
-    Callee, ExprId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrTypeOp, IrWhenOrigin,
+    Callee, ExprId, IrBinOp, IrBuiltinCallKind, IrCheckedOperation, IrConst, IrExpr, IrFile,
+    IrTypeOp, IrWhenOrigin,
 };
 use crate::parser::comment_binding::skip_trivia;
 use crate::plugins::PluginSourceView;
@@ -408,6 +409,15 @@ impl<'a, 'b> Extraction<'a, 'b> {
                             Draw::At(self.start(expression)?)
                         }
                     }
+                } else if op == IrBinOp::BitXor && self.is_added_operand(rhs, expression) {
+                    // `a.inv()` is an `xor` with a constant the source does not write.
+                    self.extract(lhs)?;
+                    Draw::At(self.written_between(lhs, expression, "inv")?)
+                } else if let Some(name) = infix_function(op) {
+                    // `a and b` is drawn under its name.
+                    self.extract(lhs)?;
+                    self.extract(rhs)?;
+                    Draw::At(self.operator(lhs, rhs, name)?)
                 } else if source_operator {
                     self.extract(lhs)?;
                     self.extract(rhs)?;
@@ -495,6 +505,15 @@ impl<'a, 'b> Extraction<'a, 'b> {
                     Some(token) => self.token_after(arg, expression, token)?,
                     None => None,
                 };
+                // A written `toLong()` and the like is drawn under its name.
+                if self
+                    .ir
+                    .builtin_calls
+                    .get(&expression)
+                    .is_some_and(|call| call.kind == IrBuiltinCallKind::NumericConversion)
+                {
+                    return Ok(Draw::At(self.selector(expression)?));
+                }
                 if let Some(narrowed) = narrowed_operand {
                     self.store_narrowed_operand(expression, narrowed)?;
                 }
@@ -596,14 +615,41 @@ impl<'a, 'b> Extraction<'a, 'b> {
             .ok_or("an expression without a source position")
     }
 
+    /// Whether `operand` of `expression` is one the lowering added, which has no text of its own.
+    fn is_added_operand(&self, operand: ExprId, expression: ExprId) -> bool {
+        let span = |expression| self.source.expression_span(self.ir, expression);
+        span(operand).is_none_or(|written| Some(written) == span(expression))
+    }
+
     /// Where `token` is written between `lhs` and `rhs`.
     fn operator(&self, lhs: ExprId, rhs: ExprId, token: &str) -> Result<u32, &'static str> {
+        self.first_written(lhs, rhs, |span| span.lo, token)
+    }
+
+    /// Where `token` is written after `operand`, inside `expression`.
+    fn written_between(
+        &self,
+        operand: ExprId,
+        expression: ExprId,
+        token: &str,
+    ) -> Result<u32, &'static str> {
+        self.first_written(operand, expression, |span| span.hi, token)
+    }
+
+    /// Where `token` is first written between the end of `after` and `bound` of `until`.
+    fn first_written(
+        &self,
+        after: ExprId,
+        until: ExprId,
+        bound: fn(crate::diag::Span) -> u32,
+        token: &str,
+    ) -> Result<u32, &'static str> {
         let span = |expression| {
             self.source
                 .expression_span(self.ir, expression)
                 .ok_or("an operand without a source position")
         };
-        let (from, to) = (span(lhs)?.hi as usize, span(rhs)?.lo as usize);
+        let (from, to) = (span(after)?.hi as usize, bound(span(until)?) as usize);
         // Only closing parentheses and comments can be written before it.
         let text = self.source.text.as_bytes();
         let mut at = from;
@@ -737,23 +783,70 @@ impl<'a, 'b> Extraction<'a, 'b> {
 
     /// The diagram of the call at `call`, as the value of a `() -> String` body whose parameters
     /// are the drawn values.
-    pub fn message(&mut self, call: crate::diag::Span, prefix: Option<ExprId>) -> ExprId {
+    pub fn message(
+        &mut self,
+        call: crate::diag::Span,
+        prefix: Vec<ExprId>,
+        values: ValuesIn,
+    ) -> ExprId {
         let pieces = diagram::render(self.source.text, call, &self.marks);
-        let mut parts = Vec::new();
-        parts.extend(prefix);
+        let mut parts = prefix;
         for piece in pieces {
-            parts.push(match piece {
-                Piece::Text(text) => self
-                    .ir
-                    .add_expr(IrExpr::Const(IrConst::String(text.as_str().into()))),
-                Piece::Value(value) => self.ir.add_expr(IrExpr::GetValue(value as u32)),
-            });
+            let part = match piece {
+                Piece::Text(text) => {
+                    // kotlinc's IR keeps neighbouring constants of a concatenation as one.
+                    let written =
+                        parts
+                            .last()
+                            .and_then(|&last| match &self.ir.exprs[last as usize] {
+                                IrExpr::Const(IrConst::String(written)) => Some(written.clone()),
+                                _ => None,
+                            });
+                    let text = match written {
+                        Some(written) => {
+                            parts.pop();
+                            crate::kt_string::KtString::from_units(
+                                written.units().chain(text.encode_utf16()).collect(),
+                            )
+                        }
+                        None => text.as_str().into(),
+                    };
+                    IrExpr::Const(IrConst::String(text))
+                }
+                Piece::Value(value) => IrExpr::GetValue(match values {
+                    ValuesIn::Lambda => value as u32,
+                    ValuesIn::Caller => self.values[value].0,
+                }),
+            };
+            parts.push(self.ir.add_expr(part));
         }
         self.ir.add_expr(IrExpr::StringConcat(
             parts,
             crate::ir::IrConcatForm::Template,
         ))
     }
+}
+
+/// The name of the infix function a primitive operation was written as.
+fn infix_function(op: IrBinOp) -> Option<&'static str> {
+    match op {
+        IrBinOp::BitAnd => Some("and"),
+        IrBinOp::BitOr => Some("or"),
+        IrBinOp::BitXor => Some("xor"),
+        IrBinOp::Shl => Some("shl"),
+        IrBinOp::Shr => Some("shr"),
+        IrBinOp::Ushr => Some("ushr"),
+        _ => None,
+    }
+}
+
+/// Where a diagram reads the values it draws.
+#[derive(Clone, Copy)]
+pub(super) enum ValuesIn {
+    /// The parameters of the message lambda, which captures them.
+    Lambda,
+    /// The caller's locals that hold them.
+    Caller,
 }
 
 /// How the source spells a type operation that it can write.
