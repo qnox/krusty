@@ -19,9 +19,11 @@
 
 use krusty::compilation_target::CompilationTarget;
 mod dependency_intrinsics;
+pub use dependency_intrinsics::DependencyOperations;
 #[cfg(feature = "test-support")]
 mod driver_entries;
 mod foreign_struct_calls;
+mod indirect_c_calls;
 mod interop_type_of;
 mod ktype_arguments;
 mod values_ref_calls;
@@ -95,6 +97,7 @@ pub struct CraneliftBackend {
     target: NativeTarget,
     entry: krusty::backend::ProgramEntry,
     verify: bool,
+    dependency_operations: DependencyOperations,
     /// Set for one session per fragment: the redeclarations kotlinc-native cannot actualize.
     separate_actualization: Option<krusty::backend::fragment_actualization::SeparateActualization>,
     #[cfg(feature = "test-support")]
@@ -107,6 +110,7 @@ impl CraneliftBackend {
             target,
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
             verify: false,
+            dependency_operations: DependencyOperations::default(),
             separate_actualization: None,
             #[cfg(feature = "test-support")]
             driver_exports: None,
@@ -128,6 +132,12 @@ impl CraneliftBackend {
     /// fail at the lowering that produced it rather than as a miscompiled program.
     pub fn verified(mut self) -> Self {
         self.verify = true;
+        self
+    }
+
+    /// Answer these dependency operations instead of asking for the standard library's bodies.
+    pub fn with_dependency_operations(mut self, operations: DependencyOperations) -> Self {
+        self.dependency_operations = operations;
         self
     }
 
@@ -779,7 +789,7 @@ impl Backend for CraneliftBackend {
         &self,
         operation: krusty::backend::BackendCompilerIntrinsic,
     ) -> bool {
-        dependency_intrinsics::operation_plan(operation).is_some()
+        self.dependency_operations.realize(operation)
     }
 
     fn realizes_dependency_callable(

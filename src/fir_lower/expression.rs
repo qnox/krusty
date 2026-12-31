@@ -140,7 +140,7 @@ impl BodyLowering<'_> {
                             // consumes this producer-owned type rather than rediscovering it.
                             let ty = self.converted_type(part.value, part.conversion)?;
                             self.ir.set_logical_type(lowered, ty);
-                            Ok(lowered)
+                            Ok(self.unboxed_part(lowered, part.unboxed_as))
                         }
                     })
                     .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
@@ -405,8 +405,23 @@ impl BodyLowering<'_> {
                             ))
                             .and_then(|callable| self.index.signature(callable.declaration))
                             .map(|signature| signature.result.get()),
-                        crate::fir::FirCallTarget::External { result, .. }
-                        | crate::fir::FirCallTarget::Intrinsic { result, .. }
+                        // Only a declaration that returns a bare type parameter hands the call an
+                        // erased reference to read at the substituted type. An expanded inline body
+                        // leaves its result at the call-site type: no erased slot remains.
+                        crate::fir::FirCallTarget::External {
+                            result,
+                            declared_result,
+                            inline,
+                            ..
+                        } => Some(
+                            declared_result
+                                .filter(|declared| {
+                                    !inline.can_inline() && declared.get().non_null().is_ty_param()
+                                })
+                                .unwrap_or(result)
+                                .get(),
+                        ),
+                        crate::fir::FirCallTarget::Intrinsic { result, .. }
                         | crate::fir::FirCallTarget::Classifier { result, .. } => {
                             Some(result.get())
                         }
@@ -1828,7 +1843,18 @@ impl BodyLowering<'_> {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
             | FirConversionKind::NumericClassConversion { to } => {
-                self.lower_numeric_conversion(expression, to.get())
+                // A platform receiver is read as its own primitive first, so kotlinc unboxes a
+                // `Double!` with `doubleValue()` whatever it converts to.
+                let receiver = source_type.platform_lower_bound();
+                let operand = if source_type.is_platform_nullable()
+                    && receiver.is_jvm_scalar()
+                    && receiver != to.get()
+                {
+                    self.lower_numeric_conversion(expression, receiver)
+                } else {
+                    expression
+                };
+                self.lower_numeric_conversion(operand, to.get())
             }
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit

@@ -130,22 +130,29 @@ fn compose_out_projection(inner: Ty) -> Ty {
 enum BoundNarrowing {
     /// The binding was validated when its classifier was formed; read it unchanged.
     Keep,
-    /// Strip the binding's `?`.
+    /// Strip the binding's `?`, unless [`binding_satisfies_bound`].
     NonNull,
     /// The occurrence is a written `T & Any`: the binding becomes `binding & Any`, which keeps a
     /// type parameter's identity (`V` becomes `V & Any`).
     DefinitelyNonNull,
-    /// The occurrence is Java's flexible `T!`: a not-null reference binding becomes its flexible
-    /// `binding!`. A nullable or flexible binding already says all it can, and a type variable
-    /// binding keeps its own identity.
+    /// The occurrence is Java's flexible `T!`: a not-null binding becomes its flexible `binding!`,
+    /// a primitive one included, since a Java type variable holds its boxed form. A nullable or
+    /// flexible binding already says all it can, and a type variable binding keeps its own
+    /// identity.
     Flexible,
+}
+
+/// Whether a type parameter bounded by `bound` reads `binding` as it is: the bound admits `null`,
+/// or the binding is a flexible `T!`, which satisfies a not-null bound and keeps both of its faces.
+pub fn binding_satisfies_bound(binding: Ty, bound: Ty) -> bool {
+    bound.upper_bound_admits_null() || binding.is_platform_nullable()
 }
 
 /// A binding read at a flexible occurrence `T!`.
 fn flexible_binding(binding: Ty) -> Ty {
     if !binding.is_nullable()
         && !binding.is_platform_nullable()
-        && binding.is_reference()
+        && (binding.is_reference() || binding.scalar_value_repr().is_some())
         && !binding.is_ty_param()
     {
         Ty::platform_nullable(binding)
@@ -168,12 +175,10 @@ where
             .map(Ty::raw_binding_read)
             .map(|binding| match narrowing(name.as_str(), bound) {
                 BoundNarrowing::Flexible => flexible_binding(binding),
-                _ if bound.upper_bound_admits_null() => binding,
                 BoundNarrowing::Keep => binding,
-                // A flexible binding already stands for the non-null face too: `T : Comparable<T>`
-                // bound to `File!` reads `File!`, as kotlinc's substitution of the bound does.
-                BoundNarrowing::NonNull if binding.is_platform_nullable() => binding,
+                BoundNarrowing::NonNull if binding_satisfies_bound(binding, bound) => binding,
                 BoundNarrowing::NonNull => binding.non_null(),
+                BoundNarrowing::DefinitelyNonNull if bound.upper_bound_admits_null() => binding,
                 BoundNarrowing::DefinitelyNonNull => binding.non_null().definitely_non_null(),
             })
             .unwrap_or_else(|| {
