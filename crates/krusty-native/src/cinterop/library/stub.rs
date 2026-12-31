@@ -231,6 +231,7 @@ impl Class {
 pub(super) struct TypeAlias {
     pub(super) name: String,
     pub(super) underlying: KotlinType,
+    pub(super) annotations: Vec<Annotation>,
 }
 
 /// Everything one package of the library declares, in the order the fragments list it.
