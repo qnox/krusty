@@ -35,8 +35,8 @@ impl IrFile {
     /// Declare each local of an expanded inline body at the one type it holds. Returns how many
     /// locals it retyped.
     ///
-    /// `exact` answers whether no class extends the class it is given, so that a value declared
-    /// that class is an instance of exactly it.
+    /// `exact` answers whether no class extends the class it is given and that class declares no type
+    /// parameters, so that a value declared that class is an instance of exactly it.
     pub fn type_inline_locals_by_what_they_hold(
         &mut self,
         exact: &dyn Fn(crate::types::TypeName) -> bool,
@@ -300,9 +300,8 @@ enum Stored {
 }
 
 /// Whether every value of `ty` is an instance of exactly `ty`'s class and never `null`: a builtin
-/// scalar, or a class without type arguments that `exact` says nothing extends. A coercion of
+/// scalar, or a class without type parameters that `exact` says nothing extends. A coercion of
 /// such a value to another type can only have widened it.
 pub(super) fn admits_no_subclass(ty: Ty, exact: &dyn Fn(crate::types::TypeName) -> bool) -> bool {
-    ty.is_builtin_scalar()
-        || (!ty.is_nullable() && ty.type_args().is_empty() && ty.obj_internal().is_some_and(exact))
+    ty.is_builtin_scalar() || (!ty.is_nullable() && ty.obj_internal().is_some_and(exact))
 }

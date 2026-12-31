@@ -21,11 +21,14 @@ pub(super) fn call_own_members(ir: &mut IrFile, classifiers: &CheckedBackendClas
     {
         return;
     }
+    // A type that names a generic class without arguments (the `Array` an expanded body reads an
+    // enum's `values()` as) says less than the declaration it would replace.
     let exact = |class: TypeName| {
         classifiers.classifier(class).is_some_and(|declaration| {
             declaration.kind == crate::libraries::TypeKind::Class
                 && !declaration.is_extensible
                 && !declaration.is_abstract
+                && declaration.type_param_variances.is_empty()
         })
     };
     ir.type_inline_locals_by_what_they_hold(&exact);
