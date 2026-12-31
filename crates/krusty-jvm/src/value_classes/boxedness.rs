@@ -3,7 +3,7 @@
 //! This operation consumes stable semantic and representation facts recorded on the IR. It does
 //! not resolve declarations or recover value-class identity from source spelling.
 
-use super::{repr_of_ty, target, Repr, ReprCtx, Target};
+use super::{repr_of_ty, target, Repr, ReprCtx, Target, Under};
 use krusty::ir::{Callee, ExprId, IrExpr, ValueClassAdapter};
 use krusty::types::{Ty, TypeName};
 
@@ -53,6 +53,17 @@ impl ReprCtx<'_> {
             |declared| matches!(repr_of_ty(&declared, under), Repr::Unboxed(c) if c == x),
         ) {
             return false;
+        }
+        // A coercion to a non-null `x` promises the carrier, whatever its operand's slot erases to.
+        if let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            type_operand,
+            ..
+        } = &exprs[id as usize]
+        {
+            if matches!(target(type_operand, under), Target::UnboxedX(target) if target == x) {
+                return false;
+            }
         }
         // An erased-top physical slot holds the box only for a generic result. A carrier that is itself
         // `Object` (`value class Box(val item: Any)`) records the same physical type once this pass has
@@ -169,7 +180,6 @@ impl ReprCtx<'_> {
                 // A surviving coercion to a boxed `X?` is one whose operand already was the box (an
                 // unboxed operand was rewritten to `box-impl`), even an erased generic read.
                 match target(type_operand, under) {
-                    Target::UnboxedX(target) if target == x => false,
                     Target::Boxed if is_x(type_operand) => true,
                     _ => self.is_boxed_vc(*arg, x),
                 }
@@ -181,11 +191,20 @@ impl ReprCtx<'_> {
 }
 
 /// Whether `expression` reads a reference slot whose erased type holds a value class as its box,
-/// whatever its carrier: a generic property (`val boxed: T?`) or a reference-array element.
-pub(super) fn is_erased_reference_slot_read(expression: &IrExpr) -> bool {
+/// whatever its carrier: a generic property (`val boxed: T?`) or a reference-array element. A
+/// property of a type parameter bounded by a value class erases to that class, so it holds the
+/// carrier instead, unless the bound is a nullable value class that stays boxed.
+pub(super) fn is_erased_reference_slot_read(expression: &IrExpr, under: &Under) -> bool {
     matches!(
         expression,
         IrExpr::PropertyRead { ty, .. } if ty.non_null().is_ty_param()
+            && !matches!(
+                target(
+                    &super::member_names::value_class_bound_occurrence(*ty, under),
+                    under,
+                ),
+                Target::UnboxedX(_)
+            )
     ) || is_reference_array_element_read(expression)
 }
 

@@ -76,8 +76,8 @@ pub(super) fn plan_frame_values(
         else {
             continue;
         };
-        if let IrExpr::RefNew { elem, .. } = ir.expr(*initializer) {
-            shared_cell_elements.insert(*index, *elem);
+        if let Some(element) = ir.shared_cell_element(*initializer) {
+            shared_cell_elements.insert(*index, element);
         }
     }
 
@@ -348,7 +348,9 @@ impl MachineStorage for ContinuationFields {
         };
         let source_declaration = if ir.suspend_calls.contains_key(&call) {
             match ir.expr(call) {
-                IrExpr::Call { callee, .. } if matches!(&**callee, Callee::External { .. }) => {
+                IrExpr::Call { callee, .. }
+                    if matches!(&**callee, Callee::External { .. } | Callee::Super { .. }) =>
+                {
                     Some((**callee).clone())
                 }
                 _ => None,
@@ -377,8 +379,18 @@ impl MachineStorage for ContinuationFields {
                 match &mut **callee {
                     Callee::Local { function, .. } | Callee::ClassStatic { function, .. }
                         if self.suspend_functions.contains(function) => {}
-                    Callee::External { params, ret, .. } => {
+                    // A `super.f()` call of a suspend member takes the continuation like any other
+                    // call of a declaration outside the current module's suspend set.
+                    Callee::External { params, ret, .. } | Callee::Super { params, ret, .. } => {
                         params.push(continuation_ty);
+                        *ret = any;
+                    }
+                    // The entry's masks number the declaration's own parameters, so the
+                    // continuation follows them instead of joining the frame.
+                    Callee::ModuleDefaultEntry {
+                        continuation, ret, ..
+                    } => {
+                        *continuation = Some(continuation_ty);
                         *ret = any;
                     }
                     Callee::Module { params, ret, .. } | Callee::CrossFile { params, ret, .. } => {
@@ -395,7 +407,13 @@ impl MachineStorage for ContinuationFields {
                         params.push(continuation_ty);
                         *ret = any;
                     }
-                    _ => return Err(ReentryDecline::unsupported_call_shape()),
+                    other => {
+                        crate::trace_compiler!(
+                            "suspend",
+                            "suspension {call} calls an unsupported callee: {other:?}"
+                        );
+                        return Err(ReentryDecline::unsupported_call_shape());
+                    }
                 }
                 args.push(completion);
                 copied

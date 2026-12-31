@@ -441,6 +441,98 @@ fn a_null_test_does_not_narrow_a_shared_cell_inside_its_closure() {
     );
 }
 
+/// `var v: Boolean? = true; <closure over v>; if (v != null) !v else false`, where the closure
+/// reads `v` or, with `assigns`, stores `null` to it.
+fn guarded_read_beside_a_closure_over_the_var(assigns: bool) -> super::demo_package::Demo {
+    demo(&[("a", &[T::Int, T::String], T::Int)], move |_, body| {
+        let initial = body.boolean(true);
+        let (declaration, symbol) = body.var(T::NullableBoolean, initial);
+        let inside = if assigns {
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let KlibIrStatement::Expression(store) = body.set(&symbol, null) else {
+                unreachable!("an assignment is an expression statement")
+            };
+            store
+        } else {
+            body.get(&symbol, T::NullableBoolean)
+        };
+        let lambda = closure(body, Some(2), Some(inside), false, Some("LAMBDA"));
+        let tested = body.get(&symbol, T::NullableBoolean);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![tested, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let read = body.get(&symbol, T::NullableBoolean);
+        let negated = body.builtin(not(), vec![read], None);
+        let otherwise = body.boolean(false);
+        let guarded = body.when_("IF", vec![(condition, negated)], otherwise, T::Boolean);
+        let discarded = body.coerced(guarded);
+        let answer = body.int(0);
+        Some(vec![
+            declaration,
+            KlibIrStatement::Expression(lambda),
+            KlibIrStatement::Expression(discarded),
+            body.ret(answer),
+        ])
+    })
+}
+
+/// kotlinc keeps the narrowing a null test gives a `var` that closures only read, and drops it
+/// for one a closure assigns.
+#[test]
+fn a_null_test_narrows_a_var_only_its_closures_read() {
+    let mut unit = DependencyBodyUnit::default();
+    guarded_read_beside_a_closure_over_the_var(false)
+        .lower(&mut unit, "a", &[])
+        .expect("a closure that only reads the var leaves the narrowing");
+    validated(unit.ir());
+    assert_eq!(
+        guarded_read_beside_a_closure_over_the_var(true).declined("a", &[]),
+        "the KLIB body of `demo.a` (it converts a value implicitly)"
+    );
+}
+
+/// `var v: Boolean? = true; if (v != null) { <closure reading !v> } else {}`, followed by a store
+/// of `null` to `v` when `store_after` is set.
+fn closure_reading_a_guarded_var(store_after: bool) -> super::demo_package::Demo {
+    demo(&[("a", &[T::Int, T::String], T::Int)], move |_, body| {
+        let initial = body.boolean(true);
+        let (declaration, symbol) = body.var(T::NullableBoolean, initial);
+        let tested = body.get(&symbol, T::NullableBoolean);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![tested, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let read = body.get(&symbol, T::NullableBoolean);
+        let negated = body.builtin(not(), vec![read], None);
+        let lambda = closure(body, Some(2), Some(negated), false, Some("LAMBDA"));
+        let present = body.block(vec![KlibIrStatement::Expression(lambda)], T::Unit);
+        let absent = body.block(Vec::new(), T::Unit);
+        let guard = body.when_("IF", vec![(condition, present)], absent, T::Unit);
+        let mut statements = vec![declaration, KlibIrStatement::Expression(guard)];
+        if store_after {
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            statements.push(body.set(&symbol, null));
+        }
+        let answer = body.int(0);
+        statements.push(body.ret(answer));
+        Some(statements)
+    })
+}
+
+/// A closure created where a null test holds keeps the narrowing of a `var` nothing assigns after
+/// the closure exists, and loses it for one the frame assigns afterwards.
+#[test]
+fn a_closure_keeps_the_narrowing_of_a_var_assigned_only_before_it() {
+    let mut unit = DependencyBodyUnit::default();
+    closure_reading_a_guarded_var(false)
+        .lower(&mut unit, "a", &[])
+        .expect("no assignment follows the closure");
+    validated(unit.ir());
+    assert_eq!(
+        closure_reading_a_guarded_var(true).declined("a", &[]),
+        "the KLIB body of `demo.a` (it converts a value implicitly)"
+    );
+}
+
 #[test]
 fn a_foreign_read_rolls_back_an_already_declared_serialized_closure() {
     let fixture = demo(&[("a", &[T::Int, T::String], T::Int)], |_, body| {
@@ -529,6 +621,119 @@ fn an_unrecorded_closure_source_form_is_not_inferred_from_its_encoding() {
         )
     );
     super::demo_package::assert_unit_is_empty(&unit);
+}
+
+/// A `(String) -> String` lambda that returns its `String?` parameter, or a `var` copying it, as
+/// its function type states the argument non-null.
+fn widened_parameter_closure(
+    body: &mut Body,
+    declared: T,
+    copy: Option<bool>,
+) -> (KlibIrExprId, KlibIrStatement) {
+    let symbol = local_symbol(KlibIrSymbolKind::Function, 91000);
+    let string = body.ty(T::String);
+    let parameter = KlibIrParameter {
+        base: base(local_symbol(KlibIrSymbolKind::ValueParameter, 91001)),
+        name: "p".to_owned(),
+        ty: body.ty(declared),
+        vararg_element_type: None,
+        default_value: None,
+    };
+    let mut statements = Vec::new();
+    let mut read_symbol = parameter.base.symbol.clone();
+    if let Some(reassigned) = copy {
+        let initial = body.get(&parameter.base.symbol, declared);
+        let (declaration, copy_symbol) = body.var(declared, initial);
+        statements.push(declaration);
+        if reassigned {
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            statements.push(body.set(&copy_symbol, null));
+        }
+        read_symbol = copy_symbol;
+    }
+    let read = body.get(&read_symbol, declared);
+    let returned = body.expr(
+        T::Nothing,
+        KlibIrExprKind::Return {
+            target: symbol.clone(),
+            value: read,
+        },
+    );
+    statements.push(KlibIrStatement::Expression(returned));
+    let function = body.arena.push_function(KlibIrFunction {
+        base: base(symbol),
+        name: "anonymous".to_owned(),
+        constructor: false,
+        type_parameters: Vec::new(),
+        dispatch_receiver: None,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        regular_parameters: vec![parameter],
+        return_type: string,
+        overridden: Vec::new(),
+        companion_extension_class: None,
+        prepared_inline_file: None,
+        body: Some(KlibIrBody::Block(statements)),
+    });
+    let mut function_type = T::Any.klib();
+    let KlibIrType::Simple {
+        classifier,
+        arguments,
+        ..
+    } = &mut function_type
+    else {
+        unreachable!()
+    };
+    *classifier = public_symbol(
+        KlibIrSymbolKind::Class,
+        KlibPublicIdSignature::classifier(crate::types::type_name("kotlin/Function1")),
+    );
+    *arguments = vec![
+        KlibIrTypeArgument::Type {
+            variance: KlibIrVariance::Invariant,
+            ty: string
+        };
+        2
+    ];
+    let ty = body.arena.push_type(function_type);
+    let lambda = body.arena.push_expr(
+        Some(ty),
+        KlibIrExprKind::FunctionExpression {
+            function,
+            origin: Some("LAMBDA".to_owned()),
+        },
+    );
+    let answer = body.int(0);
+    (lambda, body.ret(answer))
+}
+
+fn widened_parameter_outcome(declared: T, copy: Option<bool>) -> Result<(), String> {
+    let fixture = demo(&[("a", &[T::Int], T::Int)], |_, body| {
+        let (lambda, answer) = widened_parameter_closure(body, declared, copy);
+        Some(vec![KlibIrStatement::Expression(lambda), answer])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    fixture
+        .lower(&mut unit, "a", &[])
+        .map(|_| ())
+        .map_err(|decline| decline.to_string())
+}
+
+#[test]
+fn a_parameter_its_function_type_states_non_null_is_proven_non_null() {
+    assert_eq!(widened_parameter_outcome(T::NullableString, None), Ok(()));
+}
+
+#[test]
+fn a_var_copying_a_proven_parameter_is_proven_while_nothing_assigns_it() {
+    assert_eq!(
+        widened_parameter_outcome(T::NullableString, Some(false)),
+        Ok(())
+    );
+    assert_eq!(
+        widened_parameter_outcome(T::NullableString, Some(true)),
+        Err("the KLIB body of `demo.a` (it converts a value implicitly)".to_owned())
+    );
 }
 
 /// How the closure `{ a() }` over the nullable function parameter `a` is guarded.

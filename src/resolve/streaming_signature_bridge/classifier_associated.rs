@@ -52,7 +52,8 @@ impl ProductionSignatureSemantics<'_> {
     ) -> CallExpectationMatch {
         let ClassifierCallee(scope, classifier, spelling) = callee;
         let resolved_type_arguments: Vec<_> = type_arguments.iter().map(|a| a.get()).collect();
-        let argument_names = Self::probe_argument_names(arguments);
+        let argument_names =
+            crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         self.with_resolver(scope, |resolver| {
             let (receiver, raw_candidates) =
                 resolver.classifier_call_candidates(classifier, spelling)?;
@@ -93,39 +94,18 @@ impl ProductionSignatureSemantics<'_> {
                             )?
                         }
                     };
-                    let beside_reference = arguments.iter().any(|arg| {
-                        matches!(
-                            arg,
-                            crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. }
-                        )
-                    });
-                    let parameters = resolver
-                        .contextual_call_parameters(
-                            &selected,
-                            &kinds,
-                            &resolved_type_arguments,
-                            beside_reference,
-                        )
-                        .unwrap_or_else(|| selected.applied_params().to_vec());
-                    let parameters = parameters
-                        .get(selected.context_count.min(parameters.len())..)
-                        .unwrap_or_default()
-                        .iter()
-                        .copied();
-                    let shapes =
-                        crate::resolve::signature_call_expectations::functional_parameter_shapes(
-                            resolver, &selected, parameters,
-                        );
-                    let inlined =
-                        crate::resolve::signature_call_expectations::candidate_inlined_parameters(
-                            &selected,
-                            shapes.len(),
-                        );
-                    crate::resolve::signature_call_expectations::postponed_call_expectations(
+                    let shape = crate::resolve::signature_call_expectations::CandidateShape::new(
+                        resolver,
+                        &selected,
+                        (&kinds, &resolved_type_arguments, arguments),
+                        selected.applied_params().to_vec(),
+                        selected.context_count,
+                        None,
+                    );
+                    shape.expectations(
                         arguments,
-                        &shapes,
                         &selected.call_sig,
-                        &inlined,
+                        None,
                         trailing_lambda,
                         refresh_typed_postponed,
                     )
@@ -183,9 +163,7 @@ impl ProductionSignatureSemantics<'_> {
                 )
                 .map(Some);
         }
-        crate::fir::ResolvedTy::new(member.ret)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(member.ret).map(Some)
     }
 
     /// The classifier a companion-associated declaration is associated with.
@@ -398,9 +376,7 @@ impl ProductionSignatureSemantics<'_> {
                         .map(AssociatedSignatureCall::Selected);
                 }
             }
-            return crate::fir::ResolvedTy::new(callable.ret)
-                .map(AssociatedSignatureCall::Selected)
-                .map_err(|_| Self::failure());
+            return Self::resolved(callable.ret).map(AssociatedSignatureCall::Selected);
         }
         Ok(AssociatedSignatureCall::Inapplicable)
     }
@@ -466,13 +442,17 @@ impl ProductionSignatureSemantics<'_> {
             let mut candidates = functions.clone();
             candidates.extend(statics);
             match self
-                .applicable_receiverless_reference_types(scope, candidates, expected_fun, demand)?
+                .applicable_receiverless_reference_types(
+                    scope,
+                    candidates,
+                    expected_fun,
+                    crate::fir::IntegerLiteralBounds::empty(),
+                    demand,
+                )?
                 .as_slice()
             {
                 [selected] => {
-                    return crate::fir::ResolvedTy::new(*selected)
-                        .map(Some)
-                        .map_err(|_| Self::failure());
+                    return Self::resolved(*selected).map(Some);
                 }
                 [] => {}
                 [_, _, ..] => return Err(Self::failure()),
@@ -496,7 +476,14 @@ impl ProductionSignatureSemantics<'_> {
                 .map(Ty::kind),
         ) {
             return self
-                .select_receiverless_function_reference(scope, functions, expected, demand)
+                .select_receiverless_function_reference(
+                    scope,
+                    functions,
+                    expected,
+                    crate::fir::IntegerLiteralBounds::empty(),
+                    true,
+                    demand,
+                )
                 .map(Some);
         }
         if let Some(nearest) = functions
@@ -527,9 +514,7 @@ impl ProductionSignatureSemantics<'_> {
             } else {
                 Ty::fun(params, ret)
             };
-            return crate::fir::ResolvedTy::new(reference)
-                .map(Some)
-                .map_err(|_| Self::failure());
+            return Self::resolved(reference).map(Some);
         }
         let Some(nearest) = properties
             .iter()
@@ -549,9 +534,7 @@ impl ProductionSignatureSemantics<'_> {
             .libraries
             .property_reference_type(0, mutable, &[value.result.get()])
             .ok_or_else(Self::failure)?;
-        crate::fir::ResolvedTy::new(reference)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(reference).map(Some)
     }
 
     /// The nested classifier `Outer.spelling` selects through the ordinary nested-classifier lookup.

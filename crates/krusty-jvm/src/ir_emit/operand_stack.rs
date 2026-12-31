@@ -4,6 +4,7 @@
 use super::backend_temporaries::TemporaryLease;
 use super::call_operands::DescriptorArityMismatch;
 use super::*;
+use krusty::ir::IrDebugLocalProvenance;
 
 /// Whether a sequence's consumer materializes each operand at its own slot type.
 #[derive(Clone, Copy)]
@@ -32,6 +33,14 @@ pub(super) enum KeptSmartCasts {
     /// call names, not a type the receiver is materialized at) and its continuation (a
     /// `Continuation` passed through as is).
     CallReceivers { call: u32, leading: usize },
+}
+
+/// The last operand that cannot carry the operands below it: an invoke of an inline lambda
+/// parameter returning a scalar, or an operand that reads such an invoke's result through casts.
+#[derive(Clone, Copy)]
+enum LastInvoke {
+    Scalar(Ty),
+    Within(u32),
 }
 
 impl Emitter<'_> {
@@ -121,27 +130,61 @@ impl Emitter<'_> {
     /// A transfer to a loop outside the subtree cannot see a value left on the stack, and a
     /// suspension cannot carry an unrecorded prefix. `try`/`catch` is not pre-spilled here:
     /// `emit_try` brackets its live entry stack with `saveStackBeforeTry`/`restoreStackInTryCatch`
-    /// so FixStack saves and reloads it into the body and typed handlers. An ordinary inline
-    /// branch is not such a boundary. A closure's template is not in this subtree either: it runs
-    /// in the closure method, so a `use` spliced there does not spill the receiver of the call
-    /// that creates the closure. An inline call that splices the template does, because the handler
-    /// is then in this method.
+    /// so FixStack saves and reloads it into the body and typed handlers. Loops entered with a live
+    /// stack save and restore it via FixStack markers as well, and transfers targeting inner loops
+    /// inside `e` keep the prefix saved by that loop's bracket or inline return frame. An ordinary
+    /// inline branch is not such a boundary. A closure's template is not in this subtree either:
+    /// it runs in the closure method, so a `use` spliced there does not spill the receiver of the
+    /// call that creates the closure. An inline call that splices the template does, because the
+    /// handler is then in this method.
     pub(super) fn must_spill_across(&self, e: u32) -> bool {
         let mut visited_finalizers = HashSet::default();
-        self.must_spill_across_with(e, &mut visited_finalizers)
+        self.must_spill_across_with(e, &mut visited_finalizers, &mut Vec::new())
     }
 
-    fn must_spill_across_with(&self, e: u32, visited_finalizers: &mut HashSet<u32>) -> bool {
-        if self.machine_suspensions.contains_key(&e) {
+    fn must_spill_across_with<'a>(
+        &'a self,
+        e: u32,
+        visited_finalizers: &mut HashSet<u32>,
+        inner_loops: &mut Vec<Option<&'a str>>,
+    ) -> bool {
+        if self.machine_suspensions.contains_key(&e) || self.is_inlined_invoke(e) {
             return true;
         }
         match self.ir.expr(e) {
-            IrExpr::Break { label, .. } | IrExpr::Continue { label } => {
-                self.loop_transfer_must_spill(label, visited_finalizers)
+            IrExpr::While {
+                cond,
+                body,
+                update,
+                post_test,
+                label,
+                ..
+            } => {
+                if !*post_test
+                    && self.must_spill_across_with(*cond, visited_finalizers, inner_loops)
+                {
+                    return true;
+                }
+                inner_loops.push(label.as_deref());
+                let spills = self.must_spill_across_with(*body, visited_finalizers, inner_loops)
+                    || update.is_some_and(|u| {
+                        self.must_spill_across_with(u, visited_finalizers, inner_loops)
+                    })
+                    || (*post_test
+                        && self.must_spill_across_with(*cond, visited_finalizers, inner_loops));
+                inner_loops.pop();
+                spills
             }
-            IrExpr::Lambda { captures, .. } => captures
-                .iter()
-                .any(|&capture| self.must_spill_across_with(capture, visited_finalizers)),
+            IrExpr::Break { label, .. } | IrExpr::Continue { label } => {
+                let targets_inner = match label.as_deref() {
+                    None => !inner_loops.is_empty(),
+                    Some(name) => inner_loops.contains(&Some(name)),
+                };
+                !targets_inner && self.loop_transfer_must_spill(label, visited_finalizers)
+            }
+            IrExpr::Lambda { captures, .. } => captures.iter().any(|&capture| {
+                self.must_spill_across_with(capture, visited_finalizers, inner_loops)
+            }),
             IrExpr::Call {
                 callee: call_callee,
                 dispatch_receiver,
@@ -158,17 +201,22 @@ impl Emitter<'_> {
                     .body(&owner.render(), name, descriptor)
                     .is_some_and(|body| !body.handlers.is_empty())
                     || dispatch_receiver.is_some_and(|receiver| {
-                        self.must_spill_across_with(receiver, visited_finalizers)
+                        self.must_spill_across_with(receiver, visited_finalizers, inner_loops)
                     })
                     || args.iter().any(|&argument| {
-                        self.must_spill_across_with(argument, visited_finalizers)
-                            || self.spliced_closure_must_spill(argument, visited_finalizers)
+                        self.must_spill_across_with(argument, visited_finalizers, inner_loops)
+                            || self.spliced_closure_must_spill(
+                                argument,
+                                visited_finalizers,
+                                inner_loops,
+                            )
                     })
             }
             _ => {
                 let mut spill = false;
                 krusty::ir::for_each_child(&self.ir.exprs, e, &mut |c| {
-                    spill = spill || self.must_spill_across_with(c, visited_finalizers);
+                    spill =
+                        spill || self.must_spill_across_with(c, visited_finalizers, inner_loops);
                 });
                 spill
             }
@@ -177,9 +225,10 @@ impl Emitter<'_> {
 
     /// Whether a `break`/`continue` must spill the live operand prefix below it.
     ///
-    /// A transfer to an open loop in the current frame pops live operands before jumping instead
-    /// of spilling, unless an enclosing `finally` it crosses itself clears the stack (e.g. contains
-    /// a `try`). Transfers leaving a lambda node or targeting an unopened inner loop still spill.
+    /// A transfer to an open loop in the current frame (or an inner loop inside the checked
+    /// operand subtree) pops live operands before jumping instead of forcing an outer spill,
+    /// unless an enclosing `finally` it crosses itself clears the stack (e.g. contains a `try`).
+    /// Transfers leaving a lambda node or targeting an unopened inner loop still spill.
     fn loop_transfer_must_spill(
         &self,
         label: &Option<String>,
@@ -191,7 +240,8 @@ impl Emitter<'_> {
                     if !visited_finalizers.insert(finalizer) {
                         continue;
                     }
-                    let spills = self.must_spill_across_with(finalizer, visited_finalizers);
+                    let spills =
+                        self.must_spill_across_with(finalizer, visited_finalizers, &mut Vec::new());
                     visited_finalizers.remove(&finalizer);
                     if spills {
                         return true;
@@ -205,18 +255,61 @@ impl Emitter<'_> {
 
     /// The template of a lambda argument an inline call splices into this method. Creating the
     /// lambda does not emit that template; the splice does.
-    fn spliced_closure_must_spill(
-        &self,
+    fn spliced_closure_must_spill<'a>(
+        &'a self,
         argument: u32,
         visited_finalizers: &mut HashSet<u32>,
+        inner_loops: &mut Vec<Option<&'a str>>,
     ) -> bool {
         match self.ir.expr(argument) {
             IrExpr::Lambda {
                 inline_body: Some(body),
                 ..
-            } => self.must_spill_across_with(*body, visited_finalizers),
+            } => self.must_spill_across_with(*body, visited_finalizers, inner_loops),
             _ => false,
         }
+    }
+
+    /// Whether `e` is a suspend lambda's invocation spliced in place, a block that binds the
+    /// invocation's continuation, whose body suspends.
+    pub(super) fn is_suspending_lambda_invocation(&self, e: u32) -> bool {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(e) else {
+            return false;
+        };
+        if !stmts.iter().any(|&statement| {
+            matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::InlineLambdaContinuation { .. })
+            )
+        }) {
+            return false;
+        }
+        let mut pending = vec![e];
+        while let Some(expression) = pending.pop() {
+            if self.is_suspension_point(expression) || self.transformed_result(expression).is_some()
+            {
+                return true;
+            }
+            krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                pending.push(child)
+            });
+        }
+        false
+    }
+
+    /// Whether `e` is itself a suspension point of the method's machine or an inlined invoke.
+    pub(super) fn is_suspension_point(&self, e: u32) -> bool {
+        self.machine_suspensions.contains_key(&e) || self.is_inlined_invoke(e)
+    }
+
+    /// Whether `e` is, or has among its operands, a suspension point of the method's machine or an
+    /// inlined invoke.
+    pub(super) fn contains_suspension_point(&self, e: u32) -> bool {
+        let mut found = self.is_suspension_point(e);
+        krusty::ir::for_each_child(&self.ir.exprs, e, &mut |child| {
+            found = found || self.contains_suspension_point(child);
+        });
+        found
     }
 
     /// Whether operands already on the stack must be moved to temporaries before `e` is emitted.
@@ -224,12 +317,11 @@ impl Emitter<'_> {
     /// kotlinc keeps an operand prefix on the stack across ordinary branches in a later operand
     /// (an Elvis, a `when`, a comparison), and final-body dataflow carries it through every edge.
     /// Only a boundary that cannot carry it forces the spill: a handler, a suspension, or a
-    /// transfer to an enclosing loop (see `must_spill_across`). An inline call that loops or
-    /// branches does not spill the prefix here: the prefix stays on the stack while the call's
-    /// arguments are stored, and FixStack saves it above every local at the call's opening marker.
+    /// transfer to an enclosing loop (see `must_spill_across`). Loops and inline calls keep the
+    /// prefix on the stack while FixStack saves it at their markers.
     pub(super) fn spills_operand_prefix(&self, e: u32) -> bool {
         let mut visited_finalizers = HashSet::default();
-        self.must_spill_across_with(e, &mut visited_finalizers)
+        self.must_spill_across_with(e, &mut visited_finalizers, &mut Vec::new())
     }
 
     /// Whether an inline call's splice branches: its retained body has a jump, or an inlined
@@ -334,8 +426,19 @@ impl Emitter<'_> {
         F: FnMut(&mut Self, Ty, &mut CodeBuilder),
     {
         let mut inside_run = false;
-        if ops.iter().skip(1).any(|&o| self.spills_operand_prefix(o)) {
-            let temps = self.spill_sequenced_operands(ops, operand_use, false, code);
+        // Only the operands up to the last one that cannot carry its prefix are held in locals;
+        // the ones after it are evaluated onto the stack once the prefix is reloaded, as the
+        // reference compiler's stack fixing saves just what is live at the suspension.
+        let below = self.operand_base.len();
+        let spilled = self.operand_prefix_end(ops, below);
+        if let Some(last) = self.last_inlined_invoke(default_plan, ops, spilled, below) {
+            let (_, held) =
+                self.sequence_operands_across_inlined_invoke(ops, last, operand_use, code, adapt);
+            self.release_operand_spills(&held);
+            return;
+        }
+        if spilled > 0 {
+            let temps = self.spill_sequenced_operands(&ops[..spilled], operand_use, false, code);
             for (operand_index, (&(slot, t, _), _)) in temps.iter().zip(ops).enumerate() {
                 self.mark_synthesized_operand_run(
                     default_plan,
@@ -347,18 +450,270 @@ impl Emitter<'_> {
                 adapt(self, t, code);
             }
             self.release_operand_spills(&temps);
-        } else {
-            for (operand_index, &o) in ops.iter().enumerate() {
-                self.mark_synthesized_operand_run(
-                    default_plan,
-                    operand_index,
-                    &mut inside_run,
-                    code,
-                );
-                let source = self.emit_sequenced_operand(o, operand_index, operand_use, code);
-                adapt(self, source, code);
+        }
+        for (operand_index, &o) in ops.iter().enumerate().skip(spilled) {
+            self.mark_synthesized_operand_run(default_plan, operand_index, &mut inside_run, code);
+            let source = self.emit_sequenced_operand(o, operand_index, operand_use, code);
+            adapt(self, source, code);
+        }
+    }
+
+    /// The count of leading operands held in locals: up to and including the last one after the
+    /// first that cannot carry the operands before it.
+    fn operand_prefix_end(&self, ops: &[u32], below: usize) -> usize {
+        // An operand pushed before the first one (`below`) is already a prefix held on the stack.
+        ops.iter()
+            .enumerate()
+            .skip(usize::from(below == 0))
+            .filter(|&(_, &o)| self.spills_operand_prefix(o))
+            .map(|(index, _)| index + 1)
+            .next_back()
+            .unwrap_or(0)
+    }
+
+    /// Whether `value` is a binary operation whose operands are pushed across an inlined invoke.
+    pub(super) fn binary_operands_cross_inlined_invoke(&self, value: u32, below: usize) -> bool {
+        let IrExpr::PrimitiveBinOp { lhs, rhs, .. } = *self.ir.expr(value) else {
+            return false;
+        };
+        let ops = [lhs, rhs];
+        let spilled = self.operand_prefix_end(&ops, below);
+        self.last_inlined_invoke(None, &ops, spilled, below)
+            .is_some()
+    }
+
+    /// The last spilled operand when it is an invoke of an inline lambda parameter in a body kept
+    /// for inlining, or reads one's result through a cast, and a prefix of operands is held below
+    /// it.
+    fn last_inlined_invoke(
+        &self,
+        default_plan: Option<(u32, &[crate::default_call_operands::DefaultOperandOrigin])>,
+        ops: &[u32],
+        spilled: usize,
+        below: usize,
+    ) -> Option<LastInvoke> {
+        if default_plan.is_some() || spilled + below < 2 {
+            return None;
+        }
+        let last = ops[spilled - 1];
+        match self.inlined_invoke_scalar(last) {
+            Some(scalar) => Some(LastInvoke::Scalar(scalar)),
+            None => self.inlined_invoke_within(last).map(LastInvoke::Within),
+        }
+    }
+
+    /// The invoke of an inline lambda parameter that `e` reads the result of through casts and
+    /// coercions alone, such as a value class's `unbox-impl` of the cast result.
+    fn inlined_invoke_within(&self, e: u32) -> Option<u32> {
+        let mut current = e;
+        loop {
+            if self.is_inlined_invoke(current) {
+                return Some(current);
+            }
+            current = match self.ir.expr(current) {
+                IrExpr::TypeOp { arg, .. } => *arg,
+                IrExpr::Call {
+                    dispatch_receiver: Some(receiver),
+                    args,
+                    ..
+                } if args.is_empty() => *receiver,
+                _ => return None,
+            };
+        }
+    }
+
+    /// The scalar type of `value` when it is an invoke of an inline lambda parameter in a body kept
+    /// for inlining: the caller's lambda body may suspend, so the result stays the `Object` it
+    /// returns until the operands saved below it are loaded back.
+    pub(super) fn inlined_invoke_scalar(&self, value: u32) -> Option<Ty> {
+        let scalar = ir_ty_to_jvm(&self.value_ty(value));
+        (scalar.is_jvm_scalar() && self.is_inlined_invoke(self.without_implicit_coercions(value)))
+            .then_some(scalar)
+    }
+
+    /// Run the inlined invoke `value` and hold its result as the `Object` it returns.
+    pub(super) fn spill_erased_invoke_result(
+        &mut self,
+        value: u32,
+        code: &mut CodeBuilder,
+    ) -> (u16, Ty, TemporaryLease) {
+        let result = self.without_implicit_coercions(value);
+        self.emit_erased_suspension(value, code);
+        self.spill_operand(result, Ty::obj("java/lang/Object"), code)
+    }
+
+    /// Load the erased result held by [`Self::spill_erased_invoke_result`], narrowed to the type
+    /// the invoke has: unboxed for a scalar, cast for a reference. Answers that type.
+    pub(super) fn load_narrowed_invoke_result(
+        &mut self,
+        value: u32,
+        held: (u16, Ty, TemporaryLease),
+        code: &mut CodeBuilder,
+    ) -> Ty {
+        match self.inlined_invoke_scalar(value) {
+            Some(scalar) => {
+                let semantic = self.value_ty(value);
+                self.load_unboxed_invoke_result(semantic, held, scalar, code);
+                scalar
+            }
+            None => {
+                load(held.1, held.0, code);
+                let ty = self.value_ty(value);
+                self.narrow_on_stack(held.1, ty, code);
+                ty
             }
         }
+    }
+
+    /// Load the erased result held by [`Self::spill_erased_invoke_result`] and unbox it to `scalar`.
+    pub(super) fn load_unboxed_invoke_result(
+        &mut self,
+        semantic: Ty,
+        held: (u16, Ty, TemporaryLease),
+        scalar: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        load(held.1, held.0, code);
+        // The semantic result picks the accessor: an unsigned box is not a `Number`.
+        unbox_prim_from(
+            self.cw,
+            code,
+            held.1,
+            semantic_scalar_adapter(semantic, scalar),
+        );
+    }
+
+    /// Decide how a property write holds its receiver and value, and save what must be saved.
+    ///
+    /// A value that cannot carry the operand stack (a handler, suspension, or loop transfer) spills
+    /// BOTH operands in source order (receiver, then value) and reloads them: spilling only the
+    /// value would reverse observable side effects. An ordinary branchy value keeps the receiver on
+    /// the stack, as kotlinc does. A value whose operands are pushed across an inlined invoke leaves
+    /// the receiver beneath them: it is saved with them as the invoke is reached. An inlined invoke
+    /// as the value is held as the `Object` it returns, unboxed once the receiver is loaded back.
+    pub(super) fn plan_property_write_operands(
+        &mut self,
+        receiver: Option<u32>,
+        takes_receiver: bool,
+        value: u32,
+        code: &mut CodeBuilder,
+    ) -> PropertyWriteOperands {
+        let erased_scalar = self.inlined_invoke_scalar(value);
+        let receiver_below = takes_receiver
+            && erased_scalar.is_none()
+            && self.binary_operands_cross_inlined_invoke(value, usize::from(takes_receiver));
+        let spilled = if takes_receiver && !receiver_below && self.spills_operand_prefix(value) {
+            let receiver = receiver.expect("instance property writes have a dispatch receiver");
+            Some(if erased_scalar.is_some() {
+                let mut temps = self.spill_to_temps(&[receiver], code);
+                temps.push(self.spill_erased_invoke_result(value, code));
+                temps
+            } else {
+                self.spill_to_temps(&[receiver, value], code)
+            })
+        } else {
+            None
+        };
+        PropertyWriteOperands {
+            erased_scalar,
+            receiver_below,
+            spilled,
+        }
+    }
+
+    /// Sequence operands whose last spilled one invokes an inline lambda the caller replaces. The
+    /// operands below it are pushed first and saved top-first as the invoke is reached, and its
+    /// result is held as the `Object` it returns: the caller's lambda body may suspend, so the
+    /// result is unboxed only after the saved operands are loaded back, as kotlinc does.
+    fn sequence_operands_across_inlined_invoke<F>(
+        &mut self,
+        ops: &[u32],
+        last: LastInvoke,
+        operand_use: OperandUse<'_>,
+        code: &mut CodeBuilder,
+        mut adapt: F,
+    ) -> (Vec<Ty>, Vec<(u16, Ty, TemporaryLease)>)
+    where
+        F: FnMut(&mut Self, Ty, &mut CodeBuilder),
+    {
+        let mut pushed = Vec::with_capacity(ops.len());
+        let invoke = ops.len().min(
+            ops.iter()
+                .rposition(|&o| self.spills_operand_prefix(o))
+                .map_or(0, |i| i + 1),
+        ) - 1;
+        let base = std::mem::take(&mut self.operand_base);
+        let mut prefix_types: Vec<Ty> = base.clone();
+        for (index, &o) in ops[..invoke].iter().enumerate() {
+            self.operand_base = prefix_types.clone();
+            // An earlier invoke below the last is reached the same way: what is pushed is saved
+            // top-first, and loaded back with the invoke's result narrowed to its own type, to be
+            // saved again at the next one.
+            let source = if !prefix_types.is_empty()
+                && self.spills_operand_prefix(o)
+                && self.is_inlined_invoke(self.without_implicit_coercions(o))
+            {
+                let held = self.spill_pushed_operands(&prefix_types, code);
+                let raw = self.spill_erased_invoke_result(o, code);
+                for &(slot, t, _) in &held {
+                    load(t, slot, code);
+                }
+                let result = self.load_narrowed_invoke_result(o, raw, code);
+                let mut leases = held;
+                leases.push(raw);
+                self.release_operand_spills(&leases);
+                result
+            } else {
+                self.emit_sequenced_operand(o, index, operand_use, code)
+            };
+            self.operand_base.clear();
+            prefix_types.push(source);
+        }
+        let mut temps = self.spill_pushed_operands(&prefix_types, code);
+        let call = match last {
+            LastInvoke::Scalar(_) => self.without_implicit_coercions(ops[invoke]),
+            LastInvoke::Within(call) => call,
+        };
+        let erased = Ty::obj("java/lang/Object");
+        self.emit_erased_suspension(call, code);
+        temps.push(self.spill_operand(call, erased, code));
+        for (position, &(slot, t, _)) in temps[..base.len() + invoke].iter().enumerate() {
+            load(t, slot, code);
+            if position >= base.len() {
+                adapt(self, t, code);
+                pushed.push(t);
+            }
+        }
+        match last {
+            LastInvoke::Scalar(scalar) => {
+                load(erased, temps[base.len() + invoke].0, code);
+                // The semantic result picks the accessor: an unsigned box is not a `Number`.
+                let semantic = self.value_ty(ops[invoke]);
+                unbox_prim_from(
+                    self.cw,
+                    code,
+                    erased,
+                    semantic_scalar_adapter(semantic, scalar),
+                );
+                adapt(self, scalar, code);
+                pushed.push(scalar);
+            }
+            LastInvoke::Within(call) => {
+                // The operand reads the held result where it would have read the invoke's.
+                self.held_invoke_results
+                    .insert(call, (temps[base.len() + invoke].0, erased));
+                let source = self.emit_sequenced_operand(ops[invoke], invoke, operand_use, code);
+                self.held_invoke_results.remove(&call);
+                adapt(self, source, code);
+                pushed.push(source);
+            }
+        }
+        for (index, &o) in ops.iter().enumerate().skip(invoke + 1) {
+            let source = self.emit_sequenced_operand(o, index, operand_use, code);
+            adapt(self, source, code);
+            pushed.push(source);
+        }
+        (pushed, temps)
     }
 
     /// Evaluate `ops` into fresh temporaries, in order, each emitted against its consumer's
@@ -385,6 +740,24 @@ impl Emitter<'_> {
         in_place: bool,
         code: &mut CodeBuilder,
     ) -> Vec<(u16, Ty, TemporaryLease)> {
+        if !in_place {
+            let below = self.operand_base.len();
+            let spilled = self.operand_prefix_end(ops, below);
+            if let Some(last) = self.last_inlined_invoke(None, ops, spilled, below) {
+                // The operands are pushed across the invoke as a call's are, then all saved with
+                // the top of the stack first.
+                let (types, held) = self.sequence_operands_across_inlined_invoke(
+                    ops,
+                    last,
+                    operand_use,
+                    code,
+                    |_, _, _| {},
+                );
+                let temps = self.spill_pushed_operands_top_first(&types, code);
+                self.release_operand_spills(&held);
+                return temps;
+            }
+        }
         ops.iter()
             .enumerate()
             .map(|(operand_index, &o)| {
@@ -471,4 +844,15 @@ impl Emitter<'_> {
             self.emit_operands(&[lhs, rhs], code);
         }
     }
+}
+
+/// How a property write holds its receiver and value, from
+/// [`Emitter::plan_property_write_operands`].
+pub(super) struct PropertyWriteOperands {
+    /// The scalar type of a value that is an inlined invoke, held as an `Object`.
+    pub(super) erased_scalar: Option<Ty>,
+    /// The receiver stays on the stack beneath the operands pushed across an inlined invoke.
+    pub(super) receiver_below: bool,
+    /// The receiver (and value) saved in temporaries, when the value cannot carry the stack.
+    pub(super) spilled: Option<Vec<(u16, Ty, TemporaryLease)>>,
 }

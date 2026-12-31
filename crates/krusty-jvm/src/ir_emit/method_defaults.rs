@@ -240,6 +240,9 @@ pub(super) fn emit_default_stub(
     }
     code.ensure_locals(emitter.frame.max());
     code.link();
+    if emitter.run.emission_failed() {
+        return;
+    }
     // kotlinc's holder stub for a private member is `public static synthetic` (the private member
     // itself has no interface-side declaration, so nothing restricts the stub's reach).
     let access = if holder_private_dispatch {
@@ -338,7 +341,7 @@ pub(super) fn emit_primitive_box_if_needed(
 /// Whether `expr` already ends in a value-class `box-impl` (or its null-safe wrapper).
 /// kotlinc treats boxing an unboxed value class into a reference supertype default slot as
 /// the coercion itself and emits no trailing `checkcast` before storing the slot.
-pub(super) fn is_value_class_box_result(ir: &IrFile, expr: ExprId) -> bool {
+pub(crate) fn is_value_class_box_result(ir: &IrFile, expr: ExprId) -> bool {
     match ir.expr(expr) {
         IrExpr::Call { callee, .. } => match callee.as_ref() {
             Callee::ValueClassAdapter {
@@ -485,6 +488,29 @@ pub(super) fn signature_line(ir: &IrFile, fid: u32) -> Option<u32> {
     ir.function_position(fid).header_line()
 }
 
+/// Whether `expression` is, beneath the coercions and bottom value that carry it, a call of an
+/// inline function whose compiled body the backend splices.
+fn is_spliced_inline_call(ir: &IrFile, mut expression: ExprId) -> bool {
+    loop {
+        match ir.expr(expression) {
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => expression = *arg,
+            IrExpr::BottomValue { producer, .. } => expression = *producer,
+            IrExpr::Call { callee, .. } => {
+                return matches!(
+                    **callee,
+                    krusty::ir::Callee::Static { inline, .. }
+                        if inline != krusty::libraries::InlineKind::None
+                );
+            }
+            _ => return false,
+        }
+    }
+}
+
 pub(super) fn emit_default_param_overwrites(
     emitter: &mut Emitter<'_>,
     code: &mut CodeBuilder,
@@ -535,6 +561,11 @@ pub(super) fn emit_default_param_overwrites(
             }
             store(ty, slot, code);
             code.bind(skip);
+            // kotlinc forgets its last line after an inlined body (`markLineNumberAfterInlineIfNeeded`),
+            // so the stub's next mark is written even on the line the inlined default ran under.
+            if is_spliced_inline_call(emitter.ir, *expression) {
+                code.forget_line();
+            }
         }
     }
 }

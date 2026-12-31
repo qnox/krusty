@@ -1,18 +1,142 @@
+use super::streaming_signature_bridge::ProductionSignatureSemantics;
 use super::{
-    accessor_bodies, backing_field_binding, class_internal, enclosing_enum_entry_context,
-    enum_entry_member_signature, enum_entry_method_owner, lexical_context_receiver,
-    lexical_receiver_declaration, signature_from_resolved_function, type_name,
-    type_name_nested_child, Checker, CheckerModuleSymbols, CheckerScope, ClassCapturePlan,
-    ClassSig, CtorDelegationCall, EnumEntryStorage, ExprLowering, Ns, PlatformNarrowing,
-    ReceiverDeclarationRole, ResolvedConstructor, ResolvedCtorDelegation,
+    accessor_bodies, applied_symbol_hierarchy, backing_field_binding, class_internal,
+    enclosing_enum_entry_context, enum_entry_member_signature, enum_entry_method_owner,
+    lexical_context_receiver, lexical_receiver_declaration, signature_from_resolved_function,
+    type_name, type_name_nested_child, Checker, CheckerModuleSymbols, CheckerScope,
+    ClassCapturePlan, ClassSig, CtorDelegationCall, EnumEntryStorage, ExprLowering, Ns,
+    PlatformNarrowing, ReceiverDeclarationRole, ResolvedConstructor, ResolvedCtorDelegation,
     ResolvedCtorDelegationTarget, ResolvedEnumEntry, ScopeBinding, ScopeKind, ScopedProperty,
-    SourceConstructorSelection, TParams,
+    SourceConstructorSelection, SymbolTable, TParams,
 };
 use crate::ast::{
     AstEnumEntry, ClassDecl, ClassInit, Decl, DeclId, ExprId, FunBody, FunDecl, PropDecl,
 };
+use crate::fir::{DeclarationId, DeclarationKind, SignatureScope, StreamedHeaderModule};
+use crate::libraries::Callables;
 use crate::symbol_resolver::ScopedValue;
-use crate::types::{Ty, TypeName};
+use crate::symbol_source::SymbolSource;
+use crate::types::{Ty, TypeName, Visibility};
+
+/// Whether a header declaration is an enum entry, which owns its body's members and has no
+/// classifier of its own.
+pub(super) fn is_enum_entry(headers: &StreamedHeaderModule, declaration: DeclarationId) -> bool {
+    headers
+        .declarations
+        .anchor(declaration)
+        .is_some_and(|anchor| anchor.kind == DeclarationKind::EnumEntry)
+}
+
+/// The enum entry whose body lexically encloses `declaration`.
+pub(super) fn enclosing_entry(
+    headers: &StreamedHeaderModule,
+    declaration: DeclarationId,
+) -> Option<DeclarationId> {
+    std::iter::successors(Some(declaration), |&declaration| {
+        headers.declarations.anchor(declaration)?.owner
+    })
+    .find(|&declaration| is_enum_entry(headers, declaration))
+}
+
+/// Whether `classifier` declares or inherits a property `name`. A classifier declared in an entry
+/// body is an implicit receiver nearer than the entry, so such a property hides the entry's.
+pub(super) fn declares_property(
+    source: &dyn SymbolSource,
+    classifier: TypeName,
+    name: &str,
+) -> bool {
+    applied_symbol_hierarchy(source, Ty::obj_name(classifier))
+        .into_iter()
+        .any(|(owner, _, depth)| {
+            source
+                .classifier_for_hierarchy(owner)
+                .is_some_and(|declaring| {
+                    declaring
+                        .declared_callables
+                        .get(name)
+                        .into_iter()
+                        .flat_map(Callables::properties)
+                        .any(|property| depth == 0 || property.visibility != Visibility::Private)
+                })
+        })
+}
+
+/// The enclosing enum entry, when nothing nearer than it declares a property `spelling`: a
+/// classifier declared in the entry body is its own implicit receiver, and its members, inherited
+/// ones included, hide the entry's.
+fn entry_declaring_scope(
+    headers: &StreamedHeaderModule,
+    table: &SymbolTable,
+    scope: SignatureScope,
+    spelling: &str,
+) -> Option<DeclarationId> {
+    let entry = enclosing_entry(headers, scope.owner)?;
+    let module = crate::module_symbols::ModuleSymbols::for_file(table, scope.source.raw());
+    let source = crate::symbol_source::CompositeSource::new(vec![
+        &module as &dyn SymbolSource,
+        &*table.libraries as &dyn SymbolSource,
+    ]);
+    let hidden = std::iter::successors(Some(scope.owner), |&declaration| {
+        headers.declarations.anchor(declaration)?.owner
+    })
+    .take_while(|&declaration| declaration != entry)
+    .filter_map(|declaration| {
+        table
+            .classes
+            .values()
+            .find(|class| class.stable_declaration == Some(declaration))
+    })
+    .any(|class| declares_property(&source, class.internal, spelling));
+    (!hidden).then_some(entry)
+}
+
+/// Stable declaration selected by an enum-entry property's own member scope.
+///
+/// Entry-body properties belong to the anonymous entry subclass rather than the parent enum's
+/// nominal member table. Compact signature evaluation therefore follows the header ownership
+/// edge directly and demands the selected declaration, preserving lazy dependencies such as
+/// `override val value = value3` without retaining the entry AST.
+pub(super) fn entry_property(
+    semantics: &ProductionSignatureSemantics<'_>,
+    scope: SignatureScope,
+    spelling: &str,
+) -> Option<DeclarationId> {
+    let headers = semantics.headers;
+    let entry = entry_declaring_scope(headers, semantics.table, scope, spelling)?;
+    headers.owned_stubs(entry).find_map(|stub| {
+        (stub.kind == DeclarationKind::Property
+            && stub
+                .lookup_name
+                .and_then(|name| headers.lookup_names.get(name))
+                == Some(spelling))
+        .then_some(stub.id)
+    })
+}
+
+/// The functions of that name declared by the enclosing enum-entry body.
+pub(super) fn entry_callables(
+    headers: &StreamedHeaderModule,
+    scope: SignatureScope,
+    spelling: &str,
+) -> Vec<DeclarationId> {
+    let Some(entry) = enclosing_entry(headers, scope.owner) else {
+        return Vec::new();
+    };
+    headers
+        .stubs
+        .iter()
+        .filter_map(|stub| {
+            let anchor = headers.declarations.anchor(stub.id)?;
+            (stub.kind == DeclarationKind::Function
+                && anchor.owner == Some(entry)
+                && stub
+                    .lookup_name
+                    .and_then(|name| headers.lookup_names.get(name))
+                    == Some(spelling))
+            .then_some(stub.id)
+        })
+        .collect()
+}
 
 pub(super) struct EnumEntryCheckContext<'a> {
     pub(super) class: &'a ClassDecl,
@@ -1199,6 +1323,9 @@ impl Checker<'_> {
         expression: ExprId,
         name: &str,
     ) -> Option<Ty> {
+        if let Some(ty) = self.imported_classifier_property(expression, name) {
+            return Some(ty);
+        }
         let mut values = self.resolver().nearest_scope_level_values(name);
         let mut seen = Vec::new();
         values.retain(|value| match value {
@@ -1262,6 +1389,51 @@ impl Checker<'_> {
                     })
             }
         }
+    }
+
+    /// `import pkg.SomeEnum.entries` (or an alias of it): the explicit import names the enum's
+    /// synthetic classifier property, which has no declaration of its own for the import scope
+    /// to bind. The import scope has already resolved the owner path and alias to stable
+    /// identities; [`crate::libraries::ImplicitClassifierProperty`] decides what the name is.
+    pub(super) fn imported_classifier_property(
+        &mut self,
+        expression: ExprId,
+        name: &str,
+    ) -> Option<Ty> {
+        let mut targets = self
+            .function_import_scope
+            .explicit_targets(name)
+            .into_iter()
+            .filter_map(|(namespace, declared_name)| {
+                let crate::symbol_source::SymbolNamespace::Classifier(owner) = namespace else {
+                    return None;
+                };
+                // A property the owner declares itself (a Java static field named `entries`)
+                // is the import's value; the synthetic classifier property only fills a gap.
+                if self
+                    .resolver()
+                    .associated_property(owner, &declared_name)
+                    .is_some()
+                {
+                    return None;
+                }
+                self.classifier_property_for_owner(owner, &declared_name)
+            })
+            .collect::<Vec<_>>();
+        if targets.len() != 1 {
+            return None;
+        }
+        let (owner, property) = targets.pop()?;
+        let crate::libraries::ImplicitClassifierProperty::EnumEntries = property.operation;
+        let ty = property.ty;
+        self.expr_lowers.insert(
+            expression,
+            ExprLowering::ClassifierPropertyRead {
+                owner,
+                property: Box::new(property),
+            },
+        );
+        Some(self.set(expression, ty))
     }
 
     /// The synthetic classifier property on the owner the scope tower already selected.

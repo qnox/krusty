@@ -71,10 +71,11 @@ impl Checker<'_> {
     pub(super) fn instance_reference_expectation(
         &self,
         shape: &'static crate::types::FnSig,
-    ) -> InstanceReferenceExpectation {
+    ) -> InstanceReferenceExpectation<'static> {
         InstanceReferenceExpectation {
             shape,
             type_variable_inputs: self.reference_type_variable_inputs_resolving(&shape.params),
+            integer_literal_bounds: crate::fir::IntegerLiteralBounds::empty(),
         }
     }
 

@@ -11,7 +11,7 @@ use krusty_plugin_api::{ModuleIrPlugin, ModuleIrRefusal};
 
 use crate::adapter;
 use crate::environment::Environment;
-use crate::fir::{ClassHeader, ClassStatus};
+use crate::fir::{GeneratedDeclarations, ModuleHeaders, ModuleStatuses};
 use crate::process::{HostProcess, EXIT_GRACE};
 use crate::protocol::{self, LoadedPlugin, Reply, Request, PROTOCOL};
 use crate::provision::HostRuntime;
@@ -255,15 +255,30 @@ impl Host {
     }
 
     /// Asks the loaded plugins' FIR status transformers, as kotlinc's status phase does, what
-    /// modality each class in `headers` and each of its functions ends with, over a FIR session built
-    /// from those headers alone. The answers are in the order the headers were sent; a declaration no
-    /// transformer wants keeps the modality it was sent with. A predicate the host does not evaluate
-    /// refuses the request by name.
-    pub fn fir_statuses(&mut self, headers: &[ClassHeader]) -> Result<Vec<ClassStatus>, HostError> {
+    /// each declaration in `headers` ends with, over a FIR session built from those headers alone.
+    /// The answers are in the order the headers were sent; a declaration no transformer wants keeps
+    /// what it was sent with. A predicate the host does not evaluate, or a change other than to
+    /// modality or `override`, refuses the request by name.
+    pub fn fir_statuses(&mut self, headers: &ModuleHeaders) -> Result<ModuleStatuses, HostError> {
         match self.exchange(&Request::FirStatus(headers))? {
             Reply::FirStatuses(statuses) => Ok(statuses),
             Reply::Failed(message) => Err(HostError::Plugin { message }),
             _ => Err(unexpected("fir-status")),
+        }
+    }
+
+    /// Runs the loaded plugins' FIR declaration generators over the declarations in `headers`, as
+    /// sources of a kotlinc session over the open session's classpath, and returns every
+    /// declaration they generated. A generated declaration krusty cannot carry refuses the request
+    /// by name.
+    pub fn fir_generate(
+        &mut self,
+        headers: &ModuleHeaders,
+    ) -> Result<GeneratedDeclarations, HostError> {
+        match self.exchange(&Request::FirGenerate(headers))? {
+            Reply::FirGenerated(generated) => Ok(generated),
+            Reply::Failed(message) => Err(HostError::Plugin { message }),
+            _ => Err(unexpected("fir-generate")),
         }
     }
 

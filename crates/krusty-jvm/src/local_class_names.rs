@@ -85,8 +85,18 @@ fn declaration_path(
         Some(IrLocalClassOwner::External(owner)) => qualified_name(owner),
         None => qualified_name(provenance.source.facade(facade)),
     };
-    push_declaration_tail(&mut path, provenance, &provenance.parents);
+    push_declaration_tail(&mut path, provenance, row_parents(&provenance.parents));
     path
+}
+
+/// The declarations a row's qualified name runs through. kotlinc lifts a class written in a member
+/// initializer to the class itself before it names the row, so only a constructor's own classes
+/// keep `<init>` there.
+fn row_parents(parents: &[EnclosingDeclaration]) -> &[EnclosingDeclaration] {
+    match parents.split_first() {
+        Some((EnclosingDeclaration::MemberInitializer, nested)) => nested,
+        _ => parents,
+    }
 }
 
 fn interface_companion_keeps_initializer(ir: &IrFile, outer: TypeName, companion: ClassId) -> bool {
@@ -203,10 +213,14 @@ pub(crate) fn realize_copied_lambda_class_names(
             Some((
                 function,
                 provenance_name(provenance, &facade, ir, &mut physical),
+                declaration_path(provenance, &facade, ir),
             ))
         })
         .collect::<Vec<_>>();
-    ir.lambda_class_names.extend(lambdas);
+    for (function, name, path) in lambdas {
+        ir.lambda_class_names.insert(function, name);
+        ir.declaration_paths.insert(name, path);
+    }
     let references = ir
         .callable_reference_provenance
         .iter()
@@ -286,11 +300,16 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             Some(IrLocalClassOwner::External(owner)) => Some(owner),
             None => None,
         };
+        let in_member_initializer =
+            provenance.parents.first() == Some(&EnclosingDeclaration::MemberInitializer);
         let lambdas = std::iter::successors(class.exact_nested_owner(), |owner| {
             owner.exact_nested_owner()
         })
         .take_while(|&owner| Some(owner) != lexical_owner)
         .filter_map(|owner| match lambda_classes.get(&owner).copied() {
+            // Lifting a class out of a member initializer takes it out of that initializer's
+            // lambdas too, whether they are inlined there or lifted to methods of their own.
+            Some(Some(_)) if in_member_initializer => Some(LambdaParent::Elided),
             Some(Some(lifted)) => Some(LambdaParent::Lifted(lifted)),
             Some(None) => Some(if ir.class_id_by_name(owner).is_some() {
                 LambdaParent::Class
@@ -311,13 +330,17 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             continue;
         };
         let mut lexical_tail = String::new();
-        push_declaration_tail(&mut lexical_tail, provenance, &provenance.parents);
+        push_declaration_tail(
+            &mut lexical_tail,
+            provenance,
+            row_parents(&provenance.parents),
+        );
         if let Some(owner) = path.strip_suffix(&lexical_tail) {
             let mut path = updated_owner.map_or_else(|| owner.to_owned(), String::clone);
             push_declaration_tail(
                 &mut path,
                 provenance,
-                parents.as_deref().unwrap_or(&provenance.parents),
+                row_parents(parents.as_deref().unwrap_or(&provenance.parents)),
             );
             updated.insert(class, path);
         }
@@ -815,7 +838,9 @@ mod tests {
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             },
         );
 

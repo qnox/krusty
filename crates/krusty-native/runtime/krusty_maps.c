@@ -652,6 +652,41 @@ static kt_int kt_find_key(KMap *map, KRef key) {
     }
 }
 
+/* `findKey` for a key that is a `Long` or an `Int` the caller holds as a number: the index of the
+   key boxing it would find, -1 for none. The slot and the probe path are the ones `findKey` takes
+   for that box, since a `Long` hashes to its two halves folded and an `Int` to itself. A key of
+   the same class on the path is compared by its number, which is all its `equals` reads. A key of
+   any other class is asked by `equals`, as `findKey` asks it, and that takes the box: `undecided`
+   is then set and the caller asks `findKey`. */
+static kt_int kt_find_number_key(KMap *map, const KType *type, kt_long number,
+                                 kt_boolean *undecided) {
+    uint64_t bits = (uint64_t)number;
+    kt_int code = type == &kt_type_long ? (kt_int)(uint32_t)(bits ^ (bits >> 32)) : (kt_int)number;
+    kt_int hash = (kt_int)(((uint32_t)code * (uint32_t)KT_MAGIC) >> map->hash_shift);
+    kt_int probes_left = map->max_probe_distance;
+    for (;;) {
+        kt_int index = kt_ints(map->hashes)[hash];
+        if (index == 0) {
+            return KT_TOMBSTONE;
+        }
+        KRef key = kt_refs(map->keys)[index - 1];
+        if (key != NULL && key->header.type != type) {
+            *undecided = true;
+            return KT_TOMBSTONE;
+        }
+        if (key != NULL &&
+            (type == &kt_type_long ? key->as.long_value : (kt_long)key->as.int_value) == number) {
+            return index - 1;
+        }
+        if (--probes_left < 0) {
+            return KT_TOMBSTONE;
+        }
+        if (hash-- == 0) {
+            hash = kt_hash_size(map) - 1;
+        }
+    }
+}
+
 /* `findValue`: the LAST index whose value the stored value's `equals` finds `value`, -1 for none
    and when a call raised. */
 static kt_int kt_find_value(KMap *map, KRef value) {
@@ -940,6 +975,38 @@ static KRef kt_step(KMapIterator *iterator, const KType *type) {
     KRef result = kt_yielded(type, (KMap *)iterator->map, index);
     kt_init_next(iterator);
     return result;
+}
+
+kt_boolean kt_is_map_iterator(KRef value) {
+    return value != NULL && (value->header.type == &kt_type_keys_iterator ||
+                             value->header.type == &kt_type_values_iterator ||
+                             value->header.type == &kt_type_entries_iterator);
+}
+
+/* `HashMap.Itr.remove`: removes the entry `next()` last answered. As Kotlin/Native's does, it
+   raises `ConcurrentModificationException` when the map changed under the iterator other than
+   through this iterator, and `IllegalStateException` when there is no such entry yet or it was
+   already removed. */
+void kt_map_iterator_remove(KRef self) {
+    KMapIterator *iterator = (KMapIterator *)self;
+    KMap *map = (KMap *)iterator->map;
+    if (!kt_map_check_mutable(map)) {
+        return;
+    }
+    if (map->modifications != iterator->expected) {
+        kt_throw(kt_throwable_new(&kt_type_concurrent_modification_exception, NULL));
+        return;
+    }
+    if (iterator->last < 0) {
+        kt_illegal_state(kt_string_utf8("Call next() before removing element from the iterator.", 55));
+        return;
+    }
+    kt_remove_entry_at(map, iterator->last);
+    if (kt_map_raised()) {
+        return;
+    }
+    iterator->last = -1;
+    iterator->expected = map->modifications;
 }
 
 static KRef kt_map_iterator_next(KRef self) {
@@ -1257,6 +1324,82 @@ kt_boolean kt_set_contains(KRef self, KRef value) {
         return entry != NULL && kt_contains_entry(map, entry, &index);
     }
     return kt_find_key(map, value) >= 0;
+}
+
+/* `contains`, `containsKey` and `get` at a site whose key is a `Long` or an `Int` not yet boxed.
+   A hash map or hash set the runtime made is asked with the number; an empty one holds nothing;
+   and everything else -- a view, a class of the program, a key of another class on the probe
+   path -- is handed the box it would have been handed. */
+static kt_boolean kt_number_key_index(KRef self, const KType *type, kt_long number, kt_int *index) {
+    if (self == NULL ||
+        (self->header.type != &kt_type_hash_map && self->header.type != &kt_type_hash_set)) {
+        return false;
+    }
+    kt_boolean undecided = false;
+    *index = kt_find_number_key((KMap *)self, type, number, &undecided);
+    return !undecided;
+}
+
+kt_boolean kt_set_contains_long(KRef self, kt_long value) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return false;
+    }
+    return kt_number_key_index(self, &kt_type_long, value, &index)
+               ? index >= 0
+               : kt_set_contains(self, kt_box_long(value));
+}
+
+kt_boolean kt_set_contains_int(KRef self, kt_int value) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return false;
+    }
+    return kt_number_key_index(self, &kt_type_int, value, &index)
+               ? index >= 0
+               : kt_set_contains(self, kt_box_int(value));
+}
+
+kt_boolean kt_map_contains_key_long(KRef self, kt_long key) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return false;
+    }
+    return kt_number_key_index(self, &kt_type_long, key, &index)
+               ? index >= 0
+               : kt_map_contains_key(self, kt_box_long(key));
+}
+
+kt_boolean kt_map_contains_key_int(KRef self, kt_int key) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return false;
+    }
+    return kt_number_key_index(self, &kt_type_int, key, &index)
+               ? index >= 0
+               : kt_map_contains_key(self, kt_box_int(key));
+}
+
+KRef kt_map_get_long(KRef self, kt_long key) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return NULL;
+    }
+    if (!kt_number_key_index(self, &kt_type_long, key, &index)) {
+        return kt_map_get(self, kt_box_long(key));
+    }
+    return index < 0 ? NULL : kt_refs(((KMap *)self)->values)[index];
+}
+
+KRef kt_map_get_int(KRef self, kt_int key) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return NULL;
+    }
+    if (!kt_number_key_index(self, &kt_type_int, key, &index)) {
+        return kt_map_get(self, kt_box_int(key));
+    }
+    return index < 0 ? NULL : kt_refs(((KMap *)self)->values)[index];
 }
 
 /* `checkIsMutable` on a set or a map's view, which `addAll` asks before reading its argument. */

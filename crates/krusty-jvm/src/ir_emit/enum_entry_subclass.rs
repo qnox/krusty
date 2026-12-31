@@ -38,6 +38,7 @@ pub(super) fn emit_enum_entry_subclass(
             .map(|(_, parameter)| parameter.as_str())
             .or(field.type_param.as_deref());
         let signature = signature_formatter
+            .for_field(c, &field.name)
             .field_signature(
                 &field.ty,
                 type_parameter,
@@ -45,7 +46,7 @@ pub(super) fn emit_enum_entry_subclass(
             )
             .filter(|_| !field.is_property_delegate());
         let field_ann = field_visibility::publishes_field_nullability(c, field_index)
-            .then(|| declared_field_annotation(c, field_index))
+            .then(|| declared_field_annotation(ir, c, field_index))
             .flatten();
         cw.add_field_late_sig(
             acc,
@@ -117,21 +118,25 @@ pub(super) fn emit_enum_entry_subclass(
                 .chain(c.init_body),
         );
         e.this_uninitialized = true;
+        // Inline code in the constructor declares its locals in it, as in any method.
+        e.record_locals = true;
         let receiver = e.frame.enter(FrameKey::Receiver, Ty::obj_name(c.fq_name));
         e.slots.insert(0, (receiver, Ty::obj_name(c.fq_name))); // `this`
         for (index, &ty) in enum_prefix.iter().enumerate() {
             e.frame.enter(FrameKey::Parameter(index as u16), ty);
         }
-        for &statement in &c.super_arg_prelude {
-            e.emit(statement, &mut ctor);
-        }
-        e.emit_constructor_delegation_arguments(
-            &c.super_args,
-            &c.super_ctor_params,
-            &enum_prefix,
-            None,
-            &mut ctor,
-        );
+        e.with_implicit_callable_scope(|e| {
+            for &statement in &c.super_arg_prelude {
+                e.emit(statement, &mut ctor);
+            }
+            e.emit_constructor_delegation_arguments(
+                &c.super_args,
+                &c.super_ctor_params,
+                &enum_prefix,
+                None,
+                &mut ctor,
+            );
+        });
         let mut super_params = enum_prefix.to_vec();
         super_params.extend(jvm_tys(&c.super_ctor_params));
         let super_defaults = ir
@@ -178,7 +183,12 @@ pub(super) fn emit_enum_entry_subclass(
         .iter()
         .map(|&(pc, line)| (pc, u32::from(line)))
         .collect();
-    ctor_lines.dedup_by(|next, prev| next.1 == prev.1);
+    // The caller's line written again after an inlined body stays beside an equal entry.
+    let restored = ctor
+        .inlined_line_marks()
+        .map(|(pc, line)| (pc, u32::from(line)))
+        .collect::<Vec<_>>();
+    ctor_lines.dedup_by(|next, prev| next.1 == prev.1 && !restored.contains(next));
     ctor.ret_void();
     ctor.ensure_locals(ctor_max);
     ctor.link();
@@ -202,7 +212,10 @@ pub(super) fn emit_enum_entry_subclass(
         ),
         ("$enum$ordinal".to_string(), "I".to_string(), 2),
     ];
+    let body_locals = constructor_initialization::sized_local_entries(&ctor);
+    cw.reserve_ranged_local_names(&body_locals);
     cw.set_method_debug("<init>", &ctor_desc, None, &locals);
+    cw.prepend_ranged_locals("<init>", &ctor_desc, &body_locals);
     cw.set_method_lines("<init>", &ctor_desc, &ctor_lines);
 
     // Source properties own both their default and custom accessors, so neither can overtake

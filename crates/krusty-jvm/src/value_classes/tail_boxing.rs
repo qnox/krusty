@@ -31,6 +31,13 @@ pub(super) fn box_tail(ir: &mut IrFile, id: ExprId, x: TypeName) {
                 box_tail(ir, r, x);
             }
         }
+        IrExpr::Try { .. } => {
+            let branches: Vec<ExprId> =
+                krusty::ir::selected_values(&ir.exprs[id as usize]).collect();
+            for branch in branches {
+                box_tail(ir, branch, x);
+            }
+        }
         IrExpr::Block { value: Some(v), .. } => {
             let v = *v;
             box_tail(ir, v, x);
@@ -113,6 +120,66 @@ pub(super) fn restore_boxed_suspension_tails(
     }
 }
 
+/// The expressions a `when` in tail position can complete with: the values it merges, and the
+/// `return`s that leave from a branch without reaching the merge.
+fn branch_tails(ir: &IrFile, id: ExprId, values: &mut Vec<ExprId>, returns: &mut Vec<ExprId>) {
+    match &ir.exprs[id as usize] {
+        IrExpr::When { branches, .. } => {
+            for (_, branch) in branches {
+                branch_tails(ir, *branch, values, returns);
+            }
+        }
+        IrExpr::Block {
+            value: Some(tail), ..
+        } => branch_tails(ir, *tail, values, returns),
+        IrExpr::Block { value: None, stmts } => {
+            if let Some(&last) = stmts.last() {
+                branch_tails(ir, last, values, returns);
+            }
+        }
+        IrExpr::Return(_) => returns.push(id),
+        IrExpr::Throw { .. } => {}
+        _ => values.push(id),
+    }
+}
+
+/// Box a `when` in reference tail position. When every branch hands over the carrier, kotlinc
+/// merges the carriers and boxes the result once. A branch that already holds the box keeps it,
+/// and the others are boxed one by one.
+fn box_ref_branches(ir: &mut IrFile, id: ExprId, x: TypeName, inputs: ReprInputs<'_>) {
+    let (mut values, mut returns) = (Vec::new(), Vec::new());
+    branch_tails(ir, id, &mut values, &mut returns);
+    let carriers_only = !values.is_empty()
+        && values
+            .iter()
+            .all(|&value| !inputs.over(ir).is_boxed_vc(value, x));
+    if let Some(carrier) = inputs.under.get(&x).filter(|_| carriers_only) {
+        let carrier = erase(carrier, inputs.under);
+        for leave in returns {
+            box_ref_tail(ir, leave, x, inputs);
+        }
+        ir.set_physical_type(id, carrier);
+        box_wrap(ir, id, x);
+        return;
+    }
+    let when = match ir.exprs[id as usize] {
+        IrExpr::Block {
+            value: Some(value), ..
+        } => value,
+        _ => id,
+    };
+    let IrExpr::When { branches, .. } = &ir.exprs[when as usize] else {
+        return;
+    };
+    let results: Vec<ExprId> = branches.iter().map(|(_, result)| *result).collect();
+    for result in results {
+        box_ref_tail(ir, result, x, inputs);
+    }
+    // The branches now hand over boxes. A result typed as the carrier, recorded or inferred,
+    // would make the emitter unbox each of them again.
+    ir.set_physical_type(when, Ty::obj_name(x));
+}
+
 /// Box the tail of `id` to value class `X` for a REFERENCE-slot return (a lambda's `Object`-returning
 /// `invoke`): recurse `when`/block/`return` tails, and box any tail value that is not ALREADY a boxed `X`.
 /// Unlike [`box_tail`] (which only boxes the syntactic `constructor-impl`/`unbox-impl` forms), this boxes
@@ -131,11 +198,12 @@ pub(super) fn box_ref_tail(ir: &mut IrFile, id: ExprId, x: TypeName, inputs: Rep
         return;
     }
     match &ir.exprs[id as usize] {
-        IrExpr::When { branches, .. } => {
-            let rs: Vec<ExprId> = branches.iter().map(|(_, r)| *r).collect();
-            for r in rs {
-                box_ref_tail(ir, r, x, inputs);
-            }
+        IrExpr::When { .. } => box_ref_branches(ir, id, x, inputs),
+        // `subject ?: fallback` is a temporary and the `when` over it, which stay one expression.
+        IrExpr::Block { value: Some(v), .. }
+            if matches!(ir.exprs[*v as usize], IrExpr::When { .. }) =>
+        {
+            box_ref_branches(ir, id, x, inputs)
         }
         IrExpr::Block { value: Some(v), .. } => {
             let v = *v;
@@ -181,6 +249,32 @@ fn reference_tail_carrier(ir: &IrFile, id: ExprId, target: TypeName) -> Option<T
     .then_some(carrier)
 }
 
+/// Return the callable scope of a lambda's body from under the empty block that eliding the body's
+/// conversion leaves around it. Closing that block would end the body's locals ahead of the lambda's
+/// return, which they cover.
+fn restore_body_scope(ir: &mut IrFile, body: ExprId) {
+    let returned = match &ir.exprs[body as usize] {
+        IrExpr::Block { stmts, value: None } => match stmts[..] {
+            [only] => only,
+            _ => return,
+        },
+        IrExpr::Return(Some(_)) => body,
+        _ => return,
+    };
+    let IrExpr::Return(Some(result)) = ir.exprs[returned as usize] else {
+        return;
+    };
+    if let IrExpr::Block {
+        stmts,
+        value: Some(scope),
+    } = &ir.exprs[result as usize]
+    {
+        if stmts.is_empty() && ir.callable_scopes.contains(scope) {
+            ir.exprs[returned as usize] = IrExpr::Return(Some(*scope));
+        }
+    }
+}
+
 pub(super) fn box_lambda_tail(
     ir: &mut IrFile,
     impl_fn: u32,
@@ -188,6 +282,7 @@ pub(super) fn box_lambda_tail(
     inputs: ReprInputs<'_>,
     fresh: &mut u32,
 ) {
+    restore_body_scope(ir, body);
     let orig_ret = inputs.rets[impl_fn as usize];
     if let Some(x) = orig_ret
         .non_null()

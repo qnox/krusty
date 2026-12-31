@@ -5,7 +5,7 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use super::expression_copy::InheritedFacts;
-use super::{ExprId, IrExpr, IrFile, IrTypeOp};
+use super::{ExprId, IrExpr, IrFile, IrTypeOp, IrWhenOrigin};
 
 /// A line of an external inline declaration's own body, attributed at a lowered expression: the
 /// dependency's source file and the path its lines map under, the line there, and the call-site
@@ -20,6 +20,9 @@ pub struct IrExternalFrameLine {
     /// A line of the same body its table opens again where this declaration stores its value
     /// (kotlinc restated it there after an inlined call), copied as the inliner copies it.
     pub store_line: Option<u32>,
+    /// The line is written again even when it is the one already marked, as the body's own
+    /// table restates it there and the inliner copies every entry.
+    pub restate: bool,
 }
 
 /// Where the `return` a `Unit` body is completed with takes its source line.
@@ -114,6 +117,11 @@ impl IrFile {
             .insert(returned, line);
     }
 
+    /// Forget `returned`'s closing-brace line: a return a plugin builds without offsets.
+    pub(crate) fn clear_fallthrough_return_line(&mut self, returned: ExprId) {
+        self.generated_lines.fallthrough_returns.remove(&returned);
+    }
+
     pub fn fallthrough_return_line(&self, returned: ExprId) -> Option<u32> {
         self.generated_lines
             .fallthrough_returns
@@ -195,6 +203,16 @@ impl IrFile {
     /// edges: this is consumer ownership recorded after lowering, not a search for an arbitrary
     /// invocation inside the initializer.
     pub(crate) fn mark_early_inline_result_adaptation(&mut self, expression: ExprId) {
+        self.mark_inline_result_adaptation_early(expression, false);
+    }
+
+    /// As [`Self::mark_early_inline_result_adaptation`] for a consumer that holds a safe call's
+    /// value in a temporary (an elvis's left side): the value is its selector's.
+    pub(crate) fn mark_early_safe_call_result_adaptation(&mut self, expression: ExprId) {
+        self.mark_inline_result_adaptation_early(expression, true);
+    }
+
+    fn mark_inline_result_adaptation_early(&mut self, expression: ExprId, through_safe_call: bool) {
         let mut current = expression;
         let mut expansion = None;
         loop {
@@ -226,6 +244,14 @@ impl IrFile {
                     arg,
                     ..
                 } => *arg,
+                // A safe call's value is its selector's, on the non-null branch.
+                IrExpr::When {
+                    branches,
+                    origin: IrWhenOrigin::SafeCallGuard { .. },
+                } if through_safe_call => match branches.as_slice() {
+                    [_, (None, selector)] => *selector,
+                    _ => return,
+                },
                 _ => return,
             };
         }

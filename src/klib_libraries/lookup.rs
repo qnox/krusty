@@ -119,7 +119,15 @@ pub(super) fn declared_symbols(
                 Some(language_function_record(identities, function)),
                 Some(ClassifierDeclaration::Ordinary(function.identity())),
             ),
-            None => (None, None, None),
+            None => match declared_identity {
+                // A C struct a library forward-declares has a class no KLIB serializes.
+                Some(identity) if inventory.is_forward_declared_struct(identity) => (
+                    Some(identity),
+                    Some(crate::libraries::forward_declarations::struct_class(name)),
+                    Some(ClassifierDeclaration::Ordinary(identity)),
+                ),
+                _ => (None, None, None),
+            },
         },
     };
     let (overloads, properties) = match namespace {

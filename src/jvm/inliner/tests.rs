@@ -115,6 +115,7 @@ fn inline_plain(
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
 }
@@ -485,26 +486,6 @@ fn a_loop_or_a_handler_needs_an_empty_stack() {
 }
 
 #[test]
-fn only_another_modules_when_mappings_read_is_a_shape_to_regenerate() {
-    let mut node = MethodNode::new(ACC_STATIC, "w", "()I");
-    node.nodes = vec![
-        Node::Insn(Insn::Field {
-            op: 0xb2,
-            owner: "DeclarationKt$WhenMappings".into(),
-            name: "$EnumSwitchMapping$0".into(),
-            desc: "[I".into(),
-        }),
-        op(0xbe),
-        op(0xac),
-    ];
-    assert_eq!(
-        unsupported_shape(&node, false),
-        Some(UnsupportedShape::WhenMappings)
-    );
-    assert_eq!(unsupported_shape(&node, true), None);
-}
-
-#[test]
 fn intrinsic_rewrites_require_the_exact_jvm_method_shape() {
     let method = |name: &str, desc: &str, interface: bool| {
         Node::Insn(Insn::Method {
@@ -520,11 +501,11 @@ fn intrinsic_rewrites_require_the_exact_jvm_method_shape() {
     // The exact marker is not refused here: the anonymous class it guards is copied and the
     // marker is removed. A different descriptor or an interface call is not that marker.
     reified.nodes = vec![method("needClassReification", "()V", false)];
-    assert_eq!(unsupported_shape(&reified, false), None);
+    assert_eq!(unsupported_shape(&reified), None);
     reified.nodes = vec![method("needClassReification", "(I)V", false)];
-    assert_eq!(unsupported_shape(&reified, false), None);
+    assert_eq!(unsupported_shape(&reified), None);
     reified.nodes = vec![method("needClassReification", "()V", true)];
-    assert_eq!(unsupported_shape(&reified, false), None);
+    assert_eq!(unsupported_shape(&reified), None);
 
     let mut null_check = MethodNode::new(ACC_STATIC, "n", "(Ljava/lang/Object;)V");
     null_check.nodes = vec![
@@ -553,9 +534,9 @@ fn intrinsic_rewrites_require_the_exact_jvm_method_shape() {
 fn method(op: u8, owner: &str, name: &str, desc: &str) -> Node {
     Node::Insn(Insn::Method {
         op,
-        owner: owner.to_string(),
-        name: name.to_string(),
-        desc: desc.to_string(),
+        owner: owner.to_string().into(),
+        name: name.to_string().into(),
+        desc: desc.to_string().into(),
         interface: op == 0xb9,
     })
 }
@@ -563,7 +544,7 @@ fn method(op: u8, owner: &str, name: &str, desc: &str) -> Node {
 fn checkcast(class: &str) -> Node {
     Node::Insn(Insn::Type {
         op: 0xc0,
-        class: class.to_string(),
+        class: class.to_string().into(),
     })
 }
 
@@ -671,6 +652,7 @@ fn an_invoke_of_an_inline_lambda_becomes_the_lambdas_body() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines");
@@ -785,6 +767,7 @@ fn a_lambda_passed_to_another_call_is_not_inlined() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     );
     assert_eq!(inlined.err(), Some(InlineError::LambdaParameterAccess));
@@ -847,6 +830,7 @@ fn a_lambda_invoked_over_a_stacked_value_is_bracketed_for_fix_stack() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines");
@@ -968,16 +952,16 @@ impl AnonymousObjects for NumberingObjects {
 fn new(class: &str) -> Node {
     Node::Insn(Insn::Type {
         op: 0xbb,
-        class: class.to_string(),
+        class: class.to_string().into(),
     })
 }
 
 fn init(owner: &str, desc: &str) -> Node {
     Node::Insn(Insn::Method {
         op: 0xb7,
-        owner: owner.to_string(),
-        name: "<init>".to_string(),
-        desc: desc.to_string(),
+        owner: owner.to_string().into(),
+        name: "<init>".to_string().into(),
+        desc: desc.to_string().into(),
         interface: false,
     })
 }
@@ -1047,9 +1031,9 @@ fn a_same_module_body_reuses_an_object_only_its_reification_marker_regenerates()
         op(0x57),
         Node::Insn(Insn::Method {
             op: 0xb8,
-            owner: "kotlin/jvm/internal/Intrinsics".to_string(),
-            name: "needClassReification".to_string(),
-            desc: "()V".to_string(),
+            owner: "kotlin/jvm/internal/Intrinsics".to_string().into(),
+            name: "needClassReification".to_string().into(),
+            desc: "()V".to_string().into(),
             interface: false,
         }),
         new("lib/B$f$2"),
@@ -1250,9 +1234,9 @@ fn a_malformed_descriptor_at_the_call_site_declines_the_regeneration() {
         op(0x01),
         Node::Insn(Insn::Field {
             op: 0xb5,
-            owner: "lib/A$f$1".to_string(),
-            name: "x".to_string(),
-            desc: "Llib/A$f$1".to_string(),
+            owner: "lib/A$f$1".to_string().into(),
+            name: "x".to_string().into(),
+            desc: "Llib/A$f$1".to_string().into(),
         }),
         op(0xb1),
     ];
@@ -1346,7 +1330,7 @@ fn a_cast_to_a_regenerated_class_is_not_a_construction() {
         Node::Insn(Insn::Var { op: 0x19, slot: 0 }),
         Node::Insn(Insn::Type {
             op: 0xc0,
-            class: WRAPPER.to_string(),
+            class: WRAPPER.to_string().into(),
         }),
         op(0x57),
         op(0xb1),
@@ -1367,9 +1351,9 @@ fn reification_marker() -> Node {
 fn instance_load(owner: &str) -> Node {
     Node::Insn(Insn::Field {
         op: 0xb2,
-        owner: owner.to_string(),
-        name: "INSTANCE".to_string(),
-        desc: format!("L{owner};"),
+        owner: owner.to_string().into(),
+        name: "INSTANCE".to_string().into(),
+        desc: format!("L{owner};").into(),
     })
 }
 
@@ -1472,9 +1456,9 @@ fn inline_caller_keeps_spliced_finally_markers() {
     let marker = |name: &str| {
         Node::Insn(Insn::Method {
             op: 0xb8,
-            owner: INLINE_MARKER_CLASS.to_string(),
-            name: name.to_string(),
-            desc: "(I)V".to_string(),
+            owner: INLINE_MARKER_CLASS.to_string().into(),
+            name: name.to_string().into(),
+            desc: "(I)V".to_string().into(),
             interface: false,
         })
     };
@@ -1502,6 +1486,7 @@ fn inline_caller_keeps_spliced_finally_markers() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines without finally markers");
@@ -1528,6 +1513,7 @@ fn inline_caller_keeps_spliced_finally_markers() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: true,
+            enclosing_expansions: 0,
         },
     )
     .expect("inlines keeping finally markers");
@@ -1638,6 +1624,7 @@ fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("nullable value-class lambda inlines");
@@ -1660,7 +1647,7 @@ fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
         insns[param_ifnull - 2],
         &Insn::Type {
             op: 0xc0,
-            class: "Name".to_string()
+            class: "Name".to_string().into()
         }
     );
     assert_eq!(insns[param_ifnull - 1], &Insn::Op(0x59)); // dup
@@ -1668,9 +1655,9 @@ fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
         insns[param_ifnull + 1],
         &Insn::Method {
             op: 0xb6,
-            owner: "Name".to_string(),
-            name: "unbox-impl".to_string(),
-            desc: "()Ljava/lang/String;".to_string(),
+            owner: "Name".to_string().into(),
+            name: "unbox-impl".to_string().into(),
+            desc: "()Ljava/lang/String;".to_string().into(),
             interface: false,
         }
     );
@@ -1698,9 +1685,9 @@ fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
         insns[ret_ifnull + 1],
         &Insn::Method {
             op: 0xb8,
-            owner: "Name".to_string(),
-            name: "box-impl".to_string(),
-            desc: "(Ljava/lang/String;)LName;".to_string(),
+            owner: "Name".to_string().into(),
+            name: "box-impl".to_string().into(),
+            desc: "(Ljava/lang/String;)LName;".to_string().into(),
             interface: false,
         }
     );
@@ -1722,6 +1709,7 @@ fn inline_lambda_coerces_nullable_and_non_null_value_classes_around_invoke() {
             enum_entries: &mut crate::jvm::reified_arguments::NoEnumEntriesReads,
             scopes: None,
             keep_finally_markers: false,
+            enclosing_expansions: 0,
         },
     )
     .expect("non-null value-class lambda inlines");

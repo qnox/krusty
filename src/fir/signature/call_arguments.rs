@@ -2,6 +2,45 @@
 
 use super::ResolvedTy;
 use crate::fir::{DeclarationId, OriginId, SigExprId, SigNameId};
+use crate::integer_constant::IntegerConstant;
+use crate::types::TyParamName;
+
+/// Integer-literal lower bounds that an enclosing call's sibling arguments impose on its open
+/// formal type parameters while selecting a postponed callable reference.
+///
+/// In `choose(1, ::pick)` where `choose<T>(x: T, f: (T) -> String)` has not fixed `T` yet, the
+/// sibling argument `1` still constrains any candidate parameter mapped against `T` to accept that
+/// constant magnitude (so `pick(b: Byte)` is admitted and `200` is rejected for `Byte`).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct IntegerLiteralBounds {
+    bounds: Vec<(TyParamName, Vec<IntegerConstant>)>,
+}
+
+static EMPTY_INTEGER_LITERAL_BOUNDS: IntegerLiteralBounds =
+    IntegerLiteralBounds { bounds: Vec::new() };
+
+impl IntegerLiteralBounds {
+    pub const EMPTY: Self = Self { bounds: Vec::new() };
+
+    pub fn empty() -> &'static Self {
+        &EMPTY_INTEGER_LITERAL_BOUNDS
+    }
+
+    pub fn new(bounds: Vec<(TyParamName, Vec<IntegerConstant>)>) -> Self {
+        Self { bounds }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bounds.is_empty()
+    }
+
+    pub fn constants_for(&self, formal: &TyParamName) -> Option<&[IntegerConstant]> {
+        self.bounds
+            .iter()
+            .find(|(name, _)| name == formal)
+            .map(|(_, constants)| constants.as_slice())
+    }
+}
 
 /// A contextual function literal written as a call argument: the declaration whose body holds it,
 /// and the argument's own source origin, which identifies this literal among that body's others.
@@ -128,31 +167,38 @@ impl<'a> SigCallArgumentProbe<'a> {
 }
 
 /// Contextual shape and execution framing supplied to a postponed or nested call argument.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SigCallArgumentExpectation {
     pub ty: Option<ResolvedTy>,
     /// Whether the selected parameter executes the argument eagerly in the caller's frame
     /// (an `inline` callable parameter that is neither `crossinline` nor `noinline`).
     pub inline_eager: bool,
+    /// Integer-literal lower bounds that the sibling arguments impose on the enclosing call's open
+    /// formals. Only a postponed callable reference selects against them.
+    pub integer_literal_bounds: IntegerLiteralBounds,
 }
 
 impl SigCallArgumentExpectation {
-    pub const fn new(ty: Option<ResolvedTy>, inline_eager: bool) -> Self {
-        Self { ty, inline_eager }
-    }
-
-    pub const fn deferred(ty: Option<ResolvedTy>) -> Self {
+    pub fn new(ty: Option<ResolvedTy>, inline_eager: bool) -> Self {
         Self {
             ty,
-            inline_eager: false,
+            inline_eager,
+            integer_literal_bounds: IntegerLiteralBounds::EMPTY,
         }
     }
 
-    pub const fn inlined(ty: Option<ResolvedTy>) -> Self {
-        Self {
-            ty,
-            inline_eager: true,
-        }
+    pub fn deferred(ty: Option<ResolvedTy>) -> Self {
+        Self::new(ty, false)
+    }
+
+    pub fn inlined(ty: Option<ResolvedTy>) -> Self {
+        Self::new(ty, true)
+    }
+
+    /// The same expectation, constraining a callable reference by `bounds`.
+    pub fn with_integer_literal_bounds(mut self, bounds: IntegerLiteralBounds) -> Self {
+        self.integer_literal_bounds = bounds;
+        self
     }
 
     pub fn empty(len: usize) -> Box<[Self]> {

@@ -101,6 +101,9 @@ impl Checker<'_> {
             Some(calls) => {
                 self.interface_delegate_calls.insert(value, calls);
             }
+            // A delegate that is not the interface was already reported where its value was
+            // checked against the interface; anywhere else every forwarded member is implemented.
+            None if self.diags.has_errors() => {}
             None => self.diags.internal_error(
                 self.span(value),
                 "internal error: the delegate does not implement a forwarded interface member",

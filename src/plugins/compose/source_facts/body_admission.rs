@@ -3,7 +3,7 @@
 use crate::fx_hash::HashSet;
 use crate::ir::{ExprId, FunId, IrExpr, IrFile};
 
-use super::{function_body, FunctionBody, LambdaArgument, LocalCallback};
+use super::{function_body, plain_lambdas, FunctionBody, LambdaArgument, LocalCallback};
 
 /// An expression in a composable body the transform does not handle yet: an early `return`, which
 /// must end the group first, a lambda other than the composable `passed` to its calls, whose
@@ -13,22 +13,43 @@ use super::{function_body, FunctionBody, LambdaArgument, LocalCallback};
 pub(super) fn unsupported_body_expression(
     ir: &IrFile,
     block: ExprId,
-    passed: &[LambdaArgument],
-    bindings: &[LocalCallback],
-    lambdas: &[Option<u32>],
-    inlined: &HashSet<ExprId>,
+    uses: BodyLambdaUses<'_>,
 ) -> Option<&'static str> {
-    unsupported_body_roots(ir, vec![block], passed, bindings, lambdas, inlined)
+    unsupported_body_roots(ir, vec![block], uses)
 }
+
+/// The lambdas a composable body passes or binds, and what its parameters and inlined lambdas are.
+pub(super) type BodyLambdaUses<'a> = (
+    &'a [LambdaArgument],
+    &'a [LocalCallback],
+    &'a [Option<u32>],
+    &'a HashSet<ExprId>,
+);
 
 pub(super) fn unsupported_body_roots(
     ir: &IrFile,
-    mut pending: Vec<ExprId>,
-    passed: &[LambdaArgument],
-    bindings: &[LocalCallback],
-    lambdas: &[Option<u32>],
-    inlined: &HashSet<ExprId>,
+    roots: Vec<ExprId>,
+    (passed, bindings, lambdas, inlined): BodyLambdaUses<'_>,
 ) -> Option<&'static str> {
+    // A lambda kotlinc leaves un-memoized stays as written, numbered before the group's own.
+    let handled = passed
+        .iter()
+        .map(|argument| argument.lambda)
+        .chain(bindings.iter().map(|callback| callback.lambda))
+        .chain(inlined.iter().copied())
+        .collect::<HashSet<_>>();
+    let unmemoized = roots
+        .iter()
+        .flat_map(|&root| plain_lambdas::plain_lambdas(ir, root, &handled, true))
+        .filter(|fact| {
+            matches!(
+                fact.memoization,
+                plain_lambdas::LambdaMemoization::Skipped(_)
+            )
+        })
+        .map(|fact| fact.lambda)
+        .collect::<HashSet<_>>();
+    let mut pending = roots;
     while let Some(expression) = pending.pop() {
         match &ir.exprs[expression as usize] {
             IrExpr::Return(_) => return Some("a `return` in a composable function"),
@@ -54,6 +75,7 @@ pub(super) fn unsupported_body_roots(
             }
             // A lambda an inline library composable inlines runs in place and is never emitted.
             IrExpr::Lambda { .. } if inlined.contains(&expression) => {}
+            IrExpr::Lambda { .. } if unmemoized.contains(&expression) => {}
             IrExpr::Lambda { .. } => return Some("a lambda in a composable function"),
             _ => crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child)),
         }

@@ -38,11 +38,15 @@ pub(super) struct PropertyReadMemberSelection {
 
 pub(super) enum PropertyReadAmbiguity {
     MemberExtension,
-    Extension,
-    MissingContext,
+    /// Equally specific extension properties.
+    Extension(Vec<crate::libraries::PropertyInfo>),
+    /// Context parameters no value in scope fills, with the declaration's source names.
+    MissingContext(MissingContextParameters, Vec<String>),
     /// A checked body-local property whose declaration the module provider does not publish: an
     /// overlay and provider disagreement, never a missing context value.
     UnpublishedLocalProperty,
+    /// A declaration whose context-parameter count exceeds its accessor's parameters.
+    InconsistentContextPrefix,
     /// Synthetic properties of one classifier declared by different accessor methods.
     Accessors(Vec<String>),
 }
@@ -318,6 +322,7 @@ impl Checker<'_> {
         // The first candidate the use site cannot see. Each later level is still asked for a
         // visible one; this is the answer only when none has it, so its access is what is reported.
         let mut invisible = None;
+        let mut missing_member_context = None;
         if !crate::assignable::can_be_null(self, receiver) {
             let local = self.checked_body_local_property(receiver, name).cloned();
             if let Some(local) = local {
@@ -370,6 +375,17 @@ impl Checker<'_> {
                             )
                         })
                 });
+            if declaration.is_none() {
+                // The member exists but scope has no value for its context parameters. Lower
+                // tower levels may still supply a declaration; only when none does is the
+                // member's own missing context reported.
+                missing_member_context = resolver
+                    .select_member_property_applicable_where(receiver, name, |property| {
+                        Some((true, property.context_count))
+                    })
+                    .and_then(|selected| selected.property)
+                    .and_then(|property| self.property_context_arguments(scope, &property).err());
+            }
             if let Some(selected) = declaration {
                 if !selected.competing_accessors.is_empty() {
                     return Err(self.competing_accessor_ambiguity(name, &selected));
@@ -413,14 +429,7 @@ impl Checker<'_> {
                             None,
                         )
                     } else {
-                        let context_types = declaration
-                            .getter
-                            .params
-                            .get(..declaration.context_count)
-                            .ok_or(PropertyReadAmbiguity::MissingContext)?;
-                        let context_args = self
-                            .select_context_arguments(scope, context_types)
-                            .ok_or(PropertyReadAmbiguity::MissingContext)?;
+                        let context_args = self.property_context_arguments(scope, declaration)?;
                         let mut getter = crate::symbol_resolver::ResolvedMember::from_callable(
                             receiver,
                             declaration.getter.clone(),
@@ -547,20 +556,12 @@ impl Checker<'_> {
         let resolver = self.resolver().with_type_variables(&type_variables);
         let extension = match resolver.extension_property_for_invoke(receiver, name, equal) {
             Ok(property) => property,
-            Err(_) => return Err(PropertyReadAmbiguity::Extension),
+            Err(crate::symbol_resolver::AmbiguousExtensionProperty(candidates)) => {
+                return Err(PropertyReadAmbiguity::Extension(candidates));
+            }
         };
         if let Some(property) = extension {
-            let context_args = if property.context_count == 0 {
-                Vec::new()
-            } else {
-                let context_types = property
-                    .getter
-                    .params
-                    .get(..property.context_count)
-                    .ok_or(PropertyReadAmbiguity::MissingContext)?;
-                self.select_context_arguments(scope, context_types)
-                    .ok_or(PropertyReadAmbiguity::MissingContext)?
-            };
+            let context_args = self.property_context_arguments(scope, &property)?;
             let extension = PropertyReadSelection::Extension(
                 Box::new(ResolvedPropertyAccess {
                     property,
@@ -573,7 +574,10 @@ impl Checker<'_> {
             }
             invisible.get_or_insert(extension);
         }
-        Ok(invisible)
+        match (invisible, missing_member_context) {
+            (None, Some(missing)) => Err(missing),
+            (invisible, _) => Ok(invisible),
+        }
     }
 
     /// Whether the read's scope tower passes over the receiver's member property `name`, which
@@ -699,6 +703,32 @@ impl Checker<'_> {
         )
     }
 
+    /// The context arguments scope supplies for `property`'s context parameters. Every parameter
+    /// no value fills is reported, not only the first.
+    pub(super) fn property_context_arguments(
+        &self,
+        scope: &CheckerScope<'_>,
+        property: &crate::libraries::PropertyInfo,
+    ) -> Result<Vec<ResolvedContextArgument>, PropertyReadAmbiguity> {
+        // Providers publish the context prefix inside the accessor's parameter list; a
+        // declaration whose count exceeds it is invalid, never context-free.
+        let context_types = property
+            .getter
+            .params
+            .get(..property.context_count)
+            .ok_or(PropertyReadAmbiguity::InconsistentContextPrefix)?;
+        self.select_context_arguments_with_types(scope, context_types)
+            .map(|arguments| {
+                arguments
+                    .into_iter()
+                    .map(|(argument, _)| argument)
+                    .collect()
+            })
+            .map_err(|missing| {
+                PropertyReadAmbiguity::MissingContext(missing, property.context_param_names.clone())
+            })
+    }
+
     /// Report the reason a property read selected no single declaration.
     pub(super) fn report_property_read_ambiguity(
         &mut self,
@@ -711,11 +741,16 @@ impl Checker<'_> {
                 span,
                 format!("overload resolution ambiguity for member '{name}'"),
             ),
-            PropertyReadAmbiguity::Extension => self.diags.error(
+            PropertyReadAmbiguity::Extension(candidates) => self
+                .diags
+                .report_error(span, Self::ambiguous_properties_message(&candidates)),
+            PropertyReadAmbiguity::MissingContext(missing, names) => {
+                self.no_context_arguments(span, &missing, &names)
+            }
+            PropertyReadAmbiguity::InconsistentContextPrefix => self.diags.error(
                 span,
-                format!("overload resolution ambiguity for extension property '{name}'"),
+                format!("context parameters of property '{name}' exceed its accessor parameters"),
             ),
-            PropertyReadAmbiguity::MissingContext => self.no_context_argument(span, name),
             PropertyReadAmbiguity::UnpublishedLocalProperty => self.diags.error(
                 span,
                 super::body_local_property_selection::unpublished_local_property_message(name),

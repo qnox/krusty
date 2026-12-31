@@ -3,8 +3,8 @@
 //! The Kotlin Gradle plugin has no JVM compiler-executable property. A build applies plugin id
 //! `krusty` beside `org.jetbrains.kotlin.jvm`; the Kotlin DSL stays. [`repository_plugin_project`]
 //! is the source plugin, included with `--include-build` for checkouts or resolved from the release
-//! Maven repository. It attaches a typed task which execs krusty with the complete sources,
-//! classpaths, friend paths, and supported structured options. The plugin does not call this
+//! Maven repository. It attaches a typed task which gives the build's one krusty process the
+//! complete sources, classpaths, friend paths, and supported structured options. The plugin does not call this
 //! crate. kotlinc and the Kotlin compile daemon are not started.
 
 use std::path::{Path, PathBuf};
@@ -237,6 +237,7 @@ mod tests {
     mod body_only_dependents;
     mod compiler_options;
     mod compiler_slice;
+    mod shared_compiler;
 
     #[test]
     fn failed_gradle_output_keeps_stderr_and_stdout_tails_separate() {
@@ -1203,8 +1204,11 @@ tasks.register<JavaExec>("runJvm") {
         // `cli_compiler_plugin_e2e` pins the real refusal status.
         let point = root.join("model/src/main/kotlin/model/Point.kt");
         let source = std::fs::read_to_string(&point).expect("Point.kt");
-        // The plugin reports the proxy's relative path from the project it ran in as an absolute one.
-        let refusal = format!("  {}/model/{REFUSAL}", root.display());
+        // The plugin reports the proxy's relative path as an absolute one, from the working
+        // directory of the build's one krusty process.
+        let servers = std::fs::read_to_string(root.join(SERVER_STARTS)).expect("server log");
+        let directory = servers.lines().next().expect("a command server started");
+        let refusal = format!("  {directory}/{REFUSAL}");
         let internal_error = "error: krusty: internal compiler panic: no slot for Point.x";
         for (round, (status, report, reason, detail)) in [
             // Status 3: every error is a construct krusty does not implement yet.
@@ -1266,8 +1270,10 @@ tasks.register<JavaExec>("runJvm") {
                 format!("{reason}\n{}\n", detail.trim_start()),
                 "{output}"
             );
+            // A panic is run again in a process of its own, whose report the task takes.
             let text = read_invocation_log(log).expect("invocation log");
-            assert_eq!(invocations(&text).len(), 1, "{text}");
+            let expected_runs = if status == "101" { 2 } else { 1 };
+            assert_eq!(invocations(&text).len(), expected_runs, "{text}");
             assert!(root
                 .join("model/build/classes/kotlin/main/model/Point.class")
                 .is_file());
@@ -1661,7 +1667,8 @@ fun main() {
     /// (AGP 9, no `org.jetbrains.kotlin.android`). Each variant's Kotlin compile execs krusty with
     /// android.jar first on the classpath, the variant's Java sources (generated BuildConfig
     /// included) and its Java target; the library's unit tests then run the code krusty compiled.
-    /// Needs `ANDROID_HOME` and Gradle 9.6 or newer (AGP 9.4), so CI runs it on those lanes.
+    /// Needs `ANDROID_HOME` with `platforms;android-36` and `build-tools;36.0.0` installed, and
+    /// Gradle 9.6 or newer (AGP 9.4), so CI runs it on those lanes.
     #[test]
     #[ignore = "downloads Gradle, the Android Gradle plugin and the Kotlin Gradle plugin"]
     fn android_variants_compile_through_krusty() {
@@ -2073,9 +2080,13 @@ fun main() {
             // Every fixture's builds share one daemon, which loads each fixture's plugin
             // classpath (KGP, KSP, AGP) in turn. Gradle's default 384 MiB metaspace ran out in
             // KSP2's `kspKotlin` after the fixtures before it.
+            //
+            // AGP never downloads an SDK package: a missing one fails at once with its name. A
+            // download in the middle of a test, which both Android fixtures start into one SDK at
+            // the same time, came back broken and failed a master check.
             std::fs::write(
                 root.join("gradle.properties"),
-                "org.gradle.jvmargs=-Xmx1g -XX:MaxMetaspaceSize=1g\n",
+                "org.gradle.jvmargs=-Xmx1g -XX:MaxMetaspaceSize=1g\nandroid.builder.sdkDownload=false\n",
             )
             .expect("write gradle.properties");
             // Gradle resolves the project directory through symlinks (macOS /var → /private/var);
@@ -2440,6 +2451,13 @@ fun main() {
         pub(super) fingerprints: &'a Path,
     }
 
+    /// The working directory of each command server the recording proxy started, one per line,
+    /// beside its diagnostics.
+    pub(super) const SERVER_STARTS: &str = "krusty-servers.txt";
+
+    /// While this file exists beside the proxy's diagnostics, a compile ends the server it runs in.
+    pub(super) const END_SERVER: &str = "end-server";
+
     pub(super) fn write_krusty_proxy(
         path: &Path,
         records: ProxyRecords<'_>,
@@ -2447,7 +2465,26 @@ fun main() {
         actual: &Path,
     ) {
         let quote = |value: &Path| value.display().to_string().replace('\'', "'\\''");
+        // As `command-server`, the proxy answers each request by running itself with the request's
+        // arguments, so that every command line is recorded as one the plugin ran by itself is.
         let script = r#"#!/bin/sh
+if [ "$1" = command-server ]; then
+  pwd >> 'SERVERSPATH'
+  tab=$(printf '\t')
+  while IFS=$tab read -r verb id arguments stdout stderr; do
+    [ "$verb" = run ] || continue
+    (
+      set --
+      while IFS= read -r argument; do
+        set -- "$@" "$(printf '%s\n' "$argument" | sed -e 's/^"//' -e 's/"$//' -e 's/\\\(.\)/\1/g')"
+      done < "$arguments"
+      KRUSTY_PROXY_SERVER=$$ "$0" "$@" > "$stdout" 2> "$stderr"
+      printf '%s\t%s\n' "$id" "$?"
+    ) &
+  done
+  wait
+  exit 0
+fi
 WRITE_INVOCATION
 case "$1" in
   refusals) KRUSTY_RECORD='PROBESPATH' ;;
@@ -2458,6 +2495,12 @@ if ! mkdir -p "$KRUSTY_RECORD"; then exit 7; fi
 record_invocation "$@"
 if [ "$1" = refusals ] || [ "$1" = classpath-fingerprint ]; then
   exec 'ACTUAL' "$@"
+fi
+# A compile that takes the shared compiler process down with it.
+if [ -n "$KRUSTY_PROXY_SERVER" ] && [ -f 'ENDSERVERMARKER' ]; then
+  # The shell that would answer the request is this command line's parent: it dies too.
+  kill -9 "$KRUSTY_PROXY_SERVER" "$PPID"
+  exit 1
 fi
 if [ -f 'REFUSALMARKER' ]; then
   if [ -f 'REFUSALMARKER.stderr' ]; then cat 'REFUSALMARKER.stderr' >&2; else echo "REFUSALTEXT" >&2; fi
@@ -2471,6 +2514,11 @@ mv "$diagnostics" "DIAGNOSTICSPATH"
 exit "$status"
 "#
         .replace("WRITE_INVOCATION", krusty_test_support::WRITE_INVOCATION)
+        .replace("SERVERSPATH", &quote(&diagnostics.with_file_name(SERVER_STARTS)))
+        .replace(
+            "ENDSERVERMARKER",
+            &quote(&diagnostics.with_file_name(END_SERVER)),
+        )
         .replace("LOGPATH", &quote(records.compiles))
         .replace("PROBESPATH", &quote(records.probes))
         .replace("FINGERPRINTSPATH", &quote(records.fingerprints))

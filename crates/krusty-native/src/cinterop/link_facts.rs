@@ -18,7 +18,7 @@ mod ld_script;
 
 use super::library::CinteropError;
 use crate::linker::{Export, ExportKind, ImportLibrary, ProgramLinkError};
-use crate::{Arch, NativeTarget};
+use crate::{Arch, NativeTarget, Os};
 
 /// The library-relative path of the captured facts for the Kotlin/Native target `konan_target`.
 pub(crate) fn entry(konan_target: &str) -> String {
@@ -88,6 +88,51 @@ pub(crate) fn capture(
     shared_objects
         .iter()
         .map(|path| read(path, target.arch))
+        .collect()
+}
+
+/// The facts of the target's own C library, read from the pinned `sysroot` the library's headers
+/// are read from, or none for a target whose C library is not a shared object krusty reads.
+///
+/// Every interop library carries them, because every C function it declares is one of the
+/// runtime's, one of a library it names, or one the target's C library provides, and only the link
+/// can tell which. The link imports a name from them only when nothing else defines it, so a
+/// program none of whose C calls reach the C library stays the static image it was. They are read
+/// from the sysroot, whose glibc is the oldest the target supports, so every version a call binds
+/// to exists on any newer C library at run time.
+pub(crate) fn target_c_library(
+    sysroot: &Path,
+    target: NativeTarget,
+) -> Result<Vec<ImportLibrary>, CinteropError> {
+    if target.os != Os::Linux {
+        return Ok(Vec::new());
+    }
+    let multiarch = format!("{}-linux-gnu", target.arch.triple_name());
+    let directories = [
+        PathBuf::from("lib"),
+        PathBuf::from("lib64"),
+        Path::new("lib").join(&multiarch),
+        Path::new("usr/lib").join(&multiarch),
+    ];
+    // `libpthread` too: before glibc 2.34 it holds `pthread_create`, which the runtime starts its
+    // threads with when the C library is loaded. `libdl` likewise holds `dlopen` and `dlsym`.
+    // Later releases keep both as stubs of the same symbols, so a program built against these
+    // loads on any newer C library.
+    ["libc.so.6", "libpthread.so.0", "libdl.so.2"]
+        .into_iter()
+        .map(|name| {
+            let Some(path) = directories
+                .iter()
+                .map(|directory| sysroot.join(directory).join(name))
+                .find(|path| path.is_file())
+            else {
+                return Err(CinteropError(format!(
+                    "cannot find the target's `{name}` below the sysroot {}",
+                    sysroot.display()
+                )));
+            };
+            read(&path, target.arch)
+        })
         .collect()
 }
 

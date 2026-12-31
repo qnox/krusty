@@ -83,7 +83,7 @@ pub(super) enum StaticAccessor {
 }
 
 /// Every static owner's accessors, in first-use order.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct StaticAccessorPlan {
     by_owner: HashMap<StaticOwner, Vec<StaticAccessor>>,
     companion_initializer_bridges: HashSet<(StaticOwner, StaticAccessor)>,
@@ -98,6 +98,39 @@ pub(super) struct StaticAccessorPlan {
 }
 
 impl StaticAccessorPlan {
+    /// The plan without the forwarders to functions `elision` writes no method for: a function
+    /// with no method of its own has nothing to forward to, such as the continuation of a suspend
+    /// lambda every inline call places, which re-enters a method that is never written.
+    fn select(
+        &self,
+        ir: &IrFile,
+        elision: super::lambda_implementation_placement::LambdaElision,
+    ) -> Self {
+        let kept = |accessor: &StaticAccessor| match *accessor {
+            StaticAccessor::Function(function) => !elision.elides(ir, function),
+            _ => true,
+        };
+        Self {
+            by_owner: self
+                .by_owner
+                .iter()
+                .map(|(&owner, accessors)| {
+                    (
+                        owner,
+                        accessors.iter().copied().filter(|a| kept(a)).collect(),
+                    )
+                })
+                .collect(),
+            companion_initializer_bridges: self
+                .companion_initializer_bridges
+                .iter()
+                .filter(|(_, accessor)| kept(accessor))
+                .copied()
+                .collect(),
+            ..self.clone()
+        }
+    }
+
     fn accessors_of(&self, owner: StaticOwner) -> &[StaticAccessor] {
         self.by_owner.get(&owner).map_or(&[], Vec::as_slice)
     }
@@ -276,6 +309,44 @@ pub(super) fn emission_contexts(
     contexts
 }
 
+/// The local or anonymous classes constructed inside the body of a lambda that is not inlined, at
+/// any depth: the lambda becomes a method kotlinc lifts into its class, and its synthetic-accessor
+/// lowering visits what the body declares there. A member class the body only constructs stays
+/// where its declaration is.
+fn classes_declared_in_lifted_lambdas(ir: &IrFile) -> HashSet<TypeName> {
+    let mut classes = HashSet::default();
+    for expression in &ir.exprs {
+        let krusty::ir::IrExpr::Lambda { impl_fn, .. } = expression else {
+            continue;
+        };
+        if ir.facts(*impl_fn).inlined_by_callee {
+            continue;
+        }
+        let Some(body) = ir.functions[*impl_fn as usize].body else {
+            continue;
+        };
+        let mut pending = vec![body];
+        while let Some(current) = pending.pop() {
+            let declared = match ir.expr(current) {
+                krusty::ir::IrExpr::New { internal, .. } => Some(*internal),
+                krusty::ir::IrExpr::StaticInstance { owner, .. } => {
+                    Some(ir.classes[*owner as usize].fq_name)
+                }
+                _ => None,
+            };
+            if let Some(class) = declared.filter(|&class| {
+                ir.classes
+                    .iter()
+                    .any(|c| c.fq_name == class && c.enclosure.is_some())
+            }) {
+                classes.insert(class);
+            }
+            krusty::ir::for_each_child(&ir.exprs, current, &mut |child| pending.push(child));
+        }
+    }
+    classes
+}
+
 /// Whether a private static field needs its interface or class's bridge from this emitted class.
 pub(super) fn routes_through_field_accessor(
     ir: &IrFile,
@@ -348,9 +419,9 @@ pub(super) fn inline_functions_exporting_private_access(
     exporting
 }
 
-/// The inline functions of this file whose compiled body some other JVM class of the file
-/// inlines: a call recorded as inlined from a compiled body, in a context whose owner is not the
-/// context declaring the callee.
+/// The inline functions of this file whose body some other JVM class of the file inlines: a call
+/// recorded as inlined from a compiled body, or an expansion copied from the declaration, in a
+/// context whose owner is not the context declaring the callee.
 fn compiled_inline_callees_of_other_classes(
     ir: &IrFile,
     contexts: &[EmissionContext],
@@ -373,6 +444,12 @@ fn compiled_inline_callees_of_other_classes(
             if let Some(callee) = ir.compiled_inline_call(expression) {
                 if declaring_owner(callee).is_some_and(|owner| owner != context.owner) {
                     callees.insert(callee);
+                }
+            }
+            // A same-module expansion copies the declaration's body into this class too.
+            for frame in ir.inline_copy_provenance(expression).into_iter().flatten() {
+                if declaring_owner(frame.function).is_some_and(|owner| owner != context.owner) {
+                    callees.insert(frame.function);
                 }
             }
             krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| stack.push(child));
@@ -489,41 +566,47 @@ pub(super) fn static_methodref(
     }
 }
 
-/// Plan the file's static accessors for the lambda implementations this pass emits and publish
-/// them to the emit run, reading the private bridge calls the discovery pass recorded.
-pub(super) fn replan(
+/// Plan every static accessor the file may need, whichever lambda implementations a pass emits.
+/// [`select_for_pass`] narrows the result for each pass. It reads the bridges
+/// [`access_bridges::plan_member_bridges`] planned, so it runs after them.
+pub(super) fn plan_candidates(
     ir: &IrFile,
-    env: &EmitEnv,
+    facts: &super::access_plan::AccessPlanFacts,
+    bridges: &access_bridges::MemberAccessBridges,
     contexts: &[EmissionContext],
     class_member_fids: &HashSet<u32>,
-) {
+) -> StaticAccessorPlan {
+    plan(
+        ir,
+        &PlanInputs {
+            classifiers: facts.signature_symbols,
+            property_realizations: facts.property_realizations,
+            local_delegate_access: facts.local_delegate_access,
+            property_reference_realizations: facts.property_reference_realizations,
+            protected_calls: &bridges.protected,
+            private_member_bridges: &bridges.private,
+        },
+        contexts,
+        class_member_fids,
+        &bridges.private_calls,
+    )
+}
+
+/// Publish the accessors the pass in progress needs: the planned candidates less the forwarders
+/// of lambda implementations it writes no method for.
+pub(super) fn select_for_pass(ir: &IrFile, env: &EmitEnv) {
     let (dead, rescued) = (
         env.run.dead_lambdas.borrow(),
         env.run.rescued_lambdas.borrow(),
     );
-    let (protected_calls, private_member_bridges) = (
-        env.run.protected_member_access_bridges.borrow(),
-        env.run.private_member_access_bridges.borrow(),
-    );
-    let plan = plan(
+    let selected = env.access_plan.candidates.select(
         ir,
-        &PlanInputs {
-            classifiers: env.signature_symbols,
-            property_realizations: env.property_realizations,
-            local_delegate_access: env.local_delegate_access,
-            property_reference_realizations: env.property_reference_realizations,
-            protected_calls: &protected_calls,
-            private_member_bridges: &private_member_bridges,
-            elision: super::lambda_implementation_placement::LambdaElision {
-                dead: &dead,
-                rescued: &rescued,
-            },
+        super::lambda_implementation_placement::LambdaElision {
+            dead: &dead,
+            rescued: &rescued,
         },
-        contexts,
-        class_member_fids,
-        &env.run.private_member_bridge_calls.borrow(),
     );
-    *env.run.static_accessor_plan.borrow_mut() = plan;
+    *env.run.static_accessor_plan.borrow_mut() = selected;
 }
 
 /// Everything besides the IR the accessor plan reads, so it can be computed without an emit
@@ -538,7 +621,31 @@ pub(super) struct PlanInputs<'a> {
     pub(super) protected_calls: &'a HashMap<krusty::ir::ExprId, ProtectedMemberAccessBridge>,
     /// The private members whose bridges private-member bridge emission already writes.
     pub(super) private_member_bridges: &'a HashSet<u32>,
-    pub(super) elision: super::lambda_implementation_placement::LambdaElision<'a>,
+}
+
+/// Whether `class` is lowered with a facade function: written in one, directly or through the
+/// members of the local classes between. `None` is the facade itself.
+fn in_facade_function_code(ir: &IrFile, class: Option<usize>) -> bool {
+    let mut class = class;
+    for _ in 0..=ir.classes.len() {
+        let Some(index) = class else {
+            return true;
+        };
+        let Some(
+            krusty::ir::IrEnclosure::Function(function) | krusty::ir::IrEnclosure::Lambda(function),
+        ) = ir.classes[index].enclosure
+        else {
+            return false;
+        };
+        match ir.class_method_owners.get(&function) {
+            None => return true,
+            Some(owners) => match owners.first() {
+                Some(&owner) => class = Some(owner as usize),
+                None => return false,
+            },
+        }
+    }
+    false
 }
 
 /// Find every accessor the file's code needs, ordered by the source position of its first use,
@@ -650,6 +757,17 @@ pub(super) fn plan(
     // Where each lifted function's continuation use falls among the others at the end of the
     // container: kotlinc lifts local functions in postfix order, deepest first.
     let mut lifted_rank: HashMap<usize, usize> = HashMap::default();
+    // kotlinc appends each lambda it lifts to its class after the members the source wrote, and
+    // reaches an accessor only when its synthetic-accessor lowering visits that method, so a use
+    // inside a lifted lambda follows every use of the class's other members, whatever line the
+    // lambda stands on.
+    let lifted_bodies = ir
+        .lifted_functions
+        .keys()
+        .filter_map(|&function| ir.functions[function as usize].body)
+        .collect::<HashSet<_>>();
+    let classes_in_lifted_lambdas = classes_declared_in_lifted_lambdas(ir);
+    let mut lifted_uses: HashSet<usize> = HashSet::default();
     let lifted_order = {
         let mut lifted: Vec<u32> = ir.lifted_functions.keys().copied().collect();
         lifted.sort_unstable();
@@ -661,19 +779,9 @@ pub(super) fn plan(
             .collect::<HashMap<_, _>>()
     };
     // kotlinc lowers a class written inside a facade function with that function, so such a class
-    // is part of the facade's own code; a class the file declares at the top, or in another class,
-    // is lowered before it.
-    let in_facade_code = |class: Option<usize>| {
-        class.is_none_or(|class| {
-            matches!(
-                ir.classes[class].enclosure,
-                Some(
-                    krusty::ir::IrEnclosure::Function(function)
-                        | krusty::ir::IrEnclosure::Lambda(function)
-                ) if !ir.class_method_owners.contains_key(&function)
-            )
-        })
-    };
+    // is part of the facade's own code, and so is a class written in a member of that class; a
+    // class the file declares at the top, or in another class, is lowered before it.
+    let in_facade_code = |class: Option<usize>| in_facade_function_code(ir, class);
     // A reference carrier is lowered where its reference is written, whatever its own enclosure.
     let mut reference_sites: HashMap<TypeName, Option<usize>> = HashMap::default();
     for context in contexts {
@@ -721,6 +829,10 @@ pub(super) fn plan(
                     );
                     if facade_context {
                         facade_functions.extend(first_use..uses.len());
+                    } else if lifted_bodies.contains(&root)
+                        || owner.is_some_and(|owner| classes_in_lifted_lambdas.contains(&owner))
+                    {
+                        lifted_uses.extend(first_use..uses.len());
                     }
                     // A synthesized accessor's uses stand at its line as a whole, whatever line
                     // its code marks.
@@ -789,6 +901,7 @@ pub(super) fn plan(
     uses.sort_by_key(|(index, found)| {
         (
             facade_functions.contains(index),
+            lifted_uses.contains(index) || lifted_rank.contains_key(index),
             found.line,
             !leading.contains(index),
             lifted_rank.get(index).copied(),
@@ -826,13 +939,6 @@ pub(super) fn plan(
         // same method here emits a second copy and the JVM rejects the class.
         if declared_member_accessor_is_bridged(ir, private_member_bridges, accessor) {
             continue;
-        }
-        // A function with no method of its own has nothing to forward to: the continuation of a
-        // suspend lambda every inline call places re-enters a method that is never written.
-        if let StaticAccessor::Function(function) = accessor {
-            if inputs.elision.elides(ir, function) {
-                continue;
-            }
         }
         if seen.insert((owner, accessor)) {
             plan.by_owner.entry(owner).or_default().push(accessor);
@@ -1163,11 +1269,23 @@ impl Walk<'_> {
                     }
                     _ => {
                         stack.push((expression, inherited, true, export_private));
+                        // A lambda the callee does not inline becomes a method of its own, whose
+                        // body is a root of the class: its uses are collected there, in the
+                        // order kotlinc visits lifted lambdas, not where the literal is written.
+                        let lifted_body = match ir.expr(expression) {
+                            IrExpr::Lambda {
+                                impl_fn,
+                                inline_body,
+                                ..
+                            } if !ir.facts(*impl_fn).inlined_by_callee => *inline_body,
+                            _ => None,
+                        };
                         stack.extend(
                             crossinline
                                 .children(ir, expression, export_private)
                                 .into_iter()
                                 .rev()
+                                .filter(|(child, _)| Some(*child) != lifted_body)
                                 .map(|(child, exports)| (child, line, false, exports)),
                         );
                     }
@@ -1478,23 +1596,32 @@ impl Walk<'_> {
         };
         let owner = &self.ir.classes[class as usize];
         let declared = owner.properties.get(property as usize)?;
-        let private_default_setter_write = !read
-            && declared.has_private_default_setter()
-            && self
-                .ir
-                .jvm_companion_property_static(owner.fq_name, property)
-                .is_none();
-        if !private && !private_default_setter_write {
+        // A setter narrower than its property is private on its own. A declared one is a method,
+        // so it is bridged like any private accessor; a default one is a write of the field,
+        // which a hoisted companion property reaches through the outer class's `$cp` accessor.
+        let private_setter_write = !read
+            && declared.has_private_setter()
+            && (declared.modifiers.declared_setter
+                || self
+                    .ir
+                    .jvm_companion_property_static(owner.fq_name, property)
+                    .is_none());
+        if !private && !private_setter_write {
             return None;
         }
         // A same-class read still needs the accessor when an inline template is copied out.
         // `collect` keeps it only for another class or such a template.
-        declared.backing_field?;
         let accessor = match (read, declared.getter.is_some(), declared.setter.is_some()) {
             (true, true, _) => return None,
-            (true, false, _) => StaticAccessor::FieldGetter { class, property },
+            (true, false, _) => {
+                declared.backing_field?;
+                StaticAccessor::FieldGetter { class, property }
+            }
             (false, _, true) => StaticAccessor::MemberSetter { class, property },
-            (false, _, false) => StaticAccessor::FieldSetter { class, property },
+            (false, _, false) => {
+                declared.backing_field?;
+                StaticAccessor::FieldSetter { class, property }
+            }
         };
         Some((StaticOwner::Class(owner.fq_name), accessor))
     }
@@ -1510,7 +1637,7 @@ impl Walk<'_> {
     ) -> Option<(StaticOwner, StaticAccessor)> {
         let class_decl = self.ir.classes.get(class as usize)?;
         let field_decl = class_decl.fields.get(field as usize)?;
-        if !field_decl.is_private() || super::static_storage(self.ir, class_decl) {
+        if !field_decl.is_private() || field_decl.is_interface_delegate() {
             return None;
         }
         let property = class_decl
@@ -1754,6 +1881,8 @@ pub(super) struct FieldAccessorShape {
     field_descriptor: String,
     field_ty: Ty,
     words: u16,
+    /// The field is static, so the bridge takes no instance.
+    pub(super) is_static: bool,
 }
 
 fn field_accessor_shape(
@@ -1764,6 +1893,7 @@ fn field_accessor_shape(
     write: bool,
 ) -> Option<FieldAccessorShape> {
     let owner = ir.classes.get(class as usize)?;
+    let property_index = property;
     let property = owner.properties.get(property as usize)?;
     let field_index = property.backing_field? as usize;
     let field = owner.fields.get(field_index)?;
@@ -1775,10 +1905,19 @@ fn field_accessor_shape(
     } else {
         member_property_accessor_name(&property_getter_name(&property.name), false)
     };
-    let descriptor = if write {
-        format!("(L{internal};{field_descriptor})V")
+    // A named object's field is static: its bridge takes no instance and carries the
+    // property's JVM type.
+    let is_static = super::static_storage(ir, owner);
+    let (receiver, carried) = if is_static {
+        let carried = declared_property_accessor_jvm(ir, owner, property_index, field);
+        (String::new(), type_descriptor(carried))
     } else {
-        format!("(L{internal};){field_descriptor}")
+        (format!("L{internal};"), field_descriptor.clone())
+    };
+    let descriptor = if write {
+        format!("({receiver}{carried})V")
+    } else {
+        format!("({receiver}){carried}")
     };
     Some(FieldAccessorShape {
         name,
@@ -1788,6 +1927,7 @@ fn field_accessor_shape(
         field_descriptor,
         field_ty,
         words: slot_words(field_ty),
+        is_static,
     })
 }
 
@@ -1820,7 +1960,7 @@ pub(super) fn cross_class_backing_field_accessor_shape(
         return None;
     }
     let field_decl = class_decl.fields.get(field as usize)?;
-    if !field_decl.is_private() || super::static_storage(ir, class_decl) {
+    if !field_decl.is_private() || field_decl.is_interface_delegate() {
         return None;
     }
     let property = class_decl
@@ -1839,26 +1979,6 @@ pub(super) fn cross_class_backing_field_accessor_shape(
     Some((
         owner,
         field_accessor_shape(ir, run, class, property, write)?,
-    ))
-}
-
-pub(super) fn cross_class_backing_field_method(
-    cw: &mut ClassWriter,
-    ir: &IrFile,
-    run: &EmitRun,
-    facade: &str,
-    plan: &StaticAccessorPlan,
-    reader: Option<StaticOwner>,
-    access: BackingFieldAccess,
-) -> Option<u16> {
-    let (owner, shape) = cross_class_backing_field_accessor_shape(ir, run, plan, reader, access)?;
-    Some(static_methodref(
-        cw,
-        ir,
-        facade,
-        owner,
-        &shape.name,
-        &shape.descriptor,
     ))
 }
 
@@ -2043,8 +2163,8 @@ impl Accessor<'_> {
     }
 
     /// Receiverless `getstatic` / `putstatic` bridge for a named object's private backing field.
-    /// A declared accessor is an instance method and stays on [`Self::member_getter`] /
-    /// [`Self::member_setter`]. Returns whether this property took the static path.
+    /// The bridge touches the field even when the property declares that accessor: the use is
+    /// inside it. Returns whether this property took the static path.
     fn emit_static_plain_field(
         &self,
         class: u32,
@@ -2056,12 +2176,7 @@ impl Accessor<'_> {
         let owner = &ir.classes[class as usize];
         let property_index = property;
         let property = &owner.properties[property as usize];
-        let declared = if write {
-            property.setter.is_some()
-        } else {
-            property.getter.is_some()
-        };
-        if declared || !super::static_storage(ir, owner) {
+        if !super::static_storage(ir, owner) {
             return false;
         }
         let field = &owner.fields[property

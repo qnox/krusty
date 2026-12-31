@@ -1,4 +1,5 @@
 use super::{IrExpr, IrFile};
+use crate::default_call_operands::{DefaultCallOperand, DefaultOperandOrigin};
 use krusty::fir::{ExternalCallableId, ExternalPropertyId};
 
 /// Stable selected dependency identity used by realization diagnostics.
@@ -81,12 +82,18 @@ pub(super) fn copy_call_facts(
 
 #[derive(Debug)]
 pub(crate) enum ExternalRealizationError {
+    /// kotlinc's JVM lowering fails on the selected dependency declaration
+    /// ([`krusty::kotlin_version::Quirk::JvmCompanionExtensionUseFromDependencyFailsToLower`]).
+    KotlincCannotLower,
     Missing(ExternalDependencyTarget),
     Arguments {
         target: ExternalDependencyTarget,
         detail: String,
     },
 }
+
+/// What kotlinc 2.4's JVM lowering reports for a use of a dependency's companion extension.
+pub(crate) const KOTLINC_COMPANION_EXTENSION_FAILURE: &str = "Backend Internal error: Exception during IR lowering of a use of a dependency's companion extension";
 
 impl From<ExternalCallableId> for ExternalRealizationError {
     fn from(target: ExternalCallableId) -> Self {
@@ -103,6 +110,7 @@ impl From<ExternalDependencyTarget> for ExternalRealizationError {
 impl std::fmt::Display for ExternalRealizationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::KotlincCannotLower => write!(formatter, "{KOTLINC_COMPANION_EXTENSION_FAILURE}"),
             Self::Missing(target) => write!(formatter, "{target}"),
             Self::Arguments { target, detail } => write!(formatter, "{target}: {detail}"),
         }
@@ -162,4 +170,26 @@ pub(super) fn materialize_constructor_defaults(
         ir, parameters, source, defaults, target,
     )?);
     Ok(arguments)
+}
+
+/// Give each omitted argument's placeholder the zero of the slot the `$default` descriptor has for
+/// it. A value class is declared by its own name but passed as its carrier, so a zero taken from
+/// the declared type would be a `null` in a primitive slot.
+pub(super) fn zero_placeholders_for_descriptor(
+    ir: &mut IrFile,
+    operands: &[DefaultCallOperand],
+    descriptor: &str,
+) -> Option<()> {
+    let (slots, _) = krusty::jvm::names::parse_method_descriptor(descriptor)?;
+    for (operand, slot) in operands.iter().zip(slots) {
+        if operand.origin != DefaultOperandOrigin::Synthesized || operand.is_abi_suffix() {
+            continue;
+        }
+        let slot = krusty::jvm::physical_type::descriptor_operand_ty(slot);
+        if slot.is_jvm_scalar() {
+            ir.exprs[operand.expression as usize] =
+                IrExpr::Const(krusty::ir::IrConst::zero_for_value_type(slot));
+        }
+    }
+    Some(())
 }

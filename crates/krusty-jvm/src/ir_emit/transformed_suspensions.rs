@@ -22,7 +22,7 @@ use krusty::jvm::bytecode_passes::coroutines::CoroutinePolicy;
 use krusty::jvm::classfile::{
     ClassWriter, CodeBuilder, CoroutineOutcome, CoroutineRequest, TransformedCoroutine,
 };
-use krusty::types::{Ty, TypeName};
+use krusty::types::{InlineExpansionMode, Ty, TypeName};
 
 /// The suspension points of the function being emitted, by call, with each callee's declared
 /// result, and the continuation reads written as fake continuations. Empty for every function the
@@ -39,6 +39,9 @@ pub(super) struct TransformedSuspensions {
     /// Points a body kept for inlining writes without markers: invokes of an inline lambda
     /// parameter, which the inlining caller replaces with the lambda's body.
     inlined: HashSet<ExprId>,
+    /// Suspension calls whose `$$forInline` body was spliced rather than invoked, so they emitted
+    /// no `BeforeSuspend` marker and must not emit a trailing `AfterSuspend` or `unbox_on_resume`.
+    spliced: HashSet<ExprId>,
     /// The local declaration's initializer being emitted, while it is emitted: kotlinc's
     /// `visitVariable` marks the initializer's line before casting its value.
     initializer: DeclaredInitializer,
@@ -50,9 +53,9 @@ pub(super) struct TransformedSuspensions {
     /// The body is kept for an inlining caller: no transformer runs over it, so the markers it
     /// keeps are written as the `InlineMarker` calls the class file holds.
     kept_for_inlining: bool,
-    /// The first invoke of an inline lambda parameter in a body kept for inlining: kotlinc marks
-    /// the start of every later `Unit`-returning invoke as a suspension point.
-    first_inlined_invoke: Option<ExprId>,
+    /// The invokes of inline lambda parameters in a body kept for inlining, in order: kotlinc marks
+    /// the start of an invoke that follows one returning `Unit` as a suspension point.
+    inlined_order: Vec<ExprId>,
     /// The `nop` of a copied body's closing line, owed to the fall-through return that follows:
     /// kotlinc writes the function's own closing line before it.
     owed_closing_nop: Option<usize>,
@@ -468,6 +471,10 @@ impl Emitter<'_> {
     /// Emit `e`, whose [`Self::erased_suspension_point`] is a point, leaving the point's erased
     /// `Object` result checked by every `!!` between them.
     pub(super) fn emit_erased_suspension(&mut self, e: ExprId, code: &mut CodeBuilder) {
+        if let Some(&(slot, ty)) = self.held_invoke_results.get(&e) {
+            crate::ir_emit::load(ty, slot, code);
+            return;
+        }
         match self.ir.expr(e) {
             IrExpr::NotNullAssert { operand, check } => {
                 let (operand, check) = (*operand, check.clone());
@@ -512,10 +519,12 @@ impl Emitter<'_> {
             return;
         };
         if !self.is_marked(e) {
-            let later = self.transformed_suspensions.first_inlined_invoke != Some(e);
-            if later && result == Ty::Unit {
+            let follows_unit = self.follows_unit_invoke(e);
+            if follows_unit {
                 self.written_suspend_marker(SuspendMarker::BeforeInlineSuspend, code);
-                self.written_suspend_marker(SuspendMarker::BeforeSuspendUnitCall, code);
+                if result == Ty::Unit {
+                    self.written_suspend_marker(SuspendMarker::BeforeSuspendUnitCall, code);
+                }
             }
             return;
         }
@@ -523,6 +532,16 @@ impl Emitter<'_> {
         if result == Ty::Unit || self.ir.logical_type(e) == Some(Ty::Unit) {
             self.emit_suspend_marker(SuspendMarker::BeforeSuspendUnitCall, code);
         }
+    }
+
+    /// Whether `e` is an invoke of an inline lambda parameter that follows one returning `Unit`.
+    fn follows_unit_invoke(&self, e: ExprId) -> bool {
+        let order = &self.transformed_suspensions.inlined_order;
+        order
+            .iter()
+            .position(|&call| call == e)
+            .and_then(|index| index.checked_sub(1))
+            .is_some_and(|previous| self.transformed_result(order[previous]) == Some(Ty::Unit))
     }
 
     /// Whether `e` is an inline call whose body the splice writes into this method: the splice
@@ -593,18 +612,23 @@ impl Emitter<'_> {
             code.bind(end);
         }
         if self.is_marked(e) {
-            self.emit_suspend_marker(SuspendMarker::AfterSuspend, code);
-            if let Some(&(value_class, carrier)) =
-                self.transformed_suspensions.resumed_boxes.get(&e)
-            {
-                self.unbox_on_resume(value_class, carrier, code);
+            if !self.transformed_suspensions.spliced.contains(&e) {
+                self.emit_suspend_marker(SuspendMarker::AfterSuspend, code);
+                if let Some(&(value_class, carrier)) =
+                    self.transformed_suspensions.resumed_boxes.get(&e)
+                {
+                    self.unbox_on_resume(value_class, carrier, code);
+                }
             }
             if !self.is_spliced_inline_call(e) {
                 code.inline_call_marker(false);
             }
-        } else if self.transformed_suspensions.kept_for_inlining && result == Ty::Unit {
-            // The invoke of an inline lambda parameter returning `Unit` in a body kept for
-            // inlining: the lambda replaces it, and kotlinc marks where its result is on the stack.
+        } else if self.transformed_suspensions.kept_for_inlining
+            && (result == Ty::Unit || self.follows_unit_invoke(e))
+        {
+            // The invoke of an inline lambda parameter returning `Unit`, or following one, in a
+            // body kept for inlining: the lambda replaces it, and kotlinc marks where its result
+            // is on the stack.
             self.written_suspend_marker(SuspendMarker::AfterInlineSuspend, code);
         }
         if block {
@@ -627,6 +651,15 @@ impl Emitter<'_> {
             }
         }
         if discarded || jvm_declared_ty(&result) == Ty::Unit {
+            // A value class result is the carrier its unboxing left, which kotlinc casts to
+            // before dropping it.
+            if let Some(&(_, carrier)) = self.transformed_suspensions.resumed_boxes.get(&e) {
+                let class = krusty::jvm::names::instanceof_internal_name(
+                    super::ir_ty_to_jvm(&carrier).non_null(),
+                );
+                let class = self.cw.class_ref(&class);
+                code.checkcast(class);
+            }
             code.pop();
         } else {
             self.coerce_erased_suspension_result(result, code);
@@ -701,11 +734,12 @@ impl Emitter<'_> {
             fake_continuations: machine.fake_continuations.iter().copied().collect(),
             bound_continuations: HashSet::default(),
             inlined: HashSet::default(),
+            spliced: HashSet::default(),
             initializer: DeclaredInitializer::default(),
             placed_lambda: false,
             inline_lambda_frames: None,
             kept_for_inlining: false,
-            first_inlined_invoke: None,
+            inlined_order: Vec::new(),
             owed_closing_nop: None,
         };
         self.suspend_lambda_parameter_reads = machine
@@ -865,7 +899,7 @@ impl Emitter<'_> {
         calls: Vec<ExprId>,
         machine: &TransformedMachine,
     ) {
-        self.transformed_suspensions.first_inlined_invoke = calls.first().copied();
+        self.transformed_suspensions.inlined_order = calls.clone();
         self.transformed_suspensions.inlined = calls.into_iter().collect();
         self.transformed_suspensions.kept_for_inlining = true;
         for read in &machine.block_continuations {
@@ -873,10 +907,77 @@ impl Emitter<'_> {
         }
     }
 
+    /// Leave unmarked, while a lambda of a body kept for inlining is emitted, the invokes in
+    /// `body` of a captured inline parameter: `captures` are the values the lambda captures, which
+    /// its body numbers first. Returns what [`Self::restore_inlined_invokes`] takes back.
+    pub(super) fn leave_captured_invokes_unmarked(
+        &mut self,
+        body: ExprId,
+        captures: &[ExprId],
+    ) -> Vec<ExprId> {
+        if !self.transformed_suspensions.kept_for_inlining {
+            return Vec::new();
+        }
+        let inline_captures: HashSet<u32> = captures
+            .iter()
+            .enumerate()
+            .filter(|(_, &capture)| match self.ir.expr(capture) {
+                IrExpr::GetValue(value) => self.is_inline_parameter_value(*value),
+                _ => false,
+            })
+            .filter_map(|(position, _)| u32::try_from(position).ok())
+            .collect();
+        let mut added = Vec::new();
+        let mut pending = vec![body];
+        while let Some(expression) = pending.pop() {
+            if let IrExpr::InvokeFunction { func, .. } = self.ir.expr(expression) {
+                if matches!(self.ir.expr(*func), IrExpr::GetValue(value) if inline_captures.contains(value))
+                    && self.transformed_suspensions.inlined.insert(expression)
+                {
+                    added.push(expression);
+                }
+            }
+            krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                pending.push(child)
+            });
+        }
+        added
+    }
+
+    pub(super) fn restore_inlined_invokes(&mut self, added: Vec<ExprId>) {
+        for call in added {
+            self.transformed_suspensions.inlined.remove(&call);
+        }
+    }
+
+    /// Whether `value` of the function being written is one of its inline parameters.
+    fn is_inline_parameter_value(&self, value: u32) -> bool {
+        self.function.is_some_and(|fid| {
+            let receiver = u32::from(!self.ir.functions[fid as usize].is_static);
+            value.checked_sub(receiver).and_then(|parameter| {
+                let info = self.ir.facts(fid).params.as_ref()?;
+                info.expansion_modes.get(parameter as usize)
+            }) == Some(&InlineExpansionMode::Splice)
+        })
+    }
+
     /// Whether the body is kept for an inlining caller, whose continuation it borrows: see
     /// [`Self::leave_inlined_invokes_unmarked`].
     pub(super) fn borrows_caller_continuation(&self) -> bool {
         self.transformed_suspensions.kept_for_inlining
+    }
+
+    /// Whether `e` is an invoke of an inline lambda parameter in a body kept for inlining: the
+    /// inlining caller replaces it with the lambda's body, which may suspend, so the operands
+    /// below it are held in locals as they are across any other suspension.
+    pub(super) fn is_inlined_invoke(&self, e: ExprId) -> bool {
+        self.transformed_suspensions.inlined.contains(&e)
+    }
+
+    /// Record that call `e` was spliced in place rather than emitted as a real invoke, so it
+    /// opened no `BeforeSuspend` marker and must not emit a trailing `AfterSuspend`.
+    pub(super) fn note_spliced_suspension_call(&mut self, e: ExprId) {
+        self.transformed_suspensions.spliced.insert(e);
     }
 
     /// Whether suspension point `e` is written between its markers.

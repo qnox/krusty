@@ -2,7 +2,7 @@
 //! implementation, and a lambda's retained inline body each number their value slots on their own,
 //! so a walk from one never enters another.
 
-use super::inline_body_slots::OwnParameters;
+use super::inline_body_slots::DeclaredSlots;
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{ExprId, IrExpr, IrFile};
 use krusty::types::Ty;
@@ -24,7 +24,7 @@ pub(super) fn append_inline_body_scopes(
     ir: &IrFile,
     bodies: &mut Vec<(ExprId, HashMap<u32, Ty>)>,
     slot_types: &[HashMap<u32, Ty>],
-    own_parameters: &OwnParameters,
+    declared: &DeclaredSlots,
 ) {
     let mut known_roots: HashSet<ExprId> = bodies.iter().map(|(root, _)| *root).collect();
     let mut cursor = 0;
@@ -44,7 +44,7 @@ pub(super) fn append_inline_body_scopes(
             };
             if known_roots.insert(*inline_body) {
                 if let Some(slots) = slot_types.get(*impl_fn as usize) {
-                    let slots = own_parameters.unboxed(*impl_fn, slots.clone());
+                    let slots = declared.of_template(*impl_fn, *inline_body, slots.clone());
                     bodies.push((*inline_body, slots));
                 }
             }

@@ -371,7 +371,7 @@ impl<'a> OpenedKlibLibraries<'a> {
     ///
     /// The declarations, bodies and reference bindings are a function of the archives' content and
     /// the roles this input assembly gave them, so every open of the same input set shares one
-    /// build. Only the identities and lookups a compilation interns are its own.
+    /// build, and the identities and lookups derived from it at one API level.
     pub fn into_libraries(self) -> Result<KlibLibraries, KlibLibrariesOpenError> {
         let key = self.shared_key()?;
         let weight = super::resident_budget::retained_bytes(
@@ -446,6 +446,13 @@ impl<'a> OpenedKlibLibraries<'a> {
         }
         let stock_only = stock_only_declarations(records)?;
         let mut inventory = PackageInventory::of_archives(indexes.iter().map(|index| &**index));
+        for record in records {
+            let manifest = record
+                .archive
+                .manifest()
+                .map_err(KlibLibrariesOpenError::Archive)?;
+            inventory.attach_forward_declarations(manifest.forward_declarations());
+        }
         // The serialized IR is what authenticates intrinsics and holds parameter defaults. A
         // package reads both when it is merged, so they are attached before anything merges one.
         let mut main_trees = Vec::with_capacity(records.len());

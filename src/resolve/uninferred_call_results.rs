@@ -18,12 +18,14 @@ impl Checker<'_> {
         // call whose result is its own open formal infers it (`coerceToUnit { builder {} }`)
         // unless the formal's bound excludes `Unit` (`T : Number` stays uninferred).
         if self.lambda_returns.unit_coerced_tails.contains(&e)
-            && self.unbound_call_result_signature(e).is_some()
-            && ty
-                .ty_param_bound()
+            && self
+                .unit_coerced_open_result_bound(e, ty)
                 .is_some_and(|bound| self.receiver_is_assignable(Ty::Unit, bound))
         {
             return self.expr_expected(scope, e, Ty::Unit);
+        }
+        if let Some(unit) = self.check_declared_unit_value(scope, e, e) {
+            return unit;
         }
         if !self.joined_branch_values.contains(&e)
             && self.report_unbound_call_result_type_parameter(scope, e)
@@ -32,6 +34,154 @@ impl Checker<'_> {
         } else {
             ty
         }
+    }
+
+    /// Check `checked` against `Unit` when its value `value` sits in a position whose `Unit` the
+    /// lambda's expected type declares and nothing but that expectation fixes the call's result.
+    pub(super) fn check_declared_unit_value(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        checked: ExprId,
+        value: ExprId,
+    ) -> Option<Ty> {
+        (self.lambda_returns.declared_unit_values.contains(&value)
+            && self.unit_fixes_lambda_only_result(value))
+        .then(|| self.expr_expected(scope, checked, Ty::Unit))
+    }
+
+    /// Whether a unit-coerced tail call's result formal can be `Unit`: the call returns the bare
+    /// formal, only its lambda arguments constrain it, and its bounds admit `Unit`.
+    /// kotlinc adds the lambda's `Unit` to the call before it analyzes those postponed arguments,
+    /// so they are checked against `Unit` too. A receiver, a value argument, a written lambda
+    /// parameter type or a written type argument that mentions the formal fixes it first.
+    fn unit_fixes_lambda_only_result(&self, call: ExprId) -> bool {
+        let Expr::Call { args, .. } = self.file.expr(call) else {
+            return false;
+        };
+        if self
+            .file
+            .call_type_args
+            .get(&call.0)
+            .is_some_and(|arguments| !arguments.is_empty())
+        {
+            return false;
+        }
+        let Some(signature) = self.selected_result_signature(call) else {
+            return false;
+        };
+        let Some(formal) = signature.ret.ty_param_name() else {
+            return false;
+        };
+        let Some(index) = signature
+            .formals
+            .iter()
+            .position(|candidate| candidate.as_str() == formal)
+        else {
+            return false;
+        };
+        let mentions = |ty: Ty| ty_mentions_param(ty, &signature.formals[index..=index]);
+        // A lambda that writes its parameter types may state the formal there.
+        let states_inputs = args.iter().any(|&argument| {
+            self.file
+                .lambda_param_types
+                .get(&argument.0)
+                .is_some_and(|types| types.iter().any(Option::is_some))
+        });
+        // The parameter each argument was bound to, as the selected call committed it.
+        let Some(commitment) = self.resolved_call_arg_slots.get(&call) else {
+            return false;
+        };
+        // Only a lambda literal is analyzed after the call takes `Unit`. A function value, a
+        // reference or an anonymous function is typed already and constrains the formal itself.
+        let postponed = |index: usize| {
+            commitment
+                .argument_bindings
+                .iter()
+                .filter(|binding| binding.parameter == index)
+                .all(|binding| {
+                    matches!(self.file.expr(binding.argument), Expr::Lambda { .. })
+                        && !self.file.anon_fun_lambdas.contains(&binding.argument.0)
+                })
+        };
+        let mut lambda_result = false;
+        for (index, &parameter) in signature.params.iter().enumerate() {
+            if !mentions(parameter) {
+                continue;
+            }
+            let TyKind::Fun(function) = parameter.kind() else {
+                return false;
+            };
+            let stated_input = states_inputs && function.params.iter().any(|&ty| mentions(ty));
+            if stated_input || !postponed(index) {
+                return false;
+            }
+            lambda_result |= mentions(function.ret);
+        }
+        // A formal bounded by the result formal (`T : S`) is its subtype, so what a receiver or a
+        // value argument gives that formal bounds the result from below.
+        let mut subtypes = vec![index];
+        let mut next = 0;
+        while let Some(&supertype) = subtypes.get(next) {
+            next += 1;
+            let supertype = signature.formals[supertype].as_str();
+            for (candidate, bounds) in signature.formal_bounds.iter().enumerate() {
+                if !subtypes.contains(&candidate)
+                    && bounds
+                        .iter()
+                        .any(|bound| bound.ty_param_name() == Some(supertype))
+                {
+                    subtypes.push(candidate);
+                }
+            }
+        }
+        let bounded_from_below = subtypes[1..].iter().any(|&subtype| {
+            let mentions = |ty: Ty| ty_mentions_param(ty, &signature.formals[subtype..=subtype]);
+            signature.receiver.is_some_and(mentions)
+                || signature.params.iter().any(|&parameter| {
+                    !matches!(parameter.kind(), TyKind::Fun(_)) && mentions(parameter)
+                })
+        });
+        lambda_result
+            && !bounded_from_below
+            && !signature.receiver.is_some_and(mentions)
+            && signature.formal_bounds.get(index).is_none_or(|bounds| {
+                bounds
+                    .iter()
+                    .all(|&bound| self.receiver_is_assignable(Ty::Unit, bound))
+            })
+    }
+
+    /// The bound of the result formal a unit-coerced tail call leaves open: the formal its type
+    /// still is, or the bare result formal its lambda arguments only completed from an
+    /// unconstrained producer (`run { run { m() } }`, whose inner result is the `Nothing`
+    /// completion of `m()`'s variable).
+    fn unit_coerced_open_result_bound(&self, call: ExprId, ty: Ty) -> Option<Ty> {
+        if self.unbound_call_result_signature(call).is_some() {
+            return ty.ty_param_bound();
+        }
+        let Expr::Call { args, .. } = self.file.expr(call) else {
+            return None;
+        };
+        let signature = self.selected_result_signature(call)?;
+        let formal = signature.ret.non_null().ty_param_name()?;
+        let index = signature
+            .formals
+            .iter()
+            .position(|candidate| candidate.as_str() == formal)?;
+        let solution = self
+            .selected_call_type_arguments(call)?
+            .get(index)
+            .copied()
+            .flatten()?;
+        self.lambda_result_completes_unconstrained_producer(args, solution)
+            .then(|| {
+                signature
+                    .formal_bounds
+                    .get(index)
+                    .and_then(|bounds| bounds.first())
+                    .copied()
+                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
+            })
     }
 
     /// Record a source constructor call's inferred declaration-order `bindings`, where a type

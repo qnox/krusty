@@ -151,6 +151,9 @@ impl BodyLowering<'_> {
         target: crate::types::Ty,
     ) -> ExprId {
         let read = self.ir.add_expr(IrExpr::GetValue(slot));
+        // Like any checked read, the parameter has its semantic type: a function value is one
+        // the backend reads where it lives instead of copying it.
+        self.ir.set_logical_type(read, source);
         if source != target {
             self.ir.add_expr(IrExpr::type_op(
                 crate::ir::IrTypeOp::ImplicitCoercion,
@@ -1658,7 +1661,7 @@ impl BodyLowering<'_> {
         arguments: &[FirCallArgument],
         parameter_type: impl Fn(u32) -> Result<crate::types::Ty, FirLoweringFailure>,
     ) -> Result<Vec<IrCheckedArgument>, FirLoweringFailure> {
-        arguments
+        let lowered = arguments
             .iter()
             .map(|argument| match argument {
                 FirCallArgument::Expression {
@@ -1699,12 +1702,45 @@ impl BodyLowering<'_> {
                             ))
                         })
                         .collect::<Result<Vec<_>, FirLoweringFailure>>()?,
+                    // kotlinc's `IrVararg` begins where its first element's text begins, not at the
+                    // line of that element's selector.
                     source_line: elements.first().map_or(0, |element| {
-                        self.body.expression_debug_lines(element.value).source
+                        let lines = self.body.expression_debug_lines(element.value);
+                        if lines.start != 0 {
+                            lines.start
+                        } else {
+                            lines.source
+                        }
                     }),
                 }),
             })
-            .collect()
+            .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
+        // A lambda converted to a fun interface is numbered where it is written, as its adapter is.
+        let mut lambdas = arguments
+            .iter()
+            .zip(&lowered)
+            .filter_map(|(source, argument)| match (source, argument) {
+                (
+                    FirCallArgument::Expression {
+                        conversion: None, ..
+                    },
+                    IrCheckedArgument::Expression {
+                        parameter, value, ..
+                    },
+                ) => match self.ir.expr(*value) {
+                    IrExpr::Lambda { impl_fn, .. } => Some((*parameter, *impl_fn)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        lambdas.sort_by_key(|(parameter, _)| *parameter);
+        let lambdas = lambdas
+            .into_iter()
+            .map(|(_, lambda)| lambda)
+            .collect::<Vec<_>>();
+        self.ir.number_lambdas_in_parameter_order(&lambdas);
+        Ok(lowered)
     }
 }
 
@@ -1744,6 +1780,11 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
         crate::fir::FirIntrinsic::PrimitiveArrayNew { element } => {
             crate::ir::IrIntrinsic::PrimitiveArrayNew {
                 element: element.get(),
+            }
+        }
+        crate::fir::FirIntrinsic::EnumValueOf { classifier } => {
+            crate::ir::IrIntrinsic::EnumValueOf {
+                classifier: classifier.get(),
             }
         }
         crate::fir::FirIntrinsic::EnumValues { classifier } => crate::ir::IrIntrinsic::EnumValues {

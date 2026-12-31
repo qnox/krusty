@@ -432,7 +432,10 @@ impl<'a> JvmClassRealization<'a> {
         self.ir.functions.get(fid as usize).map(|function| {
             (
                 function.name.clone(),
-                ir_method_desc(&function.params, &function.ret),
+                ir_method_desc(
+                    &function.params,
+                    &self.override_results.physical_result(self.ir, fid),
+                ),
             )
         })
     }
@@ -739,7 +742,9 @@ impl<'a> JvmClassRealization<'a> {
         // `<init>` is not callable cross-class. The marker ctor spells EVERY parameter, an inner
         // class's leading outer instance included. A private primary is not hidden: kotlinc calls
         // its erased `<init>` directly and names that one, the marker ctor being only its accessor.
+        // A sealed class's constructor is private on the JVM and named the same way.
         if !c.is_enum
+            && !c.is_sealed
             && ir.vc_ctor_declared_params(c.fq_name_id()).is_some()
             && ir.ctor_visibilities.get(&c.fq_name_id())
                 != Some(&krusty::types::Visibility::Private)

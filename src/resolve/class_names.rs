@@ -1,4 +1,5 @@
 use super::*;
+use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
 
 /// Simple type name → JVM internal name, split into a SHARED read-only base (the library/classpath
 /// type universe — tens of thousands of stdlib+JDK names, identical for every file on a classpath) and
@@ -22,18 +23,20 @@ pub struct ClassNames {
     /// the temporary name universe is released so metadata can record `Type.abbreviated_type`.
     pub(super) source_alias_identities: HashMap<String, TypeName>,
     /// First segment that failed while binding a source spelling in this file.
-    pub(super) unresolved_segments: HashMap<String, String>,
+    pub(super) unresolved_segments: HashMap<String, UnresolvedSegment>,
     /// Zero-based written segment where this file's completed binding first entered a classifier
     /// namespace. Recorded by the name-universe walk; type construction must not reconstruct it.
     classifier_segments: HashMap<String, u32>,
     /// Resolved type-use annotation classifiers by the start offset of the annotated type
     /// occurrence in this file, in source order.
     type_use_annotations: HashMap<u32, Vec<TypeName>>,
+    /// The span of each segment of this file's qualified type names, by the type's anchor span.
+    type_segment_spans: crate::ast::TypeSegmentSpans,
 }
 
 pub(super) enum ClassifierBindingError<'a> {
     Ambiguous(&'a str),
-    Unresolved(&'a str),
+    Unresolved(UnresolvedSegment),
 }
 
 impl ClassNames {
@@ -46,6 +49,37 @@ impl ClassNames {
             .into_iter()
             .filter(|(_, annotations)| !annotations.is_empty())
             .collect();
+    }
+
+    /// Record the segment spans of this file's qualified type names.
+    pub(super) fn record_type_segment_spans(&mut self, spans: crate::ast::TypeSegmentSpans) {
+        self.type_segment_spans = spans;
+    }
+
+    /// The span of segment `index` of the type name written at `anchor`; the anchor itself for a
+    /// single-segment type.
+    pub(super) fn type_segment_span(
+        &self,
+        anchor: crate::diag::Span,
+        index: u32,
+    ) -> crate::diag::Span {
+        self.type_segment_spans
+            .segment(anchor, index)
+            .unwrap_or(anchor)
+    }
+
+    /// Report an unresolved supertype at the failing segment of the type written at `written`.
+    pub(super) fn report_unresolved_supertype(
+        &self,
+        diags: &mut DiagSink,
+        written: crate::diag::Span,
+        spelling: &str,
+    ) {
+        let segment = self.unresolved_segment(spelling);
+        diags.report_error(
+            self.type_segment_span(written, segment.index),
+            crate::diagnostic_wording::unresolved_type_reference(&segment.name),
+        );
     }
 
     /// The type-use annotations written on the type occurrence starting at `occurrence`.
@@ -66,6 +100,7 @@ impl ClassNames {
             unresolved_segments: HashMap::default(),
             classifier_segments: HashMap::default(),
             type_use_annotations: HashMap::default(),
+            type_segment_spans: Default::default(),
         }
     }
 
@@ -105,7 +140,9 @@ impl ClassNames {
             .split(['.', '/'])
             .filter(|segment| !segment.is_empty());
         let Some(root) = segments.next() else {
-            return Err(ClassifierBindingError::Unresolved(spelling));
+            return Err(ClassifierBindingError::Unresolved(UnresolvedSegment::new(
+                spelling, 0,
+            )));
         };
         let scoped_root = if self.ambiguous.contains(root) {
             None
@@ -113,11 +150,13 @@ impl ClassNames {
             self.user.get(root).copied()
         };
         if let Some(mut owner) = scoped_root.filter(|internal| !internal.starts_with("__ty/")) {
-            for segment in segments {
+            for (index, segment) in (1..).zip(segments) {
                 let Some(child) = crate::types::existing_type_name_nested_child(owner, segment)
                     .filter(|&child| self.has_internal(child))
                 else {
-                    return Err(ClassifierBindingError::Unresolved(segment));
+                    return Err(ClassifierBindingError::Unresolved(UnresolvedSegment::new(
+                        segment, index,
+                    )));
                 };
                 owner = child;
             }
@@ -129,15 +168,16 @@ impl ClassNames {
             Err(ClassifierBindingError::Unresolved(
                 self.unresolved_segments
                     .get(spelling)
-                    .map_or(root, String::as_str),
+                    .cloned()
+                    .unwrap_or_else(|| UnresolvedSegment::new(root, 0)),
             ))
         }
     }
-    pub(super) fn unresolved_segment<'a>(&'a self, spelling: &'a str) -> &'a str {
+    pub(super) fn unresolved_segment(&self, spelling: &str) -> UnresolvedSegment {
         match self.classifier_binding(spelling) {
-            Ok(_) => spelling,
-            Err(ClassifierBindingError::Ambiguous(segment))
-            | Err(ClassifierBindingError::Unresolved(segment)) => segment,
+            Ok(_) => UnresolvedSegment::new(spelling, 0),
+            Err(ClassifierBindingError::Ambiguous(segment)) => UnresolvedSegment::new(segment, 0),
+            Err(ClassifierBindingError::Unresolved(segment)) => segment,
         }
     }
     fn has_internal(&self, internal: TypeName) -> bool {
@@ -190,6 +230,7 @@ impl ClassNames {
             unresolved_segments,
             classifier_segments,
             type_use_annotations,
+            type_segment_spans,
         } = self;
         let merged = if base.is_empty() {
             user
@@ -208,6 +249,7 @@ impl ClassNames {
             unresolved_segments,
             classifier_segments,
             type_use_annotations,
+            type_segment_spans,
         }
     }
 
@@ -228,7 +270,11 @@ impl ClassNames {
         self.ambiguous.insert(name);
     }
 
-    pub(super) fn insert_unresolved_segment(&mut self, spelling: String, segment: String) {
+    pub(super) fn insert_unresolved_segment(
+        &mut self,
+        spelling: String,
+        segment: UnresolvedSegment,
+    ) {
         self.unresolved_segments.insert(spelling, segment);
     }
 

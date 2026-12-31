@@ -83,7 +83,7 @@ pub(super) fn include_invocations(
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::plugins::compose) struct CallbackBinding {
     pub(super) declaration: ExprId,
     /// Reads in the declaration's own frame whose physical type the transform widens.
@@ -328,7 +328,7 @@ impl BodyScope<'_> {
                 "$anonymous$",
                 receiver,
                 parameters.iter().map(|&ty| (ty, None)),
-                callback.signature.ret,
+                (callback.signature.ret, None),
             );
             let local_path = path.local_lambda_path(&signature, name);
             let key = java_string_hash(&local_path);

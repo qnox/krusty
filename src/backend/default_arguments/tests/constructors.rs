@@ -516,10 +516,73 @@ fn constructor_calls_this_lowering_cannot_realize_keep_their_checked_form() {
         .iter()
         .all(|class| class.secondary_ctors.is_empty()));
     assert_eq!(ir.classes[bare as usize].secondary_ctors.len(), 0);
-    assert_eq!(
-        ir.super_constructor_default_arguments[&type_name("demo/Child")],
-        vec![0]
+    // A `super(…)` to a dependency's constructor reaches the dependency's own default entry:
+    // the whole frame with a placeholder in the omitted parameter, then the mask.
+    let child = ir
+        .classes
+        .iter()
+        .find(|class| class.fq_name == type_name("demo/Child"))
+        .expect("the child class");
+    assert!(!ir
+        .super_constructor_default_arguments
+        .contains_key(&type_name("demo/Child")));
+    assert_eq!(child.super_ctor_params, vec![Ty::Int, Ty::Int]);
+    assert!(matches!(
+        ir.expr(child.super_args[0]),
+        IrExpr::AbsentArgument { ty: Ty::Int }
+    ));
+    assert!(matches!(
+        ir.expr(child.super_args[1]),
+        IrExpr::Const(crate::ir::IrConst::Int(1))
+    ));
+    assert!(ir.external_super_constructors[&type_name("demo/Child")].default_entry);
+}
+
+#[test]
+fn a_super_call_to_an_inner_dependency_class_keeps_its_enclosing_instance_ahead_of_the_frame() {
+    let mut ir = IrFile::default();
+    let mut child = crate::ir::test_support::blank_class("demo/Child");
+    child.superclass = type_name("demo/Inner");
+    let outer = int(&mut ir, 9);
+    let placeholder = int(&mut ir, 0);
+    let text = ir.add_expr(IrExpr::Const(IrConst::String("s".into())));
+    child.super_args = vec![outer, placeholder, text];
+    child.super_ctor_params = vec![Ty::Long, Ty::Int, Ty::String];
+    ir.add_class(child);
+    ir.super_constructor_default_arguments
+        .insert(type_name("demo/Child"), vec![0]);
+    ir.external_super_constructors.insert(
+        type_name("demo/Child"),
+        crate::ir::IrExternalConstructorTarget {
+            prefix: 1,
+            ..crate::ir::IrExternalConstructorTarget::unresolved(
+                crate::fir::ExternalCallableId::from_raw(1),
+            )
+        },
     );
+
+    realize(
+        &mut ir,
+        &mut CheckedBackendCallables::default(),
+        |_| false,
+        |_| false,
+        &[],
+    );
+
+    let child = ir
+        .classes
+        .iter()
+        .find(|class| class.fq_name == type_name("demo/Child"))
+        .expect("the child class");
+    assert_eq!(
+        child.super_ctor_params,
+        vec![Ty::Long, Ty::Int, Ty::String, Ty::Int]
+    );
+    assert_eq!(
+        render_all(&ir, &child.super_args),
+        "9, absent Int, \"s\", 1"
+    );
+    assert!(ir.external_super_constructors[&type_name("demo/Child")].default_entry);
 }
 
 #[test]
