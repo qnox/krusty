@@ -4,16 +4,6 @@ import kotlin.properties.Delegates
 
 fun run2(b: () -> Int): Int = b()
 
-inline fun <T> r(noinline f: () -> T): T = f()
-
-class `a@b`(val p: Int) {
-    fun a(): Int = r { p }
-
-    fun b(): Int = r { p + 1 }
-
-    val c: Int = r { p }
-}
-
 fun outer(p: Int): Int {
     run2 { p }
     class A {
@@ -81,8 +71,6 @@ fun outer(p: Int): Int {
 }
 
 fun box(): String {
-    val at = `a@b`(1)
-    if (at.a() + at.b() + at.c != 4) return "at"
     val result = outer(1)
     return if (result == 20) "OK" else "fail: $result"
 }

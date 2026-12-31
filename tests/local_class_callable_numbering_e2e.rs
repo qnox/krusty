@@ -17,3 +17,11 @@ fn a_local_class_numbers_a_functional_interface_adapter_in_source_order() {
         "LocalClassSamAdapterNumbering",
     );
 }
+
+#[test]
+fn a_top_level_class_named_with_an_at_sign_numbers_each_member_apart() {
+    common::expect_box_ok_with_stdlib(
+        include_str!("box_regressions/AtSignClassIsNotALocalOwner.kt"),
+        "AtSignClassIsNotALocalOwner",
+    );
+}
