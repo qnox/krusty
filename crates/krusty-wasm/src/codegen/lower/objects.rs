@@ -2880,9 +2880,9 @@ impl Body<'_> {
                     None => {}
                 }
             }
-            CtorDelegateTarget::ImplicitEnumBase => {
-                return Err(format!("an enum constructor (`{name}`)"));
-            }
+            // The `$Enum` fields are filled where the constant is allocated, so there is no base
+            // constructor to call.
+            CtorDelegateTarget::ImplicitEnumBase => {}
         }
         if let Some(body) = secondary.body {
             self.statement(body)?;

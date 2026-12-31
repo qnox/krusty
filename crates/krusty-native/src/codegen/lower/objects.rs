@@ -1335,19 +1335,10 @@ impl<'a> FileLowering<'a> {
                     }
                 }
             }
-            // An enum secondary constructor with no written `this(…)`: Kotlin initializes the
-            // language enum base with the compiler-supplied entry name and ordinal, which this
-            // generator has no base to initialize and no prefix storage to put them in. It is the
-            // same shape the constructor SELECTION path already declines a line at a time
-            // ("a secondary constructor with compiler-supplied parameters"), so it declines by
-            // name here rather than emitting a constructor that leaves `name` and `ordinal`
-            // unwritten.
-            krusty::ir::CtorDelegateTarget::ImplicitEnumBase => {
-                return Err(declined!(
-                    "an enum secondary constructor initializing the implicit enum base (`{}`)",
-                    declaration.fq_name()
-                ))
-            }
+            // An enum secondary constructor with no written `this(…)`. The `kotlin.Enum` storage
+            // is filled where the constant is allocated, so there is no base constructor to call;
+            // the class's initializers are already in this constructor's body.
+            krusty::ir::CtorDelegateTarget::ImplicitEnumBase => (None, Vec::new()),
         };
         // A delegation argument may call a companion member (`constructor() : this(foo() + prop)`),
         // and those run before the primary constructor this delegates to would have created the
