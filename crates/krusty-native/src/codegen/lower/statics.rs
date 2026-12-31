@@ -196,11 +196,15 @@ impl<'a> FileLowering<'a> {
                     let statics = body.func_ref(statics);
                     body.emit_call(statics, &[]).map(drop)
                 };
-                body.undone_on_failure(call, &mut |body| {
-                    let address = body.data_address(flag);
-                    let failed = body.builder.ins().iconst(types::I8, FAILED);
-                    body.builder.ins().store(trusted(), failed, address, 0);
-                    body.wrap_pending_file_initialization_failure()
+                // The flag says "under way" before the initializers have run, so no other thread
+                // may take the lock and read a property that is not set yet.
+                body.initializing_under_the_lock(&mut |body| {
+                    body.undone_on_failure(call, &mut |body| {
+                        let address = body.data_address(flag);
+                        let failed = body.builder.ins().iconst(types::I8, FAILED);
+                        body.builder.ins().store(trusted(), failed, address, 0);
+                        body.wrap_pending_file_initialization_failure()
+                    })
                 })?;
             }
             body.builder.ins().jump(done, &[]);

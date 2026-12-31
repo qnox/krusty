@@ -503,7 +503,7 @@ impl ChildSerializersBody<'_> {
                     // An uncached contextual property mentions a class type parameter, so build
                     // it where the generated `$serializer` can read that parameter's serializer.
                     let annotated = element.type_spelling(ctx, ir);
-                    super::element_serializer::contextual_property_serializer(
+                    let base = super::element_serializer::contextual_property_serializer(
                         ir,
                         ctx,
                         &element.serializer_ty,
@@ -515,7 +515,12 @@ impl ChildSerializersBody<'_> {
                             ir,
                             element.serializer_ty,
                         )
-                    })
+                    });
+                    if super::is_nullable(&element.serializer_ty) {
+                        super::wrap_nullable_serializer(ir, base, element.serializer_ty)
+                    } else {
+                        base
+                    }
                 } else if let Some(internal) = element.declared_serializer(ctx, ir) {
                     // Explicit per-property serializer: the selected constructor (or
                     // `X.INSTANCE`), wrapped `.nullable` for a nullable property.
