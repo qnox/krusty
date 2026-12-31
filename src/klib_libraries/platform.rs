@@ -52,6 +52,10 @@ impl SemanticPlatform for KlibLibraries {
             .or_else(|| self.inventory.package_failure())
     }
 
+    fn set_function_type_kinds(&self, kinds: &crate::types::FunctionTypeKinds) {
+        self.function_kinds.set_kinds(kinds);
+    }
+
     fn dependency_access_policy(&self) -> &dyn DependencyAccessPolicy {
         self
     }

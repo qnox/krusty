@@ -25,6 +25,8 @@ mod class_calls_support;
 mod compiler_plugin_fixture;
 #[path = "common/compiler_plugin_reference.rs"]
 mod compiler_plugin_reference;
+#[path = "common/composable_kind.rs"]
+mod composable_kind;
 #[path = "common/diagnostic_ledger.rs"]
 mod diagnostic_ledger_support;
 #[path = "common/e2e.rs"]

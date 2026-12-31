@@ -118,6 +118,9 @@ pub struct KlibLibraries {
     /// are everything walked so far, so one kept longer would hand a program the facts that only
     /// another program's roots reach.
     body_graph: crate::symbol_source::SharedCompilationState,
+    /// The declarations under this compilation's function type kinds. The lookups below it are
+    /// shared between compilations and keep the annotations.
+    function_kinds: crate::libraries::function_kinds::FunctionKindView,
     /// `-api-version` for this compilation. It withholds `@SinceKotlin` properties newer than
     /// this level. The loaded inventory stays shared; each compilation's identities carry the level
     /// its own lookups publish against.
@@ -293,6 +296,7 @@ impl KlibLibraries {
             body_snapshot: parts.body_snapshot.clone(),
             per: per_api(&parts.per_api_table, LanguageVersion::default()),
             body_graph: Default::default(),
+            function_kinds: Default::default(),
             per_api_table: std::sync::Arc::clone(&parts.per_api_table),
             api_version: LanguageVersion::default(),
             runtime_exports: Default::default(),
@@ -309,6 +313,7 @@ impl KlibLibraries {
             body_snapshot: self.body_snapshot.clone(),
             per: std::sync::Arc::clone(&self.per),
             body_graph: Default::default(),
+            function_kinds: Default::default(),
             per_api_table: std::sync::Arc::clone(&self.per_api_table),
             api_version: self.api_version,
             runtime_exports: std::sync::Arc::clone(&self.runtime_exports),
@@ -374,6 +379,7 @@ impl KlibLibraries {
             body_snapshot,
             per: per_api(&table, LanguageVersion::default()),
             body_graph: Default::default(),
+            function_kinds: Default::default(),
             per_api_table: std::sync::Arc::clone(&table),
             api_version: LanguageVersion::default(),
             runtime_exports: Default::default(),
@@ -387,6 +393,7 @@ impl KlibLibraries {
             body_snapshot: None,
             per: per_api(&table, LanguageVersion::default()),
             body_graph: Default::default(),
+            function_kinds: Default::default(),
             per_api_table: std::sync::Arc::clone(&table),
             api_version: LanguageVersion::default(),
         });
@@ -427,11 +434,16 @@ impl SymbolSource for KlibLibraries {
     fn builtin_implementation_memo(
         &self,
     ) -> Option<&crate::symbol_source::BuiltinImplementationMemo> {
-        Some(&self.per.memos.builtin_implementations)
+        Some(
+            &self
+                .function_kinds
+                .memos(&self.per.memos)
+                .builtin_implementations,
+        )
     }
 
     fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {
-        Some(&self.per.memos.hierarchy_members)
+        Some(&self.function_kinds.memos(&self.per.memos).hierarchy_members)
     }
 
     fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
@@ -480,8 +492,10 @@ impl SymbolSource for KlibLibraries {
         namespace: SymbolNamespace,
         name: &str,
     ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
-        self.per.lookups.symbols(namespace, name, || {
-            lookup::declared_symbols(&self.inventory, &self.per.identities, namespace, name)
+        self.function_kinds.symbols(namespace, name, || {
+            self.per.lookups.symbols(namespace, name, || {
+                lookup::declared_symbols(&self.inventory, &self.per.identities, namespace, name)
+            })
         })
     }
 
