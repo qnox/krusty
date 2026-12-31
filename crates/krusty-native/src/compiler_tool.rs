@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::codegen::{CraneliftBackend, Entry};
+use crate::codegen::{CraneliftBackend, DependencyOperations, Entry};
 use crate::interop_libraries::NativeKlibInputs;
 use crate::NativeTarget;
 use krusty::backend::fragment_actualization::SeparateActualization;
@@ -329,7 +329,8 @@ pub fn compile_native(
         NativeProduct::Program => {
             let mut backend = CraneliftBackend::new(options.target)
                 .with_entry(Entry::Main)
-                .with_parallel(options.parallel);
+                .with_parallel(options.parallel)
+                .with_dependency_operations(DependencyOperations::reproducing(session.reference()));
             if let Some(actualization) = separate_actualization {
                 backend = backend.with_separate_actualization(actualization);
             }

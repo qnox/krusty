@@ -13,8 +13,8 @@ use crate::types::{Ty, TyKind, TyList, TypeName, TypeNameList};
 /// A JVM mapped builtin and its Kotlin declaration are one source-level classifier face. Concrete
 /// classes and ordinary Java interfaces that extend collection interfaces are mutable; a collection
 /// interface face itself is not, because `java/util/List` also realizes read-only `List`. Physical
-/// JDK collection interfaces are removed after adding their Kotlin faces, matching kotlinc's
-/// collection mapping and avoiding duplicate Java abstract-member obligations.
+/// JDK interfaces are removed after adding their Kotlin faces: kotlinc maps every inherited one, so
+/// `StringBuilder` has the members of `kotlin.CharSequence`, not `java.lang.CharSequence.isEmpty()`.
 pub(super) fn publish_mapped_supertypes(
     libraries: &super::JvmLibraries,
     internal_name: TypeName,
@@ -46,10 +46,11 @@ pub(super) fn publish_mapped_supertypes(
         return supertypes;
     }
     let mut kotlin_faces = TypeNameList::new();
-    for supertype in supertypes
-        .iter_ids()
-        .filter(|&supertype| jvm_class_map::jvm_collection_to_kotlin_type_name(supertype).is_none())
-    {
+    for supertype in supertypes.iter_ids().filter(|&supertype| {
+        let replaced = jvm_class_map::jvm_to_kotlin_builtin_metadata_name(supertype)
+            .is_some_and(|face| face != supertype && supertypes.contains_name(face));
+        !replaced && jvm_class_map::jvm_collection_to_kotlin_type_name(supertype).is_none()
+    }) {
         kotlin_faces.push_name(supertype);
     }
     kotlin_faces
