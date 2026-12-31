@@ -20,6 +20,7 @@ use crate::fir::{
 };
 use crate::fx_hash::HashMap;
 use crate::libraries::ExternalCallableKind;
+use crate::plugin_types::{checked_identity, class_name, package_name, TypeParameters};
 use crate::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
 use super::call_spans::CallSpans;
@@ -28,7 +29,6 @@ use super::encoder::{ModuleFunctionPosition, PropertyPosition};
 use super::operators::bool_const;
 #[cfg(test)]
 use super::operators::{int_type, kotlin_simple_type};
-use super::types::{checked_identity, class_name, package_name, TypeParameters};
 use super::when::CheckedWhen;
 use super::Refusal;
 use crate::diag::kotlinc_offsets::Utf16Offsets;
