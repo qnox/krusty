@@ -64,6 +64,23 @@ impl Ty {
             self
         }
     }
+
+    /// [`Self::through_scalar_bound`] of a value that may be `null` as well: `T?` is read as the
+    /// nullable scalar.
+    pub fn through_nullable_scalar_bound(self) -> Ty {
+        match self.kind() {
+            TyKind::Nullable(value) if value.through_scalar_bound() != value => {
+                Ty::nullable(value.through_scalar_bound())
+            }
+            _ => self.through_scalar_bound(),
+        }
+    }
+
+    /// Whether this is a type parameter bounded by an unsigned type. Its values travel as the
+    /// unsigned carrier but are compared and appended as the unsigned values they are.
+    pub fn is_unsigned_bounded_type_parameter(self) -> bool {
+        self.ty_param_bound().is_some() && self.through_scalar_bound().is_unsigned()
+    }
 }
 
 #[cfg(test)]
