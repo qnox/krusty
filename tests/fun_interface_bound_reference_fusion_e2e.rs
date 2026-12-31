@@ -159,12 +159,12 @@ fn a_reference_with_contexts_and_a_receiver_is_one_class() {
         include_str!("box_regressions/funInterfaceReferenceContextsAndReceiver.kt"),
         &[
             "FunInterfaceReferenceContextsAndReceiverKt",
-            "FunInterfaceReferenceContextsAndReceiverKt$box$f1$1$1",
-            "FunInterfaceReferenceContextsAndReceiverKt$box$f2$1$1",
-            "FunInterfaceReferenceContextsAndReceiverKt$box$f3$1$1",
-            "FunInterfaceReferenceContextsAndReceiverKt$box$a1$1$1",
-            "FunInterfaceReferenceContextsAndReceiverKt$box$a2$1$1",
-            "FunInterfaceReferenceContextsAndReceiverKt$box$a3$1$1",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$plainKg$1$1",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$plainLb$1$1",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$plainKgAgain$1$1",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$framedKg$1$1",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$framedLb$1$1",
+            "FunInterfaceReferenceContextsAndReceiverKt$box$framedKgAgain$1$1",
         ],
     );
 }

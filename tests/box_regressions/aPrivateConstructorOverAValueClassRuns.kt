@@ -1,10 +1,20 @@
+// A private constructor that takes a value class, called twice from a nested class.
 OPTIONAL_JVM_INLINE_ANNOTATION
-value class S(val string: String)
+value class Token(val text: String)
 
-class Outer private constructor(val s: S) {
-    class Nested {
-        fun test(s: S) = Outer(s)
+class Session private constructor(val token: Token, val attempt: Int) {
+    class Opener {
+        fun open(token: Token) = Session(token, 1)
+
+        fun reopen(previous: Session) = Session(previous.token, previous.attempt + 1)
     }
 }
 
-fun box() = Outer.Nested().test(S("OK")).s.string
+fun box(): String {
+    val opener = Session.Opener()
+    val first = opener.open(Token("OK"))
+    if (first.attempt != 1) return "Fail first attempt: ${first.attempt}"
+    val second = opener.reopen(first)
+    if (second.attempt != 2) return "Fail second attempt: ${second.attempt}"
+    return second.token.text
+}
