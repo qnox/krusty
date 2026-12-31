@@ -124,6 +124,7 @@ impl Checker<'_> {
         let mut mapped_declarations = HashMap::<usize, crate::libraries::GenericSig>::default();
         let mut unreachable_results = crate::fx_hash::HashSet::default();
         let mut discarded_reference_results = crate::fx_hash::HashSet::default();
+        let mut unresolved_context_names = crate::fx_hash::HashSet::default();
         let mut empty_intersection_diagnostics = HashMap::default();
         for (index, mut candidate) in overloads.iter().cloned().enumerate() {
             // Inference inputs belong to this call, not to the declaration selection publishes.
@@ -1441,6 +1442,9 @@ impl Checker<'_> {
             if score.unreachable_result {
                 unreachable_results.insert(index);
             }
+            if score.context_name_unresolved {
+                unresolved_context_names.insert(index);
+            }
             if score.discards_reference_result {
                 discarded_reference_results.insert(index);
             }
@@ -1488,6 +1492,11 @@ impl Checker<'_> {
             |candidate| unreachable_results.contains(&candidate.2),
             |candidate| discarded_reference_results.contains(&candidate.2),
         );
+        // A postponed context-sensitive name no candidate resolves still reports its own
+        // unresolved reference; where one candidate's parameter supplies it, the others drop.
+        call_applicability::retain_preferred(&mut applicable, |candidate| {
+            !unresolved_context_names.contains(&candidate.2)
+        });
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as
@@ -1593,13 +1602,39 @@ impl Checker<'_> {
         let selecting_extension = applicable
             .iter()
             .all(|(_, _, _, _, _, candidate, _, _)| candidate.is_extension());
-        let mut maximal = applicable
+        // A candidate with more exact argument fits ranks above another only where its declaration
+        // is also the more specific one. kotlinc compares declarations, never counts exact fits, so
+        // candidates whose declarations are incomparable (`f(Any, Int)` beside `f(String, Number)`)
+        // stay together for the specificity and ambiguity steps below.
+        let source = self.fed_source();
+        let in_scope = applicable
             .into_iter()
-            .filter(|(rank, _, _, missing_context, _, candidate, _, _)| {
-                rank.0 == best
-                    && (!has_context || !missing_context)
+            .filter(|(_, _, _, missing_context, _, candidate, _, _)| {
+                (!has_context || !missing_context)
                     && tower_receiver_rank(candidate) == nearest_receiver
             })
+            .collect::<Vec<_>>();
+        let retained = crate::symbol_resolver::declaration_specificity::retain_not_outranked(
+            &source,
+            &in_scope,
+            |(rank, ..)| rank.0,
+            |(_, generic, _, _, _, candidate, _, parameters)| {
+                let receiver = candidate
+                    .is_extension()
+                    .then(|| candidate.semantic_receiver())
+                    .flatten()
+                    .map(|receiver| {
+                        crate::types::ty_subst(receiver, &crate::types::TyParamBindings::default())
+                    });
+                let member_owner = (candidate.kind == crate::libraries::FnKind::Member)
+                    .then_some(candidate.callable.owner);
+                (receiver, parameters, *generic, member_owner)
+            },
+        );
+        let mut maximal = in_scope
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, entry)| retained.contains(&index).then_some(entry))
             .collect::<Vec<_>>();
         let declared_receiver = |candidate: &SelectedCallable| {
             candidate
