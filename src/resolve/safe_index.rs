@@ -191,14 +191,26 @@ impl Checker<'_> {
     ) -> Ty {
         let mut arguments = indices.to_vec();
         arguments.push(value);
+        if let Some(lhs) = self.compound_index_lhs(array, indices, value) {
+            // Selecting `set` types an argument nothing has typed yet, and as an ordinary argument
+            // the update would read its element through the nullable receiver.
+            let element_ty = self.type_selected_index(scope, lhs, array_ty);
+            let updated_ty = self.type_compound_on_prepared_lhs(scope, value, element_ty, None);
+            if updated_ty == Ty::Error {
+                return updated_ty;
+            }
+            let Some(expected) = self
+                .selected_operator_params(scope, array_ty, "set", &arguments)
+                .and_then(|params| params.last().copied())
+            else {
+                return updated_ty;
+            };
+            let expected = self.declared_function_semantic_type(expected);
+            return self.type_compound_on_prepared_lhs(scope, value, element_ty, Some(expected));
+        }
         let expected = self
             .selected_operator_params(scope, array_ty, "set", &arguments)
             .and_then(|params| params.last().copied());
-        if let Some(lhs) = self.compound_index_lhs(array, indices, value) {
-            let element_ty = self.type_selected_index(scope, lhs, array_ty);
-            let expected = expected.map(|expected| self.declared_function_semantic_type(expected));
-            return self.type_compound_on_prepared_lhs(scope, value, element_ty, expected);
-        }
         match expected {
             Some(expected) => self.check_argument_expected(scope, value, expected, false, None),
             None => self.expr(scope, value),
