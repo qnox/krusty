@@ -495,7 +495,7 @@ pub(super) fn frame_class(file: &FileLowering<'_>, construction: ExprId) -> Opti
     else {
         return None;
     };
-    if !defaults.is_empty() || super::type_checks::is_runtime_constructed(file, *internal) {
+    if !defaults.is_empty() || super::type_checks::is_runtime_constructed(*internal) {
         return None;
     }
     let class = file.ir.class_id_by_name(*internal)?;

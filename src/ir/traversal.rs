@@ -500,6 +500,15 @@ fn default_expr_stub_safe_with_locals(
     }
 }
 
+/// The children of `e` in its own function's value namespace: every child, except that a lambda
+/// gives only its captures.
+pub fn for_each_value_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
+    match &exprs[e as usize] {
+        IrExpr::Lambda { captures, .. } => captures.iter().for_each(|&capture| f(capture)),
+        _ => for_each_child(exprs, e, f),
+    }
+}
+
 /// Expressions in one function body's value namespace, each once. A nested lambda's captures read
 /// this namespace, while its `inline_body` uses the lambda function's own slots and return
 /// boundary, so a rewrite of this body's values never reaches through that boundary.
@@ -524,10 +533,7 @@ pub fn value_namespace_expressions(ir: &IrFile, body: ExprId) -> Vec<ExprId> {
                 continue;
             }
             visited[word] |= bit;
-            match &ir.exprs[current as usize] {
-                IrExpr::Lambda { captures, .. } => pending.extend(captures.iter().copied()),
-                _ => for_each_child(&ir.exprs, current, &mut |child| pending.push(child)),
-            }
+            for_each_value_child(&ir.exprs, current, &mut |child| pending.push(child));
             expressions.push(current);
         }
         for &expression in &expressions {

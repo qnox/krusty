@@ -1,0 +1,189 @@
+//! Calling a member of an object whose exact class the function itself knows.
+//!
+//! A local bound to an [`IrExpr::Allocation`] holds an object of exactly that class, whatever type
+//! the local was declared with. A call of an interface or open member on it can have only one
+//! target: the member that class overrides it with. The checked override edges name that member,
+//! so the call becomes a direct call of it, which a later expansion can splice into the caller.
+//!
+//! Only an edge whose implementation takes and answers the types the call was checked at is used,
+//! so the direct call needs no bridge. Anything else keeps its dispatching call.
+
+use super::{Callee, ExprId, FunId, IrExpr, IrFile};
+use crate::fir::ResolvedFunctionOverrideTarget;
+use crate::fx_hash::{HashMap, HashSet};
+
+impl IrFile {
+    /// Replace each member call on an object of a known allocated class by a direct call of the
+    /// class's own override. Returns how many it replaced.
+    pub fn call_members_of_allocated_locals(&mut self) -> usize {
+        let suspend: HashSet<u32> = self.suspend_funs.iter().copied().collect();
+        let mut replaced = 0;
+        for function in 0..self.functions.len() {
+            let Some(body) = self.functions[function].body else {
+                continue;
+            };
+            if suspend.contains(&(function as u32)) {
+                continue;
+            }
+            replaced += self.call_allocated_members_in(body);
+        }
+        replaced
+    }
+
+    fn call_allocated_members_in(&mut self, body: ExprId) -> usize {
+        let locals = Locals::of(self, body);
+        let mut rewrites = Vec::new();
+        for &site in &locals.calls {
+            let IrExpr::Call {
+                callee,
+                dispatch_receiver: Some(receiver),
+                args,
+            } = self.expr(site)
+            else {
+                continue;
+            };
+            let Callee::External { target, .. } = &**callee else {
+                continue;
+            };
+            let Some(class) = locals.exact_class(self, *receiver, 0) else {
+                continue;
+            };
+            let Some(function) = self.override_of(class, *target, args.len()) else {
+                continue;
+            };
+            rewrites.push((site, function));
+        }
+        let replaced = rewrites.len();
+        for (site, function) in rewrites {
+            let IrExpr::Call {
+                dispatch_receiver,
+                args,
+                ..
+            } = self.expr(site).clone()
+            else {
+                continue;
+            };
+            self.exprs[site as usize] = IrExpr::Call {
+                callee: Box::new(Callee::Local {
+                    function,
+                    type_arguments: Box::new([]),
+                }),
+                dispatch_receiver,
+                args,
+            };
+        }
+        replaced
+    }
+
+    /// The function `class` implements the dependency member `target` with, when the class's own
+    /// override edge names it and the implementation takes and answers what the member's use
+    /// was checked at.
+    fn override_of(
+        &self,
+        class: super::ClassId,
+        target: crate::fir::ExternalCallableId,
+        argument_count: usize,
+    ) -> Option<FunId> {
+        let owner = self.classes[class as usize].fq_name;
+        let mut found = None;
+        for edge in self.function_overrides.get(&owner)? {
+            if edge.overridden != ResolvedFunctionOverrideTarget::External(target) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(edge);
+        }
+        let edge = found?;
+        if edge.suspend
+            || edge.implementation_parameters.len() != argument_count
+            || edge.applied_parameters != edge.implementation_parameters
+            || edge.applied_result != edge.implementation_result
+        {
+            return None;
+        }
+        let function = match (edge.implementation_function, edge.implementation) {
+            (Some(function), _) => function,
+            (None, ResolvedFunctionOverrideTarget::Module(callable)) => {
+                *self.checked_callable_functions.get(&callable)?
+            }
+            (None, ResolvedFunctionOverrideTarget::External(_)) => return None,
+        };
+        let declaration = self.functions.get(function as usize)?;
+        (declaration.dispatch_receiver.is_some() && declaration.params.len() == argument_count)
+            .then_some(function)
+    }
+}
+
+/// The locals of `body` that hold an object the body allocated: declared once, never assigned
+/// again, and bound to an allocation beneath blocks that only produce it. Such a local is never null.
+pub(super) fn allocated_slots(ir: &IrFile, body: ExprId) -> HashSet<u32> {
+    let locals = Locals::of(ir, body);
+    locals
+        .inits
+        .iter()
+        .filter(|(_, &init)| locals.exact_class(ir, init, 0).is_some())
+        .map(|(&slot, _)| slot)
+        .collect()
+}
+
+/// What one walk over a body learns about its locals and member calls.
+struct Locals {
+    /// The initializer of each local declared once with one and never assigned again.
+    inits: HashMap<u32, ExprId>,
+    calls: Vec<ExprId>,
+}
+
+impl Locals {
+    fn of(ir: &IrFile, body: ExprId) -> Locals {
+        let mut declared: HashMap<u32, Option<ExprId>> = HashMap::default();
+        let mut assigned = HashSet::default();
+        let mut calls = Vec::new();
+        // A nested lambda's inline body numbers its own slots, so only its captures are this
+        // function's.
+        for node in crate::ir::value_namespace_expressions(ir, body) {
+            match ir.expr(node) {
+                IrExpr::Variable { index, init, .. } => {
+                    let twice = declared.contains_key(index);
+                    declared.insert(*index, if twice { None } else { *init });
+                }
+                IrExpr::SetValue { var, .. } => {
+                    assigned.insert(*var);
+                }
+                IrExpr::Call {
+                    callee,
+                    dispatch_receiver: Some(_),
+                    ..
+                } if matches!(**callee, Callee::External { .. }) => calls.push(node),
+                _ => {}
+            }
+        }
+        let inits = declared
+            .into_iter()
+            .filter_map(|(slot, init)| Some((slot, init?)))
+            .filter(|(slot, _)| !assigned.contains(slot))
+            .collect();
+        calls.sort_unstable();
+        Locals { inits, calls }
+    }
+
+    /// The class `value` is an object of, when it is an allocation or a read of a local that
+    /// holds one, beneath blocks that only produce it.
+    fn exact_class(&self, ir: &IrFile, value: ExprId, depth: u32) -> Option<super::ClassId> {
+        if depth > 16 {
+            return None;
+        }
+        match ir.expr(value) {
+            IrExpr::Allocation { class } => Some(*class),
+            IrExpr::Block {
+                value: Some(value), ..
+            } => self.exact_class(ir, *value, depth + 1),
+            IrExpr::GetValue(slot) => self.exact_class(ir, *self.inits.get(slot)?, depth + 1),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

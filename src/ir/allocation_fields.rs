@@ -35,6 +35,7 @@ impl IrFile {
     }
 
     fn replace_allocations_in(&mut self, body: ExprId, next_slot: &mut u32) -> usize {
+        self.forward_allocation_copies(body);
         let uses = BodyUses::of(self, body);
         let mut plans = Vec::new();
         for (&slot, declaration) in &uses.declarations {
@@ -82,6 +83,79 @@ impl IrFile {
             let _ = class;
         }
         replaced
+    }
+
+    /// Read the allocated object straight from its own local wherever another local only copies it:
+    /// a local declared once, never assigned again, whose initializer produces the value of such a
+    /// local. The copy keeps its initializer's statements and loses the value it was bound to, so
+    /// the object has one name left and every read of it can be judged.
+    fn forward_allocation_copies(&mut self, body: ExprId) {
+        let uses = BodyUses::of(self, body);
+        let mut forwards = Vec::new();
+        for (&slot, declaration) in &uses.declarations {
+            let Some((variable, init)) = *declaration else {
+                continue;
+            };
+            if uses.reassigned.contains(&slot) {
+                continue;
+            }
+            let Some(root) = self.allocation_copy_root(&uses, init, 0) else {
+                continue;
+            };
+            if root != slot {
+                forwards.push((slot, variable, init, root));
+            }
+        }
+        for (slot, variable, init, root) in forwards {
+            for &read in uses.reads.get(&slot).into_iter().flatten() {
+                self.exprs[read as usize] = IrExpr::GetValue(root);
+            }
+            // The value the copy took leaves its initializer: the statements stay, run for effect.
+            let mut node = init;
+            while let IrExpr::Block {
+                value: Some(value), ..
+            } = self.expr(node).clone()
+            {
+                if matches!(self.expr(value), IrExpr::GetValue(read) if *read == root) {
+                    if let IrExpr::Block { value, .. } = &mut self.exprs[node as usize] {
+                        *value = None;
+                    }
+                    break;
+                }
+                node = value;
+            }
+            // A copy of a read has nothing to run.
+            let stmts = if matches!(self.expr(init), IrExpr::GetValue(_)) {
+                Vec::new()
+            } else {
+                vec![init]
+            };
+            self.exprs[variable as usize] = IrExpr::Block { stmts, value: None };
+        }
+    }
+
+    /// The local holding the allocation that `value` is a copy of, beneath blocks that only
+    /// produce it.
+    fn allocation_copy_root(&self, uses: &BodyUses, value: ExprId, depth: u32) -> Option<u32> {
+        if depth > 16 {
+            return None;
+        }
+        match self.expr(value) {
+            IrExpr::Block {
+                value: Some(value), ..
+            } => self.allocation_copy_root(uses, *value, depth + 1),
+            IrExpr::GetValue(slot) => {
+                let (_, init) = (*uses.declarations.get(slot)?)?;
+                if uses.reassigned.contains(slot) {
+                    return None;
+                }
+                match self.expr(init) {
+                    IrExpr::Allocation { .. } => Some(*slot),
+                    _ => self.allocation_copy_root(uses, init, depth + 1),
+                }
+            }
+            _ => None,
+        }
     }
 
     /// Every use of `slot` as a read or write of a field of `class`, or `None` when any use is
@@ -192,7 +266,8 @@ impl BodyUses {
                 }
                 _ => {}
             }
-            crate::ir::for_each_child(&ir.exprs, parent, &mut |child| {
+            // A nested lambda's inline body numbers its own slots.
+            crate::ir::for_each_value_child(&ir.exprs, parent, &mut |child| {
                 if let IrExpr::GetValue(slot) = ir.expr(child) {
                     uses.reads.entry(*slot).or_default().push(child);
                 }

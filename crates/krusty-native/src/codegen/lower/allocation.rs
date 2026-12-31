@@ -17,7 +17,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             || declaration.is_interface
             || declaration.is_enum
             || declaration.is_value
-            || is_runtime_constructed(self.file, classifier)
+            || is_runtime_constructed(classifier)
             || self.file.values.is_value_class(classifier)
         {
             return Err(declined!("an allocation of `{name}`"));

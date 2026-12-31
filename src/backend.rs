@@ -11,7 +11,6 @@ pub mod file_initialization;
 pub use class_tables::is_declared_in_executable_code;
 pub mod construction_entries;
 mod constructor_initializers;
-mod constructor_selection;
 pub mod coroutines;
 pub mod counted_loops;
 pub mod default_arguments;
@@ -50,7 +49,6 @@ pub mod value_classes;
 
 pub use crate::fir::{BuiltinImplementation, BuiltinOverrideDeclaration};
 pub use crate::libraries::FloatingPointText;
-pub use constructor_selection::selected_constructor;
 pub use dependency_call_shape::{DeclaredOperandRoles, DependencyCallShape, DependencyExportCall};
 #[cfg(any(test, feature = "test-support"))]
 pub use dependency_facts::referenced_dependencies;

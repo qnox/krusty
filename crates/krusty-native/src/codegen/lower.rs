@@ -62,6 +62,7 @@ mod lists;
 mod machine_objects;
 pub(super) use classifier_shapes::represents_dependency_classifier;
 pub(super) use lists::{leaves_represented_member_to_library, realizes_dependency_getter};
+pub(super) use type_checks::is_runtime_constructed;
 mod local_delegates;
 mod maps;
 mod member_calls;

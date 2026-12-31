@@ -565,6 +565,10 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
 }
 
 /// A copied call's argument boundaries name the copy's own arguments, at the same positions.
+///
+/// They are facts about a call's operands. A rewrite that turns a call into another operation in
+/// place (a coercion around it, the block that realizes or expands it) leaves no operands for
+/// them to name, so a copy of that operation has none.
 fn inherit_declaration_argument_boundaries(
     exprs: &[IrExpr],
     boundaries: &mut crate::fx_hash::HashMap<ExprId, Box<[super::IrDeclarationArgumentBoundary]>>,
@@ -579,6 +583,12 @@ fn inherit_declaration_argument_boundaries(
         IrExpr::MethodCall { args, .. } => args.iter().copied().flatten().collect(),
         _ => Vec::new(),
     };
+    if !matches!(
+        exprs[source as usize],
+        IrExpr::Call { .. } | IrExpr::MethodCall { .. }
+    ) {
+        return;
+    }
     let source_arguments = supplied(source);
     let target_arguments = supplied(target);
     let copied = recorded
@@ -674,6 +684,41 @@ mod tests {
             ir.declaration_argument_boundaries[&copy][0].argument,
             copied_temporary
         );
+    }
+
+    #[test]
+    fn a_call_rewritten_into_another_operation_copies_without_argument_boundaries() {
+        let mut ir = IrFile::default();
+        let argument = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::local(0)),
+            dispatch_receiver: None,
+            args: vec![argument],
+        });
+        ir.declaration_argument_boundaries.insert(
+            call,
+            vec![IrDeclarationArgumentBoundary {
+                argument,
+                parameter: 0,
+                declaration: Ty::Int,
+                retarget_coercion: false,
+            }]
+            .into_boxed_slice(),
+        );
+        // A later rewrite puts another operation where the call stood.
+        let moved = ir.add_expr(ir.exprs[call as usize].clone());
+        ir.exprs[call as usize] = IrExpr::Block {
+            stmts: vec![],
+            value: Some(moved),
+        };
+
+        let copy = ir.add_expr(IrExpr::Block {
+            stmts: vec![],
+            value: Some(moved),
+        });
+        copy_expression_facts(&mut ir, call, copy);
+
+        assert!(!ir.declaration_argument_boundaries.contains_key(&copy));
     }
 
     #[test]

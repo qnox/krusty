@@ -63,11 +63,15 @@ mod emitted_body_roots;
 mod plugin_file_facts;
 pub use plugin_file_facts::PluginFileFacts;
 mod allocation_fields;
+mod checked_bodies;
 mod enums;
+mod exact_local_calls;
 mod fresh_values;
 mod parameter_flow;
 pub use parameter_flow::{is_dispatch_final, Escape, FunctionFlow, ParamFlow};
 mod host_imports;
+pub use checked_bodies::{IrCheckedClassInitializer, IrCheckedConstructorBody};
+mod known_call_expansion;
 mod value_constructors;
 pub use host_imports::IrHostImport;
 mod js_externals;
@@ -366,40 +370,6 @@ pub struct IrInlineDefaultMask {
     /// The value-parameter ordinals that declare a default and receive an argument: the body
     /// stores the default into them, so a lambda passed for one is a function value, not inlined.
     pub value_parameters: Vec<u32>,
-}
-
-/// One source constructor after checked FIR has been consumed. The stable declaration ordinal
-/// distinguishes the primary constructor (`0`) from secondary constructors (`1..`). Delegation is
-/// retained as an already-selected checked operation; no later phase may repeat constructor lookup
-/// or argument mapping.
-#[derive(Clone, Debug)]
-pub struct IrCheckedConstructorBody {
-    pub class: ClassId,
-    pub ordinal: u32,
-    /// Fully checked annotations on this source constructor. The transient Pass-2 declaration
-    /// metadata handoff attaches them by stable declaration identity before finalization turns a
-    /// secondary constructor into its durable common-IR form.
-    pub annotations: DeclarationAnnotations,
-    /// Checked annotations in written value parameter order.
-    pub parameter_annotations: Vec<DeclarationAnnotations>,
-    pub parameters: Vec<(String, Ty)>,
-    pub defaults: Vec<Option<ExprId>>,
-    pub delegation: Option<ExprId>,
-    pub body: Option<ExprId>,
-    /// The ordinary constructor FIR has been consumed. Signature defaults may be attached to the
-    /// predeclared constructor before this becomes true.
-    pub body_attached: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct IrCheckedClassInitializer {
-    pub declaration: crate::fir::DeclarationId,
-    pub initialization_order: u32,
-    /// The declaration's source position, the key properties (`IrStatic::source_order`,
-    /// `IrCheckedProperty::source_order`) and functions (`FunctionFacts::source_order`) order by.
-    pub source_order: u32,
-    pub class: ClassId,
-    pub body: ExprId,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
