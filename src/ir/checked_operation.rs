@@ -60,6 +60,9 @@ pub enum IrCheckedOperation {
     /// that convert it.
     ForeignStructCall {
         target: crate::fir::ExternalCallableId,
+        /// The address of the C function when the call goes through a `CPointer<CFunction<…>>`
+        /// (`kotlinx.cinterop.invoke`, which `target` then names); `None` for a direct C call.
+        pointer: Option<ExprId>,
         arguments: Vec<ExprId>,
         parameters: Vec<Ty>,
         result: Ty,
@@ -93,6 +96,16 @@ pub enum IrCheckedOperation {
         reads: Vec<Option<IrStructReceive>>,
         /// How a `CValue` result is written to memory.
         returned: Option<IrStructReturn>,
+    },
+    /// An indirect C call: `kotlinx.cinterop.invoke` of a `CPointer<CFunction<…>>`, whose C
+    /// signature is the type arguments checked FIR bound the function type's parameters and result
+    /// to. The target backend calls through the address `pointer` holds.
+    IndirectCCall {
+        target: crate::fir::ExternalCallableId,
+        pointer: ExprId,
+        arguments: Vec<ExprId>,
+        parameters: Vec<Ty>,
+        result: Ty,
     },
     /// Read a dependency property selected by checked FIR. `target` is an opaque provider-owned
     /// declaration identity; common lowering deliberately does not interpret it as a method or a

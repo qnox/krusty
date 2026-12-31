@@ -1281,6 +1281,7 @@ impl super::Emitter<'_> {
                         leading_non_argument_operands,
                     );
                     self.mark_call_start(e, code);
+                    self.mark_boxed_operand(e, code);
                     code.invokestatic(m, aw, slot_words(ret) as i32);
                     self.guard_private_lateinit_read(e, &descriptor, code);
                 }
@@ -1819,6 +1820,13 @@ impl super::Emitter<'_> {
                 // value afterwards: a captured `var`'s `ObjectRef.element` is checked as `Object`
                 // and only then cast to the variable's type (`getfield; dup; checkNotNull;
                 // checkcast`), and so is an erased result, such as a suspension point's `Object`.
+                // An unread assertion checks the reference the call left, so no read of it at the
+                // substituted type is emitted.
+                let operand = &if self.erased_results.contains(&e) {
+                    self.unread_call_result(*operand)
+                } else {
+                    *operand
+                };
                 let mut erased = None;
                 let shared_cell = match *self.ir.expr(*operand) {
                     IrExpr::RefGet { holder, elem } if ir_ty_to_jvm(&elem).is_reference() => {

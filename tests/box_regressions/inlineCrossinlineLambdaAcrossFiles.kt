@@ -1,15 +1,26 @@
 // WITH_STDLIB
 // LANGUAGE: +ContextParameters
-// FILE: lib.kt
-context(s: String)
-fun foo() = s
+// An inline function wraps its crossinline parameter in another lambda. Callers in a second file
+// pass lambdas that call a function with a context parameter, once and twice per expansion.
+// FILE: wrap.kt
+context(name: String)
+fun greeting() = "O" + name
 
-fun bar(f: () -> String) = f()
+fun evaluate(block: () -> String) = block()
 
-inline fun baz(crossinline f: () -> String) = bar { f() }
+inline fun deferred(crossinline block: () -> String) = evaluate { block() }
 
-// FILE: main.kt
+inline fun twice(crossinline block: () -> String) = evaluate { block() + block() }
+
+// FILE: use.kt
 context(_: String)
-fun qux() = baz { foo() }
+fun once() = deferred { greeting() }
 
-fun box() = context("OK") { qux() }
+context(_: String)
+fun doubled() = twice { greeting() }
+
+fun box(): String {
+    val doubledText = context("k") { doubled() }
+    if (doubledText != "OkOk") return "Fail doubled: $doubledText"
+    return context("K") { once() }
+}
