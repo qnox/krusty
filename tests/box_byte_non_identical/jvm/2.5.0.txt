@@ -309,7 +309,6 @@ inference/whenAtAssignmentWithSmartCastInsideCapturedLambda.kt
 initializers/initializers9.kt
 inline/LocalEntitiesInAnonymousObjectInInlineCallables.kt
 inline/blocksMaterialization.kt
-inline/callableReference.kt
 inline/callableReferenceOfLocalFun.kt
 inline/defaultArgsLateinitLowering.kt
 inline/defaultArgsLowering.kt
@@ -394,7 +393,6 @@ inlineClasses/toStringOfUnboxedNullableGeneric.kt
 inlineClasses/unboxGenericParameter/funInterface/resultAnyGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
-inlineStdlib/callableRefToFunInCurrentModule.kt
 innerClass/inCallableReferenceLHSclassReference.kt
 intrinsics/kt8666.kt
 ir/kt52677.kt
