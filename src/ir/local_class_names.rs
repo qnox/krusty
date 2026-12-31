@@ -570,7 +570,21 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             checked_arguments(arguments, names);
             substitutions
         }
+        IrCheckedOperation::StaticCStructEntry {
+            parameters,
+            result,
+            function_result,
+            ..
+        } => {
+            tys(parameters, names);
+            *result = ty(*result, names);
+            *function_result = ty(*function_result, names);
+            return;
+        }
         IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        }
+        | IrCheckedOperation::IndirectCCall {
             parameters, result, ..
         } => {
             tys(parameters, names);
@@ -2814,6 +2828,7 @@ mod tests {
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
                 deep_copy: false,
             },
@@ -2888,6 +2903,7 @@ mod tests {
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
                 deep_copy: false,
             },

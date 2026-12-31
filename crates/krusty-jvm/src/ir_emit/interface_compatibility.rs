@@ -231,7 +231,7 @@ pub(super) fn emit_inherited_default_surface(
         let parameter_annotations: Vec<Option<&'static str>> = semantic_params
             .iter()
             .zip(&param_tys)
-            .map(|(declared, physical)| declared_annotation(*declared, *physical))
+            .map(|(declared, physical)| declared_annotation(ir, *declared, *physical))
             .collect();
         let guards: Vec<Option<String>> = if opts.param_assertions {
             parameter_annotations
@@ -255,7 +255,7 @@ pub(super) fn emit_inherited_default_surface(
             Vec::new()
         };
         let nullability = super::declared_nullability::DeclaredNullability {
-            result: declared_annotation(semantic_ret, physical_ret),
+            result: declared_annotation(ir, semantic_ret, physical_ret),
             parameters: parameter_annotations,
         };
         let holder_signature = super::default_impls::holder_method_signature(

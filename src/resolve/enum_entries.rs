@@ -1,18 +1,142 @@
+use super::streaming_signature_bridge::ProductionSignatureSemantics;
 use super::{
-    accessor_bodies, backing_field_binding, class_internal, enclosing_enum_entry_context,
-    enum_entry_member_signature, enum_entry_method_owner, lexical_context_receiver,
-    lexical_receiver_declaration, signature_from_resolved_function, type_name,
-    type_name_nested_child, Checker, CheckerModuleSymbols, CheckerScope, ClassCapturePlan,
-    ClassSig, CtorDelegationCall, EnumEntryStorage, ExprLowering, Ns, PlatformNarrowing,
-    ReceiverDeclarationRole, ResolvedConstructor, ResolvedCtorDelegation,
+    accessor_bodies, applied_symbol_hierarchy, backing_field_binding, class_internal,
+    enclosing_enum_entry_context, enum_entry_member_signature, enum_entry_method_owner,
+    lexical_context_receiver, lexical_receiver_declaration, signature_from_resolved_function,
+    type_name, type_name_nested_child, Checker, CheckerModuleSymbols, CheckerScope,
+    ClassCapturePlan, ClassSig, CtorDelegationCall, EnumEntryStorage, ExprLowering, Ns,
+    PlatformNarrowing, ReceiverDeclarationRole, ResolvedConstructor, ResolvedCtorDelegation,
     ResolvedCtorDelegationTarget, ResolvedEnumEntry, ScopeBinding, ScopeKind, ScopedProperty,
-    SourceConstructorSelection, TParams,
+    SourceConstructorSelection, SymbolTable, TParams,
 };
 use crate::ast::{
     AstEnumEntry, ClassDecl, ClassInit, Decl, DeclId, ExprId, FunBody, FunDecl, PropDecl,
 };
+use crate::fir::{DeclarationId, DeclarationKind, SignatureScope, StreamedHeaderModule};
+use crate::libraries::Callables;
 use crate::symbol_resolver::ScopedValue;
-use crate::types::{Ty, TypeName};
+use crate::symbol_source::SymbolSource;
+use crate::types::{Ty, TypeName, Visibility};
+
+/// Whether a header declaration is an enum entry, which owns its body's members and has no
+/// classifier of its own.
+pub(super) fn is_enum_entry(headers: &StreamedHeaderModule, declaration: DeclarationId) -> bool {
+    headers
+        .declarations
+        .anchor(declaration)
+        .is_some_and(|anchor| anchor.kind == DeclarationKind::EnumEntry)
+}
+
+/// The enum entry whose body lexically encloses `declaration`.
+pub(super) fn enclosing_entry(
+    headers: &StreamedHeaderModule,
+    declaration: DeclarationId,
+) -> Option<DeclarationId> {
+    std::iter::successors(Some(declaration), |&declaration| {
+        headers.declarations.anchor(declaration)?.owner
+    })
+    .find(|&declaration| is_enum_entry(headers, declaration))
+}
+
+/// Whether `classifier` declares or inherits a property `name`. A classifier declared in an entry
+/// body is an implicit receiver nearer than the entry, so such a property hides the entry's.
+pub(super) fn declares_property(
+    source: &dyn SymbolSource,
+    classifier: TypeName,
+    name: &str,
+) -> bool {
+    applied_symbol_hierarchy(source, Ty::obj_name(classifier))
+        .into_iter()
+        .any(|(owner, _, depth)| {
+            source
+                .classifier_for_hierarchy(owner)
+                .is_some_and(|declaring| {
+                    declaring
+                        .declared_callables
+                        .get(name)
+                        .into_iter()
+                        .flat_map(Callables::properties)
+                        .any(|property| depth == 0 || property.visibility != Visibility::Private)
+                })
+        })
+}
+
+/// The enclosing enum entry, when nothing nearer than it declares a property `spelling`: a
+/// classifier declared in the entry body is its own implicit receiver, and its members, inherited
+/// ones included, hide the entry's.
+fn entry_declaring_scope(
+    headers: &StreamedHeaderModule,
+    table: &SymbolTable,
+    scope: SignatureScope,
+    spelling: &str,
+) -> Option<DeclarationId> {
+    let entry = enclosing_entry(headers, scope.owner)?;
+    let module = crate::module_symbols::ModuleSymbols::for_file(table, scope.source.raw());
+    let source = crate::symbol_source::CompositeSource::new(vec![
+        &module as &dyn SymbolSource,
+        &*table.libraries as &dyn SymbolSource,
+    ]);
+    let hidden = std::iter::successors(Some(scope.owner), |&declaration| {
+        headers.declarations.anchor(declaration)?.owner
+    })
+    .take_while(|&declaration| declaration != entry)
+    .filter_map(|declaration| {
+        table
+            .classes
+            .values()
+            .find(|class| class.stable_declaration == Some(declaration))
+    })
+    .any(|class| declares_property(&source, class.internal, spelling));
+    (!hidden).then_some(entry)
+}
+
+/// Stable declaration selected by an enum-entry property's own member scope.
+///
+/// Entry-body properties belong to the anonymous entry subclass rather than the parent enum's
+/// nominal member table. Compact signature evaluation therefore follows the header ownership
+/// edge directly and demands the selected declaration, preserving lazy dependencies such as
+/// `override val value = value3` without retaining the entry AST.
+pub(super) fn entry_property(
+    semantics: &ProductionSignatureSemantics<'_>,
+    scope: SignatureScope,
+    spelling: &str,
+) -> Option<DeclarationId> {
+    let headers = semantics.headers;
+    let entry = entry_declaring_scope(headers, semantics.table, scope, spelling)?;
+    headers.owned_stubs(entry).find_map(|stub| {
+        (stub.kind == DeclarationKind::Property
+            && stub
+                .lookup_name
+                .and_then(|name| headers.lookup_names.get(name))
+                == Some(spelling))
+        .then_some(stub.id)
+    })
+}
+
+/// The functions of that name declared by the enclosing enum-entry body.
+pub(super) fn entry_callables(
+    headers: &StreamedHeaderModule,
+    scope: SignatureScope,
+    spelling: &str,
+) -> Vec<DeclarationId> {
+    let Some(entry) = enclosing_entry(headers, scope.owner) else {
+        return Vec::new();
+    };
+    headers
+        .stubs
+        .iter()
+        .filter_map(|stub| {
+            let anchor = headers.declarations.anchor(stub.id)?;
+            (stub.kind == DeclarationKind::Function
+                && anchor.owner == Some(entry)
+                && stub
+                    .lookup_name
+                    .and_then(|name| headers.lookup_names.get(name))
+                    == Some(spelling))
+            .then_some(stub.id)
+        })
+        .collect()
+}
 
 pub(super) struct EnumEntryCheckContext<'a> {
     pub(super) class: &'a ClassDecl,
@@ -126,10 +250,9 @@ impl Checker<'_> {
                 } else {
                     match method.body {
                         FunBody::Expr(body) if allow_body_fallback => self.expr(scope, body),
-                        FunBody::Expr(_) => {
-                            let declaration = stable_declaration.expect(
-                                "an unselected enum-entry expression-bodied method must have a stable declaration",
-                            );
+                        // A capture-discovery pass has no identities: a sibling it does not check
+                        // has no result yet.
+                        FunBody::Expr(_) => stable_declaration.map_or(Ty::Pending, |declaration| {
                             self.resolved_index
                                 .expect(
                                     "an unselected enum-entry expression-bodied method requires a finalized signature index",
@@ -140,7 +263,7 @@ impl Checker<'_> {
                                 )
                                 .result
                                 .get()
-                        }
+                        }),
                         FunBody::Block(_) | FunBody::None => Ty::Unit,
                     }
                 };
@@ -184,7 +307,7 @@ impl Checker<'_> {
             &entry.name,
         );
         let entry_tparams = TParams::default();
-        for (method_index, method) in entry.methods.iter().enumerate() {
+        for (method_index, method) in self.file.enum_entry_methods(entry).iter().enumerate() {
             let (source_member, stable_declaration) = self.enum_entry_method_declaration(
                 owner_declaration,
                 entry_index,
@@ -317,8 +440,8 @@ impl Checker<'_> {
         if entry_selected {
             return true;
         }
-        entry
-            .methods
+        self.file
+            .enum_entry_methods(entry)
             .iter()
             .enumerate()
             .any(|(method_index, method)| {
@@ -330,8 +453,9 @@ impl Checker<'_> {
                     default_owned_class,
                 )
             })
-            || entry
-                .props
+            || self
+                .file
+                .enum_entry_properties(entry)
                 .iter()
                 .enumerate()
                 .any(|(property_index, property)| {
@@ -355,8 +479,9 @@ impl Checker<'_> {
                         default_owned_class,
                     )
                 })
-            || entry
-                .init_order
+            || self
+                .file
+                .enum_entry_init_order(entry)
                 .iter()
                 .enumerate()
                 .any(|(step_index, step)| match step {
@@ -393,11 +518,14 @@ impl Checker<'_> {
             method_check_index,
         } = context;
         for (entry_index, entry) in cl.enum_entries.iter().enumerate() {
-            if entry.methods.is_empty() && entry.props.is_empty() && entry.init_order.is_empty() {
+            if self.file.enum_entry_methods(entry).is_empty()
+                && self.file.enum_entry_properties(entry).is_empty()
+                && self.file.enum_entry_init_order(entry).is_empty()
+            {
                 continue;
             }
             if !self.enum_entry_has_selected_work(d, entry_index, entry, default_owned_class) {
-                *method_check_index += entry.methods.len();
+                *method_check_index += self.file.enum_entry_methods(entry).len();
                 continue;
             }
             self.with_scoped_capture_identities(|checker| {
@@ -460,7 +588,8 @@ impl Checker<'_> {
                     &entry.name,
                 );
                 let entry_tparams = class_tparams.clone();
-                for (method_index, method) in entry.methods.iter().enumerate() {
+                for (method_index, method) in self.file.enum_entry_methods(entry).iter().enumerate()
+                {
                     let (source_member, stable_declaration) =
                         checker.enum_entry_method_declaration(d, entry_index, method_index, method);
                     let allow_body_fallback = (!checker.signature_defaults_only
@@ -495,7 +624,7 @@ impl Checker<'_> {
                         .selected_body_declarations
                         .as_ref()
                         .is_none_or(|selected| selected.contains(&entry.span));
-                for (field, bp) in entry.props.iter().enumerate() {
+                for (field, bp) in self.file.enum_entry_properties(entry).iter().enumerate() {
                     let Some((entry_decl, prop_decl)) = checker.enum_entry_property_declaration(
                         d,
                         entry_index as u32,
@@ -756,7 +885,7 @@ impl Checker<'_> {
                     }
                     checker.this_extension_receiver = previous_extension_receiver;
                 }
-                for (entry_method, bm) in entry.methods.iter().enumerate() {
+                for (entry_method, bm) in self.file.enum_entry_methods(entry).iter().enumerate() {
                     let (source_member, stable_declaration) =
                         checker.enum_entry_method_declaration(d, entry_index, entry_method, bm);
                     let selected = checker.enum_entry_method_is_selected(
@@ -782,8 +911,9 @@ impl Checker<'_> {
                     );
                     *method_check_index += 1;
                 }
-                let selected_inits = entry
-                    .init_order
+                let selected_inits = self
+                    .file
+                    .enum_entry_init_order(entry)
                     .iter()
                     .enumerate()
                     .filter_map(|(step_index, step)| match step {
@@ -807,8 +937,12 @@ impl Checker<'_> {
                     // then shadow just those storage bindings in the init scope with their one-time
                     // assignment capability.
                     let entry_init_scope = entry_scope.child(ScopeKind::Block);
-                    for (field, property) in
-                        entry.props.iter().enumerate().filter(|(_, property)| {
+                    for (field, property) in self
+                        .file
+                        .enum_entry_properties(entry)
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, property)| {
                             !property.is_var
                                 && property.init.is_none()
                                 && (property.getter.is_none() || property.getter_reads_field)
