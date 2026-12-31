@@ -22,3 +22,12 @@ fn a_function_property_result_is_read_at_the_call_site_like_kotlinc() {
         ],
     );
 }
+
+#[test]
+fn an_enhanced_function_result_is_checked_before_its_cast_like_kotlinc() {
+    common::assert_classes_identical_to_kotlinc(
+        "FunctionValueResultCheckedBeforeItsCast",
+        include_str!("box_regressions/functionValueResultCheckedBeforeItsCast.kt"),
+        &["FunctionValueResultCheckedBeforeItsCastKt", "Scope"],
+    );
+}
