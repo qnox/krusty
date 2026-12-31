@@ -52,6 +52,8 @@ import kotlin.coroutines.*
 
 suspend inline fun <T> run1(block: () -> T): T = block()
 
+suspend inline fun <T, R> two(t: T, f: (T) -> R): R = f(t)
+
 fun <T> identity(x: T): T = x
 
 suspend fun use(number: () -> N, id: () -> Id): String {
@@ -60,7 +62,8 @@ suspend fun use(number: () -> N, id: () -> Id): String {
     val c = run1 { identity(N(2)) }
     val d = run1 { listOf(Id("d"))[0] }
     val e: Any = run1 { number() }
-    return "" + a.n + b.s + c.n + d.s + e
+    val f = two(Id("jj")) { it.s.length }
+    return "" + a.n + b.s + c.n + d.s + e + f
 }
 
 fun box(): String {
@@ -68,7 +71,7 @@ fun box(): String {
     suspend { use({ N(1) }, { Id("k") }) }.startCoroutine(Continuation(EmptyCoroutineContext) {
         result = it.getOrThrow()
     })
-    return if (result == "1k2dN(n=1)") "OK" else result
+    return if (result == "1k2dN(n=1)2") "OK" else result
 }
 "#,
         "SuspendInlineBoxedResult",

@@ -109,8 +109,6 @@ pub(super) fn erased_type_parameter_slot_ty(
     };
     if under.contains_key(&classifier) && super::nullable_is_boxed(classifier, under) {
         Ty::nullable(Ty::obj_name(classifier))
-    } else if under.contains_key(&classifier) {
-        Ty::obj("kotlin/Any")
     } else {
         ty
     }
@@ -136,10 +134,10 @@ pub(super) fn erased_type_parameter_boxes(
         .collect()
 }
 
-/// Each expanded inline body whose result is declared as a type parameter erased to a reference,
-/// with the expression that yields its value class. Such a result is the box, whatever the body
-/// computes: this records that on the body, so whoever takes it unboxes, and returns the
-/// expression to box where its value is still the carrier.
+/// Each expanded inline body whose result is declared as a type parameter erased to a reference and
+/// is a value class constructed there, with that construction. kotlinc boxes it where it is made:
+/// this records on the body that its result is the box, so whoever takes it unboxes, and returns
+/// the construction to box. Any other producer may hold the box already and is left as it is.
 pub(super) fn type_parameter_frame_results(
     ir: &mut IrFile,
     under: &super::Under,
@@ -159,41 +157,33 @@ pub(super) fn type_parameter_frame_results(
             else {
                 return None;
             };
-            let (converted, producer) = frame_result_producer(ir, value);
-            let ty = ir.logical_type(producer)?;
-            let classifier = ty.obj_internal().filter(|name| under.contains_key(name))?;
-            (!ty.is_nullable()).then_some((frame, converted, classifier))
+            let producer = trailing_producer(ir, value);
+            let IrExpr::New { internal, .. } = ir.exprs[producer as usize] else {
+                return None;
+            };
+            under
+                .contains_key(&internal)
+                .then_some((frame, producer, internal))
         })
         .collect::<Vec<_>>();
     results
         .into_iter()
-        .map(|(frame, converted, classifier)| {
+        .map(|(frame, producer, classifier)| {
             ir.set_physical_type(frame, Ty::obj_name(classifier));
-            (frame, converted)
+            (frame, producer)
         })
         .collect()
 }
 
-/// The expression to box for a frame whose value is `value`, and the one that produces it through
-/// trailing blocks. A spliced lambda's result is boxed as that lambda block's own value, so the
-/// conversion stands outside the body the lambda wrote.
-fn frame_result_producer(ir: &IrFile, value: ExprId) -> (ExprId, ExprId) {
-    let mut producer = value;
-    let mut lambda_result = None;
+/// The expression that produces `value` through trailing blocks. It is boxed where it is produced,
+/// inside any block that declares locals; the emitter writes the box after a spliced lambda's
+/// locals end.
+fn trailing_producer(ir: &IrFile, mut value: ExprId) -> ExprId {
     while let IrExpr::Block {
-        ref stmts,
-        value: Some(inner),
-    } = ir.exprs[producer as usize]
+        value: Some(inner), ..
+    } = ir.exprs[value as usize]
     {
-        if stmts.iter().any(|&statement| {
-            matches!(
-                ir.debug_local_provenance(statement),
-                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
-            )
-        }) {
-            lambda_result = Some(inner);
-        }
-        producer = inner;
+        value = inner;
     }
-    (lambda_result.unwrap_or(producer), producer)
+    value
 }

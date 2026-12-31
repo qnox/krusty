@@ -845,6 +845,13 @@ impl super::Emitter<'_> {
                 Callee::ValueClassAdapter { .. } => {
                     unreachable!("a value-class adapter must be realized before JVM emission")
                 }
+                // A copied frame writes this box once the locals around its operand have ended.
+                Callee::Static { .. }
+                    if self.inline_coercions.is_deferred(e)
+                        && self.value_class_box_operand(e).is_some() =>
+                {
+                    self.emit_value(args[0], code);
+                }
                 Callee::Local { function: fid, .. } => {
                     self.emit_static_function_call(e, *fid, None, args, code);
                 }
