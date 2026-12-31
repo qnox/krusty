@@ -5,8 +5,6 @@
 //! the way kotlinc's override checkers match: ordinary declarations by their substituted semantic
 //! signatures, with platform-specific override equivalence supplied as a normalized provider slot.
 
-mod java_extension_accessors;
-
 use super::Checker;
 use crate::libraries::{FunctionInfo, LibraryType, PropertyInfo};
 use crate::symbol_source::SymbolSource;
@@ -651,9 +649,7 @@ fn unimplemented_abstract_members_in_source(
                             declared,
                         )
                 })
-            }) || java_extension_accessors::property_implements_method(
-                source, &families, function,
-            ) || implemented_under_another_spelling(
+            }) || implemented_under_another_spelling(
                 source,
                 libraries,
                 &hierarchy_classifiers,
@@ -747,17 +743,36 @@ fn unimplemented_abstract_members_in_source(
                     .as_ref()
                     .is_some_and(|setter| !setter.is_abstract)
             });
-            let method_implements = |setter| {
+            // A Java method that overrides a property's accessor is no function of its class, so
+            // the hierarchy's property view alone does not show what it implements.
+            let java_implements = |setter: bool| {
+                let concrete = families
+                    .iter()
+                    .flat_map(|(_, callables)| callables.properties())
+                    .filter(|property| {
+                        property.name == declarations[0].name
+                            && if setter {
+                                property
+                                    .setter
+                                    .as_ref()
+                                    .is_some_and(|setter| !setter.is_abstract)
+                            } else {
+                                !property.getter.is_abstract
+                            }
+                    })
+                    .collect::<Vec<_>>();
                 declarations.iter().any(|property| {
-                    java_extension_accessors::method_implements_property(
-                        source, &families, property, setter,
-                    )
+                    hierarchy.iter().any(|(_, applied, _)| {
+                        families.iter().any(|(name, _)| {
+                            crate::symbol_resolver::java_accessor_implements(
+                                source, *applied, name, property, setter, &concrete,
+                            )
+                        })
+                    })
                 })
             };
-            let missing_getter =
-                requires_getter && !has_concrete_getter && !method_implements(false);
-            let missing_setter =
-                requires_setter && !has_concrete_setter && !method_implements(true);
+            let missing_getter = requires_getter && !has_concrete_getter && !java_implements(false);
+            let missing_setter = requires_setter && !has_concrete_setter && !java_implements(true);
             if (!missing_getter && !missing_setter) || delegated_properties.contains(&key) {
                 continue;
             }

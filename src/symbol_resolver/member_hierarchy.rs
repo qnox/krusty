@@ -6,6 +6,7 @@ mod bound_inner_constructors;
 #[cfg(test)]
 mod family_memo_tests;
 mod java_accessor_overrides;
+pub(crate) use java_accessor_overrides::java_accessor_implements;
 #[cfg(test)]
 mod nested_classifier_path_tests;
 mod override_inputs;

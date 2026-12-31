@@ -176,3 +176,34 @@ fn java_overrides_of_kotlin_members_leave_nothing_open() {
         &[],
     );
 }
+
+/// A Java method overrides a Kotlin property's accessor only when its class inherits that property.
+/// An unrelated Java interface's method and a Kotlin property that happens to be spelled like it
+/// implement neither each other.
+#[test]
+fn an_unrelated_java_method_and_kotlin_accessor_implement_neither_other() {
+    common::assert_errors_match_kotlinc(
+        &[
+            (
+                "Unrelated.java",
+                "public interface Unrelated {\n\
+                 \x20   String getProp(String receiver);\n\
+                 }\n",
+            ),
+            (
+                "Holder.java",
+                "public class Holder {\n\
+                 \x20   public String getProp(String receiver) { return receiver; }\n\
+                 }\n",
+            ),
+            (
+                "main.kt",
+                "open class Base { val String.prop: String get() = this }\n\
+                 class FromKotlin : Base(), Unrelated\n\
+                 interface Declares { val String.prop: String }\n\
+                 class FromJava : Holder(), Declares\n",
+            ),
+        ],
+        &[],
+    );
+}
