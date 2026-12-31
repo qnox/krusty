@@ -448,6 +448,7 @@ fn verify_class_header(
         || output.annotations != input.annotations
         || output.constructor != input.constructor
         || output.secondary_constructors != input.secondary_constructors
+        || output.initializers != input.initializers
         || output.properties != input.properties
     {
         return Err((

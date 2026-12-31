@@ -16,6 +16,7 @@ import org.jetbrains.kotlin.ir.builders.declarations.buildFun
 import org.jetbrains.kotlin.ir.builders.declarations.buildProperty
 import org.jetbrains.kotlin.ir.builders.declarations.buildReceiverParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildVariable
+import org.jetbrains.kotlin.ir.declarations.IrAnonymousInitializer
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrFile
@@ -54,6 +55,7 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrGetFieldImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetObjectValueImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetValueImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrInstanceInitializerCallImpl
+import org.jetbrains.kotlin.ir.symbols.impl.IrAnonymousInitializerSymbolImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrReturnImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrSetFieldImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrSetValueImpl
@@ -144,6 +146,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val builtBodies = mutableListOf<Pair<IrSimpleFunction, BodyReader>>()
         val initializers = mutableListOf<PendingInitializer>()
         val constructorBodies = mutableListOf<Pair<IrConstructor, BodyReader>>()
+        val initializerBlocks = mutableListOf<Pair<IrAnonymousInitializer, BodyReader>>()
+        val initializerScopes = mutableMapOf<IrAnonymousInitializer, List<IrValueDeclaration>>()
         for (pending in pendingFiles) {
             val fileFunctions = pending.functions.map { fn ->
                 val function = buildFunctionShell(fn, pending.file, null)
@@ -178,6 +182,18 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
                     irClass.declarations += property
                     property
                 }
+                for (initializer in pendingClass.initializers) {
+                    val block = factory.createAnonymousInitializer(
+                        initializer.start,
+                        initializer.end,
+                        IrDeclarationOrigin.DEFINED,
+                        IrAnonymousInitializerSymbolImpl(),
+                    )
+                    block.parent = irClass
+                    initializerBlocks += block to initializer.body
+                    initializerScopes[block] = scope
+                    irClass.declarations += block
+                }
                 val classFunctions = pendingClass.functions.map { fn ->
                     val function = buildFunctionShell(fn, irClass, irClass)
                     fn.body?.let { builtBodies += function to it }
@@ -210,6 +226,13 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             val values = mutableListOf<IrValueDeclaration>(constructor.parentAsClass.thisReceiver!!)
             values += constructor.parameters
             constructor.body = body.buildInScope(constructor, values)
+        }
+        for ((block, body) in initializerBlocks) {
+            val irClass = block.parentAsClass
+            // The body is built as a constructor's, which runs it; what it declares belongs to the class.
+            val constructor = irClass.declarations.filterIsInstance<IrConstructor>().first()
+            block.body = body.buildInScope(constructor, initializerScopes.getValue(block).toMutableList())
+            block.body.patchDeclarationParents(irClass)
         }
         for (initializer in initializers) initializer.build()
         for (default in defaults) default.build()
@@ -510,6 +533,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val annotations: List<() -> IrAnnotation>,
         val constructor: PendingConstructor?,
         val secondaryConstructors: List<PendingSecondaryConstructor>,
+        val initializers: List<PendingBlock>,
         val functions: List<PendingFunction>,
         val properties: List<PendingProperty>,
     )
@@ -521,6 +545,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val parameters: List<Parameter>,
         val annotations: List<() -> IrAnnotation>,
     )
+
+    private class PendingBlock(val start: Int, val end: Int, val body: BodyReader)
 
     private class PendingSecondaryConstructor(val constructor: PendingConstructor, val body: BodyReader)
 
@@ -600,6 +626,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val secondaryConstructors = readList {
             PendingSecondaryConstructor(readPendingConstructor(), BodyReader(readBody()))
         }
+        val initializers = readList { PendingBlock(readInt(), readInt(), BodyReader(readBody())) }
         val pendingFunctions = readList { readPendingFunction() }
         val pendingProperties = readList { readPendingProperty() }
         val irClass = factory.buildClass {
@@ -620,7 +647,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         }
         irClass.createThisReceiverParameter()
         classesById[irClass.classIdOrFail] = irClass.symbol
-        return PendingClass(irClass, superTypes, annotations, constructor, secondaryConstructors, pendingFunctions, pendingProperties)
+        return PendingClass(irClass, superTypes, annotations, constructor, secondaryConstructors, initializers, pendingFunctions, pendingProperties)
     }
 
     private fun DataInputStream.readPendingFunction(): PendingFunction {
