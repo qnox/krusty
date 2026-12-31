@@ -83,6 +83,7 @@ mod receiver_provenance;
 #[cfg(test)]
 mod receiver_tests;
 mod redeclared_members;
+mod reference_name_reads;
 #[cfg(test)]
 mod reference_tests;
 mod references;
@@ -95,7 +96,7 @@ pub(crate) use string_plus::{is_string_plus_call, is_string_plus_extension_calla
 #[cfg(test)]
 mod sub_int_comparison_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod try_expressions;
 mod type_materialization;
 #[cfg(test)]
