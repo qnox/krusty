@@ -144,6 +144,9 @@ pub struct FileLanguagePolicy {
     /// member of a generic superclass's companion. `None` on a release without the feature, which
     /// does not report it.
     pub subclass_companion_protected_with_generics: Option<FeatureDeprecation>,
+    /// `ForbidJvmSerializableLambdaOnInlinedFunctionLiterals`: `@JvmSerializableLambda` on an
+    /// inlined function literal. `None` on a release or target without the feature.
+    pub jvm_serializable_lambda_on_inlined_literals: Option<FeatureDeprecation>,
     /// Deprecation migrations selected at the language-feature boundary.
     pub deprecation_migrations: crate::features::DeprecationMigrations,
     /// `+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects`: a non-overriding `operator fun

@@ -162,6 +162,10 @@ impl Emitter<'_> {
             } else {
                 self.emit_value_as(receiver, wrapper_ty, code);
             }
+        } else if semantic.is_reference() {
+            // `String.valueOf(Object)` takes the value as the `Object` a generic call's erased
+            // result already is, so no cast to the result's own type comes first.
+            self.emit_consumed_operand(receiver, code);
         } else {
             self.emit_value(receiver, code);
         }
