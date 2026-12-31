@@ -1,22 +1,26 @@
+// An inner class of an anonymous object, created in a property initializer of an enum entry, reads
+// properties of that entry.
+enum class Planet {
+    EARTH {
+        val moons = 1
+        val head = "O"
 
-enum class A {
-    X {
-        val k = "K"
+        val summary = object {
+            inner class Line(val tail: String) {
+                val text = head + tail
 
-        val anonObject = object {
-            inner class Inner {
-                val x = "O" + k
+                fun moonCount() = moons
             }
 
-            val innerX = Inner().x
+            val line = Line("K")
 
-            override fun toString() = innerX
+            fun describe() = if (line.moonCount() == 1) line.text else "Fail moons: ${line.moonCount()}"
         }
 
-        override val test = anonObject.toString()
+        override val report = summary.describe()
     };
 
-    abstract val test: String
+    abstract val report: String
 }
 
-fun box() = A.X.test
+fun box() = Planet.EARTH.report

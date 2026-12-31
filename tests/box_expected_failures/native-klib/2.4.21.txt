@@ -4,11 +4,8 @@
 # Regenerate both exact inventories with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local
 # native-klib run. The lists only shrink.
 annotations/instances/AnnotationInstantiationWithArray.kt
-basics/kt7972.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
-basics/unchecked_cast11.kt
-basics/unchecked_cast5.kt
 basics/unchecked_cast6.kt
 basics/unchecked_cast6x.kt
 basics/unchecked_cast8.kt
@@ -17,7 +14,6 @@ bridges/internalMethodOverrideInFriendModule.kt
 bridges/internalMethodOverrideMultipleInheritance.kt
 bridges/internalMethodOverridePublishedApi.kt
 bridges/test19.kt
-bridges/test22.kt
 bridges/test23.kt
 bridges/test24.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt

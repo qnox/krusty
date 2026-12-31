@@ -18,9 +18,26 @@ pub(super) enum BoxOp {
     StringOf(TypeName, ExprId),
     /// Render a nullable unboxed value as text: `"null"` when null, else `toString-impl`.
     StringOfNull(TypeName),
+    /// A conditional between a boundary and the values it boxes: it now merges boxes, of this
+    /// class or of several.
+    Rejoin(Option<TypeName>),
 }
 
 impl BoxOp {
+    /// The operation's name in a trace.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Box(_) => "Box",
+            Self::BoxNull(_) => "BoxNull",
+            Self::Unbox(_) => "Unbox",
+            Self::UnboxNull(_) => "UnboxNull",
+            Self::Narrow(_) => "Narrow",
+            Self::StringOf(..) => "StringOf",
+            Self::StringOfNull(_) => "StringOfNull",
+            Self::Rejoin(_) => "Rejoin",
+        }
+    }
+
     /// Unbox a `value_class` box, null-safely where the value may be null.
     pub(super) fn unbox(value_class: TypeName, nullable: bool) -> Self {
         if nullable {
@@ -185,4 +202,16 @@ pub(super) fn box_wrap_nullable(
         value: Some(when),
     };
     ir.set_physical_type(id, Ty::obj_name(x));
+}
+
+/// Retype the conditional at `id` from the carriers it merged to the boxes its branches now yield.
+pub(super) fn rejoin(ir: &mut IrFile, id: ExprId, value_class: Option<TypeName>) {
+    let boxed = Ty::obj_name(value_class.unwrap_or_else(krusty::types::wk::java_object));
+    if let IrExpr::Try { result, .. } = &mut ir.exprs[id as usize] {
+        *result = boxed;
+    }
+    if let Some(join) = ir.whens.exhaustive.get_mut(&id) {
+        *join = boxed;
+    }
+    ir.set_physical_type(id, boxed);
 }
