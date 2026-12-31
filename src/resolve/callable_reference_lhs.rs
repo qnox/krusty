@@ -96,10 +96,15 @@ impl Checker<'_> {
             .call_type_args
             .get(&target.0)
             .is_some_and(|arguments| !arguments.is_empty());
-        // Written nullable classifier syntax (`A?::class`) is normalized to `A` by the callable-
-        // reference parser. A nullable type here therefore comes from semantic alias expansion
-        // (`typealias Maybe<T> = Box<T>?`), which does not denote a class-literal left side.
-        if ty.is_nullable() {
+        // A written `A?::class` keeps its `?` as a fact of the reference rather than of `A`; a
+        // nullable type comes from alias expansion (`typealias Maybe<T> = Box<T>?`). Neither
+        // denotes a class-literal left side.
+        if ty.is_nullable()
+            || self
+                .file
+                .nullable_callable_ref_receivers
+                .contains(&expression.0)
+        {
             self.diags.error_named(
                 self.span(expression),
                 crate::diag::names::NULLABLE_TYPE_IN_CLASS_LITERAL_LHS,
