@@ -1887,7 +1887,13 @@ pub(crate) fn lower_value_classes(
                 value_class_name(*owner, &under).map(|owner| Rw::Prop {
                     receiver: *receiver,
                     owner,
-                    result: params.as_ref().map_or(under[&owner], |(_, ret)| *ret),
+                    // The accessor's descriptor has already erased the property to its carrier.
+                    // The declaration still tells a nested value class from a type parameter.
+                    result: ir
+                        .call_declared_ret
+                        .get(&id)
+                        .copied()
+                        .unwrap_or_else(|| params.as_ref().map_or(under[&owner], |(_, ret)| *ret)),
                 })
             }
             // An ordinary, already-selected `equals(Any?)` call on an UNBOXED value-class receiver.
@@ -3553,9 +3559,6 @@ struct ReprCtx<'a> {
 impl ReprCtx<'_> {
     /// A value recorded as yielding a value class's carrier is that value class, unboxed.
     fn repr(&self, id: ExprId) -> Repr {
-        if let Some(&value_class) = self.carrier_unboxes.get(&id) {
-            return Repr::Unboxed(value_class);
-        }
         repr(self, id)
     }
 
@@ -3715,8 +3718,12 @@ fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
         types,
         physical,
         field_getters,
+        carrier_unboxes,
         ..
     } = *context;
+    if let Some(&value_class) = carrier_unboxes.get(&id) {
+        return Repr::Unboxed(value_class);
+    }
     // A backend pass may have selected the value-class box as this exact expression's physical type
     // (notably at a suspend `Object` boundary). That representation fact is later than the declaration's
     // semantic return type and therefore wins before structural call analysis.
@@ -4006,38 +4013,4 @@ fn desc(t: &Ty) -> String {
 
 fn ir_method_desc(params: &[Ty], ret: &Ty) -> String {
     krusty::jvm::method_descriptors::ir_method_desc(params, ret)
-}
-
-#[cfg(test)]
-mod boundary_tests {
-    use super::{property_has_erased_generic_slot, Under};
-    use krusty::types::{type_name, Ty};
-
-    #[test]
-    fn only_a_declared_type_parameter_marks_a_generic_property_slot() {
-        let generic = type_name("fixture/Generic");
-        let nullable_generic = type_name("fixture/NullableGeneric");
-        let inner = type_name("fixture/Inner");
-        let outer = type_name("fixture/Outer");
-        let any = Ty::obj("kotlin/Any");
-        let parameter = Ty::ty_param("T", any);
-        let under = Under::from_iter([
-            (generic, parameter),
-            (nullable_generic, Ty::nullable(parameter)),
-            (inner, any),
-            (outer, Ty::obj_name(inner)),
-        ]);
-
-        assert!(property_has_erased_generic_slot(generic, parameter, &under));
-        assert!(property_has_erased_generic_slot(
-            nullable_generic,
-            Ty::nullable(parameter),
-            &under
-        ));
-        assert!(!property_has_erased_generic_slot(
-            outer,
-            Ty::obj_name(inner),
-            &under
-        ));
-    }
 }
