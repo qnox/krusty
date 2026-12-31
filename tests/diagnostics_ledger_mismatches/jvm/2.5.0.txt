@@ -596,7 +596,6 @@ compiler/testData/diagnostics/tests/checkers/delegationToItselfEnabled.kt
 compiler/testData/diagnostics/tests/checkers/delegationWithReturn.kt
 compiler/testData/diagnostics/tests/checkers/dnnTypeWithAdditionalNullableBound.kt
 compiler/testData/diagnostics/tests/checkers/internalImplicitInvokeFromInlineFun.kt
-compiler/testData/diagnostics/tests/checkers/internalSuperCallFromInlineFun.kt
 compiler/testData/diagnostics/tests/checkers/invalidLhsOfClassLiteral.kt
 compiler/testData/diagnostics/tests/checkers/notUselessCast_1.kt
 compiler/testData/diagnostics/tests/checkers/notUselessCast_3.kt
@@ -1351,7 +1350,6 @@ compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPha
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase2_inlineFun.kt
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase2_internalConstructor.kt
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase2_protectedConstructor.kt
-compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase3_inlineFun.kt
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase3_optOut.kt
 compiler/testData/diagnostics/tests/dataClassWithInheritedComponent.kt
 compiler/testData/diagnostics/tests/dataClasses/companionDataObject.kt

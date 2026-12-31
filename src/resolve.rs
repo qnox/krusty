@@ -27420,14 +27420,7 @@ impl<'a> Checker<'a> {
             mut intersection_bindings,
             ..
         } = selected;
-        self.reject_non_public_api_from_public_inline(
-            call,
-            Self::is_public_api_for_inline_access(
-                selected.visibility,
-                &selected.callable.annotations,
-            ),
-            selected.flags.inline,
-        );
+        self.check_top_level_call_inline_access(call, &selected);
         let mut ret = selected.callable.ret;
         let expectations = self.source_generic_argument_expectations(
             scope,

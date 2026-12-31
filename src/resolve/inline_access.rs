@@ -3,6 +3,7 @@
 //! The checker consumes resolved declaration visibility and annotation identities. JVM accessor
 //! representation is a backend concern and does not participate in this decision.
 
+use super::upper_bound_violations::typealias_exposure::EffectiveVisibility;
 use super::*;
 
 /// What the `inline` function rules track while bodies are checked. Inference may check one
@@ -19,6 +20,8 @@ pub(super) struct InlineAccessState {
     non_private_inline_depth: u32,
     /// How many `inline` functions or accessors of any visibility are being checked.
     inline_body_depth: u32,
+    /// Effective visibility of each active `inline` body (`None` for Java package-private).
+    active_inline_visibilities: Vec<Option<EffectiveVisibility>>,
     /// `this_labels.len()` at the entry of each effectively public-API inline body. A `super`
     /// whose receiver rung lies below the innermost entry belongs to a class that encloses the
     /// inline function, so the published body would reach that class's super member from outside.
@@ -27,6 +30,8 @@ pub(super) struct InlineAccessState {
     reported_super_qualifiers: HashSet<ExprId>,
     /// Calls already reported for the public-API access rule.
     reported_public_api_calls: HashSet<ExprId>,
+    /// Calls already reported for `LESS_VISIBLE_TYPE_IN_INLINE_ACCESSED_SIGNATURE_ERROR`.
+    reported_less_visible_inline_calls: HashSet<ExprId>,
     /// Inline-parameter reads already reported as illegal usages.
     reported_parameter_usages: HashSet<ExprId>,
     reported_context_parameters: HashSet<u32>,
@@ -100,22 +105,85 @@ impl Checker<'_> {
                 .any(|annotation| *annotation == crate::types::wk::published_api())
     }
 
+    fn classifier_is_public_api_shape(class: &crate::libraries::LibraryType) -> bool {
+        match class.access {
+            crate::libraries::ClassifierAccess::Public
+            | crate::libraries::ClassifierAccess::Protected => true,
+            crate::libraries::ClassifierAccess::Internal => class
+                .annotations
+                .iter()
+                .any(|annotation| annotation.annotation == crate::types::wk::published_api()),
+            crate::libraries::ClassifierAccess::Private
+            | crate::libraries::ClassifierAccess::PackagePrivate => false,
+        }
+    }
+
     fn enclosing_classes_are_public_api(&self) -> bool {
         self.lexical_class_context.iter().copied().all(|enclosing| {
-            let Some(class) = self.resolver().classifier(enclosing) else {
-                return false;
-            };
-            match class.access {
-                crate::libraries::ClassifierAccess::Public
-                | crate::libraries::ClassifierAccess::Protected => true,
-                crate::libraries::ClassifierAccess::Internal => class
-                    .annotations
-                    .iter()
-                    .any(|annotation| annotation.annotation == crate::types::wk::published_api()),
-                crate::libraries::ClassifierAccess::Private
-                | crate::libraries::ClassifierAccess::PackagePrivate => false,
-            }
+            self.resolver()
+                .classifier(enclosing)
+                .is_some_and(|class| Self::classifier_is_public_api_shape(&class))
         })
+    }
+
+    /// Whether `classifier` and all of its enclosing classifiers are public API.
+    pub(super) fn classifier_is_public_api(&self, classifier: TypeName) -> bool {
+        let mut current = Some(classifier);
+        while let Some(internal) = current {
+            if self.exact_anonymous_class_roots.contains(&internal) {
+                return false;
+            }
+            let Some(class) = self.resolver().classifier(internal) else {
+                break;
+            };
+            if !Self::classifier_is_public_api_shape(&class) {
+                return false;
+            }
+            current = Self::declaring_classifier(class.declaration_name.as_ref());
+        }
+        true
+    }
+
+    /// Effective visibility of the inline declaration currently being entered.
+    fn inline_effective_visibility(
+        &self,
+        visibility: Visibility,
+        annotations: &[TypeName],
+    ) -> Option<EffectiveVisibility> {
+        if self
+            .this_labels
+            .last()
+            .is_some_and(|(_, ty, _, _)| self.enum_entry_supertype(*ty).is_some())
+        {
+            return Some(EffectiveVisibility::PrivateInClass);
+        }
+        let container = self.lexical_class_context.first().copied();
+        if container.is_some_and(|internal| self.exact_anonymous_class_roots.contains(&internal)) {
+            return Some(EffectiveVisibility::PrivateInClass);
+        }
+        let access = if visibility == Visibility::Internal
+            && annotations
+                .iter()
+                .any(|annotation| *annotation == crate::types::wk::published_api())
+        {
+            crate::libraries::ClassifierAccess::Public
+        } else {
+            match visibility {
+                Visibility::Public => crate::libraries::ClassifierAccess::Public,
+                Visibility::Internal => crate::libraries::ClassifierAccess::Internal,
+                Visibility::Protected => crate::libraries::ClassifierAccess::Protected,
+                Visibility::Private => crate::libraries::ClassifierAccess::Private,
+                Visibility::PackagePrivate => return None,
+            }
+        };
+        let declared = Self::declared_visibility(access, container)?;
+        match container {
+            Some(enclosing) => {
+                let (enclosing_vis, _) = self.classifier_effective_visibility(enclosing)?;
+                Some(enclosing_vis.narrowed_by(declared, &|a, b| self.obj_name_is_subtype(a, b)))
+            }
+            None => Some(declared),
+        }
     }
 
     /// Whether the class whose body is being checked is public API: not anonymous, not an enum
@@ -141,19 +209,9 @@ impl Checker<'_> {
         if self.exact_anonymous_class_roots.contains(&internal) {
             return false;
         }
-        let Some(class) = self.resolver().classifier(internal) else {
-            return false;
-        };
-        match class.access {
-            crate::libraries::ClassifierAccess::Public
-            | crate::libraries::ClassifierAccess::Protected => true,
-            crate::libraries::ClassifierAccess::Internal => class
-                .annotations
-                .iter()
-                .any(|annotation| annotation.annotation == crate::types::wk::published_api()),
-            crate::libraries::ClassifierAccess::Private
-            | crate::libraries::ClassifierAccess::PackagePrivate => false,
-        }
+        self.resolver()
+            .classifier(internal)
+            .is_some_and(|class| Self::classifier_is_public_api_shape(&class))
     }
 
     fn enter_inline_body_with(
@@ -168,7 +226,11 @@ impl Checker<'_> {
         let public_api_access = Self::is_public_api_for_inline_access(visibility, annotations);
         let effective_public_api = public_api_access && self.enclosing_classes_are_public_api();
         let non_private_inline = visibility != Visibility::Private;
+        let effective_visibility = self.inline_effective_visibility(visibility, annotations);
         self.inline_access.inline_body_depth += 1;
+        self.inline_access
+            .active_inline_visibilities
+            .push(effective_visibility);
         if effective_public_api {
             self.inline_access.effective_public_api_depth += 1;
             // The enclosing chain excludes the class the body is declared in, so its own
@@ -253,6 +315,7 @@ impl Checker<'_> {
     pub(super) fn leave_inline_body(&mut self, frame: InlineBodyFrame) {
         if frame.inline_body {
             self.inline_access.inline_body_depth -= 1;
+            self.inline_access.active_inline_visibilities.pop();
         }
         if frame.effective_public_api {
             self.inline_access.effective_public_api_depth -= 1;
@@ -291,30 +354,366 @@ impl Checker<'_> {
     pub(super) fn in_non_private_inline(&self) -> bool {
         self.inline_access.non_private_inline_depth > 0
     }
+}
 
-    /// A public-API `inline` function publishes its body into every caller. A non-public-API
-    /// callee is rejected at the reference. `@PublishedApi internal` is public API for this
-    /// check. An inline callee names the transitive form, because its own body would be
-    /// published too.
+pub(super) enum InlineCalleeKind {
+    Function(InlineKind),
+    Constructor,
+}
+
+impl Checker<'_> {
+    /// Whether an inline call's owner and declaration access permit calling it inside an
+    /// active public-API inline body; emits `NON_PUBLIC_CALL_FROM_PUBLIC_INLINE` (or the
+    /// transitive inline variant) when rejected.
     pub(super) fn reject_non_public_api_from_public_inline(
         &mut self,
         call: ExprId,
         callee_is_public_api: bool,
-        inline: InlineKind,
-    ) {
+        kind: InlineCalleeKind,
+    ) -> bool {
         if self.inline_access.effective_public_api_depth == 0 || callee_is_public_api {
-            return;
+            return false;
         }
-        if !self.inline_access.reported_public_api_calls.insert(call) {
-            return;
+        if self.inline_access.reported_public_api_calls.insert(call) {
+            let (diagnostic, message) = match kind {
+                InlineCalleeKind::Constructor => (
+                    crate::diag::names::NON_PUBLIC_CALL_FROM_PUBLIC_INLINE,
+                    "Public-API inline function cannot access non-public-API constructor.",
+                ),
+                InlineCalleeKind::Function(inline) if inline.can_inline() => (
+                    crate::diag::names::NON_PUBLIC_INLINE_CALL_FROM_PUBLIC_INLINE,
+                    "Public-API inline function cannot access non-public-API inline function as it could transitively access non-public-API declarations.",
+                ),
+                InlineCalleeKind::Function(_) => (
+                    crate::diag::names::NON_PUBLIC_CALL_FROM_PUBLIC_INLINE,
+                    "Public-API inline function cannot access non-public-API function.",
+                ),
+            };
+            if !self.suppresses_diagnostic(diagnostic.as_str()) {
+                self.diags.error_named(
+                    self.call_callee_name_span(call),
+                    diagnostic,
+                    message.to_string(),
+                );
+            }
         }
-        let message = if inline.can_inline() {
-            "public-API inline function cannot access non-public-API inline function as it could transitively access non-public-API declarations."
-        } else {
-            "public-API inline function cannot access non-public-API function."
+        true
+    }
+
+    fn format_inline_callee_fallback(
+        name: &str,
+        receiver: Option<Ty>,
+        params: &[Ty],
+        param_names: &[String],
+        ret: Option<Ty>,
+        owner: Option<TypeName>,
+        is_constructor: bool,
+    ) -> String {
+        let formatted_params = params
+            .iter()
+            .enumerate()
+            .map(|(index, ty)| {
+                let param_name = param_names
+                    .get(index)
+                    .filter(|candidate| !candidate.is_empty())
+                    .map_or_else(|| format!("p{index}"), |candidate| candidate.to_string());
+                format!("{param_name}: {}", ty.source_name())
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if is_constructor {
+            let owner_name =
+                owner.map_or_else(String::new, |internal| Ty::obj_name(internal).source_name());
+            return format!("constructor({formatted_params}): {owner_name}");
+        }
+        let receiver_prefix = receiver
+            .map(|ty| format!("{}.", ty.source_name()))
+            .unwrap_or_default();
+        let return_name = ret.map_or_else(String::new, |ty| ty.source_name());
+        format!("fun {receiver_prefix}{name}({formatted_params}): {return_name}")
+    }
+
+    fn inline_callee_source_display(
+        &self,
+        declaration: Option<crate::fir::DeclarationId>,
+    ) -> Option<String> {
+        let declaration = declaration?;
+        let index = self.resolved_index?;
+        super::symbol_display::source_declaration_display(index, declaration)
+    }
+
+    /// Report `LESS_VISIBLE_TYPE_IN_INLINE_ACCESSED_SIGNATURE_ERROR` when any type in an accessed
+    /// callee's signature is less visible than (or unrelated to) the active inline body's
+    /// effective visibility.
+    fn check_less_visible_type_in_inline_accessed_signature(
+        &mut self,
+        call: ExprId,
+        signature_types: impl IntoIterator<Item = Ty>,
+        callee_display: impl FnOnce(&Self) -> Option<String>,
+    ) {
+        let Some(inline_vis) = self
+            .inline_access
+            .active_inline_visibilities
+            .last()
+            .copied()
+            .flatten()
+        else {
+            return;
         };
-        self.diags
-            .error(self.call_callee_name_span(call), message.to_string());
+        if matches!(
+            inline_vis,
+            EffectiveVisibility::PrivateInClass | EffectiveVisibility::PrivateInFile
+        ) {
+            return;
+        }
+        let diagnostic = crate::diag::names::LESS_VISIBLE_TYPE_IN_INLINE_ACCESSED_SIGNATURE_ERROR;
+        if self.suppresses_diagnostic(diagnostic.as_str()) {
+            return;
+        }
+        let exposed = signature_types
+            .into_iter()
+            .find_map(|ty| self.exposed_classifier_identity(ty, inline_vis));
+        let Some((exposed_origin, exposed_vis)) = exposed else {
+            return;
+        };
+        if !self
+            .inline_access
+            .reported_less_visible_inline_calls
+            .insert(call)
+        {
+            return;
+        }
+        let Some(display) = callee_display(self) else {
+            return;
+        };
+        let exposed_name = Ty::obj_name(exposed_origin).source_name();
+        let exposed_vis_name = exposed_vis.name(&|c| self.classifier_display_name(c));
+        let inline_vis_name = inline_vis.name(&|c| self.classifier_display_name(c));
+        self.diags.error_named(
+            self.call_callee_name_span(call),
+            diagnostic,
+            format!(
+                "The signature of '{display}' contains '{exposed_vis_name}' type '{exposed_name}', but is accessed from '{inline_vis_name}' inline declaration."
+            ),
+        );
+    }
+
+    pub(super) fn check_top_level_call_inline_access(
+        &mut self,
+        call: ExprId,
+        selected: &crate::libraries::FunctionInfo,
+    ) {
+        if self.inline_access.effective_public_api_depth == 0
+            && self.inline_access.active_inline_visibilities.is_empty()
+        {
+            return;
+        }
+        let owner_classifier = selected.associated_classifier.or_else(|| {
+            let declaration = selected.stable_declaration?;
+            let index = self.resolved_index?;
+            let owner = index.declaration_header(declaration)?.owner?;
+            Some(index.classifier_header(owner)?.classifier)
+        });
+        let callee_is_public_api = owner_classifier
+            .is_none_or(|o| self.classifier_is_public_api(o))
+            && Self::is_public_api_for_inline_access(
+                selected.visibility,
+                &selected.callable.annotations,
+            );
+        if self.reject_non_public_api_from_public_inline(
+            call,
+            callee_is_public_api,
+            InlineCalleeKind::Function(selected.flags.inline),
+        ) {
+            return;
+        }
+        let declared_params = selected
+            .callable
+            .declared_params
+            .as_deref()
+            .unwrap_or(&selected.callable.params);
+        let declared_ret = selected
+            .callable
+            .declared_ret
+            .unwrap_or(selected.callable.ret);
+        let signature_types = owner_classifier
+            .into_iter()
+            .map(Ty::obj_name)
+            .chain(selected.receiver)
+            .chain(declared_params.iter().copied())
+            .chain(std::iter::once(declared_ret));
+        self.check_less_visible_type_in_inline_accessed_signature(
+            call,
+            signature_types,
+            |checker| {
+                checker
+                    .inline_callee_source_display(selected.stable_declaration)
+                    .or_else(|| {
+                        Some(Self::format_inline_callee_fallback(
+                            &selected.callable.name,
+                            selected.receiver,
+                            &selected.callable.params,
+                            &selected.call_sig.param_names,
+                            Some(selected.callable.ret),
+                            owner_classifier,
+                            false,
+                        ))
+                    })
+            },
+        );
+    }
+
+    pub(super) fn check_member_call_inline_access(
+        &mut self,
+        call: ExprId,
+        selected: &crate::symbol_resolver::ResolvedMember,
+    ) {
+        if self.inline_access.effective_public_api_depth == 0
+            && self.inline_access.active_inline_visibilities.is_empty()
+        {
+            return;
+        }
+        let owner_classifier = selected
+            .member
+            .owner
+            .or_else(|| selected.declaring_receiver.and_then(|ty| ty.obj_internal()))
+            .or_else(|| selected.receiver.obj_internal());
+        let callee_is_public_api = owner_classifier
+            .is_none_or(|o| self.classifier_is_public_api(o))
+            && Self::is_public_api_for_inline_access(
+                selected.member.visibility,
+                &selected.member.annotations,
+            );
+        if self.reject_non_public_api_from_public_inline(
+            call,
+            callee_is_public_api,
+            InlineCalleeKind::Function(selected.member.inline),
+        ) {
+            return;
+        }
+        let declared_params = selected
+            .member
+            .declared_params
+            .as_deref()
+            .unwrap_or(&selected.member.params);
+        let declared_ret = selected.member.declared_ret.unwrap_or(selected.member.ret);
+        let signature_types = owner_classifier
+            .into_iter()
+            .map(Ty::obj_name)
+            .chain(selected.member.semantic_extension_receiver())
+            .chain(declared_params.iter().copied())
+            .chain(std::iter::once(declared_ret));
+        self.check_less_visible_type_in_inline_accessed_signature(
+            call,
+            signature_types,
+            |checker| {
+                checker
+                    .inline_callee_source_display(selected.member.stable_declaration)
+                    .or_else(|| {
+                        Some(Self::format_inline_callee_fallback(
+                            &selected.member.name,
+                            selected.member.semantic_extension_receiver(),
+                            &selected.member.params,
+                            &selected.member.call_sig.param_names,
+                            Some(selected.member.ret),
+                            owner_classifier,
+                            false,
+                        ))
+                    })
+            },
+        );
+    }
+
+    pub(super) fn check_constructor_call_inline_access(
+        &mut self,
+        call: ExprId,
+        target: &super::constructor_commitment::ResolvedConstructor,
+    ) {
+        if self.inline_access.effective_public_api_depth == 0
+            && self.inline_access.active_inline_visibilities.is_empty()
+        {
+            return;
+        }
+        let owner = target.owner();
+        let (visibility, annotations, stable_declaration, params, param_names): (
+            Visibility,
+            &[TypeName],
+            Option<crate::fir::DeclarationId>,
+            &[Ty],
+            &[String],
+        ) = match target {
+            super::constructor_commitment::ResolvedConstructor::Source {
+                stable_declaration,
+                declaration_params,
+                params,
+                ..
+            } => {
+                let visibility = stable_declaration
+                    .and_then(|declaration| {
+                        self.resolved_index?
+                            .declaration_header(declaration)
+                            .map(|header| header.visibility)
+                    })
+                    .unwrap_or(Visibility::Public);
+                let annotations = stable_declaration
+                    .and_then(|declaration| {
+                        Some(self.resolved_index?.declaration_annotations(declaration))
+                    })
+                    .unwrap_or(&[]);
+                let sig_params = if declaration_params.is_empty() {
+                    params.as_slice()
+                } else {
+                    declaration_params.as_slice()
+                };
+                (
+                    visibility,
+                    annotations,
+                    *stable_declaration,
+                    sig_params,
+                    &[],
+                )
+            }
+            super::constructor_commitment::ResolvedConstructor::Plain { member, .. }
+            | super::constructor_commitment::ResolvedConstructor::PlainSlots { member, .. } => (
+                member.visibility,
+                &member.annotations,
+                member.stable_declaration,
+                member.declared_params.as_deref().unwrap_or(&member.params),
+                &member.call_sig.param_names,
+            ),
+            super::constructor_commitment::ResolvedConstructor::Synthetic { .. } => {
+                (Visibility::Public, &[], None, &[], &[])
+            }
+        };
+        let callee_is_public_api = self.classifier_is_public_api(owner)
+            && Self::is_public_api_for_inline_access(visibility, annotations);
+        if self.reject_non_public_api_from_public_inline(
+            call,
+            callee_is_public_api,
+            InlineCalleeKind::Constructor,
+        ) {
+            return;
+        }
+        let signature_types = std::iter::once(Ty::obj_name(owner)).chain(params.iter().copied());
+        self.check_less_visible_type_in_inline_accessed_signature(
+            call,
+            signature_types,
+            |checker| {
+                checker
+                    .inline_callee_source_display(stable_declaration)
+                    .or_else(|| {
+                        Some(Self::format_inline_callee_fallback(
+                            "",
+                            None,
+                            params,
+                            param_names,
+                            None,
+                            Some(owner),
+                            true,
+                        ))
+                    })
+            },
+        );
     }
 
     /// A `super` member access in an effectively public-API `inline` function whose receiver is a

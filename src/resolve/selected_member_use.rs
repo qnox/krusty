@@ -30,14 +30,7 @@ impl Checker<'_> {
         }
         self.check_data_class_copy_usage(self.call_callee_name_span(call), &selected.member);
         self.reject_spread_on_signature_polymorphic_call(args, &selected.member);
-        self.reject_non_public_api_from_public_inline(
-            call,
-            Self::is_public_api_for_inline_access(
-                selected.member.visibility,
-                &selected.member.annotations,
-            ),
-            selected.member.inline,
-        );
+        self.check_member_call_inline_access(call, selected);
         true
     }
 

@@ -313,6 +313,7 @@ impl Checker<'_> {
             );
         }
         self.record_constructor_declaration_shape(call, declaration);
+        self.check_constructor_call_inline_access(call, &target);
         self.resolved_constructors.insert(call, target);
     }
 }
