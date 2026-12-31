@@ -556,7 +556,8 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
             signature.has_receiver,
             signature.suspend,
             signature.annotations.clone(),
-        ),
+        )
+        .with_function_kind(signature.kind),
         TyKind::Fun(signature) => Ty::fun_with_shape(
             signature
                 .params
@@ -574,7 +575,8 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
             signature.context_count,
             signature.has_receiver,
             signature.suspend,
-        ),
+        )
+        .with_function_kind(signature.kind),
         TyKind::Nullable(inner) => Ty::nullable(approximate(inner, flow, projected, variance)),
         TyKind::PlatformNullable(inner) => {
             Ty::platform_nullable(approximate(inner, flow, projected, variance))

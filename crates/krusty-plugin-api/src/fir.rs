@@ -19,6 +19,10 @@ pub trait FirQueryPlugin: std::fmt::Debug + Send + Sync {
     /// Records the module's declarations, once, before any question about them.
     fn sources(&self, module: &ModuleHeaders) -> Result<(), ModuleIrRefusal>;
 
+    /// The function type kinds the plugins register. A function type written with a kind's
+    /// annotation is a type of that kind.
+    fn function_type_kinds(&self) -> Result<Vec<FunctionTypeKind>, ModuleIrRefusal>;
+
     /// Whether a SAM conversion transformer makes the first parameter of the abstract function of
     /// the functional interface `converted` the converted lambda's receiver.
     fn sam_takes_receiver(&self, converted: &ClassName) -> Result<bool, ModuleIrRefusal>;
@@ -31,6 +35,15 @@ pub trait FirQueryPlugin: std::fmt::Debug + Send + Sync {
         target: &ClassName,
         writable: bool,
     ) -> Result<bool, ModuleIrRefusal>;
+}
+
+/// A function type kind a plugin registers, as kotlinc's `FirFunctionTypeKind` declares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionTypeKind {
+    /// The annotation that makes a function type one of this kind.
+    pub annotation: ClassName,
+    /// The kind's classifiers without their arity: `FooFunction` of `FooFunction0`.
+    pub classifier_prefix: ClassName,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

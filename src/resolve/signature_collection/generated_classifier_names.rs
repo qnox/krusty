@@ -92,6 +92,7 @@ pub(in crate::resolve) fn plugin_source_type_universe(
         compact_headers,
         replaced_expects,
         &[],
+        plugins.function_type_kinds(),
     );
     let generated = plugin_generated_classifiers(
         files,
@@ -112,6 +113,7 @@ pub(in crate::resolve) fn plugin_source_type_universe(
         compact_headers,
         replaced_expects,
         &generated.reachable,
+        plugins.function_type_kinds(),
     );
     (universe, generated)
 }

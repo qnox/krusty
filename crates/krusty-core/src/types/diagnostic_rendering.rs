@@ -4,7 +4,7 @@
 //! needed by variance diagnostics: complete function-type shapes, nullability markers before a
 //! type parameter's owner wording, and Java collection mutability flexibility.
 
-use super::{type_parameter_source_name, FnSig, Ty, TypeName};
+use super::{type_parameter_source_name, CaptureId, FnSig, Ty, TypeName};
 use crate::types::TyKind;
 
 pub(super) fn function_type(
@@ -25,6 +25,14 @@ pub(super) fn function_type(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    // kotlinc names a plugin's kind by its classifier, with every parameter as a type argument.
+    if let Some(kind) = signature.kind {
+        let mut arguments = signature.params.clone();
+        arguments.push(signature.ret);
+        let prefix = kind.render();
+        let name = prefix.rsplit('/').next().unwrap_or(&prefix);
+        return format!("{name}{}<{}>", signature.params.len(), join(&arguments));
+    }
     let contexts = signature.context_count.min(signature.params.len());
     let receiver = signature
         .has_receiver
@@ -48,6 +56,10 @@ pub(super) fn function_type(
                 } else {
                     format!("({rendered}).")
                 }
+            }
+            // A nullable classifier reads unambiguously: `String?.() -> Int`.
+            TyKind::Nullable(inner) if matches!(inner.kind(), TyKind::Obj(..)) => {
+                format!("{}.", render(receiver))
             }
             TyKind::Nullable(_)
             | TyKind::PlatformNullable(_)
@@ -223,6 +235,40 @@ pub(super) fn raw_type(
     )
 }
 
+/// kotlinc words a capture by its projection alone, naming a parameter as written, without its
+/// owner; the identity stays in `name`. Captures of one projection that a single diagnostic tells
+/// apart are numbered in order of appearance across `context`, as kotlinc numbers them.
+pub(super) fn captured_type(
+    id: CaptureId,
+    projection: Ty,
+    context: &[Ty],
+    classifier: &dyn Fn(TypeName) -> Option<String>,
+    platform_upper_bound: &dyn Fn(Ty) -> Ty,
+) -> String {
+    let mut mentioned = Vec::new();
+    for ty in context {
+        ty.captures_in_order(&mut mentioned);
+    }
+    let same = mentioned
+        .iter()
+        .filter(|(_, known)| *known == projection)
+        .map(|(known, _)| *known)
+        .collect::<Vec<_>>();
+    let name = format!(
+        "CapturedType({})",
+        projection.source_name_with_classifier_in(
+            context,
+            &|name| type_parameter_source_name(name).to_string(),
+            classifier,
+            platform_upper_bound,
+        )
+    );
+    match same.iter().position(|known| *known == id) {
+        Some(position) if same.len() > 1 => format!("{name}#{}", position + 1),
+        _ => name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +281,17 @@ mod tests {
         assert_eq!(
             function.source_name_with_type_parameter(&|_| "T (of fun <T> callback)".to_owned()),
             "(T (of fun <T> callback)).() -> String"
+        );
+    }
+
+    #[test]
+    fn a_plugin_function_type_kind_is_named_by_its_classifier() {
+        let kinded = Ty::fun_with_shape(vec![Ty::Int], Ty::String, 0, true, false)
+            .with_function_kind(Some(crate::types::type_name("app/KindedFunction")));
+        assert_eq!(kinded.source_name(), "KindedFunction1<Int, String>");
+        assert_eq!(
+            Ty::nullable(kinded).source_name(),
+            "KindedFunction1<Int, String>?"
         );
     }
 }

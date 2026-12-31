@@ -163,7 +163,7 @@ impl ProductionSignatureSemantics<'_> {
         if lexical.tparam_contains(&reference.name) {
             let bound = lexical.tparam_bound(&reference.name);
             let resolved = if reference.definitely_non_null() {
-                super::super::definitely_non_null_ty(bound)
+                bound.marked_definitely_not_null()
             } else if reference.nullable() {
                 Ty::nullable(bound)
             } else {
@@ -207,6 +207,7 @@ impl ProductionSignatureSemantics<'_> {
                     }
                 },
                 annotations,
+                self.table.function_type_kinds(),
             );
             let function = function.filter(|_| !unresolved)?;
             let function = self.record_function_alias_receiver_markers(

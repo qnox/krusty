@@ -932,6 +932,7 @@ fn realize(
                 has_receiver: target.has_receiver,
                 suspend: target.suspend,
                 annotations: Vec::new(),
+                kind: None,
             };
             let lambda_origin = if modes.sam_conversions == crate::ir_emit::LambdaMode::Class {
                 ir.lambda_origins.get(&fid).cloned()
@@ -2164,6 +2165,7 @@ mod tests {
             has_receiver: false,
             suspend: false,
             annotations: Vec::new(),
+            kind: None,
         };
         let function_type = Ty::fun(Vec::new(), Ty::Unit);
         let site = |node, name| Site {

@@ -9,7 +9,7 @@ use krusty::jvm::compilation_inputs::JvmCompilationInputInventory;
 use krusty::kotlin_version::KotlinVersion;
 use krusty::plugins::registry::{HostedJar, NativePlugins};
 use krusty_plugin_api::fir::{
-    DeclarationStatusPlugin, FirQueryPlugin, ModuleHeaders, ModuleStatuses,
+    DeclarationStatusPlugin, FirQueryPlugin, FunctionTypeKind, ModuleHeaders, ModuleStatuses,
 };
 use krusty_plugin_api::ir::{ClassName, ModuleIr};
 use krusty_plugin_api::{ModuleIrPlugin, ModuleIrRefusal};
@@ -114,6 +114,11 @@ impl HostedFirQueries {
 impl FirQueryPlugin for HostedFirQueries {
     fn sources(&self, module: &ModuleHeaders) -> Result<(), ModuleIrRefusal> {
         self.ask(|host| host.fir_sources(module))
+    }
+
+    /// The host loads no plugin that registers a function type kind.
+    fn function_type_kinds(&self) -> Result<Vec<FunctionTypeKind>, ModuleIrRefusal> {
+        Ok(Vec::new())
     }
 
     fn sam_takes_receiver(&self, converted: &ClassName) -> Result<bool, ModuleIrRefusal> {

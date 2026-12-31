@@ -1,4 +1,5 @@
 use super::*;
+use crate::plugins::function_type_kinds::FunctionTypeKinds;
 use std::sync::atomic::Ordering::Relaxed;
 
 mod plugin_runtime;
@@ -342,6 +343,8 @@ pub struct SymbolTable {
     pub libraries: Box<dyn SemanticPlatform>,
     /// The native compiler plugins this compilation runs (none unless the driver selects them).
     pub(super) native_plugins: crate::plugins::registry::NativePlugins,
+    /// The function type kinds the native plugins register, which written function types take.
+    pub(super) function_type_kinds: FunctionTypeKinds,
     /// The compilation's session: what it reproduces of kotlinc, for the phases that have no file
     /// in hand, and the module name its plugin hosts see.
     pub(crate) session: crate::features::Session,
@@ -507,12 +510,16 @@ impl PassTwoSymbols {
 
 impl SymbolTable {
     pub(super) fn for_sources(
-        fragments: impl IntoIterator<Item = Option<crate::source::SourceFragment>>,
+        files: &[File],
         compilation_target: crate::compilation_target::CompilationTarget,
+        plugins: &crate::plugins::PluginHost,
     ) -> Self {
         Self {
             compilation_target,
-            source_fragments: crate::source::SourceFragments::new(fragments),
+            source_fragments: crate::source::SourceFragments::new(
+                files.iter().map(|file| file.fragment),
+            ),
+            function_type_kinds: plugins.function_type_kinds().clone(),
             ..Self::default()
         }
     }
@@ -547,6 +554,10 @@ impl SymbolTable {
             .libraries(source.raw(), self.libraries.as_ref())
     }
 
+    pub(super) fn function_type_kinds(&self) -> &FunctionTypeKinds {
+        &self.function_type_kinds
+    }
+
     /// The syntactic builtin fallback is available only in a source's own library session.
     pub(super) fn source_type_leaf(
         &self,
@@ -558,7 +569,7 @@ impl SymbolTable {
         if reference.is_function_type_syntax()
             || self.source_fragments.has_library_provider(source.raw())
         {
-            super::typeref_leaf(reference, recurse, annotations)
+            super::typeref_leaf(reference, recurse, annotations, self.function_type_kinds())
         } else {
             None
         }
@@ -663,6 +674,7 @@ impl Default for SymbolTable {
             source_ext_funs: HashMap::default(),
             ext_props: HashMap::default(),
             class_names: ClassNames::default(),
+            function_type_kinds: Default::default(),
             resolved_annotations: HashMap::default(),
             type_parameter_annotations: HashMap::default(),
             only_input_type_formals: HashMap::default(),

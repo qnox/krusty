@@ -33,9 +33,9 @@ pub use spelling::{
     type_name_from_multifile_facade,
 };
 pub use type_name::{
-    existing_type_name_in, existing_type_name_nested_child, insert_type_name_in, same,
-    type_name_child, type_name_nested_child, InternalName, TypeName, KOTLIN_ARRAY, KOTLIN_BOOLEAN,
-    KOTLIN_BYTE, KOTLIN_CHAR, KOTLIN_DOUBLE, KOTLIN_FLOAT, KOTLIN_INT, KOTLIN_LONG, KOTLIN_NOTHING,
-    KOTLIN_SHORT, KOTLIN_STRING, KOTLIN_UBYTE, KOTLIN_UINT, KOTLIN_ULONG, KOTLIN_UNIT,
-    KOTLIN_USHORT,
+    classifier_type_name_of, existing_type_name_in, existing_type_name_nested_child,
+    insert_type_name_in, package_type_name, same, type_name_child, type_name_nested_child,
+    InternalName, TypeName, KOTLIN_ARRAY, KOTLIN_BOOLEAN, KOTLIN_BYTE, KOTLIN_CHAR, KOTLIN_DOUBLE,
+    KOTLIN_FLOAT, KOTLIN_INT, KOTLIN_LONG, KOTLIN_NOTHING, KOTLIN_SHORT, KOTLIN_STRING,
+    KOTLIN_UBYTE, KOTLIN_UINT, KOTLIN_ULONG, KOTLIN_UNIT, KOTLIN_USHORT,
 };

@@ -345,6 +345,7 @@ pub(crate) fn functional_parameter_shapes(
                 has_receiver || signature.has_receiver,
                 signature.suspend,
             )
+            .with_function_kind(signature.kind)
         })
         .collect()
 }

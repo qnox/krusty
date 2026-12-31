@@ -7,6 +7,7 @@
 //! in the same pass, because a source declaration shadows a classpath type of the same simple name.
 
 use super::*;
+use crate::plugins::function_type_kinds::FunctionTypeKinds;
 use crate::spelling::Spelled;
 use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
 
@@ -181,6 +182,7 @@ pub(in crate::resolve) fn source_type_universe(
     compact_headers: Option<&crate::fir::StreamedHeaderModule>,
     replaced_expects: &[crate::source::ReplacedExpect],
     generated_classifiers: &[GeneratedSourceClassifier],
+    function_type_kinds: &FunctionTypeKinds,
 ) -> SourceTypeUniverse {
     let file_type_aliases = compact_headers.map_or_else(
         || {
@@ -277,6 +279,7 @@ pub(in crate::resolve) fn source_type_universe(
     // (`ArrayList` → `java/util/ArrayList`) resolves through the same probe: `resolve_type` returns the
     // alias's target.
     let mut class_names = ClassNames::new(std::sync::Arc::new(HashMap::default()));
+    class_names.set_function_type_kinds(function_type_kinds.clone());
     // A user-declared top-level class *shadows* any classpath/JDK type of the same simple name
     // (legal Kotlin — the JDK one would need an explicit import). Only a duplicate among the
     // user's own declarations is a conflict, so track which names the user has defined. The dedup

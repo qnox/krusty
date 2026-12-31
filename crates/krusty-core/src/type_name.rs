@@ -84,6 +84,41 @@ pub fn type_name_nested_child(owner: TypeName, nested: &str) -> TypeName {
     TypeName(type_names().nested_child_of(owner.name_id(), nested))
 }
 
+/// The package `package` (dot-separated, empty for the root) interned segment by segment from
+/// [`TypeName::ROOT`].
+pub fn package_type_name(package: &str) -> Result<TypeName, String> {
+    if package.is_empty() {
+        return Ok(TypeName::ROOT);
+    }
+    let mut current = TypeName::ROOT;
+    for segment in package.split('.') {
+        if segment.is_empty() || segment.contains('/') {
+            return Err(format!("an invalid package name `{package}`"));
+        }
+        current = type_name_child(current, segment);
+    }
+    Ok(current)
+}
+
+/// The classifier `classes` (outermost first) of `package`, interned without rendering.
+pub fn classifier_type_name_of(package: &str, classes: &[String]) -> Result<TypeName, String> {
+    let package = package_type_name(package)?;
+    let Some((outer, nested)) = classes.split_first() else {
+        return Err("a classifier identity without a class name".into());
+    };
+    if outer.is_empty() || outer.contains('/') {
+        return Err(format!("an invalid class name `{outer}`"));
+    }
+    let mut current = type_name_child(package, outer);
+    for segment in nested {
+        if segment.is_empty() || segment.contains('/') {
+            return Err(format!("an invalid nested class name `{segment}`"));
+        }
+        current = current.nested_child(segment);
+    }
+    Ok(current)
+}
+
 pub fn existing_type_name_nested_child(owner: TypeName, segment: &str) -> Option<TypeName> {
     type_names()
         .existing_nested_child_of(owner.name_id(), segment)

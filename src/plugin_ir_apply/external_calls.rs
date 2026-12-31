@@ -20,13 +20,14 @@ use crate::libraries::builtin_member_realization::{
     primitive_binary_signature, primitive_compare_operand, primitive_unary_call,
 };
 use crate::libraries::{classifier_bindings, ExternalCallableRealization, SemanticPlatform};
-use crate::plugin_ir::{
-    classifier_type_name, external_callable_identity, package_type_name, ty_from_identity, Layout,
-};
+use crate::plugin_ir::{external_callable_identity, Layout};
+use crate::plugin_types::{classifier_type_name, ty_from_identity};
 use crate::resolve::{record_builtin_default_provider, record_builtin_member};
 use crate::symbol_resolver::members_in_hierarchy;
 use crate::symbol_source::{CompositeSource, SymbolNamespace};
-use crate::types::{EqualityMode, SemanticCallableOwner, Ty, TyParamName, TypeName};
+use crate::types::{
+    package_type_name, EqualityMode, SemanticCallableOwner, Ty, TyParamName, TypeName,
+};
 
 use super::{format_ty, BodyDecoder};
 

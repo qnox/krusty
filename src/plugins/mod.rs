@@ -22,6 +22,7 @@ pub mod command_line;
 pub mod compose;
 mod convention;
 pub mod deps;
+pub(crate) mod function_type_kinds;
 pub mod hosted_queries;
 pub mod module_functions;
 pub mod parcelize;
@@ -1211,6 +1212,22 @@ fn complete_in(
     ctx: PluginContext,
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
+    generate_in(ir, plugins, module_name, ctx, classifiers);
+    // The plugins have now added every consumer they synthesize, so the capture storage their
+    // files still leave unread can go. A plugin-less file retired it at the handoff.
+    if !plugins.is_empty() {
+        let captures = std::mem::take(&mut ir.deferred_capture_storage);
+        ir.retire_unread_capture_storage(&captures);
+    }
+}
+
+fn generate_in(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    ctx: PluginContext,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
     if !triggered(ir, plugins, &ctx) {
         return;
     }
@@ -1634,11 +1651,24 @@ fn external_classifier_candidates_with(
 #[derive(Default)]
 pub struct PluginHost {
     plugins: Vec<Box<dyn IrPlugin>>,
+    /// The function type kinds the compilation's hosted plugins register.
+    function_type_kinds: function_type_kinds::FunctionTypeKinds,
 }
 
 impl PluginHost {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn set_function_type_kinds(
+        &mut self,
+        kinds: function_type_kinds::FunctionTypeKinds,
+    ) {
+        self.function_type_kinds = kinds;
+    }
+
+    pub(crate) fn function_type_kinds(&self) -> &function_type_kinds::FunctionTypeKinds {
+        &self.function_type_kinds
     }
 
     /// The runtime functions every registered plugin may call.

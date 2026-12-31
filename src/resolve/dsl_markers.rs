@@ -281,4 +281,5 @@ pub(super) fn with_alias_receiver_markers(
         signature.suspend,
         annotations,
     )
+    .with_function_kind(signature.kind)
 }
