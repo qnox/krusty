@@ -599,6 +599,7 @@ mod tests {
                 bridged_setter: None,
                 package_owner: true,
                 declared_on_file_facade: false,
+                declared_member: None,
                 getter_function: Some(accessor),
                 setter_function: None,
                 module_suffix_getter: false,
@@ -789,7 +790,12 @@ mod tests {
             hoisted_companion_getter: None,
             hoisted_companion_setter: None,
         };
-        realize_value_class_contexts(&mut reference, &mut realization, &under);
+        realize_value_class_contexts(
+            &mut reference,
+            &mut realization,
+            &under,
+            ReferencedAccessors::default(),
+        );
         assert_eq!(
             reference.getter_descriptor.as_deref(),
             Some("(I)Ljava/lang/Integer;")
