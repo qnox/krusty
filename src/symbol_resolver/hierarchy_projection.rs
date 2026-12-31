@@ -14,6 +14,8 @@ pub(crate) fn member_scope_receiver(receiver: Ty) -> Ty {
     match receiver.kind() {
         TyKind::Nothing => Ty::obj_name(crate::types::wk::any()),
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => member_scope_receiver(bound),
+        // `T & Any` has the members of `T`'s bounds; its non-null view drops the `?` of the bound.
+        TyKind::DefinitelyNotNull(parameter) => member_scope_receiver(parameter).non_null(),
         TyKind::BYTE => Ty::obj("kotlin/Byte"),
         TyKind::SHORT => Ty::obj("kotlin/Short"),
         TyKind::INT => Ty::obj("kotlin/Int"),
@@ -43,6 +45,7 @@ pub(crate) fn supports_member_lookup(receiver: Ty) -> bool {
             | TyKind::Obj(..)
             | TyKind::TyParam(..)
             | TyKind::Var(..)
+            | TyKind::DefinitelyNotNull(_)
             | TyKind::Fun(..)
             | TyKind::Intersection(_)
     )
@@ -89,6 +92,9 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
 /// Applied semantic hierarchy in breadth-first order. Providers expose only direct declarations;
 /// core owns the transitive walk and generic substitution for every declaration origin.
 pub(crate) fn applied_hierarchy(source: &dyn SymbolSource, root: Ty) -> Vec<(TypeName, Ty, usize)> {
+    // A function type is an instance of its `FunctionN` classifier, which is where its hierarchy
+    // starts; a type with no classifier would otherwise have no hierarchy at all.
+    let root = crate::libraries::function_classifiers::supertype_classifier(root);
     crate::assignable::applied_hierarchy_through(root, |_, applied| {
         direct_supertypes(source, applied)
     })
@@ -370,10 +376,7 @@ impl super::SymbolResolver<'_> {
             .is_some_and(|queries| {
                 !class.is_ty_param()
                     && class.kotlin_class_internal().is_some_and(|class| {
-                        queries.alters_assignment(
-                            &crate::plugin_ir::types::class_name(class),
-                            writable,
-                        )
+                        queries.alters_assignment(&crate::plugin_types::class_name(class), writable)
                     })
             })
     }
