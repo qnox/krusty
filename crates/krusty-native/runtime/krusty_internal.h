@@ -139,6 +139,7 @@ extern KThread *kt_running;
 /* Whether a second thread has ever been attached; once set it stays, and allocation goes through
    per-thread chunk leases. */
 extern bool kt_multi;
+extern bool kt_parallel;
 /* The collector returns every lease, with every thread stopped; a thread's end returns its own. */
 void kt_threads_forget_leases(void);
 void kt_gc_release_leases(KThread *thread);

@@ -426,6 +426,8 @@ impl Checker<'_> {
             self.constrain_postponed_receiver(property.declared_receiver, actual, span);
         }
         self.mark_extension_receiver_stmt_used(site.stmt, property.dispatch_receiver);
+        let declared = property.declared_receiver;
+        self.narrow_extension_write_receiver(site.stmt, Some(declared), declared);
         for receiver in self.context_implicit_receivers(scope, &property.context_args) {
             self.mark_extension_receiver_stmt_used(site.stmt, receiver);
         }
@@ -474,6 +476,7 @@ impl Checker<'_> {
         if property.setter.is_none() {
             self.report_val_reassignment(target_span);
         }
+        self.narrow_extension_property_write_receiver(site.stmt, &property);
         self.expect_assignable(
             property.ty,
             site.value_ty,

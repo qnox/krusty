@@ -1916,7 +1916,6 @@ compiler/testData/diagnostics/tests/expresssions/privateVisibility.kt
 compiler/testData/diagnostics/tests/expresssions/propertyAccessWithExplicitTypeArguments.kt
 compiler/testData/diagnostics/tests/expresssions/protectedVisibility.kt
 compiler/testData/diagnostics/tests/expresssions/receiverConsistency.kt
-compiler/testData/diagnostics/tests/expresssions/syntheticInImplicitBody.kt
 compiler/testData/diagnostics/tests/expresssions/when.kt
 compiler/testData/diagnostics/tests/extensionShadowedByMember.kt
 compiler/testData/diagnostics/tests/extensions/ExtensionFunctions.kt
@@ -2299,7 +2298,6 @@ compiler/testData/diagnostics/tests/inference/callableReferences/adaptation/kt81
 compiler/testData/diagnostics/tests/inference/callableReferences/adaptation/kt90169NewErrors.kt
 compiler/testData/diagnostics/tests/inference/callableReferences/adaptation/varargAdaptationWithTypeVariables.kt
 compiler/testData/diagnostics/tests/inference/cannotCompleteResolveFunctionLiteralsNoUse.kt
-compiler/testData/diagnostics/tests/inference/cannotCompleteResolveNoInfoForParameter.kt
 compiler/testData/diagnostics/tests/inference/cannotCompleteResolveNoneApplicable.kt
 compiler/testData/diagnostics/tests/inference/cannotCompleteResolveWithFunctionLiterals.kt
 compiler/testData/diagnostics/tests/inference/capturedTypes/approximateContravariantCapturedTypes.kt
@@ -3552,7 +3550,6 @@ compiler/testData/diagnostics/tests/multiplatform/expectActualInTheSameModule.kt
 compiler/testData/diagnostics/tests/multiplatform/expectActualInTheSameModuleDifferentFiles.kt
 compiler/testData/diagnostics/tests/multiplatform/expectActualMainInTheSameModuleDifferentFiles.kt
 compiler/testData/diagnostics/tests/multiplatform/expectExternal.kt
-compiler/testData/diagnostics/tests/multiplatform/expectInterfaceApplicability.kt
 compiler/testData/diagnostics/tests/multiplatform/expectObjectWithAbstractMember.kt
 compiler/testData/diagnostics/tests/multiplatform/expectOptInAnnotation.kt
 compiler/testData/diagnostics/tests/multiplatform/expectTailrec.kt
@@ -3825,7 +3822,6 @@ compiler/testData/diagnostics/tests/overload/noConflictingOverloadsWithDeprecate
 compiler/testData/diagnostics/tests/overload/noConflictingOverloadsWithDeprecatedHidden/LocalFunctions.kt
 compiler/testData/diagnostics/tests/overload/noConflictingOverloadsWithDeprecatedHidden/OpenFunctionsInMemberScope.kt
 compiler/testData/diagnostics/tests/overload/noConflictingOverloadsWithDeprecatedHidden/TypeParameterMultipleBounds.kt
-compiler/testData/diagnostics/tests/overload/nullableIntVsLongOverload.kt
 compiler/testData/diagnostics/tests/overloadResolution/discriminateSuspendFunctionTypeAfter.kt
 compiler/testData/diagnostics/tests/overloadResolution/discriminateSuspendFunctionTypeBefore.kt
 compiler/testData/diagnostics/tests/override/AllPrivateFromSuperTypes.kt
@@ -4341,7 +4337,6 @@ compiler/testData/diagnostics/tests/samConstructors/genericSamInferenceFromExpec
 compiler/testData/diagnostics/tests/samConstructors/methodsFromAnyLike.kt
 compiler/testData/diagnostics/tests/samConstructors/missingDependencySuperclass.kt
 compiler/testData/diagnostics/tests/samConstructors/missingDependencySuperclassKotlin.kt
-compiler/testData/diagnostics/tests/samConversions/OverloadPriorityKT.kt
 compiler/testData/diagnostics/tests/samConversions/arrayAsVarargAfterSamArgumentProhibited.kt
 compiler/testData/diagnostics/tests/samConversions/kotlinSam.kt
 compiler/testData/diagnostics/tests/samConversions/kt60983.kt
