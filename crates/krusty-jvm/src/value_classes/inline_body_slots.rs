@@ -158,7 +158,10 @@ pub(super) fn type_parameter_frame_results(
         .into_iter()
         .map(|(frame, made, classifier)| {
             ir.set_physical_type(frame, Ty::obj_name(classifier));
-            (frame, made.into_iter().map(|(made, _)| made).collect())
+            (
+                frame,
+                made.into_iter().filter_map(|(made, _)| made).collect(),
+            )
         })
         .collect()
 }
@@ -187,17 +190,39 @@ fn constructed_results(
     ir: &IrFile,
     under: &super::Under,
     value: ExprId,
-    made: &mut Vec<(ExprId, TypeName)>,
+    made: &mut Vec<(Option<ExprId>, TypeName)>,
 ) -> Option<bool> {
     Some(match &ir.exprs[value as usize] {
         IrExpr::Block {
             value: Some(inner), ..
         } => {
-            // A nested body of this kind boxes its own result.
-            type_parameter_result(ir, under, value).is_none()
-                && constructed_results(ir, under, *inner, made)?
+            if type_parameter_result(ir, under, value).is_some() {
+                // A nested body of this kind boxes its own result, so it only says of which class.
+                let mut nested = Vec::new();
+                let boxed = constructed_results(ir, under, *inner, &mut nested)?;
+                made.extend(nested.into_iter().map(|(_, classifier)| (None, classifier)));
+                boxed
+            } else {
+                constructed_results(ir, under, *inner, made)?
+            }
         }
         IrExpr::When { branches, .. } => {
+            // A conditional whose own result is a value class joins on its carrier, so the value
+            // joined is what is boxed; one that joins at the type parameter is boxed per branch.
+            let joined = ir
+                .whens
+                .exhaustive
+                .get(&value)
+                .copied()
+                .or_else(|| ir.logical_type(value));
+            if let Some(classifier) = joined
+                .filter(|result| !result.is_nullable())
+                .and_then(|result| result.obj_internal())
+                .filter(|classifier| under.contains_key(classifier))
+            {
+                made.push((Some(value), classifier));
+                return Some(true);
+            }
             for &(_, branch) in branches {
                 if !constructed_results(ir, under, branch, made)? {
                     return Some(false);
@@ -206,7 +231,7 @@ fn constructed_results(
             true
         }
         IrExpr::New { internal, .. } if under.contains_key(internal) => {
-            made.push((value, *internal));
+            made.push((Some(value), *internal));
             true
         }
         IrExpr::Const(krusty::ir::IrConst::Null) | IrExpr::Throw { .. } => true,

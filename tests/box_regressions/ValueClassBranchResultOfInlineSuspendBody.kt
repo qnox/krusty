@@ -12,12 +12,17 @@ suspend inline fun <T> cond(c: Boolean, a: () -> T, b: () -> T): T = if (c) a() 
 
 suspend inline fun <T : Any> maybe(c: Boolean, block: () -> T): T? = if (c) block() else null
 
+suspend inline fun <T> once(block: () -> T): T = block()
+
+// The lambda's own conditional joins on the carrier, and is boxed once after the join.
+suspend fun inLambda(c: Boolean): Int = once { if (c) N(1) else N(2) }.n
+
 suspend fun compute(): String {
     val first = cond(true, { N(6) }, { N(7) })
     val second = cond(false, { N(6) }, { N(7) })
     val present = maybe(true) { N(9) }?.n
     val absent = maybe(false) { N(9) }
-    return "" + first.n + second.n + present + absent
+    return "" + first.n + second.n + present + absent + inLambda(true)
 }
 
 fun box(): String {
@@ -25,5 +30,5 @@ fun box(): String {
     suspend { compute() }.startCoroutine(Continuation(EmptyCoroutineContext) {
         result = it.getOrThrow()
     })
-    return if (result == "679null") "OK" else result
+    return if (result == "679null1") "OK" else result
 }
