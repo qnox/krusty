@@ -3974,7 +3974,6 @@ compiler/testData/diagnostics/tests/privateInFile/visibility.kt
 compiler/testData/diagnostics/tests/privateSetterSmartcastsToPublicSetter.kt
 compiler/testData/diagnostics/tests/problems/classLiteralWithExclExcl.kt
 compiler/testData/diagnostics/tests/problems/complexLambdaWithTypeVariableAsExpectedType.kt
-compiler/testData/diagnostics/tests/problems/definitelyNotNullAndOriginalType.kt
 compiler/testData/diagnostics/tests/problems/deprecatedJavaEnumEntry.kt
 compiler/testData/diagnostics/tests/problems/emptySelectorInQualifiedExpression.kt
 compiler/testData/diagnostics/tests/problems/enumEntryFieldShadow.kt
@@ -4938,7 +4937,6 @@ compiler/testData/diagnostics/tests/typeParameters/functionTypeAsUpperBound.kt
 compiler/testData/diagnostics/tests/typeParameters/illFormed.kt
 compiler/testData/diagnostics/tests/typeParameters/implicitNothingAgainstNotNothingExpectedType.kt
 compiler/testData/diagnostics/tests/typeParameters/implicitNothingOnDelegates.kt
-compiler/testData/diagnostics/tests/typeParameters/inProjectedDnnParameter.kt
 compiler/testData/diagnostics/tests/typeParameters/kt42042Error.kt
 compiler/testData/diagnostics/tests/typeParameters/kt42396.kt
 compiler/testData/diagnostics/tests/typeParameters/kt42472.kt
