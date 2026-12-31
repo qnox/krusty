@@ -138,7 +138,6 @@ coroutines/bridges/interfaceGenericDefault.kt
 coroutines/controlFlow/doWhileWithInline.kt
 coroutines/controlFlow/throwFromCatch.kt
 coroutines/controlFlow/throwFromFinally.kt
-coroutines/controlFlow_finally1.kt
 coroutines/createCoroutinesOnManualInstances.kt
 coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/deepRecursiveFunction.kt
@@ -175,7 +174,6 @@ coroutines/inlineClasses/resumeWithException/returnResult.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlineSuspendFunction.kt
 coroutines/inlineSuspendTypealias.kt
-coroutines/inlinedTryCatchFinally.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/iterateOverArray.kt
 coroutines/kt15017.kt
@@ -292,7 +290,6 @@ inference/capturedTypesSubstitutionIntoAbbreviation.kt
 inference/coerctionToUnitForLastExpressionWithStarProjection.kt
 inference/earlierReifiedFixFlexible.kt
 inference/kt38664.kt
-inference/noCoercionToUniForNullableLambdaReturnType.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
 inference/pcla/issues/kt48633.kt
@@ -338,8 +335,6 @@ inlineClasses/boxResultInlineClassOfConstructorCallGeneric2.kt
 inlineClasses/boxReturnValueOnOverride/covariantOverrideListVsMutableListGeneric.kt
 inlineClasses/boxReturnValueOnOverride/kt31585.kt
 inlineClasses/boxReturnValueOnOverride/kt31585Generic.kt
-inlineClasses/boxReturnValueOnOverride/uncastInlineClassToAnyAndBack.kt
-inlineClasses/boxReturnValueOnOverride/uncastInlineClassToAnyAndBackGeneric.kt
 inlineClasses/boxUnboxInlineClassesWithOperatorsGetSet.kt
 inlineClasses/boxUnboxInlineClassesWithOperatorsGetSetGeneric.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
@@ -361,7 +356,6 @@ inlineClasses/dnnInValue.kt
 inlineClasses/equalityChecksGenericValueClassWrappingValueClass.kt
 inlineClasses/equalityForIndyLambdaParameter.kt
 inlineClasses/genericUnderlyingValue/array.kt
-inlineClasses/genericUnderlyingValue/simple2.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/interfaceDelegation/kt38337.kt
@@ -429,8 +423,6 @@ objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 operatorConventions/BoundedGenericValueInRangeCheck.kt
 operatorConventions/incDecOnObject.kt
 operatorConventions/kt14201_2.kt
-platformTypes/primitives/dec.kt
-platformTypes/primitives/inc.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 properties/backingField/backingFieldAndPropertyWithTheSameName.kt
@@ -490,7 +482,6 @@ regressions/multimodule/dependencyInnerClasses.kt
 regressions/multimodule/dependencyMapErasedKeyBarrier.kt
 regressions/multimodule/distinctScalarBackingFieldExport.kt
 regressions/multimodule/inlineSuspendValueDirectInvoke.kt
-regressions/multimodule/libraryExtensionBoundThroughReceiverSupertype.kt
 regressions/multimodule/librarySuspendExpressionBody.kt
 regressions/multimodule/multimoduleFloatingBitReferences.kt
 regressions/multimodule/multimoduleReifiedCallableOrigins.kt
@@ -510,7 +501,6 @@ regressions/unitValueMembers.kt
 regressions/unitValuesAndToString.kt
 regressions/unsignedValueBoxes.kt
 regressions/unsignedVarargReferenceInvoke.kt
-regressions/valueClassBoxDispatchAcrossSupportUnits.kt
 regressions/valueClassMemberCallBoundaries.kt
 regressions/valueClassNullableNestedToString.kt
 regressions/varargReferenceTypeVariableInput.kt

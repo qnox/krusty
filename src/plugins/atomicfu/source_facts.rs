@@ -641,6 +641,37 @@ fn unsupported(what: &str) -> String {
     )
 }
 
+/// An atomic returned through an erased generic result (an element of an atomic array, the value
+/// `atomic(null)` or `atomicArrayOfNulls` creates) is read at its declaration's slot; the plugin
+/// recognizes the atomic itself, so the checked read over it becomes the atomic it reads.
+fn release_atomic_result_coercions(ir: &mut IrFile) {
+    let mut coercions = ir
+        .declaration_result_coercions
+        .iter()
+        .copied()
+        .collect::<Vec<_>>();
+    coercions.sort_unstable();
+    for coercion in coercions {
+        let IrExpr::TypeOp {
+            op: crate::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = &ir.exprs[coercion as usize]
+        else {
+            continue;
+        };
+        if atomic_type(*type_operand).is_none() {
+            continue;
+        }
+        let arg = *arg;
+        ir.exprs[coercion as usize] = ir.exprs[arg as usize].clone();
+        ir.declaration_result_coercions.remove(&coercion);
+        // The atomic is read at its own type, not at a declaration's erased slot.
+        ir.call_declared_ret.remove(&arg);
+    }
+}
+
 pub(super) fn record(
     ir: &mut IrFile,
     source: &PluginSourceView<'_>,
@@ -648,6 +679,7 @@ pub(super) fn record(
     rejections: &mut Vec<PluginRejection>,
     target: Option<CompilationTarget>,
 ) {
+    release_atomic_result_coercions(ir);
     let mut recorder = Recorder {
         ir,
         source,
