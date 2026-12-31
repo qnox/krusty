@@ -6,8 +6,8 @@ use krusty_plugin_api::ir::{
     AnnotationArgumentIr, AnnotationIr, Constant, ExpressionIr, ExpressionKind, Span,
 };
 
-use super::types::class_name;
 use crate::fir::{DeclarationId, PropertyAccessor, ResolvedModuleIndex};
+use crate::plugin_types::class_name;
 use crate::types::{AnnotationValue, PropertyAnnotationSite, ResolvedAnnotation};
 
 /// The annotations of `declaration`, which wrote `written` of them, in the order it wrote them.
