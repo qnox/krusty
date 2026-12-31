@@ -795,6 +795,7 @@ impl Emitter<'_> {
         // A declaration without a source initializer holds the parser's zero placeholder. kotlinc's
         // `visitVariable` marks such a declaration before it pushes the default value.
         let default_value = is_deferred_zero(self.ir, declaration, initializer);
+        self.operand_lines.discarded_values.begin_declaration();
         self.note_bound_continuation(declaration, initializer);
         if default_value {
             self.mark_declared_initializer_line(declaration, initializer, code);
@@ -967,7 +968,10 @@ impl Emitter<'_> {
         }
         let receiver_line_written =
             self.operand_lines.receiver_line_written.take() == Some(declaration);
-        if marks_line && !receiver_line_written {
+        // The check of a block's result is the last thing the initializer evaluated, and kotlinc
+        // marks nothing after it before the declaration's own line.
+        let after_check_line = self.operand_lines.discarded_values.take_check_marked_line();
+        if marks_line && !receiver_line_written && !after_check_line {
             // A chained external inline call's receiver load starts on the call line. The
             // declaration's initializer mark repeats that line after the inline frame closes.
             if let Some(line) = named
