@@ -202,6 +202,17 @@ PATH="$fixture/bin:$PATH" KRUSTY_TEST_REPORTS="$fixture/reports" run json 101 10
 cmp "$fixture/first.xml" "$fixture/reports/json.xml" && cmp "$fixture/first.xml" "$fixture/reports/json-2.xml" \
     || fail "a second phase of one name did not get a report of its own"
 
+# A converter that dies leaves no part of a report behind, and the missing report is named.
+cp "$fixture/bin/cargo2junit" "$fixture/cargo2junit"
+for death in 'exit 101' 'echo part; exit 101' 'exit 1'; do
+    printf '#!/usr/bin/env bash\ncat >/dev/null\n%s\n' "$death" >"$fixture/bin/cargo2junit"
+    PATH="$fixture/bin:$PATH" KRUSTY_TEST_REPORTS="$fixture/reports" run json-dead 101 10 "$fixture/json"
+    [ -z "$(find "$fixture/reports" -name 'json-dead*')" ] || fail "a converter that dies ($death) left a file"
+    grep -q -x 'probe: no JUnit report of json-dead: cargo2junit failed' "$fixture/json-dead.err" \
+        || fail "a converter that dies ($death) is not named:"$'\n'"$(cat "$fixture/json-dead.err")"
+done
+mv "$fixture/cargo2junit" "$fixture/bin/cargo2junit"
+
 # Without the converter the run and its log are the same, and the missing report is named.
 rm "$fixture/reports/json.xml"
 mkdir "$fixture/tools"
