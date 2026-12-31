@@ -4851,7 +4851,6 @@ compiler/testData/diagnostics/tests/targetedBuiltIns/backwardCompatibility/deriv
 compiler/testData/diagnostics/tests/targetedBuiltIns/backwardCompatibility/finalize.kt
 compiler/testData/diagnostics/tests/targetedBuiltIns/forEachRemainingNullability.kt
 compiler/testData/diagnostics/tests/targetedBuiltIns/getOrDefault.kt
-compiler/testData/diagnostics/tests/targetedBuiltIns/mutableMapRemove.kt
 compiler/testData/diagnostics/tests/targetedBuiltIns/optionalGetOrNullOnProjections.kt
 compiler/testData/diagnostics/tests/targetedBuiltIns/optionalGetOrNullOnStarProjection.kt
 compiler/testData/diagnostics/tests/testWithModifiedMockJdk/notConsideredGetter.kt
@@ -5815,7 +5814,6 @@ compiler/testData/diagnostics/testsWithStdLib/regression/kt37727.kt
 compiler/testData/diagnostics/testsWithStdLib/regression/kt9820_javaFunctionTypeInheritor.kt
 compiler/testData/diagnostics/testsWithStdLib/reified/kt11881.kt
 compiler/testData/diagnostics/testsWithStdLib/reified/reifiedNothingSubstitution.kt
-compiler/testData/diagnostics/testsWithStdLib/removeOnAbstractMap.kt
 compiler/testData/diagnostics/testsWithStdLib/repeatedAnnotations.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/callableReferenceCase.kt
 compiler/testData/diagnostics/testsWithStdLib/resolve/ambiguousTypeReferences/callableReferenceUnboundCase.kt
