@@ -244,11 +244,22 @@ impl IrFile {
                 IrExpr::TypeOp {
                     op: IrTypeOp::ImplicitCoercion,
                     arg,
+                    type_operand,
                     ..
-                } => *arg,
+                } if self.only_widens(*arg, *type_operand) => *arg,
                 _ => return stored,
             };
         }
+    }
+
+    /// Whether a coercion of `operand` to `target` only widens it. A coercion to a builtin scalar
+    /// from another type converts a number (`Char.code`), so the operand's type is not the
+    /// type of what is stored.
+    fn only_widens(&self, operand: ExprId, target: Ty) -> bool {
+        !target.non_null().is_builtin_scalar()
+            || self
+                .checked_type(operand)
+                .is_some_and(|ty| ty.non_null() == target.non_null())
     }
 
     /// Make each implicit coercion on the way from `stored` to its value answer its operand as it
@@ -267,8 +278,9 @@ impl IrFile {
                 IrExpr::TypeOp {
                     op: IrTypeOp::ImplicitCoercion,
                     arg,
+                    type_operand,
                     ..
-                } => {
+                } if self.only_widens(*arg, *type_operand) => {
                     let arg = *arg;
                     self.exprs[stored as usize] = IrExpr::Block {
                         stmts: Vec::new(),
