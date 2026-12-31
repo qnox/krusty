@@ -676,7 +676,6 @@ compiler/testData/diagnostics/tests/override/clashesOnInheritance/flexibleReturn
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/inconsistentTypeParameterValuesHandleAllSupertypes.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/inconsistentTypeParameterValuesOnAnonymousObject.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt13355.kt
-compiler/testData/diagnostics/tests/override/clashesOnInheritance/kt13355viaJava.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/packagePrivateAndPublic.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/returnTypeMismatch.kt
 compiler/testData/diagnostics/tests/override/clashesOnInheritance/unrelatedInherited.kt
@@ -700,7 +699,6 @@ compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/kotli
 compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/kotlinStarProjection.kt
 compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/listSuperType.kt
 compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/simple.kt
-compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/enhancementFromAnnotation.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/throw.kt
 compiler/testData/diagnostics/tests/privateInFile/visibility.kt
 compiler/testData/diagnostics/tests/privateSetterSmartcastsToPublicSetter.kt
