@@ -312,6 +312,9 @@ impl ReferencedDependencies {
             | IrCheckedOperation::StaticCStructEntry { target, .. } => {
                 self.callables.insert(*target);
             }
+            // The call goes through the address the pointer holds; the `invoke` declaration it
+            // replaces has no body to emit.
+            IrCheckedOperation::IndirectCCall { .. } => {}
             IrCheckedOperation::RangeLoop {
                 source,
                 unsigned_compare,
