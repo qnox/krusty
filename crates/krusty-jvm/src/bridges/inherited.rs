@@ -371,8 +371,8 @@ fn mark_class_special_bridges(is_interface: bool, bridges: &mut [Bridge]) {
 }
 
 /// The `(name, descriptor)` a special bridge makes final. A renamed member with a narrower
-/// reference result finalizes that result (`final String remove(int)`); every other special
-/// bridge finalizes the erased descriptor.
+/// result finalizes that result (`final String remove(int)`); every other special bridge
+/// finalizes the erased descriptor.
 fn published_special_signature(bridge: &Bridge) -> BridgeSignature {
     let result = if narrower_renamed_special(bridge) {
         krusty::jvm::method_descriptors::jvm_declared_ty(&bridge.concrete_ret)
@@ -394,15 +394,17 @@ fn narrower_renamed_special(bridge: &Bridge) -> bool {
     {
         return false;
     }
-    if !matches!(
-        bridge.kind,
-        BridgeKind::Function | BridgeKind::PropertyGetter
-    ) {
-        return false;
-    }
     let concrete = krusty::jvm::method_descriptors::jvm_declared_ty(&bridge.concrete_ret);
     let erased = krusty::jvm::method_descriptors::jvm_declared_ty(&bridge.erased_ret);
-    concrete.is_reference() && erased.is_reference() && concrete != erased
+    match bridge.kind {
+        // The final method of a function can also answer an unboxed carrier (`final int
+        // remove(int)` of a list of `UInt`).
+        BridgeKind::Function => concrete != erased,
+        BridgeKind::PropertyGetter => {
+            concrete.is_reference() && erased.is_reference() && concrete != erased
+        }
+        _ => false,
+    }
 }
 
 fn jvm_parameters(descriptor: &str) -> &str {
