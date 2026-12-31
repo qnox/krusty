@@ -1101,7 +1101,6 @@ fn duplicate_function_requests_require_identical_capture_provenance() {
         plan_function(
             &ir,
             escaping,
-            first_copy,
             None,
             &HashMap::default(),
             &exact_request,
@@ -1118,7 +1117,6 @@ fn duplicate_function_requests_require_identical_capture_provenance() {
         plan_function(
             &ir,
             escaping,
-            first_copy,
             None,
             &HashMap::default(),
             &exact_request,
@@ -1131,7 +1129,9 @@ fn duplicate_function_requests_require_identical_capture_provenance() {
         ),
         FunctionPlan::Planned
     );
-    assert!(plan(
+    // Two nodes of one body, as an expansion that calls its block twice leaves them, ask for one
+    // specialization and share it.
+    let shared = plan(
         &ir,
         &[(first_copy, first_copy), (same_copy, same_copy)],
         &HashSet::default(),
@@ -1140,7 +1140,9 @@ fn duplicate_function_requests_require_identical_capture_provenance() {
         &HashSet::default(),
         &HashMap::default(),
     )
-    .is_none());
+    .expect("identical requests share a specialization");
+    assert_eq!(shared.roots.len(), 2);
+    assert_eq!(shared.functions, HashSet::from_iter([escaping]));
     assert!(plan(
         &ir,
         &[(first_copy, first_copy), (different_copy, different_copy)],

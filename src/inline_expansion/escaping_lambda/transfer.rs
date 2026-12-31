@@ -130,7 +130,6 @@ pub(crate) fn plan(
         let planned = plan_function(
             ir,
             *impl_fn,
-            copy,
             None,
             reified_bindings,
             &inline_captures,
@@ -448,7 +447,6 @@ enum FunctionPlan {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct SpecializationRequest {
-    site: ExprId,
     parent: Option<crate::ir::FunId>,
     inline_captures: Vec<InlineCapture>,
 }
@@ -464,14 +462,14 @@ struct EscapingFunctionPlans<'a> {
 fn plan_function(
     ir: &crate::ir::IrFile,
     function: crate::ir::FunId,
-    site: ExprId,
     parent: Option<crate::ir::FunId>,
     reified_bindings: &HashMap<String, Ty>,
     inline_captures: &[InlineCapture],
     plans: &mut EscapingFunctionPlans<'_>,
 ) -> FunctionPlan {
+    // A body copied twice by one expansion names each implementation from two lambda nodes; they
+    // share its specialization when they ask for the same one.
     let request = SpecializationRequest {
-        site,
         parent,
         inline_captures: inline_captures.to_vec(),
     };
@@ -524,16 +522,9 @@ fn plan_function(
     let body = ir.functions[function as usize]
         .body
         .expect("a validated escaping implementation has a body");
-    for (nested_site, nested) in lambda_implementations(ir, body) {
-        if plan_function(
-            ir,
-            nested,
-            nested_site,
-            Some(function),
-            reified_bindings,
-            &[],
-            plans,
-        ) == FunctionPlan::Invalid
+    for (_, nested) in lambda_implementations(ir, body) {
+        if plan_function(ir, nested, Some(function), reified_bindings, &[], plans)
+            == FunctionPlan::Invalid
         {
             plans.visiting.remove(&function);
             return FunctionPlan::Invalid;

@@ -374,6 +374,9 @@ struct RegeneratedCall {
     call_expression: u32,
     class: String,
     constructor_desc: String,
+    /// Which of the body's constructions of `class` this is, counted from zero. kotlinc gives each
+    /// its own copy, while a second compilation of the same call takes the same copies again.
+    construction: usize,
 }
 
 /// The names of one emit run's regenerated objects.
@@ -420,6 +423,8 @@ pub(super) struct CallObjects<'a> {
     call_line: Option<u16>,
     /// The callee is a same-module function inlined from the body this pass compiled for it.
     same_module: bool,
+    /// How many times this inlining of the body has constructed each class so far.
+    constructions: HashMap<String, usize>,
 }
 
 impl<'a> Emitter<'a> {
@@ -452,6 +457,7 @@ impl<'a> Emitter<'a> {
             value_classes: self.cw.value_classes(),
             optimizer_quirks: self.cw.optimizer_quirks(),
             reified,
+            constructions: HashMap::default(),
             same_module: self.ir.compiled_inline_call(call_expression).is_some(),
             source_file: self.cw.source_file_name(),
             call_line: self
@@ -546,12 +552,16 @@ impl AnonymousObjects for CallObjects<'_> {
                 .get(&self.call_expression)
                 .map_or(site.function.as_str(), String::as_str)
         });
+        let constructed = self.constructions.entry(class.to_owned()).or_default();
+        let construction = *constructed;
+        *constructed += 1;
         let call = RegeneratedCall {
             owner: owner.clone(),
             function: kotlin_name.map(str::to_owned),
             call_expression: self.call_expression,
             class: class.to_owned(),
             constructor_desc: constructor_desc.to_owned(),
+            construction,
         };
         if let Some(regenerated) = state.calls.get(&call) {
             return Ok(regenerated.clone());

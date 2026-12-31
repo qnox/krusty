@@ -30,6 +30,18 @@ pub(crate) struct InlineBodySplice<'a> {
     pub(crate) statement: bool,
     /// The prefix of the label of the loop a return leaves the copied body by.
     pub(crate) label_prefix: &'a str,
+    /// Whose code the copied body is.
+    pub(crate) code: SplicedCode,
+}
+
+/// Whose code an expansion copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SplicedCode {
+    /// The inline declaration's own body: the copy is an inline copy at the call site.
+    InlineDeclaration,
+    /// The body of a lambda the call site supplied: the copy stays the call site's own code, and
+    /// is an inline copy only where the lambda's body already was one.
+    CallSiteLambda,
 }
 
 /// What a parameter of the copied body reads.
@@ -87,6 +99,7 @@ pub(crate) fn splice_inline_body(
         reified_bindings,
         statement,
         label_prefix,
+        code,
     } = splice;
     let has_dispatch = ir
         .functions
@@ -180,7 +193,9 @@ pub(crate) fn splice_inline_body(
     copies.sort_by_key(|&(_, copy)| copy);
     let mut returns = Vec::new();
     for &(source, copy) in &copies {
-        ir.mark_inline_copy(copy);
+        if code == SplicedCode::InlineDeclaration {
+            ir.mark_inline_copy(copy);
+        }
         specialize_inline_copy(ir, copy, bindings, reified_bindings)
             .ok_or(InlineBodySpliceFailure::MissingCopy)?;
         if protected.contains(&source) {

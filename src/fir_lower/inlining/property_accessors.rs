@@ -16,7 +16,7 @@ use super::super::{FirFileLoweringFailure, InlineAccessorFailure as InlineFail};
 use super::inline_marker;
 use crate::inline_expansion::{
     fresh_value_base, splice_inline_body, InlineBodySplice, InlineBodySpliceFailure, InlineOperand,
-    SplicedResult,
+    SplicedCode, SplicedResult,
 };
 
 /// Splice `inline` property accessors at the uses the checker recorded.
@@ -165,6 +165,7 @@ fn expand_inline_accessor(
             reified_bindings: &reified_bindings,
             statement: access.value.is_some(),
             label_prefix: "$fir_inline_prop$",
+            code: SplicedCode::InlineDeclaration,
         },
         next_temporary,
     )
