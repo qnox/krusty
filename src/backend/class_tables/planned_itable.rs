@@ -28,15 +28,64 @@ use super::{ClassTable, LaidOutSuperclass, Representation, Slot, ThrowableMember
 pub enum InterfaceEntry {
     /// An entry of this file: a class slot's contents, a bridge, or an interface's own body.
     Slot(Slot),
-    /// The body an interface another file of the module declares, which that file defines under
-    /// the member's module symbol.
-    ModuleFunction(CallableId),
-    /// The body of a property accessor an interface another file of the module declares, which
-    /// that file defines under the accessor's module symbol.
-    ModuleAccessor { property: PropertyId, setter: bool },
+    /// The body an interface another file of the module declares.
+    Module(ModuleBody),
+    /// The same body standing for a member that interface overrides at other carriers, which this
+    /// entry wears: a bridge that converts and calls it.
+    ModuleBridge {
+        parameters: Box<[Ty]>,
+        result: Ty,
+        body: ModuleBody,
+    },
     /// What the interface table of the class's superclass laid out by another file holds at this
     /// number, where that is no class slot's member: an interface default, or a bridge.
     Inherited,
+}
+
+/// A body of an interface member that another file of the module defines, under the module symbol
+/// of the function or of the property accessor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModuleBody {
+    Function(CallableId),
+    Accessor { property: PropertyId, setter: bool },
+}
+
+impl ModuleBody {
+    /// The member the body is declared for, whose carriers it takes
+    /// ([`ModuleInterfaces::member_carriers`]).
+    pub fn member(self) -> PlanKey {
+        match self {
+            Self::Function(callable) => PlanKey::Callable(callable),
+            Self::Accessor {
+                property,
+                setter: false,
+            } => PlanKey::Getter(property),
+            Self::Accessor {
+                property,
+                setter: true,
+            } => PlanKey::Setter(property),
+        }
+    }
+
+    /// The entry holding this body at a number of the member `bridged_from`, which the interface
+    /// declaring the body overrides at other carriers, or at one of its own.
+    pub(super) fn entry(
+        self,
+        numbers: &ModuleInterfaces,
+        bridged_from: Option<PlanKey>,
+    ) -> Result<InterfaceEntry, Unsupported> {
+        let Some(declared) = bridged_from else {
+            return Ok(InterfaceEntry::Module(self));
+        };
+        let (parameters, result) = numbers
+            .member_carriers(declared)
+            .ok_or("an interface default bridged to a member with no carriers")?;
+        Ok(InterfaceEntry::ModuleBridge {
+            parameters,
+            result,
+            body: self,
+        })
+    }
 }
 
 /// The interface tables of every class of a file, indexed by `ClassId`.
@@ -391,15 +440,16 @@ impl Filler<'_> {
                                     .zip(&function.params)
                                     .all(|(a, b)| self.representation.same(*a, *b))
                                 && self.representation.same(result, function.ret);
-                            if !same {
-                                return Err(format!(
-                                    "an implementation of an interface member of another file \
-                                     that carries values differently (`{}.{}`)",
-                                    ir.classes[id as usize].fq_name(),
-                                    function.name
-                                ));
+                            if same {
+                                Implementation::Slot(slot)
+                            } else {
+                                Implementation::Bridged(Slot::DeclaredBridge {
+                                    parameters: parameters.into(),
+                                    result,
+                                    target_slot: Some(slot),
+                                    target: implementation,
+                                })
                             }
-                            Implementation::Slot(slot)
                         }
                     };
                     if own {
@@ -536,8 +586,8 @@ impl Filler<'_> {
 }
 
 /// The body the most derived interface of `implemented` (an implementor's module interfaces)
-/// declaring `number` supplies, or the
-/// abstract trap. A function body another file declares is named rather than left abstract
+/// declaring `number` supplies, a bridge to it where that interface declares the member with other
+/// carriers, or the abstract trap. A function body another file declares is named rather than left abstract
 /// where an object can carry this table: one of exactly this class (`instantiable`), which
 /// compiled without implementing the member, so its interface supplies one, or one a lambda
 /// becomes, which starts from its interface's `template`. Any other body of another file is
@@ -571,23 +621,22 @@ pub(super) fn supplied(
     }) else {
         return Ok(InterfaceEntry::Slot(Slot::Abstract));
     };
-    match declaration.member {
-        PlanKey::Callable(callable) => {
-            let elsewhere = !ir.checked_callable_functions.contains_key(&callable);
-            if (instantiable || template) && elsewhere && declaration.bridged_from.is_none() {
-                return Ok(InterfaceEntry::ModuleFunction(callable));
-            }
+    let elsewhere = match declaration.member {
+        PlanKey::Callable(callable) if !ir.checked_callable_functions.contains_key(&callable) => {
+            Some(ModuleBody::Function(callable))
         }
-        PlanKey::Getter(property) | PlanKey::Setter(property) => {
-            let elsewhere = !ir.local_property_layouts.contains_key(&property);
-            if (instantiable || template) && elsewhere && declaration.bridged_from.is_none() {
-                return Ok(InterfaceEntry::ModuleAccessor {
-                    property,
-                    setter: matches!(declaration.member, PlanKey::Setter(_)),
-                });
-            }
+        PlanKey::Getter(property) | PlanKey::Setter(property)
+            if !ir.local_property_layouts.contains_key(&property) =>
+        {
+            Some(ModuleBody::Accessor {
+                property,
+                setter: matches!(declaration.member, PlanKey::Setter(_)),
+            })
         }
-        _ => {}
+        _ => None,
+    };
+    if let Some(body) = elsewhere.filter(|_| instantiable || template) {
+        return body.entry(numbers, declaration.bridged_from);
     }
     declared_body(ir, numbers, declaration, instantiable).map(InterfaceEntry::Slot)
 }
@@ -613,32 +662,24 @@ fn declared_body(
         )),
         PlanKey::Callable(callable) => {
             let Some(&fid) = ir.checked_callable_functions.get(&callable) else {
-                if !reaches {
-                    return Ok(Slot::Abstract);
-                }
-                return Err(format!(
-                    "an interface default reached through a bridge, declared in another file \
-                     (`{}`)",
-                    interface()
-                ));
+                return Ok(Slot::Abstract);
             };
             let body = method(fid);
             match declaration.bridged_from {
                 None => Ok(body),
                 Some(_) if body == Slot::Abstract => Ok(Slot::Abstract),
                 Some(PlanKey::Callable(declared)) => {
-                    let declared =
-                        ir.checked_callable_functions
-                            .get(&declared)
-                            .ok_or_else(|| {
-                                format!(
-                                    "an interface default bridged to a member of another file \
-                                 (`{}`)",
-                                    interface()
-                                )
-                            })?;
-                    Ok(Slot::Bridge {
-                        declared: *declared,
+                    let (parameters, result) = numbers
+                        .member_carriers(PlanKey::Callable(declared))
+                        .ok_or_else(|| {
+                            format!(
+                                "an interface default bridged to a member with no carriers (`{}`)",
+                                interface()
+                            )
+                        })?;
+                    Ok(Slot::DeclaredBridge {
+                        parameters,
+                        result,
                         target_slot: None,
                         target: fid,
                     })
@@ -688,28 +729,14 @@ fn declared_body(
             let body = accessor.map_or(Slot::Abstract, method);
             match (body, declaration.bridged_from) {
                 (Slot::Function(fid), Some(bridged_from)) => {
-                    let (operands, value) = numbers
-                        .property_carriers(bridged_from)
-                        .ok_or_else(|| {
+                    let (parameters, result) =
+                        numbers.member_carriers(bridged_from).ok_or_else(|| {
                             format!(
                                 "an interface property default bridged to a member with no carriers \
                                  (`{}`)",
                                 interface()
                             )
                         })?;
-                    let (parameters, result) = if setter {
-                        (
-                            operands
-                                .iter()
-                                .copied()
-                                .chain(std::iter::once(value))
-                                .collect::<Vec<_>>()
-                                .into_boxed_slice(),
-                            Ty::Unit,
-                        )
-                    } else {
-                        (operands.to_vec().into_boxed_slice(), value)
-                    };
                     Ok(Slot::DeclaredBridge {
                         parameters,
                         result,
@@ -725,7 +752,7 @@ fn declared_body(
 
 /// Every accessor body of an interface property this file declares, with the property and
 /// whether the function is its setter: the defaults another file's class reaches through
-/// [`InterfaceEntry::ModuleAccessor`], which this file defines under the accessor's module
+/// [`ModuleBody::Accessor`], which this file defines under the accessor's module
 /// identity. Ordered by property, getter first.
 pub fn interface_accessor_bodies(ir: &IrFile) -> Vec<(FunId, PropertyId, bool)> {
     let mut bodies = Vec::new();

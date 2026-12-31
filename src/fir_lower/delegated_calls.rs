@@ -2,10 +2,13 @@
 //! against the selected forwarder's own signature.
 
 use crate::fir::{
-    FirCall, FirCallTarget, FirConversion, FirExprId, ResolvedDelegatedMemberId, ResolvedTy,
+    FirCall, FirCallTarget, FirConversion, FirExprId, FirSuperCallKind, ResolvedDelegatedMemberId,
+    ResolvedTy,
 };
 use crate::fx_hash::HashMap;
-use crate::ir::{Callee, ClassId, ExprId, IrCheckedArgument, IrExpr, IrFile, IrVirtualTarget};
+use crate::ir::{
+    Callee, ClassId, ExprId, IrCheckedArgument, IrExpr, IrFile, IrForwarderResults, IrVirtualTarget,
+};
 use crate::types::Ty;
 
 use super::checked::CheckedPropertyReceivers;
@@ -24,7 +27,81 @@ pub(super) enum DelegatedCallKind {
 pub(super) type ForwarderMethodMap =
     HashMap<(ResolvedDelegatedMemberId, DelegatedCallKind), (ClassId, u32)>;
 
+/// The results the forwarder of a delegated function stands between.
+fn function_results(function: &crate::fir::ResolvedDelegatedFunction) -> IrForwarderResults {
+    IrForwarderResults {
+        declared: function.call.result.get(),
+        overridden: function
+            .overridden
+            .iter()
+            .map(|edge| edge.result.get())
+            .collect(),
+    }
+}
+
+/// As [`function_results`], for the getter forwarder of a delegated property.
+fn getter_results(property: &crate::fir::ResolvedDelegatedProperty) -> IrForwarderResults {
+    IrForwarderResults {
+        declared: property.getter.result.get(),
+        overridden: property
+            .overridden
+            .iter()
+            .map(|edge| edge.ty.get())
+            .collect(),
+    }
+}
+
+/// The signature of the forwarder a `super` access enters; see
+/// [`BodyLowering::delegated_super_member`].
+pub(super) struct DelegatedSuperMember {
+    pub(super) parameters: Vec<Ty>,
+    pub(super) result: Ty,
+    pub(super) results: IrForwarderResults,
+}
+
 impl BodyLowering<'_> {
+    /// The member the `forwarder` a checked `super` access selected declares.
+    pub(super) fn delegated_super_member(
+        &self,
+        forwarder: ResolvedDelegatedMemberId,
+        kind: FirSuperCallKind,
+    ) -> Result<DelegatedSuperMember, FirLoweringFailure> {
+        let missing = || FirLoweringFailure::MissingDelegatedForwarder(forwarder);
+        let (call, results) = match kind {
+            FirSuperCallKind::Function => {
+                let function = self
+                    .index
+                    .delegated_function(forwarder)
+                    .ok_or_else(missing)?;
+                (&function.call, function_results(function))
+            }
+            FirSuperCallKind::PropertyGetter(_) => {
+                let property = self
+                    .index
+                    .delegated_property(forwarder)
+                    .ok_or_else(missing)?;
+                (&property.getter, getter_results(property))
+            }
+            FirSuperCallKind::PropertySetter(_) => {
+                let property = self
+                    .index
+                    .delegated_property(forwarder)
+                    .ok_or_else(missing)?;
+                let setter = property.setter.as_ref().ok_or_else(missing)?;
+                let results = IrForwarderResults {
+                    declared: setter.result.get(),
+                    overridden: Box::default(),
+                };
+                (setter, results)
+            }
+        };
+        Ok(DelegatedSuperMember {
+            parameters: call.parameters.iter().map(|ty| ty.get()).collect(),
+            result: call.result.get(),
+            results,
+        })
+    }
+
     pub(super) fn checked_delegated_function_call(
         &mut self,
         forwarder_id: ResolvedDelegatedMemberId,
@@ -127,6 +204,7 @@ impl BodyLowering<'_> {
                 target: Some(IrVirtualTarget::DelegatedFunction {
                     member: forwarder_id,
                     overridden,
+                    results: function_results(forwarder),
                     type_arguments,
                 }),
             }),
@@ -248,6 +326,7 @@ impl BodyLowering<'_> {
                 Some(IrVirtualTarget::DelegatedPropertyGetter {
                     member: forwarder_id,
                     overridden,
+                    results: getter_results(property),
                     type_arguments,
                 }),
             )

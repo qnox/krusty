@@ -392,7 +392,7 @@ impl BodyLowering<'_> {
                 if self.body.is_enhanced_result(expression_id) {
                     self.ir.mark_enhanced_value(lowered);
                 }
-                let declared_result = if let Some(forwarder_id) = call.delegated_forwarder {
+                let declared_result = if let Some(forwarder_id) = call.dispatched_forwarder() {
                     self.index
                         .delegated_function(forwarder_id)
                         .map(|function| function.call.result.get())

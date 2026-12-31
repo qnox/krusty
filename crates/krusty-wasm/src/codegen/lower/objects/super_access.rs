@@ -4,12 +4,13 @@
 use super::*;
 
 impl Body<'_> {
-    /// `super.p` and `super.p = v`: the qualifier's own realization of the property. Nothing here
-    /// dispatches, since the override that asks is what the slot reaches: a source accessor of the
-    /// qualifier runs directly, and a default one is the field the qualifier contributes.
+    /// `super.p` and `super.p = v`: the selected declaration's own realization of the property, the
+    /// nearest one above the access. Nothing here dispatches, since the override that asks is what
+    /// the slot reaches: a source accessor of that declaration runs directly, and a default one is
+    /// the field its class contributes.
     pub(super) fn super_property(
         &mut self,
-        owner: TypeName,
+        (owner, result): (TypeName, Ty),
         target: PropertyId,
         setter: bool,
         receiver: u32,
@@ -27,12 +28,9 @@ impl Body<'_> {
                 AccessorRole::Getter
             };
             let key = role.key(ResolvedPropertyOverrideTarget::Module(target));
-            if let Some(method) = self.file_classes()?.tables.table(named).method(&key) {
-                return self.direct_member_call(method, receiver, args);
+            if let Some(method) = self.file_classes()?.tables.table(named).method(&key)? {
+                return self.super_method(method, result, receiver, args);
             }
-        }
-        if self.ir.class_id_by_name(owner) != Some(class) {
-            return Err("a `super` property target owned by another class".to_string());
         }
         let property = self.ir.classes[class as usize].properties[index].clone();
         let missing = || {
@@ -74,6 +72,24 @@ impl Body<'_> {
         }
     }
 
+    /// Calls the method a `super` access enters, answering at `result`, the carrier of the
+    /// declaration the access selected. The method may carry its result another way: a delegating
+    /// class of `Channel<Int>` answers the `Int` where `Channel<E>` answers a box.
+    pub(super) fn super_method(
+        &mut self,
+        method: FunId,
+        result: Ty,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<(), Unsupported> {
+        self.direct_member_call(method, receiver, args)?;
+        let answered = self.ir.functions[method as usize].ret;
+        if answered == result {
+            return Ok(());
+        }
+        self.coerce_emitted_value(answered, result)
+    }
+
     /// The method a `super` call that selected `function` enters. A class the call names may
     /// implement the selected interface member by delegation: the call enters the method that
     /// class runs for it, not the interface's own body.
@@ -98,7 +114,7 @@ impl Body<'_> {
             return Ok(function);
         };
         let key = function_key(self.ir, declaring, function);
-        let method = self.file_classes()?.tables.table(class).method(&key);
+        let method = self.file_classes()?.tables.table(class).method(&key)?;
         Ok(method.unwrap_or(function))
     }
 }

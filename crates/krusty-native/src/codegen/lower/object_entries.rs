@@ -8,8 +8,8 @@ use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
 pub(super) enum BridgeTarget {
     /// The receiver's own table, at this slot.
     Slot(u32),
-    /// This method of the file, called outright.
-    Function(krusty::ir::FunId),
+    /// This function, called outright.
+    Function(FuncId),
 }
 
 impl FileLowering<'_> {
@@ -90,6 +90,16 @@ impl FileLowering<'_> {
         })
     }
 
+    /// The target of a bridge calling this file's method `function` outright.
+    pub(super) fn method_target(
+        &self,
+        function: krusty::ir::FunId,
+    ) -> Result<BridgeTarget, Unsupported> {
+        self.functions[function as usize]
+            .map(BridgeTarget::Function)
+            .ok_or_else(|| "a bridge to a method with no body".into())
+    }
+
     pub(super) fn define_bridge(
         &mut self,
         declared: krusty::ir::FunId,
@@ -106,7 +116,7 @@ impl FileLowering<'_> {
         // calls the default body outright, which is where it is the only implementation.
         let target = match target_slot {
             Some(slot) => BridgeTarget::Slot(slot),
-            None => BridgeTarget::Function(target),
+            None => self.method_target(target)?,
         };
         self.define_converting_bridge(
             (&carried, base.ret),
@@ -187,9 +197,6 @@ impl FileLowering<'_> {
                     body.dispatch(values[0], slot, forwarded, forwarded_ret, &arguments)?
                 }
                 BridgeTarget::Function(target) => {
-                    let Some(target) = body.file.functions[target as usize] else {
-                        return Err("a bridge to a method with no body".into());
-                    };
                     let func_ref = body.func_ref(target);
                     let mut operands = vec![values[0]];
                     operands.extend_from_slice(&arguments);

@@ -793,6 +793,20 @@ impl Body<'_> {
         }))
     }
 
+    /// The value a call through `member` left on the stack as the `result` the caller declares,
+    /// read out of the reference the member answers where the two are carried differently.
+    fn answer_as(&mut self, member: MemberRef, result: Ty) -> Result<(), Unsupported> {
+        let ty = self.runtime.objects.interfaces.ty(member);
+        let (_, answered) = self
+            .module
+            .func_signature(ty)
+            .ok_or("an interface member with no signature")?;
+        match answered[..] {
+            [REFERENCE] => self.coerce_emitted_value(any(), result),
+            _ => Ok(()),
+        }
+    }
+
     /// `receiver.f(args)` through the stub of an interface member.
     fn interface_call(
         &mut self,
@@ -1020,7 +1034,18 @@ impl Body<'_> {
                     _ => None,
                 };
                 if let Some(call) = call {
-                    return self.interface_call(call, receiver, args);
+                    let member = call.member;
+                    self.interface_call(call, receiver, args)?;
+                    // The overridden interface member answers for a delegating class's forwarder:
+                    // `Channel<Int>`'s declares the `Int` where `Channel<E>` answers a box.
+                    return match (target, params) {
+                        (
+                            IrVirtualTarget::DelegatedFunction { .. }
+                            | IrVirtualTarget::DelegatedPropertyGetter { .. },
+                            Some((_, result)),
+                        ) => self.answer_as(member, *result),
+                        _ => Ok(()),
+                    };
                 }
                 if let (
                     None,
@@ -1107,7 +1132,7 @@ impl Body<'_> {
             } => match self.ir.checked_callable_functions.get(callable) {
                 Some(&function) => {
                     let function = self.super_target(callee, function)?;
-                    self.direct_member_call(function, receiver, args)
+                    self.super_method(function, *ret, receiver, args)
                 }
                 None => self.laid_out_super_call(*callable, (params, *ret), receiver, args),
             },
@@ -1129,13 +1154,15 @@ impl Body<'_> {
             Callee::Super {
                 owner,
                 kind: IrSuperCallKind::PropertyGetter(property),
+                ret,
                 ..
-            } => self.super_property(*owner, *property, false, receiver, args),
+            } => self.super_property((*owner, *ret), *property, false, receiver, args),
             Callee::Super {
                 owner,
                 kind: IrSuperCallKind::PropertySetter(property),
+                ret,
                 ..
-            } => self.super_property(*owner, *property, true, receiver, args),
+            } => self.super_property((*owner, *ret), *property, true, receiver, args),
             Callee::Super { .. } => Err("a `super` call to a library member".to_string()),
             _ => Err("a member call through this calling convention".to_string()),
         }
@@ -1548,7 +1575,8 @@ impl Body<'_> {
 
     /// An access to an extension or context property another file of the module declares: a call
     /// of its getter or setter entry with the dispatch receiver of a member, then `declared` (its
-    /// context arguments, then its extension receiver), then a written value, in that order.
+    /// context arguments, then its extension receiver), then a written value, in that order. A
+    /// member of an interface has no entry of its own: its accessors are the interface's members.
     pub(super) fn module_receiver_property(
         &mut self,
         target: PropertyId,
@@ -1558,6 +1586,12 @@ impl Body<'_> {
     ) -> Result<(), Unsupported> {
         if self.ir.local_property_layouts.contains_key(&target) {
             return Err("an extension or context property access left unrealized".to_string());
+        }
+        if let Some(receiver) = dispatch_receiver {
+            if let Some(call) = self.interface_accessor(target, value.is_some())? {
+                let operands = declared.iter().copied().chain(value).collect::<Vec<_>>();
+                return self.interface_call(call, receiver, &operands);
+            }
         }
         let (getter, setter, ty, parameters) = match dispatch_receiver {
             Some(receiver) => {

@@ -86,6 +86,24 @@ pub(crate) fn module_member_carrier(ir: &IrFile, ty: Ty) -> Ty {
     erase(&ty, &declarations)
 }
 
+/// The JVM name and descriptor of the member a class declares with this signature: the forwarder of
+/// an interface member it supplies by delegation, or a property's accessor.
+pub(crate) fn member_entry(
+    ir: &IrFile,
+    name: &str,
+    params: &[Ty],
+    ret: &Ty,
+    suspend: bool,
+) -> (String, String) {
+    let physical =
+        |ty: Ty| module_member_carrier(ir, super::representation::parameter_bound_underlying(ty));
+    let parameters = params.iter().map(|&ty| physical(ty)).collect::<Vec<_>>();
+    (
+        module_member_jvm_name(ir, name, params, ret, suspend),
+        krusty::jvm::names::method_descriptor(&parameters, physical(*ret)),
+    )
+}
+
 /// The parameter and result types a forwarder to an inherited member declares: the carriers of a
 /// member this module declares elsewhere, as its declaring file's value-class pass lowers them, or
 /// the recorded physical types of a dependency's member. kotlinc's forwarders declare, guard and
@@ -291,11 +309,13 @@ pub(crate) fn specialized_member_types(
     // A substituted value class takes its carrier whichever module declares the member; the
     // carrier of a boxed representation (`Z?` over a primitive) is the box itself, which crosses
     // the erased slot as it is.
+    // An unsigned integer names its own scalar carrier, which crosses that slot as its class.
     let carried = |declared: &Ty, applied: Ty| {
         let value_class = substituted_value_class(ir, declared, &applied)?;
         let carrier = module_member_carrier(ir, applied);
-        let adapter = (carrier.non_null().obj_internal() != Some(value_class))
-            .then(|| ValueClassAdapter::new(value_class, applied.is_nullable()));
+        let adapter = (carrier.is_jvm_scalar()
+            || carrier.non_null().obj_internal() != Some(value_class))
+        .then(|| ValueClassAdapter::new(value_class, applied.is_nullable()));
         Some((carrier, adapter))
     };
     let mut types = ForwardedMemberTypes {
