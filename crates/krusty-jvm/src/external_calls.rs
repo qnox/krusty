@@ -1304,6 +1304,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::ArrayFactory(_)
                 | krusty::libraries::CompilerIntrinsic::ListStorageConstruction(_)
                 | krusty::libraries::CompilerIntrinsic::CompareValues
+                | krusty::libraries::CompilerIntrinsic::IterableToList
                 | krusty::libraries::CompilerIntrinsic::CharCode
                 | krusty::libraries::CompilerIntrinsic::StringLength
                 | krusty::libraries::CompilerIntrinsic::Assert { .. }
@@ -1590,6 +1591,9 @@ fn realize_expressions(
                     | krusty::libraries::CompilerIntrinsic::ArraySize),
                 ) => {
                     physical_result = semantic_ret;
+                    // The array operation leaves its element at the semantic type: no erased
+                    // reference remains for a declaration-result coercion to read.
+                    ir.call_declared_ret.remove(&expression);
                     **callee = Callee::Intrinsic {
                         operation: match intrinsic {
                             krusty::libraries::CompilerIntrinsic::ArrayGet => {
@@ -1916,14 +1920,20 @@ fn appended_physical_parameters(
     Ok(source.iter().chain(appended).copied().collect())
 }
 
-/// The reference `Object.hashCode` is called on. An enhanced result (`ArrayList<Int>.get`) is the
-/// erased slot the call left, which kotlinc casts to the wrapper first; a platform value already
-/// is the wrapper.
+/// The reference `Object.hashCode` is called on. An enhanced or platform result
+/// (`ArrayList<Int>.get`, `Vector<Int>.get`) can be the erased slot the call left, which kotlinc
+/// casts to the wrapper first; emitting the cast writes nothing for a value that is the wrapper.
 fn as_wrapper_reference(ir: &mut IrFile, produced: krusty::ir::ExprId) -> krusty::ir::ExprId {
-    if !ir.is_enhanced_value(produced) {
+    let platform = ir
+        .logical_type(produced)
+        .is_some_and(|ty| ty.is_platform_nullable());
+    if !platform && !ir.is_enhanced_value(produced) {
         return produced;
     }
-    let Some(scalar) = ir.logical_type(produced).map(|ty| ty.non_null()) else {
+    let Some(scalar) = ir
+        .logical_type(produced)
+        .map(|ty| ty.platform_lower_bound().non_null())
+    else {
         return produced;
     };
     let Some(wrapper) = krusty::jvm::jvm_class_map::wrapper_type_name(scalar) else {
@@ -2748,6 +2758,7 @@ mod tests {
             signature_polymorphic: false,
             contract: None,
             klib_compiled_function_parameters: None,
+            collection_barrier: None,
         };
 
         assert!(super::is_array_clone(

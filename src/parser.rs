@@ -2416,7 +2416,7 @@ impl<'a> Parser<'a> {
         };
         let lexical_type_param_lens =
             self.push_lexical_type_params(&type_params, &type_param_bounds);
-        let supertypes = self.parse_supertypes().supertypes;
+        let supertypes = self.parse_supertypes().all_listed();
         // `interface I<T> where T : Bound` — generic constraints after the supertype list, before the
         // body. Same constraint as the inline form; one joined list.
         let mut type_param_bounds = type_param_bounds;

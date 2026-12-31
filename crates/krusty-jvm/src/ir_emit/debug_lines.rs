@@ -39,13 +39,24 @@ pub(super) struct OperandLines {
     /// Expression whose `evaluated_result_end_line` `nop` is omitted because a scratch inline
     /// lambda node marks that closing line on its own return instruction instead.
     pub(super) omitted_evaluated_result_end: Option<ExprId>,
-    /// The call line a value class local receiver marks at its store, the block it belongs to
-    /// and the line (see [`Emitter::loads_value_class_local_receiver`]).
-    pub(super) value_class_receiver_line: Option<(ExprId, u32)>,
+    /// The call line marked at a receiver's or lambda parameter's store: the declaration that
+    /// takes it (an operand of the receiver that declares locals of its own does not), the block
+    /// it belongs to and the line (see [`Emitter::loads_value_class_local_receiver`]).
+    pub(super) value_class_receiver_line: Option<(ExprId, ExprId, u32)>,
+    /// The receiver variable whose store the call line was just marked at: its initializer's own
+    /// line is not marked again ahead of the store.
+    pub(super) receiver_line_written: Option<ExprId>,
     /// Top-level implicit scalar-unboxing coercion (`coercion_expr`, `line_owner`, `line`) whose
     /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
     /// generic Boolean result before the jump).
     pub(super) pre_unbox_line: Option<(ExprId, ExprId, u32)>,
+    /// A value class's box whose consumer marks the boxed value's line once that value is evaluated,
+    /// ahead of the box (see [`Emitter::marking_boxed_operand`]).
+    pub(super) marked_box: Option<ExprId>,
+    /// The operand of the coercion that narrows the initializer of a vararg's array temporary,
+    /// when that operand is a bytecode-inlined call. kotlinc declares the temporary as a variable
+    /// and marks its initializer's line again after the inlined body, before the narrowing cast.
+    pub(super) array_temporary_initializer: Option<ExprId>,
     /// How each emitted property read was physically realized, by that read, for the platform-value
     /// check that may wrap it (see [`Emitter::emit_null_assertion_check`]).
     pub(super) property_read_realizations:
@@ -104,7 +115,7 @@ impl Emitter<'_> {
     /// a condition, or by the elvis whose left value is a safe call (kotlinc's
     /// `markLineNumberAfterInlineIfNeeded`). Every after-inline line decision shares this rule.
     pub(super) fn restores_line_after_inline(&self) -> bool {
-        self.inside_condition || self.inside_folded_elvis_safe_call.is_some()
+        self.inside_condition || self.inside_folded_elvis_safe_call
     }
 
     /// Mark the line a catch-all finalizer copy's block emission marks first.
@@ -862,7 +873,40 @@ impl Emitter<'_> {
         {
             return;
         }
-        code.line_after_inline(self.inside_condition);
+        self.line_after_inlined_body(expression, code);
+    }
+
+    /// The line kotlinc marks once an inlined body ends. Past a body that left by `return`,
+    /// `break` or `throw` the mark is dead code kotlinc still writes, and its line can survive
+    /// (see `line_numbers::DeadLine`).
+    pub(super) fn line_after_inlined_body(&self, expression: ExprId, code: &mut CodeBuilder) {
+        // kotlinc marks the line only after a call of type `Nothing`; a body that returns
+        // something else after its lambda left (`also`, `takeIf`) only forgets the line.
+        let bottom = code.is_dead() && self.ends_in_an_exit(expression);
+        match self.ir.source_line(expression).filter(|_| bottom) {
+            Some(line) if line != 0 => code.line_after_inlined_exit(self.inside_condition, line),
+            _ => code.line_after_inline(self.inside_condition),
+        }
+    }
+
+    /// Whether the value an expansion ends in is itself an exit, as the result of a `Nothing`
+    /// call is. A condition that leaves (`takeIf { return }`) does not make the result one.
+    fn ends_in_an_exit(&self, expression: ExprId) -> bool {
+        match self.ir.expr(expression) {
+            IrExpr::Block { stmts, value } => value
+                .or_else(|| stmts.last().copied())
+                .is_some_and(|tail| self.ends_in_an_exit(tail)),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.ends_in_an_exit(*arg),
+            IrExpr::When { branches, .. } => {
+                branches.iter().any(|(condition, _)| condition.is_none())
+                    && branches.iter().all(|&(_, body)| self.ends_in_an_exit(body))
+            }
+            _ => self.diverges(expression),
+        }
     }
 
     /// Mark the site of an INLINE call, at the first instruction its expansion emits.

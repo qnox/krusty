@@ -63,6 +63,18 @@ pub(super) struct ParsedSupertypes {
     pub(super) interface_delegations: Vec<InterfaceDelegation>,
 }
 
+impl ParsedSupertypes {
+    /// The supertypes of a declaration that has no superclass call of its own, such as an
+    /// interface: a class it calls stays a listed supertype for the checker to reject.
+    pub(super) fn all_listed(mut self) -> Vec<TypeRef> {
+        if let (Some(name), Some(span)) = (self.base_class, self.base_class_span) {
+            self.supertypes
+                .push(written_supertype(name, self.base_type_args, span));
+        }
+        self.supertypes
+    }
+}
+
 impl Parser<'_> {
     /// Parse an optional list of supertypes and the arguments of its superclass constructor call.
     pub(super) fn parse_supertypes(&mut self) -> ParsedSupertypes {
@@ -194,11 +206,16 @@ impl Parser<'_> {
                         )
                 });
                 let mut delegation_supertype = None;
+                let opening = self.tok().span;
                 if self.eat(TokenKind::LParen) {
                     // constructor call → base class. Arguments may be NAMED (`Base(name = …, addr = …)`);
                     // the per-arg name is recorded so the checker/lowerer reorder to the base ctor order.
                     let (args, arg_names, _) = self.parse_call_argument_list();
                     self.expect(TokenKind::RParen, "')'");
+                    let closing = self.t[self.i - 1].span;
+                    self.file
+                        .supertype_call_spans
+                        .insert(sup_span.lo, Span::new(opening.lo, closing.hi));
                     let mut reference = simple_type_ref(&name, sup_span);
                     reference.targs = targs.clone();
                     reference.flags = reference.flags.with_superclass(true);
@@ -208,28 +225,23 @@ impl Parser<'_> {
                             .base_class_callee_spans
                             .insert(sup_span.lo, callee);
                     }
-                    base = Some(effective.clone());
-                    base_span = Some(sup_span);
-                    base_type_args = targs;
-                    if arg_names.iter().any(|n| n.is_some()) {
-                        if let Some(first) = args.first() {
-                            self.file.base_arg_names.insert(first.0, arg_names);
+                    if base.is_some() {
+                        // A class has one superclass; a further call stays a listed supertype,
+                        // which the checker rejects.
+                        ifaces.push(written_supertype(effective.clone(), targs, sup_span));
+                    } else {
+                        base = Some(effective.clone());
+                        base_span = Some(sup_span);
+                        base_type_args = targs;
+                        if arg_names.iter().any(|n| n.is_some()) {
+                            if let Some(first) = args.first() {
+                                self.file.base_arg_names.insert(first.0, arg_names);
+                            }
                         }
+                        base_args = args;
                     }
-                    base_args = args;
                 } else if !effective.is_empty() {
-                    ifaces.push(TypeRef {
-                        name: effective.clone(),
-                        flags: TrFlags::default()
-                            .with_nullable(false)
-                            .with_definitely_non_null(false),
-                        arg: None,
-                        targs,
-                        span: sup_span,
-                        fun_params: Box::new([]),
-                        fun_context_count: 0,
-                        qualifier_arguments: Default::default(),
-                    });
+                    ifaces.push(written_supertype(effective.clone(), targs, sup_span));
                     delegation_supertype = u32::try_from(ifaces.len() - 1).ok();
                 }
                 if let Some(delegation) = self.parse_interface_delegation(
@@ -266,5 +278,21 @@ impl Parser<'_> {
             base_args,
             interface_delegations,
         }
+    }
+}
+
+/// A nominal supertype as the class header lists it.
+fn written_supertype(name: String, targs: Vec<TypeRef>, span: Span) -> TypeRef {
+    TypeRef {
+        name,
+        flags: TrFlags::default()
+            .with_nullable(false)
+            .with_definitely_non_null(false),
+        arg: None,
+        targs,
+        span,
+        fun_params: Box::new([]),
+        fun_context_count: 0,
+        qualifier_arguments: Default::default(),
     }
 }

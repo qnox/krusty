@@ -28,6 +28,7 @@ pub(super) fn reflect_source(
     origin: &krusty::ir::IrLambdaOrigin,
     method_name: &str,
     formatter: &JvmSignatureFormatter<'_>,
+    annotations_in_metadata: bool,
 ) -> Result<ClassLambdaReflection, String> {
     let recorded = ir
         .recorded_lambda_type_parameters(impl_fn)
@@ -82,6 +83,8 @@ pub(super) fn reflect_source(
     );
     let approximate_intersection = |ty| formatter.declaration_approximation(ty);
     let classifier_application = |classifier| formatter.classifier_application(classifier);
+    let annotations =
+        krusty::metadata::MetadataAnnotations::of_optional(ir.function_annotations.get(&impl_fn));
     let (bytes, strings) = krusty::metadata::lambda_function::build(
         &krusty::metadata::lambda_function::LambdaFunction {
             function_name: krusty::metadata::lambda_function::function_name(origin.form),
@@ -93,12 +96,15 @@ pub(super) fn reflect_source(
             receiver,
             parameters: &parameters,
             result: signature.ret,
+            result_spelling: &origin.result_spelling,
             type_parameters: recorded,
             local_classifiers: &local_classifiers,
             enum_entry_bodies: &enum_entry_bodies,
             anonymous_classifiers: &anonymous_classifiers,
             intersection_approximation: &approximate_intersection,
             classifier_applications: &classifier_application,
+            annotations: &annotations,
+            annotations_in_metadata,
         },
     )?;
     Ok(ClassLambdaReflection {

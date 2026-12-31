@@ -12,6 +12,9 @@ use crate::compilation_target::CompilationTarget;
 pub(crate) use crate::lexical_policy::LexicalPolicy;
 use crate::types::PropertyAnnotationSite;
 
+mod serializable_lambda_annotations;
+pub(super) use serializable_lambda_annotations::AnnotatedNode;
+
 /// Resolve each source's file annotations once, while Pass 1 still holds their syntax, and publish
 /// their policies and checked applications for every later checking unit and backend of that
 /// source. The applications' diagnostics belong to the unit that checks them, so this resolution
@@ -425,7 +428,12 @@ impl Checker<'_> {
                 }
                 _ => AnnotationHostKind::Expression,
             };
-            self.open_use_site_policies(scope, &annotations, target);
+            self.open_use_site_policies(
+                scope,
+                &annotations,
+                target,
+                AnnotatedNode::Statement(statement),
+            );
         }
         depth
     }
@@ -439,9 +447,113 @@ impl Checker<'_> {
     ) -> usize {
         let depth = self.active_lexical_policies.len();
         if let Some(annotations) = self.file.expression_annotations.get(&expression).cloned() {
-            self.open_use_site_policies(scope, &annotations, AnnotationHostKind::Expression);
+            let host = match self.file.expr(expression) {
+                Expr::Lambda { .. } => AnnotationHostKind::AnonymousFunction,
+                _ if self.file.anonymous_object_classes.contains_key(&expression) => {
+                    AnnotationHostKind::ObjectLiteral
+                }
+                _ => AnnotationHostKind::Expression,
+            };
+            self.open_use_site_policies(
+                scope,
+                &annotations,
+                host,
+                AnnotatedNode::Expression(expression),
+            );
         }
         depth
+    }
+
+    /// kotlinc's NON_SOURCE_ANNOTATION_ON_INLINED_LAMBDA_EXPRESSION: lambda `lambda` is an inlined
+    /// argument, which has no function to keep an annotation on, so only a source annotation may be
+    /// written on it.
+    pub(super) fn check_inlined_lambda_annotations(&mut self, lambda: ExprId) {
+        let name = crate::diag::names::NON_SOURCE_ANNOTATION_ON_INLINED_LAMBDA_EXPRESSION;
+        let Some(annotations) = self.file.expression_annotations.get(&lambda).cloned() else {
+            return;
+        };
+        // The lambda's own `@Suppress` applies to the annotations written on it.
+        let depth = self.active_lexical_policies.len();
+        if let Some(opened) = self.written_lambda_policies.get(&lambda).cloned() {
+            self.active_lexical_policies.extend(opened);
+        }
+        let suppressed = self.suppresses_diagnostic(name.as_str());
+        self.active_lexical_policies.truncate(depth);
+        for written in &annotations {
+            let annotation = &written.annotation;
+            // The feature's error is a diagnostic of its own, not the retention one suppressed here.
+            self.check_serializable_lambda_annotation_on_inlined(annotation);
+            if suppressed {
+                continue;
+            }
+            let retained = self
+                .applied_annotations
+                .get(&(annotation.span.lo, annotation.span.hi))
+                .is_some_and(|applied| {
+                    applied.retention != crate::types::AnnotationRetention::Source
+                });
+            if retained {
+                self.diags.error_named(
+                    Span::new(annotation.at, annotation.application_end),
+                    name,
+                    "The lambda expression here is an inlined argument, so this annotation cannot be stored anywhere.",
+                );
+            }
+        }
+    }
+
+    /// kotlinc's JVM_SERIALIZABLE_LAMBDA_ON_INLINED_FUNCTION_LITERALS: `@JvmSerializableLambda` asks
+    /// for a serializable lambda class, which an inlined function literal does not have.
+    fn check_serializable_lambda_annotation_on_inlined(&mut self, annotation: &AnnotationRef) {
+        let is_serializable_lambda = self.is_serializable_lambda_annotation(annotation);
+        if !is_serializable_lambda {
+            return;
+        }
+        self.report_feature_deprecation(
+            Span::new(annotation.at, annotation.application_end),
+            self.file
+                .language
+                .jvm_serializable_lambda_on_inlined_literals
+                .clone(),
+            DeprecationNames {
+                error: crate::diag::names::JVM_SERIALIZABLE_LAMBDA_ON_INLINED_FUNCTION_LITERALS_ERROR,
+                warning:
+                    crate::diag::names::JVM_SERIALIZABLE_LAMBDA_ON_INLINED_FUNCTION_LITERALS_WARNING,
+            },
+            crate::diagnostic_wording::JVM_SERIALIZABLE_LAMBDA_ON_INLINED_MESSAGE,
+        );
+    }
+
+    /// Check lambda `e` under the annotations written on it (`@Ann { … }`, `f @Ann { … }`): they
+    /// apply to it as to any expression, once its inputs are fixed and the check is the final one.
+    pub(super) fn check_lambda_under_written_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        shape: LambdaShape<'_>,
+        label: Option<&str>,
+        mode: LambdaCheckMode,
+        open_input: bool,
+    ) -> Ty {
+        let depth = (!open_input).then(|| self.push_expression_policies(scope, e));
+        if let Some(depth) = depth {
+            let opened = self.active_lexical_policies[depth..].to_vec();
+            if opened.is_empty() {
+                self.written_lambda_policies.remove(&e);
+            } else {
+                self.written_lambda_policies.insert(e, opened);
+            }
+        }
+        let checked = self.check_lambda_with_implicit_receivers_and_return_labeled_now(
+            scope, e, shape, label, mode,
+        );
+        if depth.is_some() {
+            self.check_lambda_rules(scope, e, checked);
+        }
+        if let Some(depth) = depth {
+            self.active_lexical_policies.truncate(depth);
+        }
+        checked
     }
 
     /// Open the policies of the file annotations (`@file:OptIn(Marker::class)`,
@@ -472,6 +584,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         annotations: &[UseSiteAnnotation],
         declaration_target: AnnotationHostKind,
+        annotated: AnnotatedNode,
     ) {
         for annotation in annotations {
             let policies =
@@ -480,6 +593,15 @@ impl Checker<'_> {
                 .extend(policies.iter().cloned());
         }
         for annotation in annotations {
+            if self.is_serializable_lambda_annotation(&annotation.annotation)
+                && !self.check_serializable_lambda_target(
+                    &annotation.annotation,
+                    annotated,
+                    declaration_target,
+                )
+            {
+                continue;
+            }
             self.check_non_property_annotation_application(
                 scope,
                 &annotation.annotation,

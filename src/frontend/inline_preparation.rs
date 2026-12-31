@@ -1040,10 +1040,16 @@ pub(super) fn streaming(
                     let info = if selection.host_bodies[raw_source].is_empty() {
                         check_inline(&mut diags)
                     } else {
-                        let mut diagnostic_ranges = inline_owners[raw_source]
-                            .iter()
-                            .filter_map(|&owner| index.declaration_range(owner))
-                            .collect::<Vec<_>>();
+                        let mut diagnostic_ranges = Vec::new();
+                        for &owner in &inline_owners[raw_source] {
+                            extend_inline_diagnostic_ranges(
+                                &files[raw_source],
+                                &active,
+                                index,
+                                owner,
+                                &mut diagnostic_ranges,
+                            );
+                        }
                         diagnostic_ranges.sort_by_key(|range| (range.lo, range.hi));
                         diagnostic_ranges.dedup();
                         diags.with_authoritative_ranges(&diagnostic_ranges, check_inline)
@@ -1208,6 +1214,33 @@ pub(super) fn streaming(
         "no legacy parser arena may survive Pass-1 inline/default preparation"
     );
     finish(index, inline_bodies, sources, default_arguments, unexpected)
+}
+
+/// Inline declarations own diagnostics on their context clause and declaration prefix as well
+/// as their body range; include those spans so enclosing host-body filtering keeps them.
+fn extend_inline_diagnostic_ranges(
+    file: &File,
+    active: &crate::fir::ActiveSourceDeclarations,
+    index: &crate::fir::ResolvedModuleIndex,
+    owner: crate::fir::DeclarationId,
+    ranges: &mut Vec<crate::diag::Span>,
+) {
+    if let Some(range) = index.declaration_range(owner) {
+        ranges.push(range);
+    }
+    if let Some(function) = active.function(file, owner) {
+        ranges.push(function.declaration_span);
+        if let Some(span) = function.context_span {
+            ranges.push(span);
+        }
+        for parameter in &function.params[..function.context_count.min(function.params.len())] {
+            ranges.push(parameter.span);
+        }
+    } else if let Some(property) = active.property(file, owner) {
+        for parameter in &property.context_params {
+            ranges.push(parameter.span);
+        }
+    }
 }
 
 /// A body-local classifier of an inline body has its override plan only once its checked

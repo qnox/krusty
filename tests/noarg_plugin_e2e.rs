@@ -68,6 +68,11 @@ sealed class Sealed
 @NoArg
 class OfSealed(val s: Int) : Sealed()
 
+@NoArg
+sealed class SealedMatched(val name: String) {
+    @NoArg class Child(name: String) : SealedMatched(name)
+}
+
 fun tag(): String = "tag"
 
 open class Defaulted(val tag: String = tag(), val n: Int = 4)
@@ -102,6 +107,7 @@ fun box(): String {
     if (make(Opened::class.java).o != 0) return "opened"
     if (make(Closed::class.java).c != 0) return "closed"
     if (make(OfSealed::class.java).s != 0) return "sealed"
+    if (make(SealedMatched.Child::class.java).name != null) return "sealed-matched"
     val defaulted = make(OfDefaulted::class.java)
     if (defaulted.tag != "tag" || defaulted.n != 4) return "defaulted"
     if (make(OfOverloaded::class.java).o != 9L) return "overloaded"

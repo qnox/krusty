@@ -120,6 +120,12 @@ impl BodyLowering<'_, '_, '_> {
             | IrExpr::Lambda { .. }
             | IrExpr::KClassLiteral { .. }
             | IrExpr::LocalPropertyReference(_) => any(),
+            // A call through a C function pointer answers at the C signature's result.
+            IrExpr::Checked(checked_op)
+                if let IrCheckedOperation::IndirectCCall { result, .. } = &**checked_op =>
+            {
+                *result
+            }
             IrExpr::Checked(checked_op)
                 if matches!(&**checked_op, IrCheckedOperation::PropertyReference { .. }) =>
             {
@@ -132,6 +138,10 @@ impl BodyLowering<'_, '_, '_> {
                     true => self.module_property_ty(target)?,
                     false => ir.checked_properties.get(target)?.ty,
                 }
+            }
+            // A call asked for the scalar its erased result holds answers that scalar.
+            IrExpr::Call { .. } if self.scalar_reads.call(id).is_some() => {
+                self.scalar_reads.call(id)?
             }
             // A declaration's result, at the type the declaration gives it.
             IrExpr::Call { callee, .. } => match &**callee {
