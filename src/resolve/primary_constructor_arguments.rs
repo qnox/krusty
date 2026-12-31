@@ -90,7 +90,7 @@ impl Checker<'_> {
             // The dispatch instance is uninitialized in `super(…)` arguments. A selected
             // enclosing object or superclass companion is the only constructor-header `this`;
             // a receiver function argument may introduce a still-nearer receiver of its own.
-            self.with_this_unavailable(|c| {
+            self.with_this_unavailable(header_scope, |c| {
                 // Property reads in an anonymous super-constructor argument run at the
                 // construction site. Counting them here would capture an enclosing
                 // instance the anonymous constructor does not use.
