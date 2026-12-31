@@ -347,7 +347,10 @@ impl Checker<'_> {
                             position,
                         });
                     }
-                    checker.expect_default_argument(scope, default, ty);
+                    // A default runs only for an omitted argument, so nothing it proves
+                    // reaches the parameters after it.
+                    let default_scope = scope.child(ScopeKind::Block);
+                    checker.expect_default_argument(&default_scope, default, ty);
                     if matches!(
                         flow,
                         ParameterDefaultFlow::Constructor {
