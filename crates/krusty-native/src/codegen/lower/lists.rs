@@ -471,8 +471,9 @@ pub(super) struct RuntimeEntry<'c> {
 /// read at an `Int` site hands over the number rather than a box the site would unbox, and an
 /// `Int` appended to a list is stored as the number rather than as a box made for it. The twin and
 /// the generic entry do the same thing to any list; only what travels between them differs, so
-/// any list the generic entry handles, the twin handles. `operands` are the physical types of the
-/// call's arguments.
+/// any list the generic entry handles, the twin handles. A set or a map asked for a number is
+/// asked with the number, where the generic entry would be handed a box made only for the
+/// question. `operands` are the physical types of the call's arguments.
 pub(super) fn scalar_entry(
     symbol: &str,
     carried: &[Ty],
@@ -493,6 +494,29 @@ pub(super) fn scalar_entry(
             vec![carried[0], Ty::Int],
             Ty::Boolean,
         ),
+        (
+            "kt_set_contains" | "kt_map_contains_key" | "kt_map_get",
+            [Some(key @ (Ty::Int | Ty::Long))],
+            _,
+        ) => (
+            number_key_entry(symbol, *key)?,
+            vec![carried[0], *key],
+            answer,
+        ),
+        _ => return None,
+    })
+}
+
+/// The entry that asks a set or a map for a key the site holds as a number, without a box made
+/// only to ask with.
+fn number_key_entry(symbol: &str, key: Ty) -> Option<&'static str> {
+    Some(match (symbol, key) {
+        ("kt_set_contains", Ty::Int) => "kt_set_contains_int",
+        ("kt_set_contains", Ty::Long) => "kt_set_contains_long",
+        ("kt_map_contains_key", Ty::Int) => "kt_map_contains_key_int",
+        ("kt_map_contains_key", Ty::Long) => "kt_map_contains_key_long",
+        ("kt_map_get", Ty::Int) => "kt_map_get_int",
+        ("kt_map_get", Ty::Long) => "kt_map_get_long",
         _ => return None,
     })
 }
@@ -680,12 +704,43 @@ impl BodyLowering<'_, '_, '_> {
         Some(property.name.to_string())
     }
 
+    /// `Iterable<T>.toList()`: the runtime's read-only list of the receiver's elements, which is
+    /// the receiver itself when the runtime made it read-only.
+    pub(super) fn iterable_to_list(&mut self, iterable: u32) -> Result<Option<Value>, Unsupported> {
+        let iterable = self.reference(iterable)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.runtime_call("kt_iterable_read_only_list", &[any()], any(), &[iterable])
+    }
+
+    /// `listOf(vararg elements)`: the read-only list over the array it is handed. A call packs an
+    /// array nothing else holds. A callable reference hands over the program's own array whole
+    /// (Kotlin before 2.5), whose later writes the list shows.
     fn list_of(&mut self, elements: u32) -> Result<Option<Value>, Unsupported> {
         let array = self.reference(elements)?;
         if self.terminated {
             return Ok(None);
         }
-        self.runtime_call("kt_list_of", &[any()], any(), &[array])
+        let symbol = if self.packs_a_new_array(elements) {
+            "kt_list_of"
+        } else {
+            "kt_list_viewing"
+        };
+        self.runtime_call(symbol, &[any()], any(), &[array])
+    }
+
+    /// Whether `array` is packed where it is evaluated, so nothing else holds it.
+    fn packs_a_new_array(&self, array: u32) -> bool {
+        match self.file.ir.expr(array) {
+            IrExpr::Vararg { .. } => true,
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.packs_a_new_array(*arg),
+            _ => false,
+        }
     }
 
     /// `listOf(x)`: the one-element array the list needs, since this overload hands over no array.

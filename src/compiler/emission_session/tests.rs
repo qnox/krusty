@@ -2,8 +2,8 @@ use super::*;
 use crate::backend::{Backend, CheckedIrFile};
 use crate::compilation_target::CompilationTarget;
 use crate::features::Session;
-use crate::klib::backend::KlibBackend;
 use crate::klib::write::{KlibPlatform, KlibStamp};
+use crate::klib_writer::backend::KlibBackend;
 use crate::libraries::EmptySymbolSource;
 use crate::source::SourceInput;
 
