@@ -53,9 +53,9 @@ pub(super) struct TransformedSuspensions {
     /// The body is kept for an inlining caller: no transformer runs over it, so the markers it
     /// keeps are written as the `InlineMarker` calls the class file holds.
     kept_for_inlining: bool,
-    /// The first invoke of an inline lambda parameter in a body kept for inlining: kotlinc marks
-    /// the start of every later `Unit`-returning invoke as a suspension point.
-    first_inlined_invoke: Option<ExprId>,
+    /// The invokes of inline lambda parameters in a body kept for inlining, in order: kotlinc marks
+    /// the start of an invoke that follows one returning `Unit` as a suspension point.
+    inlined_order: Vec<ExprId>,
     /// The `nop` of a copied body's closing line, owed to the fall-through return that follows:
     /// kotlinc writes the function's own closing line before it.
     owed_closing_nop: Option<usize>,
@@ -471,6 +471,10 @@ impl Emitter<'_> {
     /// Emit `e`, whose [`Self::erased_suspension_point`] is a point, leaving the point's erased
     /// `Object` result checked by every `!!` between them.
     pub(super) fn emit_erased_suspension(&mut self, e: ExprId, code: &mut CodeBuilder) {
+        if let Some(&(slot, ty)) = self.held_invoke_results.get(&e) {
+            crate::ir_emit::load(ty, slot, code);
+            return;
+        }
         match self.ir.expr(e) {
             IrExpr::NotNullAssert { operand, check } => {
                 let (operand, check) = (*operand, check.clone());
@@ -515,10 +519,12 @@ impl Emitter<'_> {
             return;
         };
         if !self.is_marked(e) {
-            let later = self.transformed_suspensions.first_inlined_invoke != Some(e);
-            if later && result == Ty::Unit {
+            let follows_unit = self.follows_unit_invoke(e);
+            if follows_unit {
                 self.written_suspend_marker(SuspendMarker::BeforeInlineSuspend, code);
-                self.written_suspend_marker(SuspendMarker::BeforeSuspendUnitCall, code);
+                if result == Ty::Unit {
+                    self.written_suspend_marker(SuspendMarker::BeforeSuspendUnitCall, code);
+                }
             }
             return;
         }
@@ -526,6 +532,16 @@ impl Emitter<'_> {
         if result == Ty::Unit || self.ir.logical_type(e) == Some(Ty::Unit) {
             self.emit_suspend_marker(SuspendMarker::BeforeSuspendUnitCall, code);
         }
+    }
+
+    /// Whether `e` is an invoke of an inline lambda parameter that follows one returning `Unit`.
+    fn follows_unit_invoke(&self, e: ExprId) -> bool {
+        let order = &self.transformed_suspensions.inlined_order;
+        order
+            .iter()
+            .position(|&call| call == e)
+            .and_then(|index| index.checked_sub(1))
+            .is_some_and(|previous| self.transformed_result(order[previous]) == Some(Ty::Unit))
     }
 
     /// Whether `e` is an inline call whose body the splice writes into this method: the splice
@@ -607,9 +623,12 @@ impl Emitter<'_> {
             if !self.is_spliced_inline_call(e) {
                 code.inline_call_marker(false);
             }
-        } else if self.transformed_suspensions.kept_for_inlining && result == Ty::Unit {
-            // The invoke of an inline lambda parameter returning `Unit` in a body kept for
-            // inlining: the lambda replaces it, and kotlinc marks where its result is on the stack.
+        } else if self.transformed_suspensions.kept_for_inlining
+            && (result == Ty::Unit || self.follows_unit_invoke(e))
+        {
+            // The invoke of an inline lambda parameter returning `Unit`, or following one, in a
+            // body kept for inlining: the lambda replaces it, and kotlinc marks where its result
+            // is on the stack.
             self.written_suspend_marker(SuspendMarker::AfterInlineSuspend, code);
         }
         if block {
@@ -720,7 +739,7 @@ impl Emitter<'_> {
             placed_lambda: false,
             inline_lambda_frames: None,
             kept_for_inlining: false,
-            first_inlined_invoke: None,
+            inlined_order: Vec::new(),
             owed_closing_nop: None,
         };
         self.suspend_lambda_parameter_reads = machine
@@ -880,7 +899,7 @@ impl Emitter<'_> {
         calls: Vec<ExprId>,
         machine: &TransformedMachine,
     ) {
-        self.transformed_suspensions.first_inlined_invoke = calls.first().copied();
+        self.transformed_suspensions.inlined_order = calls.clone();
         self.transformed_suspensions.inlined = calls.into_iter().collect();
         self.transformed_suspensions.kept_for_inlining = true;
         for read in &machine.block_continuations {
