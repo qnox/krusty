@@ -302,9 +302,7 @@ impl IrFile {
         }) {
             return false;
         }
-        if crate::backend::selected_constructor(self, site, class_id, ctor_params.as_deref())
-            != Some(0)
-        {
+        if self.selected_constructor(site, class_id, ctor_params.as_deref()) != Some(0) {
             return false;
         }
         if not_allocatable

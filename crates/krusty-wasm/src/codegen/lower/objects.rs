@@ -219,7 +219,9 @@ impl Body<'_> {
         if declaration.is_object || declaration.is_companion {
             return Err(format!("construction of the object declaration `{name}`"));
         }
-        let ordinal = krusty::backend::selected_constructor(self.ir, site, class, selected)
+        let ordinal = self
+            .ir
+            .selected_constructor(site, class, selected)
             .ok_or_else(|| format!("a call to an unknown constructor of `{name}`"))?;
         let form = &self.file_classes()?.forms[class as usize];
         let (constructor, params) = match ordinal.checked_sub(1) {

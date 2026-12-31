@@ -2417,16 +2417,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // secondary — a KLIB class, whose parameter list is not an identity once a type parameter
         // is carried — runs the primary. A class that declares secondaries and names none is not
         // guessed.
-        let ordinal =
-            match krusty::backend::selected_constructor(self.file.ir, site, class, selected) {
-                Some(ordinal) => ordinal,
-                None if declaration.secondary_ctors.is_empty()
-                    && self.file.ir.construction_target(site).is_none() =>
-                {
-                    0
-                }
-                None => return Err(declined!("a call to an unknown constructor (`{name}`)")),
-            };
+        let ordinal = match self.file.ir.selected_constructor(site, class, selected) {
+            Some(ordinal) => ordinal,
+            None if declaration.secondary_ctors.is_empty()
+                && self.file.ir.construction_target(site).is_none() =>
+            {
+                0
+            }
+            None => return Err(declined!("a call to an unknown constructor (`{name}`)")),
+        };
         let (constructor, params) = match ordinal.checked_sub(1) {
             // The primary's frame reads each parameter's PHYSICAL type, which a captured `var`'s
             // holder differs from.

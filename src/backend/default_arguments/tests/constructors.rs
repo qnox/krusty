@@ -201,7 +201,7 @@ fn a_construction_reaches_a_constructor_entry_that_fills_and_delegates() {
     assert_eq!(ir.construction_targets[&site], target(1));
     assert_eq!(ir.construction_declared_params(site), None);
     assert_eq!(
-        crate::backend::selected_constructor(&ir, site, class, Some(&[Ty::Int; 3])),
+        ir.selected_constructor(site, class, Some(&[Ty::Int; 3])),
         Some(1)
     );
 }
@@ -260,11 +260,11 @@ fn an_entry_whose_parameter_list_a_declared_constructor_has_is_reached_by_its_pl
     assert_eq!(constructors[0].params, constructors[1].params);
     assert_eq!(ir.construction_targets[&defaulted], target(2));
     assert_eq!(
-        crate::backend::selected_constructor(&ir, defaulted, class, Some(&[Ty::Int; 3])),
+        ir.selected_constructor(defaulted, class, Some(&[Ty::Int; 3])),
         Some(2)
     );
     assert_eq!(
-        crate::backend::selected_constructor(&ir, declared, class, Some(&[Ty::Int; 3])),
+        ir.selected_constructor(declared, class, Some(&[Ty::Int; 3])),
         Some(1)
     );
     assert_eq!(
