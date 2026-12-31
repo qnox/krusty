@@ -800,7 +800,6 @@ compiler/testData/diagnostics/tests/resolve/dslMarker/annotatedTypeArgument.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/insideTopLevelExtensionAnnotatedType.kt
 compiler/testData/diagnostics/tests/resolve/dslMarker/usingWithThis.kt
 compiler/testData/diagnostics/tests/resolve/implicitPropertyTypeThatMakesBehaviorOrderDependantComplexLoops.kt
-compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31670.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31758.kt
 compiler/testData/diagnostics/tests/returnFromDelegatedConstuctor.kt
 compiler/testData/diagnostics/tests/richErrors/diagnostics/classExtendsRichError.kt

@@ -4309,7 +4309,6 @@ compiler/testData/diagnostics/tests/resolve/overloadConflicts/emptyLambdaUnitNoD
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/filteringOutOverrides.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/genericClash.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/genericWithProjection.kt
-compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31670.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31758.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt37692.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsInDifferentPositions.kt
