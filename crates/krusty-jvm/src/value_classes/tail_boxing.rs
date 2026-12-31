@@ -386,6 +386,9 @@ pub(super) fn box_nullable_vc_tail(
             // Branches that all hand over `x`'s carrier, widened to it where the join erased, merge
             // on the carrier: the join is boxed once, as kotlinc does, not each branch.
             if is_tail && carrier_join(ir, inputs, &branches, x) {
+                // An explicit `return` inside the join still hands its own value over boxed: walk
+                // the join as a non-tail so only those returns box, then box the join's value.
+                box_nullable_vc_tail(ir, id, x, inputs, fresh, false);
                 box_wrap(ir, id, x);
                 return;
             }
