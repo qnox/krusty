@@ -93,9 +93,9 @@ fn derived() -> BTreeMap<String, EntryKind> {
     globals
         .into_iter()
         .filter_map(|function| {
-            let kind = if yields.contains(&function) {
-                EntryKind::Yields
-            } else if touches.contains(&function) && calls_back.contains(&function) {
+            let reaches_and_calls_back =
+                touches.contains(&function) && calls_back.contains(&function);
+            let kind = if yields.contains(&function) || reaches_and_calls_back {
                 EntryKind::Yields
             } else if touches.contains(&function) {
                 EntryKind::Locked
