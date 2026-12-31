@@ -186,7 +186,7 @@ fn rewrite(
         });
         ir.set_logical_type(call, pointer);
         ir.call_declared_ret.insert(call, pointer);
-        ir.dispatch_classes.insert(
+        ir.member_dispatch.classes.insert(
             call,
             parameter
                 .non_null()
@@ -272,7 +272,7 @@ fn rewrite(
     });
     ir.set_logical_type(clear, Ty::Unit);
     ir.call_declared_ret.insert(clear, Ty::Unit);
-    ir.dispatch_classes.insert(clear, bridge.scope.classifier);
+    ir.member_dispatch.classes.insert(clear, bridge.scope.classifier);
     stmts.push(clear);
     ir.exprs[expression as usize] = IrExpr::Block { stmts, value };
     ir.set_logical_type(expression, ret);
