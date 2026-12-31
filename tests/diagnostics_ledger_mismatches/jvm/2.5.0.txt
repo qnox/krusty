@@ -5410,7 +5410,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/fromSource/good/returnsI
 compiler/testData/diagnostics/testsWithStdLib/contracts/fromSource/good/variousContracts/newSyntax/functionsWithContract.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/fromStdlib/contractWithSubstitution.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/fromStdlib/fromStandardKt.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/fromStdlib/require.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/classTypeParam.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/extensionOnInterface.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/finalMemberFunction.kt
@@ -5820,7 +5819,6 @@ compiler/testData/diagnostics/testsWithStdLib/targetedBuiltIns/blackListed.kt
 compiler/testData/diagnostics/testsWithStdLib/trailingComma/noDisambiguation.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/assignTry.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/correctSmartcasts.kt
-compiler/testData/diagnostics/testsWithStdLib/tryCatch/falsePositiveSmartcasts.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/tryExpression.kt
 compiler/testData/diagnostics/testsWithStdLib/typealias/exceptionTypeAliasesInvisibleWithApiVersion1_0.kt
 compiler/testData/diagnostics/testsWithStdLib/typealias/typeAliasSamAdapterConstructors.kt
