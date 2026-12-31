@@ -281,6 +281,20 @@ pub(super) fn attach(file: &mut File, src: &str) {
             Decl::Property(p) => {
                 p.decl_line = line_at(p.span.lo);
                 p.accessor_lines = accessor_lines(p, line_at, body_lines);
+                // The implicit setter's value parameter spans the written property type.
+                // Its return belongs to the last type token, before any initializer.
+                if p.is_var && p.setter.is_none() {
+                    if let Some(ty) = &p.ty {
+                        let span = file
+                            .written_type_spans
+                            .get(&ty.span)
+                            .copied()
+                            .unwrap_or(ty.span);
+                        if span.hi > span.lo {
+                            p.accessor_lines.setter_end = line_at(span.hi - 1);
+                        }
+                    }
+                }
             }
         }
     }
