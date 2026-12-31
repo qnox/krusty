@@ -45,6 +45,47 @@ fn execute(program: &Path) -> String {
     String::from_utf8(run.stdout).expect("text output")
 }
 
+/// The platform libraries of the Kotlin/Native distribution the tests run against, as `-l` arguments,
+/// or `None` where there is no distribution or its platform libraries are not provisioned.
+fn platform_library_arguments() -> Option<Vec<String>> {
+    let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE").filter(|root| !root.is_empty())?;
+    let platform = Path::new(&root).join("klib/platform/linux_x64");
+    let libraries = [
+        "org.jetbrains.kotlin.native.platform.posix",
+        "org.jetbrains.kotlin.native.platform.builtin",
+    ]
+    .map(|name| platform.join(name));
+    if !libraries.iter().all(|library| library.exists()) {
+        return None;
+    }
+    Some(
+        libraries
+            .iter()
+            .flat_map(|library| ["-l".to_string(), library.to_string_lossy().into_owned()])
+            .collect(),
+    )
+}
+
+/// `program` run by krusty with each of `switches` and by kotlinc-native: all must print `expected`.
+fn expect_the_same_as_kotlinc_native(program: &str, switches: &[&[&str]], expected: &str) {
+    let Some(libraries) = platform_library_arguments() else {
+        eprintln!("skipping: no Kotlin/Native distribution with platform libraries");
+        return;
+    };
+    let reference = common::kotlinc_native_program_against(&[], program);
+    assert_eq!(reference, expected, "kotlinc-native");
+    for extra in switches {
+        let mut arguments: Vec<&str> = vec!["-target", "linux_x64"];
+        arguments.extend(libraries.iter().map(String::as_str));
+        arguments.extend_from_slice(extra);
+        let Some(output) = run(program, &arguments) else {
+            eprintln!("skipping: no linkable linux_x64 host");
+            return;
+        };
+        assert_eq!(output, expected, "krusty {extra:?}");
+    }
+}
+
 /// The shared portable regression, run through `main` so the program can be compiled by
 /// `krusty kotlinc-native` with and without the switch. The box harness establishes the same
 /// program's result through kotlinc; here it must answer `OK` in both modes.
@@ -213,4 +254,348 @@ fn threads_that_make_short_foreign_calls_and_one_that_blocks_all_finish() {
         };
         assert_eq!(output, "true\ntrue\ntrue\ntrue\n1\n2\n", "{extra:?}");
     }
+}
+
+// PLATFORM-SPECIFIC: `Worker` and the POSIX calls exist only on Native. A singleton is published before
+// its initializer has built it, so a thread that makes a foreign call inside the initializer must keep
+// the lock: the thread that reads the object meanwhile waits for it and sees it complete.
+const INITIALIZER_FOREIGN_CALL_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+import kotlinx.cinterop.*
+import platform.posix.*
+
+val started = AtomicInt(0)
+val finished = AtomicInt(0)
+
+object Slow {
+    var ready = 0
+    init {
+        started.value = 1
+        val fd = open("/dev/null", O_WRONLY)
+        val buf = nativeHeap.allocArray<ByteVar>(1)
+        for (i in 0 until 200_000) write(fd, buf, 1u)
+        close(fd)
+        ready = 42
+    }
+}
+
+fun main() {
+    val main = Worker.current
+    val worker = Worker.start()
+    worker.executeAfter(0) {
+        Slow.ready
+        finished.value = 1
+        main.executeAfter(0) {}
+    }
+    while (started.value == 0) main.park(100, true)
+    println(Slow.ready)
+    while (finished.value == 0) main.park(1_000_000, true)
+    worker.requestTermination(true)
+}
+"#;
+
+#[test]
+fn a_foreign_call_in_an_initializer_does_not_expose_the_half_built_object() {
+    expect_the_same_as_kotlinc_native(
+        INITIALIZER_FOREIGN_CALL_PROGRAM,
+        &[&[][..], &["-Xnative-parallel"][..]],
+        "42\n",
+    );
+}
+
+// PLATFORM-SPECIFIC: `staticCFunction` and the POSIX calls exist only on Native. A foreign call inside an
+// initializer keeps the lock, so a callback from it, which also needs the lock, must run on the lock the
+// thread already holds instead of waiting for itself.
+const INITIALIZER_CALLBACK_PROGRAM: &str = r#"
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+
+object Sorted {
+    val text: String
+    init {
+        val values = nativeHeap.allocArray<IntVar>(5)
+        for (i in 0 until 5) values[i] = (5 - i) * 7 % 11
+        qsort(values, 5u, 4u, staticCFunction { a: COpaquePointer?, b: COpaquePointer? ->
+            val list = ArrayList<Int>()
+            for (k in 0 until 50) list.add(k)
+            a!!.reinterpret<IntVar>().pointed.value - b!!.reinterpret<IntVar>().pointed.value + (list.size - 50)
+        })
+        text = (0 until 5).joinToString(",") { values[it].toString() }
+    }
+}
+
+fun main() { println(Sorted.text) }
+"#;
+
+#[test]
+fn a_callback_from_a_foreign_call_in_an_initializer_runs() {
+    expect_the_same_as_kotlinc_native(INITIALIZER_CALLBACK_PROGRAM, &[&[][..]], "2,3,6,7,10\n");
+}
+
+// PLATFORM-SPECIFIC: `Worker` and the POSIX calls exist only on Native. An initializer's foreign call that
+// blocks until another Kotlin thread acts must not hang the program: a thread that has waited for the
+// lock a while takes it from the thread that kept it, and that thread waits for it when its call returns.
+const INITIALIZER_BLOCKING_CALL_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import kotlin.native.concurrent.Worker
+import kotlinx.cinterop.*
+import platform.posix.*
+
+val ends = nativeHeap.allocArray<IntVar>(2)
+
+object Waits {
+    val answer: Int
+    init {
+        val byte = nativeHeap.allocArray<ByteVar>(1)
+        read(ends[0], byte, 1u)
+        answer = 42
+    }
+}
+
+fun main() {
+    check(pipe(ends) == 0)
+    val worker = Worker.start()
+    worker.executeAfter(0) {
+        write(ends[1], nativeHeap.allocArray<ByteVar>(1), 1u)
+    }
+    println(Waits.answer)
+    worker.requestTermination(true)
+}
+"#;
+
+#[test]
+fn an_initializer_whose_foreign_call_waits_for_another_thread_does_not_hang() {
+    expect_the_same_as_kotlinc_native(INITIALIZER_BLOCKING_CALL_PROGRAM, &[&[][..]], "42\n");
+}
+
+// PLATFORM-SPECIFIC: `Worker` and the POSIX calls exist only on Native. Two objects whose initializers
+// each read the other, with a foreign call in each, built by one thread: the second read finds the
+// first object under construction and sees it as it is, as in Kotlin/Native. Another thread that is
+// not part of the cycle keeps running while both initializers are away in their calls.
+const INITIALIZER_CYCLE_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+import kotlinx.cinterop.*
+import platform.posix.*
+
+val ticks = AtomicInt(0)
+
+fun pause() {
+    val fd = open("/dev/null", O_WRONLY)
+    val buf = nativeHeap.allocArray<ByteVar>(1)
+    for (i in 0 until 20_000) write(fd, buf, 1u)
+    close(fd)
+}
+
+object A { val v: Int; init { pause(); v = B.v + 1 } }
+object B { val v: Int; init { pause(); v = A.v + 1 } }
+
+fun main() {
+    val main = Worker.current
+    val worker = Worker.start()
+    worker.executeAfter(0) {
+        for (i in 0 until 1000) ticks.incrementAndGet()
+        main.executeAfter(0) {}
+    }
+    println(A.v)
+    println(B.v)
+    while (ticks.value < 1000) main.park(1_000_000, true)
+    println(ticks.value)
+    worker.requestTermination(true)
+}
+"#;
+
+#[test]
+fn two_initializers_that_read_each_other_see_the_one_under_construction() {
+    expect_the_same_as_kotlinc_native(
+        INITIALIZER_CYCLE_PROGRAM,
+        &[&[][..], &["-Xnative-parallel"][..]],
+        "2\n1\n1000\n",
+    );
+}
+
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. A library's file initializer sets its flag
+// before it has built the properties, and the loop in it gives the lock up to the other workers
+// every slice, so a worker that finds the flag set must wait for the initializer instead of
+// reading a property that is not built yet.
+const LIBRARY_FILE_INITIALIZER_SOURCE: &str = r#"
+package lib
+
+val table: IntArray = build()
+
+private fun build(): IntArray {
+    val values = IntArray(64)
+    var sum = 0
+    for (i in 0 until 60_000_000) {
+        sum += i
+        values[i and 63] = sum
+    }
+    for (i in 0 until 64) values[i] = i + 1
+    return values
+}
+
+fun first(): Int = table[0]
+"#;
+
+const LIBRARY_FILE_INITIALIZER_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+import kotlin.native.concurrent.*
+import kotlin.concurrent.AtomicInt
+import lib.*
+
+val results = Array(4) { AtomicInt(-9) }
+
+fun main() {
+    val workers = Array(4) { Worker.start() }
+    for (i in 0 until 4) workers[i].executeAfter(0L) { results[i].value = first() }
+    for (worker in workers) worker.requestTermination().result
+    println(results.map { it.value })
+}
+"#;
+
+#[test]
+fn workers_that_read_a_library_property_wait_for_its_file_initializer() {
+    let Some(libraries) = platform_library_arguments() else {
+        eprintln!("skipping: no Kotlin/Native distribution with platform libraries");
+        return;
+    };
+    let work = common::scratch_dir().expect("allocate a scratch directory");
+    let source = work.join("Lib.kt");
+    std::fs::write(&source, LIBRARY_FILE_INITIALIZER_SOURCE).expect("write the library");
+    let library = common::kotlinc_native_library(&[&source], &[], &work.join("lib"));
+    let expected = "[1, 1, 1, 1]\n";
+    let reference =
+        common::kotlinc_native_program_against(&[&library], LIBRARY_FILE_INITIALIZER_PROGRAM);
+    assert_eq!(reference, expected, "kotlinc-native");
+    let library = library.to_string_lossy().into_owned();
+    for extra in [&[][..], &["-Xnative-parallel"][..]] {
+        let mut arguments: Vec<&str> = vec!["-target", "linux_x64"];
+        arguments.extend(libraries.iter().map(String::as_str));
+        arguments.extend(["-l", library.as_str()]);
+        arguments.extend_from_slice(extra);
+        let Some(output) = run(LIBRARY_FILE_INITIALIZER_PROGRAM, &arguments) else {
+            eprintln!("skipping: no linkable linux_x64 host");
+            return;
+        };
+        assert_eq!(output, expected, "krusty {extra:?}");
+    }
+}
+
+// PLATFORM-SPECIFIC: `Worker` and the POSIX calls exist only on Native. A thread that waited for an
+// initializer that then fails reads the state again, so it gets the failure any later reader gets.
+const FAILING_INITIALIZER_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+import kotlinx.cinterop.*
+import platform.posix.*
+
+val started = AtomicInt(0)
+val finished = AtomicInt(0)
+var workerAnswer = ""
+
+object Slow {
+    var ready = 0
+    init {
+        started.value = 1
+        val fd = open("/dev/null", O_WRONLY)
+        val buf = nativeHeap.allocArray<ByteVar>(1)
+        for (i in 0 until 200_000) write(fd, buf, 1u)
+        close(fd)
+        throw IllegalStateException("boom")
+    }
+}
+
+fun touch(): String = try {
+    Slow.ready.toString()
+} catch (e: Throwable) {
+    e::class.simpleName ?: "?"
+}
+
+fun main() {
+    val main = Worker.current
+    val worker = Worker.start()
+    worker.executeAfter(0) {
+        workerAnswer = touch()
+        finished.value = 1
+        main.executeAfter(0) {}
+    }
+    while (started.value == 0) main.park(100, true)
+    val mine = touch()
+    while (finished.value == 0) main.park(1_000_000, true)
+    worker.requestTermination(true)
+    println(listOf(workerAnswer, mine).joinToString(","))
+}
+"#;
+
+#[test]
+fn a_thread_that_waited_for_an_initializer_that_fails_gets_the_failure() {
+    expect_the_same_as_kotlinc_native(
+        FAILING_INITIALIZER_PROGRAM,
+        &[&[][..], &["-Xnative-parallel"][..]],
+        "ExceptionInInitializerError,NoClassDefFoundError\n",
+    );
+}
+
+// A chain of objects that each read the next one is valid at any depth: nothing limits how many
+// initializers a thread is inside.
+const NESTED_INITIALIZERS_PROGRAM: &str = r#"
+fun main() { println(O0.value) }
+object O0 { val value = O1.value + 1 }
+object O1 { val value = O2.value + 1 }
+object O2 { val value = O3.value + 1 }
+object O3 { val value = O4.value + 1 }
+object O4 { val value = O5.value + 1 }
+object O5 { val value = O6.value + 1 }
+object O6 { val value = O7.value + 1 }
+object O7 { val value = O8.value + 1 }
+object O8 { val value = O9.value + 1 }
+object O9 { val value = O10.value + 1 }
+object O10 { val value = O11.value + 1 }
+object O11 { val value = O12.value + 1 }
+object O12 { val value = O13.value + 1 }
+object O13 { val value = O14.value + 1 }
+object O14 { val value = O15.value + 1 }
+object O15 { val value = O16.value + 1 }
+object O16 { val value = O17.value + 1 }
+object O17 { val value = O18.value + 1 }
+object O18 { val value = O19.value + 1 }
+object O19 { val value = O20.value + 1 }
+object O20 { val value = O21.value + 1 }
+object O21 { val value = O22.value + 1 }
+object O22 { val value = O23.value + 1 }
+object O23 { val value = O24.value + 1 }
+object O24 { val value = O25.value + 1 }
+object O25 { val value = O26.value + 1 }
+object O26 { val value = O27.value + 1 }
+object O27 { val value = O28.value + 1 }
+object O28 { val value = O29.value + 1 }
+object O29 { val value = O30.value + 1 }
+object O30 { val value = O31.value + 1 }
+object O31 { val value = O32.value + 1 }
+object O32 { val value = O33.value + 1 }
+object O33 { val value = O34.value + 1 }
+object O34 { val value = O35.value + 1 }
+object O35 { val value = O36.value + 1 }
+object O36 { val value = O37.value + 1 }
+object O37 { val value = O38.value + 1 }
+object O38 { val value = O39.value + 1 }
+object O39 { val value = 39 }
+"#;
+
+#[test]
+fn forty_nested_initializers_run() {
+    expect_the_same_as_kotlinc_native(
+        NESTED_INITIALIZERS_PROGRAM,
+        &[&[][..], &["-Xnative-parallel"][..]],
+        "78\n",
+    );
 }
