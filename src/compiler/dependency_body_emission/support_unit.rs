@@ -122,8 +122,17 @@ pub(super) fn emit_support_unit<'a, B: Backend>(
     let mut root_objects: Vec<_> = if requires_intrinsic_link {
         Vec::new()
     } else {
+        // The intrinsic support unit above may have materialized an object the source also reads.
         root_objects
             .iter()
+            .filter(|object| {
+                !support_state
+                    .materialized_classes
+                    .contains_key(&object.classifier)
+                    && !support_state
+                        .materializing_classes
+                        .contains_key(&object.classifier)
+            })
             .cloned()
             .chain(bound_companions.into_iter().filter(|companion| {
                 !root_objects

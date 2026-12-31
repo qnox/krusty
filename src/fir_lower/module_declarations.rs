@@ -339,7 +339,45 @@ fn accessor_annotations(
         .collect()
 }
 
-fn publish_property(
+/// The construction a compiler plugin wrote with a primary constructor of the module: every
+/// argument given, in parameter order.
+pub(crate) fn publish_module_construction(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    constructor: DeclarationId,
+    args: Vec<crate::ir::ExprId>,
+) -> Option<crate::ir::ExprId> {
+    let classifier = index.enclosing_classifier(constructor)?.classifier;
+    let parameters = index
+        .signature(constructor)?
+        .parameters
+        .iter()
+        .map(|parameter| parameter.get())
+        .collect::<Vec<_>>();
+    let in_current_file = ir.class_id_by_name(classifier).is_some();
+    publish_classifier(index, ir, classifier).ok()?;
+    // This file may name the constructor for the first time here, after the pass that records the
+    // constructors its sources reference.
+    publish_constructor(index, ir, constructor).ok()?;
+    let target = super::constructors::module_constructor_target(index, constructor)?;
+    let construction = ir.add_expr(crate::ir::IrExpr::New {
+        internal: classifier,
+        args,
+        ctor_params: (!in_current_file).then(|| parameters.clone()),
+        declared_params: Some(parameters.into_boxed_slice()),
+        ctor_desc: None,
+        external_target: None,
+        defaults: Box::default(),
+        default_prefix_count: 0,
+    });
+    ir.construction_targets.insert(construction, target);
+    ir.module_constructions
+        .selected
+        .insert(construction, constructor);
+    Some(construction)
+}
+
+pub(crate) fn publish_property(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
     target: PropertyId,

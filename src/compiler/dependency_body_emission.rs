@@ -495,12 +495,6 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 .iter()
                 .any(|use_| use_.file.ir.class_id_by_name(object.classifier).is_some())
                 && !redeclared.contains(&object.classifier)
-                && !support_state
-                    .materialized_classes
-                    .contains_key(&object.classifier)
-                && !support_state
-                    .materializing_classes
-                    .contains_key(&object.classifier)
         })
         .collect::<Vec<_>>();
     let mut boxed_arrays: Vec<crate::types::TypeName> = Vec::new();
