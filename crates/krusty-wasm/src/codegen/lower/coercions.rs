@@ -30,11 +30,27 @@ impl Body<'_> {
         if source == target {
             // A value class travels as the object of its own class: an erased reference read as
             // one is asked first.
-            if source == REFERENCE && source_ty.non_null() != target_ty.non_null() {
+            if source == REFERENCE
+                && source_ty.non_null() != target_ty.non_null()
+                && !self.narrows_unchecked
+            {
                 if let Some(structure) = self.boxed_value_class_structure(target_ty) {
                     let heap = HeapType::Concrete(structure);
                     self.keep_reference_that(|body| {
                         body.code.ref_test(true, heap);
+                        Ok(())
+                    })?;
+                }
+            }
+            if source == REFERENCE
+                && source_ty.non_null().is_ty_param()
+                && !self.narrows_unchecked
+                && self.is_classifier_cast(target_ty)
+            {
+                // An erased value read as a class of the program is asked for its layout first.
+                if let Some(structure) = self.class_structure(target_ty.non_null())? {
+                    self.keep_reference_that(|body| {
+                        body.code.ref_test(true, HeapType::Concrete(structure));
                         Ok(())
                     })?;
                 }
@@ -52,7 +68,10 @@ impl Body<'_> {
                 // An erased reference read as `String` or as a class of its own layout, a value
                 // class's box among them, is asked first, as kotlinc-wasm asks it: a value of
                 // another class is a `ClassCastException`, not an engine trap.
-                if source == REFERENCE && target_ty.non_null() == Ty::String {
+                if self.narrows_unchecked {
+                    // kotlinc-wasm narrows an erased operand it did not declare with a type
+                    // parameter by its representation only: a wrong class traps in the cast below.
+                } else if source == REFERENCE && target_ty.non_null() == Ty::String {
                     self.keep_reference_that(|body| body.reference_type_test(Ty::String, true))?;
                 } else if source == REFERENCE && matches!(heap, HeapType::Concrete(_)) {
                     self.keep_reference_that(|body| {
@@ -65,6 +84,7 @@ impl Body<'_> {
             return Ok(());
         }
         match (source, target) {
+            (ValType::Ref { .. }, _) if self.narrows_unchecked => return self.unbox(target_ty),
             (ValType::Ref { .. }, _) => return self.unbox_tested(target_ty),
             (_, ValType::Ref { .. }) if target == REFERENCE => return self.box_value(source_ty),
             _ => {}
