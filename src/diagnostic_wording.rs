@@ -541,6 +541,29 @@ pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
     }
 }
 
+/// `MODIFIER_FORM_FOR_NON_BUILT_IN_SUSPEND`: a call named `suspend` that is not the built-in one,
+/// written as `suspend { … }`, which the modifier form takes over.
+pub(crate) fn modifier_form_for_non_built_in_suspend() -> NamedMessage {
+    NamedMessage {
+        name: names::MODIFIER_FORM_FOR_NON_BUILT_IN_SUSPEND,
+        message: "Calls in the form of 'suspend {}' are deprecated because 'suspend' in this \
+                  context will have the meaning of a modifier. Surround the lambda with \
+                  parentheses: 'suspend({ ... })'."
+            .to_string(),
+    }
+}
+
+/// `NON_MODIFIER_FORM_FOR_BUILT_IN_SUSPEND`: the built-in `suspend` written in any form but the
+/// bare `suspend { … }`.
+pub(crate) fn non_modifier_form_for_built_in_suspend() -> NamedMessage {
+    NamedMessage {
+        name: names::NON_MODIFIER_FORM_FOR_BUILT_IN_SUSPEND,
+        message: "'suspend' function can only be called in the form of a modifier of a lambda: \
+                  suspend { ... }."
+            .to_string(),
+    }
+}
+
 /// `UNDERSCORE_IS_RESERVED`: a declaration named with underscores only and without back-ticks.
 pub(crate) fn underscore_is_reserved() -> NamedMessage {
     NamedMessage {
@@ -769,6 +792,11 @@ pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
 /// kotlinc's text of the diagnostic `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`
 /// turns from a warning into an error.
 pub const SUBCLASS_COMPANION_PROTECTED_MESSAGE: &str = "Using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.";
+
+/// kotlinc's text of `JVM_SERIALIZABLE_LAMBDA_ON_INLINED_FUNCTION_LITERALS`: a lambda or anonymous
+/// function written for an inlined parameter has no class to serialize.
+pub const JVM_SERIALIZABLE_LAMBDA_ON_INLINED_MESSAGE: &str =
+    "'@JvmSerializableLambda' is not applicable to inlined function literals.";
 
 /// `===`/`!==` on operands kotlinc refuses to compare by identity (`FORBIDDEN_IDENTITY_EQUALS`).
 pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {

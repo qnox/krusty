@@ -16,7 +16,7 @@ mod redeclaration;
 mod tailrec;
 
 pub(in crate::resolve) use crate::checker_registry::{
-    FunctionHost, FunctionSubject, Position, Reporter, SourceSpans,
+    FunctionHost, FunctionSubject, LambdaSubject, Position, Reporter, SourceSpans,
 };
 use crate::compilation_target::CompilationTarget;
 
@@ -92,6 +92,7 @@ pub(in crate::resolve) struct ExpressionSubject {
 type ClassCheck = fn(&ClassSubject, &mut Reporter<'_>);
 type FunctionCheck = fn(&FunctionSubject, &mut Reporter<'_>);
 type ExpressionCheck = fn(&ExpressionSubject, &mut Reporter<'_>);
+type LambdaCheck = fn(&LambdaSubject, &mut Reporter<'_>);
 type GroupCheck = fn(&ConflictGroup, &mut Reporter<'_>);
 
 /// The checks one platform runs, per subject kind.
@@ -99,6 +100,7 @@ struct CheckSet {
     class: &'static [ClassCheck],
     function: &'static [FunctionCheck],
     expression: &'static [ExpressionCheck],
+    lambda: &'static [LambdaCheck],
     group: &'static [GroupCheck],
 }
 
@@ -107,6 +109,7 @@ const COMMON_CHECKS: CheckSet = CheckSet {
     class: &[tailrec::check],
     function: &[],
     expression: &[collection_literal::check],
+    lambda: &[],
     group: &[redeclaration::check],
 };
 
@@ -115,6 +118,7 @@ const JVM_CHECKS: CheckSet = CheckSet {
     class: &[],
     function: crate::jvm::declaration_checks::FUNCTION_CHECKS,
     expression: &[],
+    lambda: crate::jvm::declaration_checks::LAMBDA_CHECKS,
     group: &[],
 };
 
@@ -171,6 +175,21 @@ pub(in crate::resolve) fn check_expression(
     }
 }
 
+/// Run every lambda check that applies to `target`.
+pub(in crate::resolve) fn check_lambda(
+    target: CompilationTarget,
+    subject: &LambdaSubject,
+    reporter: &mut Reporter<'_>,
+) {
+    for check in COMMON_CHECKS.lambda.iter().chain(
+        platform_checks(target)
+            .into_iter()
+            .flat_map(|set| set.lambda),
+    ) {
+        check(subject, reporter);
+    }
+}
+
 /// Run every conflict-group check that applies to `target`.
 pub(in crate::resolve) fn check_conflict_group(
     target: CompilationTarget,
@@ -209,6 +228,7 @@ mod tests {
             host,
             is_override: false,
             is_public: true,
+            is_suspend: false,
         }
     }
 

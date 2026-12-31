@@ -370,7 +370,9 @@ impl Checker<'_> {
             LambdaResultConstraint::Fixed(result) | LambdaResultConstraint::Bounded(result) => {
                 result
             }
-            LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => Ty::Unit,
+            LambdaResultConstraint::Open
+            | LambdaResultConstraint::CallOwned
+            | LambdaResultConstraint::Hinted(_) => Ty::Unit,
         };
         let actual = Ty::fun_with_shape(declared.to_vec(), result, 0, false, suspend);
         let expected = Ty::fun_with_shape(expected_values.to_vec(), result, 0, false, suspend);

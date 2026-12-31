@@ -45,6 +45,7 @@ impl Checker<'_> {
             .as_ref()
             .is_none_or(|selected| selected.contains(&p.span));
         self.check_accessor_annotations(scope, p);
+        self.check_inline_property_context_parameters(scope, p);
         let suppression_depth = self.check_top_level_property_annotation_applications(scope, p);
         // An extension property's own generic type parameters (`val <T> Array<T>.length: Int`)
         // scope over its receiver, declared type, and accessor bodies — bind them (erased) so
@@ -800,6 +801,7 @@ impl Checker<'_> {
                 checker.check_bodyless_property_bounds(scope, bp, declaration);
                 return;
             }
+            checker.check_inline_property_context_parameters(scope, bp);
             let property_suppression_depth = checker.push_property_declaration_policies(
                 scope,
                 &bp.annotations,
