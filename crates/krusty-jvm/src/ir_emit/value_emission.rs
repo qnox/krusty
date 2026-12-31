@@ -74,7 +74,7 @@ impl super::Emitter<'_> {
                 .source_line(e)
                 .filter(|&line| line != 0)
                 .map(|line| self.mapped_expression_line(e, line));
-            self.discarded_values.dropped(line);
+            self.operand_lines.discarded_values.dropped(line);
         }
         // A `Companion` field this class may not read is read through the accessor the plan
         // placed for it.
