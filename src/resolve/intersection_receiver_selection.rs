@@ -141,6 +141,18 @@ impl Checker<'_> {
         }
     }
 
+    /// The incomparable types a smart cast proved for the value `read` reads; nothing for a
+    /// computed value, whose own inferred type is all it has.
+    pub(super) fn smart_cast_intersection(
+        &self,
+        scope: &CheckerScope<'_>,
+        read: ExprId,
+    ) -> Vec<Ty> {
+        self.flow_read_path(read)
+            .map(|path| self.lookup_intersection_narrowing(scope, &path))
+            .unwrap_or_default()
+    }
+
     /// The constituents of the intersection `receiver` is known to have: its own inferred
     /// intersection, else the incomparable types a smart cast proved for its access path.
     pub(super) fn explicit_receiver_intersection(
@@ -152,9 +164,7 @@ impl Checker<'_> {
         if inferred.len() > 1 {
             return inferred;
         }
-        self.flow_read_path(receiver)
-            .map(|path| self.lookup_intersection_narrowing(scope, &path))
-            .unwrap_or_default()
+        self.smart_cast_intersection(scope, receiver)
     }
 
     fn intersection_member_result(

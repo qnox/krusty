@@ -145,8 +145,7 @@ impl Checker<'_> {
                 );
                 // A left operand cast to an unrelated nullable type joined at its declared type,
                 // which the null test reads with no cast.
-                if lt0.is_nullable() && !self.explicit_receiver_intersection(scope, lhs).is_empty()
-                {
+                if lt0.is_nullable() && !self.smart_cast_intersection(scope, lhs).is_empty() {
                     self.record_unnarrowed_argument(scope, lhs, lt0, Ty::nullable(joined));
                 }
                 // A constant fallback takes the type the join adapted it to (`n ?: if (c) 0 else 1`

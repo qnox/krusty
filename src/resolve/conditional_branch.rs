@@ -677,7 +677,7 @@ impl Checker<'_> {
             .iter()
             .map(|&(branch, ty)| {
                 let value = branch_value_expression(self.file, branch);
-                let flow = self.explicit_receiver_intersection(scope, value);
+                let flow = self.smart_cast_intersection(scope, value);
                 // The value was tested non-null where its branch type is (an elvis left side).
                 let flow = flow.into_iter().map(|constituent| {
                     if ty.is_nullable() {
