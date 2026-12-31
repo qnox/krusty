@@ -459,7 +459,7 @@ impl BodyLowering<'_, '_, '_> {
         steps: fn(&krusty::ir::IrActivationTriggers) -> &[IrClassActivationStep],
     ) -> Result<(), Unsupported> {
         if let Some(initializer) = self.file.ir.enum_initializers().get(&class) {
-            let function = self.file.functions[*initializer as usize]
+            let function = self.file.functions[initializer.function as usize]
                 .ok_or("an enum initializer without an emitted body")?;
             let function = self.func_ref(function);
             self.emit_call(function, &[])?;

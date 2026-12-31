@@ -202,12 +202,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         class: ClassId,
         build: &mut dyn FnMut(&mut Self) -> Result<(), Unsupported>,
     ) -> Result<(), Unsupported> {
-        let flag = *self
+        let flag = self
             .file
             .ir
-            .enum_initialized_flags()
+            .enum_initializers()
             .get(&class)
-            .ok_or_else(|| declined!("an enum initializer without its flag"))?;
+            .ok_or_else(|| declined!("an enum initializer without its flag"))?
+            .initialized_flag;
         let slot = self.file.statics[flag as usize];
         self.guarding_initializer(&mut |body, retry| {
             let address = body.data_address(slot);

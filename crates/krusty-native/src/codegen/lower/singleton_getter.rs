@@ -43,7 +43,7 @@ impl<'a> FileLowering<'a> {
         // and its own flag keeps that second call from starting the enum again.
         let enclosing_enum = owner
             .and_then(|owner| self.ir.enum_initializers().get(&owner))
-            .and_then(|&initializer| self.functions[initializer as usize]);
+            .and_then(|initializer| self.functions[initializer.function as usize]);
         let activate_owner = owner.filter(|&owner| {
             let declaration = &self.ir.classes[owner as usize];
             !model::is_enum(declaration)

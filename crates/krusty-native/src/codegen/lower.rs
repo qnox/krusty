@@ -449,7 +449,7 @@ pub fn lower_file(
     let initialized_enum: HashMap<_, _> = ir
         .enum_initializers()
         .iter()
-        .map(|(&class, &initializer)| (initializer as usize, class))
+        .map(|(&class, initializer)| (initializer.function as usize, class))
         .collect();
     for index in leaf_inlining::first_lowered(ir) {
         lowering.define_function(index, initialized_enum.get(&index).copied())?;
