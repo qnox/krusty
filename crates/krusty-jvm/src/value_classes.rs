@@ -50,6 +50,7 @@ mod reference_returns;
 mod representation;
 mod result_tail_boxing;
 mod return_unboxing;
+mod round_trip_casts;
 mod sam_names;
 mod sole_property_concat;
 mod source_call_parameters;
@@ -1145,7 +1146,7 @@ pub(crate) fn lower_value_classes(
     // A NON-value class whose primary ctor has a value-class-typed param gets kotlinc's private-primary +
     // synthetic marker accessor ABI — recorded BEFORE erasure loses the value-class identity of the param.
     // Which slots count is `hidden_constructors::selecting_slots`.
-    let mut value_param_ctors: Vec<(TypeName, Vec<Ty>)> = Vec::new();
+    let mut value_param_ctors: Vec<(TypeName, bool, Vec<Ty>)> = Vec::new();
     for c in ir.classes.iter_mut() {
         if !c.is_value
             && !c.is_object
@@ -1154,7 +1155,7 @@ pub(crate) fn lower_value_classes(
         {
             // Capture the DECLARED ctor param types before the erase below rewrites them — the
             // class metadata constructor record must name the value classes.
-            value_param_ctors.push((c.fq_name, c.ctor_args.iter().map(|a| a.ty).collect()));
+            value_param_ctors.push(hidden_constructors::declared(c, &ir.ctor_visibilities));
         }
         for fld in &mut c.fields {
             fld.ty = erase(&fld.ty, &under);
@@ -1183,12 +1184,11 @@ pub(crate) fn lower_value_classes(
         // A regular class's secondary-`<init>` value-class params erase too (`Test(x: String, s: S)` →
         // `(String, String)`); a value class's own secondary ctors were already consumed into static
         // `constructor-impl`s by `synth_value_members`, so this only touches regular classes.
+        let class_kind = (c.is_enum, c.is_sealed);
         for sc in c.secondary_ctors.iter_mut() {
             // Record the value-class fact BEFORE erasure: it drives kotlinc's private+marker ABI for
             // this constructor (a synthetic marker-disambiguated ctor keeps its own convention).
-            if !sc.synthetic && sc.params.iter().any(hides_constructor) {
-                sc.vc_params = true;
-            }
+            hidden_constructors::mark_secondary(class_kind, sc, hides_constructor);
             parameter_guards::retain_secondary_constructor_guards(sc, &under);
             for parameter in &mut sc.prefix_params {
                 *parameter = erase(parameter, &under);
@@ -1198,10 +1198,7 @@ pub(crate) fn lower_value_classes(
             }
         }
     }
-    for (internal, declared) in value_param_ctors {
-        ir.mark_value_param_ctor_name(internal);
-        ir.record_vc_ctor_declared_params(internal, declared);
-    }
+    hidden_constructors::record_declared(ir, value_param_ctors);
 
     for c in &mut ir.classes {
         let mut method_keys: HashSet<(String, String)> = c
@@ -1282,6 +1279,8 @@ pub(crate) fn lower_value_classes(
             value: Some(arg),
         };
     }
+
+    round_trip_casts::fold(ir, &under);
 
     // A `checkcast X` that is the receiver of an `X.unbox-impl()` must KEEP its value-class type even for
     // an external value class (`((Result)boxed).unbox-impl()`) — `unbox-impl` is invoked on the boxed `X`,
@@ -1822,7 +1821,7 @@ pub(crate) fn lower_value_classes(
                 && !ir
                     .physical_type(*arg)
                     .is_some_and(|physical| physical.is_erased_top())
-                && !boxedness::is_erased_reference_slot_read(&ir.exprs[*arg as usize])
+                && !boxedness::is_erased_reference_slot_read(&ir.exprs[*arg as usize], &under)
                 && !matches!(repr_ctx.repr(*arg), Repr::Boxed(_)) =>
             {
                 let fq_name = type_operand.non_null().obj_internal().unwrap();
