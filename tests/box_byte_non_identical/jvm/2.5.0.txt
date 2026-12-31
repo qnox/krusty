@@ -424,8 +424,6 @@ objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
 operatorConventions/BoundedGenericValueInRangeCheck.kt
 operatorConventions/incDecOnObject.kt
 operatorConventions/kt14201_2.kt
-platformTypes/primitives/dec.kt
-platformTypes/primitives/inc.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
 properties/backingField/backingFieldAndPropertyWithTheSameName.kt

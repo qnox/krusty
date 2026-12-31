@@ -5,8 +5,9 @@
 //! declared expected type does not accept `null`. The recorded positions become
 //! `Intrinsics.checkNotNullExpressionValue` on the JVM.
 
-use super::{Checker, CheckerScope, TypeInfo};
-use crate::ast::{Expr, ExprId};
+use super::qualifiers::{incdec_runtime_operands, QualifierInput};
+use super::{Checker, CheckerScope, ExprLowering, IncDecSite, TypeInfo};
+use crate::ast::{Expr, ExprId, Stmt};
 use crate::symbol_resolver::ResolvedMember;
 use crate::types::{Ty, TyKind};
 
@@ -220,6 +221,48 @@ impl Checker<'_> {
     ) {
         self.record_flexible_call_inputs(index, Some(receiver), false);
         self.resolved_calls.insert(index, target);
+    }
+
+    /// Publishes which operands of the expanded `++`/`--` block `e` are evaluated once.
+    pub(super) fn record_incdec_access_operands(&mut self, scope: &CheckerScope<'_>, e: ExprId) {
+        if let Some(access) = self.file.incdec_accesses.get(&e) {
+            let runtime_operands = incdec_runtime_operands(self.file, access, |operand| {
+                self.qualifier(scope, QualifierInput::Expression(operand))
+            });
+            self.expr_lowers
+                .insert(e, ExprLowering::IncDecAccessOperands(runtime_operands));
+        }
+    }
+
+    /// The type of the checked block `e`. A postfix `++`/`--` over a platform value commits the
+    /// value it keeps to the operator's receiver, so the increment's own result is not flexible.
+    pub(super) fn finish_incdec_access(&mut self, e: ExprId, result: Ty) -> Ty {
+        let Some(access) = self
+            .file
+            .incdec_accesses
+            .get(&e)
+            .filter(|access| !access.prefix)
+        else {
+            return result;
+        };
+        let (value, update) = (access.value, access.update);
+        if let (Stmt::Local { init, .. }, Some(resolution)) = (
+            self.file.stmt(value),
+            self.resolved_inc_dec.get(&IncDecSite::Statement(update)),
+        ) {
+            let (init, receiver) = (*init, resolution.receiver_ty);
+            // Only an enhanced result (`ArrayList<Int>.get`) is committed. A flexible one, as of
+            // `Vector<Int>.get`, stays the platform value it is.
+            if !self.has_enhanced_result(init) {
+                return result;
+            }
+            self.narrow_platform_value(receiver, init, PlatformNarrowing::Declaration);
+        }
+        if result.is_platform_nullable() {
+            result.platform_lower_bound()
+        } else {
+            result
+        }
     }
 
     /// Whether `e` produces an enhanced result: a call whose value carries `EnhancedNullability`,
