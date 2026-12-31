@@ -24,6 +24,7 @@ use super::super::super::captures::carried_parameters;
 use super::super::ReferenceDeclaration;
 use super::interface_records::SamDependencyMember;
 use super::*;
+use crate::intrinsics::reflection_types;
 use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
 use krusty::backend::class_tables::module_slots::PlanKey;
 
@@ -680,7 +681,9 @@ impl<'a> FileLowering<'a> {
                         _ => None,
                     };
                     if let Some(reflective_classifiers) = reflective_classifiers {
-                        markers.push(self.import_data("kt_type_kcallable")?);
+                        for marker in reflection_types::CALLABLE_REFERENCE_MARKERS {
+                            markers.push(self.import_data(marker)?);
+                        }
                         markers.push(self.import_data("kt_type_kfunction")?);
                         for identity in reflective_classifiers.iter().copied() {
                             if let Some(marker) = self.type_descriptor(Ty::obj_name(identity))? {
@@ -823,13 +826,10 @@ impl<'a> FileLowering<'a> {
                     bridged_numbers.push((number, declared));
                     continue;
                 }
-                LambdaEntry::Body(slot) => model::Slot::lambda_object_body(slot),
-                LambdaEntry::ModuleFunction(callable) => model::Slot::ModuleFunction(callable),
-                LambdaEntry::ModuleAccessor { property, setter } => {
-                    model::Slot::ModuleAccessor { property, setter }
-                }
+                LambdaEntry::Supplied(entry) => model::Slot::lambda_object_body(entry, number),
             };
         }
+        self.declare_synthesized(itable_template.iter().cloned(), &HashMap::default())?;
         let mut itable = self.table_functions(&itable_template, None)?;
         for number in lambda_numbers {
             itable[number as usize] = thunk;

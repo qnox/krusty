@@ -111,6 +111,7 @@ impl FunctionTypeInvoke {
                 .implementation
                 .unwrap_or(ResolvedFunctionOverrideTarget::External(self.target)),
             implementation_function: member.function,
+            implementation_forwarder: None,
             implementation_owner: member.owner,
             overridden: ResolvedFunctionOverrideTarget::External(self.target),
             overridden_owner: self.owner,

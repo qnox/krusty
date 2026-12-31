@@ -283,6 +283,7 @@ mod tests {
                 crate::fir::ExternalCallableId::from_raw(2),
             ),
             implementation_function: None,
+            implementation_forwarder: None,
             implementation_owner: impl_owner,
             overridden: ResolvedFunctionOverrideTarget::External(external),
             overridden_owner,

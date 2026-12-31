@@ -291,6 +291,28 @@ impl ModuleInterfaces {
         }
     }
 
+    /// What the function, or the property accessor, `key` names takes after the dispatch receiver,
+    /// and answers.
+    pub fn member_carriers(&self, key: PlanKey) -> Option<(Box<[Ty]>, Ty)> {
+        match self.carriers.get(&key)? {
+            Carriers::Function { parameters, result } => Some((parameters.clone(), *result)),
+            Carriers::Property {
+                accessor_parameters,
+                value,
+            } => Some(match key {
+                PlanKey::Setter(_) | PlanKey::DependencySetter(_) => (
+                    accessor_parameters
+                        .iter()
+                        .copied()
+                        .chain([*value])
+                        .collect(),
+                    Ty::Unit,
+                ),
+                _ => (accessor_parameters.iter().copied().collect(), *value),
+            }),
+        }
+    }
+
     /// What a numbered property member's accessors take after the dispatch receiver (its context
     /// parameters, then a member extension's receiver), and the value type they carry.
     pub fn property_carriers(&self, key: PlanKey) -> Option<(&[Ty], Ty)> {

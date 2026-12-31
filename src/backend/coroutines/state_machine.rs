@@ -478,6 +478,7 @@ fn publish_context_override(
             implementation: target.into(),
             implementation_getter: Some(function),
             implementation_setter: None,
+            implementation_forwarder: None,
             implementation_owner: owner,
             overridden: target,
             overridden_owner: wk::continuation(),
@@ -969,6 +970,7 @@ fn publish_resume_entry(
         .push(IrFunctionOverride {
             implementation: target,
             implementation_function: Some(function),
+            implementation_forwarder: None,
             implementation_owner: owner,
             overridden: target,
             overridden_owner: base.resume_entry_owner,
@@ -1095,6 +1097,7 @@ fn publish_resume_with(
         .push(IrFunctionOverride {
             implementation: target,
             implementation_function: Some(function),
+            implementation_forwarder: None,
             implementation_owner: owner,
             overridden: target,
             overridden_owner: wk::continuation(),

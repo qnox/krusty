@@ -17,8 +17,8 @@ pub(super) use published_recheck::published_function_override_matches;
 use super::SymbolTable;
 use crate::fir::{
     DeclarationFlags, DeclarationId, DeclarationKind, ResolvedAppliedClassifier,
-    ResolvedFunctionOverride, ResolvedFunctionOverrideTarget, ResolvedModuleIndex,
-    ResolvedPropertyOverride, ResolvedPropertyOverrideTarget, ResolvedTy,
+    ResolvedFunctionOverride, ResolvedFunctionOverrideTarget, ResolvedInheritedForwarder,
+    ResolvedModuleIndex, ResolvedPropertyOverride, ResolvedPropertyOverrideTarget, ResolvedTy,
 };
 use crate::libraries::{FnKind, FunctionInfo, PropKind, PropertyInfo};
 use crate::module_symbols::ModuleSymbols;
@@ -306,6 +306,18 @@ fn declared_contextless_properties(
         .collect()
 }
 
+/// The properties `owner` declares itself, member extensions included.
+pub(super) fn declared_member_properties(
+    source: &dyn crate::symbol_source::SymbolSource,
+    owner: Ty,
+    name: &str,
+) -> Vec<PropertyInfo> {
+    [false, true]
+        .into_iter()
+        .flat_map(|member_extensions| declared_properties(source, owner, name, member_extensions))
+        .collect()
+}
+
 fn overridable_declared_properties(
     source: &dyn crate::symbol_source::SymbolSource,
     owner: Ty,
@@ -540,10 +552,10 @@ fn inherited_superclass_interfaces(
 fn classifier_inherited_defaults(
     index: &ResolvedModuleIndex,
     source: &dyn SymbolSource,
-    classifier: DeclarationId,
-    properties: &[ResolvedPropertyOverride],
-    functions: &[ResolvedFunctionOverride],
+    (classifier, properties, functions): &inherited_defaults::PlannedOverrides,
+    planned: &[inherited_defaults::PlannedOverrides],
 ) -> (DeclarationId, Vec<crate::fir::ResolvedInheritedDefault>) {
+    let classifier = *classifier;
     let hierarchy = with_function_supertypes(
         source,
         index.classifier_hierarchy(classifier).unwrap_or_default(),
@@ -558,6 +570,7 @@ fn classifier_inherited_defaults(
             superclass_interfaces: &superclass_interfaces,
             functions,
             properties,
+            planned,
         },
     );
     (classifier, defaults)
@@ -1541,7 +1554,7 @@ fn enum_entry_override_plans(
         let implementation_owner = parent_header.classifier.nested_child(entry_name);
         // The entry subclass directly extends the enum. Shift the enum's already-applied hierarchy
         // down one rung so matching sees both enum-declared abstract members and its interfaces.
-        let hierarchy = index
+        let shifted = index
             .classifier_hierarchy(parent)
             .unwrap_or_default()
             .iter()
@@ -1551,6 +1564,9 @@ fn enum_entry_override_plans(
                 depth: supertype.depth.saturating_add(1),
             })
             .collect::<Vec<_>>();
+        // A function-type supertype of the enum stays a callable shape; its `invoke` is declared by
+        // the function classifier, which joins the walk exactly as for any other class.
+        let hierarchy = with_function_supertypes(source, &shifted);
         let mut properties = Vec::new();
         let mut property_seen = HashSet::default();
         let mut functions = Vec::new();
@@ -1743,9 +1759,7 @@ pub(crate) fn publish_checked_local_override_plans(
         let inherited_defaults = plans
             .iter()
             .filter(|(classifier, _, _)| index.inherited_defaults(*classifier).is_none())
-            .map(|(classifier, properties, functions)| {
-                classifier_inherited_defaults(index, &source, *classifier, properties, functions)
-            })
+            .map(|plan| classifier_inherited_defaults(index, &source, plan, &plans))
             .collect::<Vec<_>>();
         (plans, preorders, inherited_defaults)
     };
@@ -1796,6 +1810,10 @@ pub(crate) fn publish_checked_local_override_plans(
     // just corrected; there is no module symbol table copy to follow.
     let _ = publish_inherited_statuses(index, &unpublished);
 
+    let local = plans
+        .iter()
+        .map(|(classifier, _, _)| *classifier)
+        .collect::<Vec<_>>();
     for (classifier, properties, functions) in plans {
         if !index.has_property_override_plan(classifier) {
             index.publish_property_overrides(classifier, properties);
@@ -1804,6 +1822,15 @@ pub(crate) fn publish_checked_local_override_plans(
             index.publish_function_overrides(classifier, functions);
         }
     }
+    let inherited = {
+        let module = crate::fir::StreamedModuleSymbols::for_file(index, source_file);
+        let source = CompositeSource::new(vec![
+            &module as &dyn SymbolSource,
+            platform as &dyn SymbolSource,
+        ]);
+        inherited_forwarders(index, &source, &local)
+    };
+    publish_inherited_forwarders(index, inherited);
 }
 
 fn publish_inherited_statuses(
@@ -2164,9 +2191,7 @@ pub(crate) fn publish_override_plans(index: &mut ResolvedModuleIndex, table: &mu
         let inherited_defaults = plans
             .iter()
             .filter(|(classifier, _, _)| index.classifier_header(*classifier).is_some())
-            .map(|(classifier, properties, functions)| {
-                classifier_inherited_defaults(index, &source, *classifier, properties, functions)
-            })
+            .map(|plan| classifier_inherited_defaults(index, &source, plan, &plans))
             .collect::<Vec<_>>();
         let module_classes = plans
             .iter()
@@ -2235,9 +2260,46 @@ pub(crate) fn publish_override_plans(index: &mut ResolvedModuleIndex, table: &mu
     inherited_status::publish_top_level_statuses(index);
     inherited_status::publish_constructor_statuses(index);
     publish_inherited_visibilities_to_symbols(table, &inherited);
+    let classifiers = plans
+        .iter()
+        .map(|(classifier, _, _)| *classifier)
+        .filter(|classifier| index.classifier_header(*classifier).is_some())
+        .collect::<Vec<_>>();
     for (classifier, properties, functions) in plans {
         index.publish_property_overrides(classifier, properties);
         index.publish_function_overrides(classifier, functions);
+    }
+    let module = ModuleSymbols::new(table);
+    let source = CompositeSource::new(vec![&module as &dyn SymbolSource, table.libraries.as_ref()]);
+    let inherited = inherited_forwarders(index, &source, &classifiers);
+    publish_inherited_forwarders(index, inherited);
+}
+
+/// The delegation forwarders each of `classifiers` inherits as implementations of the interfaces
+/// it adds. They are selected against the published override plans: a member a closer class
+/// overrides is not the forwarder's any more.
+fn inherited_forwarders(
+    index: &ResolvedModuleIndex,
+    source: &dyn SymbolSource,
+    classifiers: &[DeclarationId],
+) -> Vec<(DeclarationId, Vec<ResolvedInheritedForwarder>)> {
+    classifiers
+        .iter()
+        .map(|&classifier| {
+            (
+                classifier,
+                super::interface_delegation::inherited_forwarders(source, index, classifier),
+            )
+        })
+        .collect()
+}
+
+fn publish_inherited_forwarders(
+    index: &mut ResolvedModuleIndex,
+    inherited: Vec<(DeclarationId, Vec<ResolvedInheritedForwarder>)>,
+) {
+    for (classifier, forwarders) in inherited {
+        index.publish_inherited_forwarders(classifier, forwarders);
     }
 }
 

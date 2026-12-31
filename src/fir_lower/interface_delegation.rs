@@ -108,6 +108,72 @@ pub(super) fn predeclare_interface_delegation_fields(
     Ok(())
 }
 
+/// Add the override edges of the interface members each class implements with a forwarder its
+/// superclass generates. A forwarder of this file is named by its method, one of another file by
+/// its identity alone.
+pub(super) fn record_inherited_forwarders(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    methods: &super::delegated_calls::ForwarderMethodMap,
+) -> Result<(), FirFileLoweringFailure> {
+    use super::delegated_calls::DelegatedCallKind;
+    use crate::fir::ResolvedInheritedForwarderDeclarations;
+
+    let mut classifiers = ir
+        .checked_classifier_classes
+        .iter()
+        .map(|(declaration, class)| (*declaration, *class))
+        .collect::<Vec<_>>();
+    classifiers.sort_by_key(|(declaration, _)| declaration.raw());
+    for (declaration, class) in classifiers {
+        let owner = ir.classes[class as usize].fq_name;
+        for inherited in index.inherited_forwarders(declaration) {
+            let missing = || FirFileLoweringFailure::MissingClassifier(declaration);
+            let method = |kind| {
+                methods
+                    .get(&(inherited.forwarder, kind))
+                    .map(|&(class, method)| ir.classes[class as usize].methods[method as usize])
+            };
+            match &inherited.overridden {
+                ResolvedInheritedForwarderDeclarations::Function(overridden) => {
+                    let member = index
+                        .delegated_function(inherited.forwarder)
+                        .ok_or_else(missing)?;
+                    let edges = crate::ir::IrFunctionOverride::from_inherited_function(
+                        inherited,
+                        member,
+                        overridden,
+                        method(DelegatedCallKind::Function),
+                    );
+                    ir.function_overrides
+                        .entry(owner)
+                        .or_default()
+                        .extend(edges);
+                }
+                ResolvedInheritedForwarderDeclarations::Property(overridden) => {
+                    let property = index
+                        .delegated_property(inherited.forwarder)
+                        .ok_or_else(missing)?;
+                    let edges = crate::ir::IrPropertyOverride::from_inherited_property(
+                        inherited,
+                        property,
+                        overridden,
+                        (
+                            method(DelegatedCallKind::PropertyGetter),
+                            method(DelegatedCallKind::PropertySetter),
+                        ),
+                    );
+                    ir.property_overrides
+                        .entry(owner)
+                        .or_default()
+                        .extend(edges);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn finalize_interface_delegations(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
@@ -766,7 +832,7 @@ pub(super) fn delegated_call(
                 .zip(&semantic_parameters)
                 .enumerate()
                 .map(|(ordinal, (declared, semantic))| {
-                    let value = ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1));
+                    let value = forwarded_parameter(ir, ordinal, *semantic);
                     if *semantic != declared.get() {
                         ir.add_expr(IrExpr::type_op(
                             IrTypeOp::ImplicitCoercion,
@@ -827,8 +893,10 @@ pub(super) fn delegated_call(
                 extension_receiver_parameter: None,
                 operator: None,
             },
-            (0..semantic_parameters.len())
-                .map(|ordinal| ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1)))
+            semantic_parameters
+                .iter()
+                .enumerate()
+                .map(|(ordinal, semantic)| forwarded_parameter(ir, ordinal, *semantic))
                 .collect(),
             call.result.get(),
         ),
@@ -882,6 +950,15 @@ pub(super) fn delegated_call(
     } else {
         expression
     })
+}
+
+/// The forwarder's own parameter, read at the type the forwarder declares it with, as a source
+/// call's argument is: a backend boxing it for a generic parameter needs that type, which the
+/// carrier of an unsigned number does not tell.
+fn forwarded_parameter(ir: &mut IrFile, ordinal: usize, semantic: crate::types::Ty) -> u32 {
+    let value = ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1));
+    ir.set_logical_type(value, semantic);
+    value
 }
 
 fn prepend_initializers(ir: &mut IrFile, class: crate::ir::ClassId, stores: Vec<u32>) {

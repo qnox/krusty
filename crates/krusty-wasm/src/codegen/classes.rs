@@ -1950,6 +1950,7 @@ mod tests {
             vec![IrFunctionOverride {
                 implementation: ResolvedFunctionOverrideTarget::External(consumer_id),
                 implementation_function: None,
+                implementation_forwarder: None,
                 implementation_owner: base_owner,
                 overridden: ResolvedFunctionOverrideTarget::Module(CallableId::from_raw(0)),
                 overridden_owner: iface_owner,

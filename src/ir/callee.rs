@@ -252,6 +252,9 @@ pub enum Callee {
         /// super call a compiler plugin synthesizes. A target realizes a dependency holder's
         /// physical entry from the external case.
         declaration: Option<crate::fir::ResolvedFunctionOverrideTarget>,
+        /// Set where `owner`, or a class above it, supplies the selected interface member by
+        /// delegation: `params` and `ret` are then the generated forwarder's own.
+        delegated_results: Option<IrForwarderResults>,
         /// Final semantic parameter ordinals omitted at the checked call site.
         defaults: Vec<u32>,
         source_member: Option<crate::libraries::SourceMember>,
@@ -325,6 +328,17 @@ pub enum IrSuperCallKind {
     PropertySetter(crate::fir::PropertyId),
 }
 
+/// The Kotlin results an interface-delegation forwarder stands between. A target may carry the
+/// forwarder's result the way a member it overrides does, and reads that from the declarations:
+/// the types a call carries may already be the target's own representation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IrForwarderResults {
+    /// The result the forwarder declares.
+    pub declared: crate::types::Ty,
+    /// The results the members it overrides declare, before any substitution.
+    pub overridden: Box<[crate::types::Ty]>,
+}
+
 /// The member a [`Callee::Virtual`] dispatches to, as the frontend selected it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IrVirtualTarget {
@@ -338,6 +352,7 @@ pub enum IrVirtualTarget {
     DelegatedFunction {
         member: crate::fir::ResolvedDelegatedMemberId,
         overridden: crate::fir::ResolvedFunctionOverrideTarget,
+        results: IrForwarderResults,
         /// Checked type arguments for the forwarder's own declared type parameters.
         type_arguments: Box<[crate::types::Ty]>,
     },
@@ -345,6 +360,7 @@ pub enum IrVirtualTarget {
     DelegatedPropertyGetter {
         member: crate::fir::ResolvedDelegatedMemberId,
         overridden: crate::fir::ResolvedPropertyOverrideTarget,
+        results: IrForwarderResults,
         /// Checked type arguments for the forwarder's own declared type parameters.
         type_arguments: Box<[crate::types::Ty]>,
     },

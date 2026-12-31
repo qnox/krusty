@@ -21,7 +21,7 @@ use krusty::fx_hash::HashMap;
 
 use krusty::backend::class_tables::module_interfaces::ModuleInterfaces;
 use krusty::backend::class_tables::module_slots::{carried, PlanKey};
-use krusty::backend::class_tables::planned_itable::InterfaceEntry;
+use krusty::backend::class_tables::planned_itable::{InterfaceEntry, ModuleBody};
 use krusty::backend::class_tables::{function_key, Slot};
 use krusty::backend::interface_identity::{member_identity, property_member_identity};
 use krusty::backend::{BackendCallableFact, CheckedBackendCallables, DependencyExportSignatures};
@@ -520,40 +520,49 @@ impl FileRecorder<'_, '_, '_> {
                 .map(Some)
             }
             InterfaceEntry::Slot(slot) => self.slot_entry(slot).map(Some),
-            InterfaceEntry::ModuleAccessor { property, setter } => {
-                let (operands, value) = self
-                    .recording
-                    .numbers
-                    .property_carriers(if *setter {
-                        PlanKey::Setter(*property)
-                    } else {
-                        PlanKey::Getter(*property)
-                    })
-                    .ok_or("an interface property default of another file with no carriers")?;
-                let (params, result) =
-                    operand_accessor_types(operands.iter().copied(), value, *setter);
-                let signature = member_signature(&params, result)?;
-                let function = self.program.callables.module_accessor_index(
-                    *property,
-                    *setter,
-                    self.program.module,
-                );
-                Ok(Some((function, signature)))
+            InterfaceEntry::Module(body) => {
+                let (params, result) = self.module_body_carriers(*body)?;
+                self.module_body(*body, (&params, result)).map(Some)
             }
-            InterfaceEntry::ModuleFunction(callable) => {
-                let (params, result) = self
-                    .recording
-                    .numbers
-                    .function_carriers(PlanKey::Callable(*callable))
-                    .ok_or("an interface default of another file with no carriers")?;
-                let signature = member_signature(params, result)?;
-                let function = self
-                    .program
-                    .callables
-                    .module_index(*callable, self.program.module);
-                Ok(Some((function, signature)))
+            InterfaceEntry::ModuleBridge {
+                parameters,
+                result,
+                body,
+            } => {
+                let (params, answered) = self.module_body_carriers(*body)?;
+                let implementation = self.module_body(*body, (&params, answered))?;
+                self.thunk((parameters, *result), (&params, answered), implementation)
+                    .map(Some)
             }
         }
+    }
+
+    fn module_body_carriers(&self, body: ModuleBody) -> Result<(Box<[Ty]>, Ty), Unsupported> {
+        self.recording
+            .numbers
+            .member_carriers(body.member())
+            .ok_or_else(|| "an interface default of another file with no carriers".into())
+    }
+
+    /// The function another file of the module defines `body` as, which takes and answers
+    /// `carried`.
+    fn module_body(
+        &mut self,
+        body: ModuleBody,
+        carried: (&[Ty], Ty),
+    ) -> Result<Placed, Unsupported> {
+        let signature = member_signature(carried.0, carried.1)?;
+        let function = match body {
+            ModuleBody::Function(callable) => self
+                .program
+                .callables
+                .module_index(callable, self.program.module),
+            ModuleBody::Accessor { property, setter } => self
+                .program
+                .callables
+                .module_accessor_index(property, setter, self.program.module),
+        };
+        Ok((function, signature))
     }
 
     /// Whether class slot `slot` of this class is abstract: no body stands there.
@@ -768,6 +777,18 @@ impl FileRecorder<'_, '_, '_> {
                     self.program.runtime.unit_object(self.program.module),
                 ));
             }
+            ([scalar], [reference])
+                if *reference == REFERENCE && !matches!(scalar, ValType::Ref { .. }) =>
+            {
+                adapters.result = Some(ResultAdapter::Unbox(
+                    self.box_of(declared.1, *scalar)?
+                        .ok_or_else(unadapted)?
+                        .adapter(),
+                ));
+            }
+            // An implementation answering a type argument bound to `Unit` leaves the object, which
+            // a member returning `Unit` does not answer.
+            ([], [ValType::Ref { .. }]) if declared.1 == Ty::Unit => {}
             // An override returning `Nothing` never returns, so whatever carrier the declared result has
             // is never produced.
             ([_], []) if implemented.1 == Ty::Nothing => adapters.diverges = true,
@@ -914,6 +935,15 @@ impl FileRecorder<'_, '_, '_> {
                     (signature.0.len() + locals.len() - 1) as u32
                 });
                 form.emit_box(&mut code, scratch);
+            }
+            ([_], [ValType::Ref { .. }]) => {
+                let Some(ResultAdapter::Unbox(form)) = adapters.result else {
+                    return Err(unadapted());
+                };
+                form.emit_unbox(&mut code);
+            }
+            ([], [ValType::Ref { .. }]) => {
+                code.drop_();
             }
             ([_], []) if adapters.diverges => {
                 code.unreachable();

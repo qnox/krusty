@@ -410,6 +410,7 @@ mod tests {
                 krusty::fir::CallableId::from_raw(0),
             ),
             implementation_function: None,
+            implementation_forwarder: None,
             implementation_owner: krusty::types::type_name("example/Map"),
             overridden: krusty::fir::ResolvedFunctionOverrideTarget::Module(
                 krusty::fir::CallableId::from_raw(1),

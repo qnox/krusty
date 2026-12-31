@@ -240,6 +240,7 @@ mod tests {
                 implementation: prop_target.into(),
                 implementation_getter: Some(20),
                 implementation_setter: Some(21),
+                implementation_forwarder: None,
                 implementation_owner: deleg,
                 overridden: prop_target,
                 overridden_owner: iface,

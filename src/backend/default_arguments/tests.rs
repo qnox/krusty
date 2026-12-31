@@ -758,6 +758,7 @@ fn record_override(
         .push(crate::ir::IrFunctionOverride {
             implementation: ResolvedFunctionOverrideTarget::Module(implementation),
             implementation_function: None,
+            implementation_forwarder: None,
             implementation_owner: owner,
             overridden: ResolvedFunctionOverrideTarget::Module(overridden),
             overridden_owner: type_name("demo/Base"),
@@ -1332,6 +1333,7 @@ fn shapes_this_lowering_cannot_realize_keep_their_checked_form() {
             realization: crate::libraries::MemberRealization::Dispatch,
             descriptor: String::new(),
             declaration: Some(ResolvedFunctionOverrideTarget::Module(provider)),
+            delegated_results: None,
             defaults: vec![0],
             source_member: None,
         }),

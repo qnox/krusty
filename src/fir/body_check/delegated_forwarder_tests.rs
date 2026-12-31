@@ -45,6 +45,54 @@ fn calls_and_accesses(body: &FirBody) -> Vec<(Option<ResolvedDelegatedMemberId>,
 }
 
 #[test]
+fn a_class_records_the_inherited_forwarders_an_added_interface_is_implemented_by() {
+    let source = r#"
+interface Ops<T> {
+    val slot: T
+    fun accept(x: T): T
+    fun count(): Int
+}
+
+interface Added {
+    val slot: Int
+    fun accept(x: Int): Int
+    fun count(): Int
+}
+
+open class Base(d: Ops<Int>) : Ops<Int> by d
+open class Middle(d: Ops<Int>) : Base(d) {
+    override fun count(): Int = 1
+}
+class Sub(d: Ops<Int>) : Middle(d), Added
+class Same(d: Ops<Int>) : Middle(d), Ops<Int>
+
+fun probe(sub: Sub): Int = sub.accept(1)
+"#;
+    let (_, index) = checked_function_body_with_platform(source, "probe", jvm_stdlib_semantics());
+    let declaration = |name: &str| {
+        index
+            .classifier_declaration(crate::types::type_name(name))
+            .expect("published classifier")
+    };
+    let sub = index.inherited_forwarders(declaration("Sub"));
+    let edges: Vec<_> = sub
+        .iter()
+        .map(|inherited| {
+            (
+                inherited.forwarder.classifier,
+                inherited.owner,
+                inherited.function_targets().count(),
+                inherited.property_targets().count(),
+            )
+        })
+        .collect();
+    let base = (declaration("Base"), crate::types::type_name("Base"));
+    assert_eq!(edges, vec![(base.0, base.1, 0, 1), (base.0, base.1, 1, 0)]);
+    // An interface the superclass already implements adds nothing.
+    assert!(index.inherited_forwarders(declaration("Same")).is_empty());
+}
+
+#[test]
 fn delegated_forwarder_selected_for_direct_and_inherited_receivers_but_stopped_by_override() {
     let source = r#"
 interface Ops<T> {
@@ -164,4 +212,42 @@ fun exercise(list: DelegatedList): Boolean {
         hits.iter().all(|(forwarder, _)| forwarder.is_none()),
         "type-safe collection barriers and renamed builtins must keep their normal policy: {hits:?}"
     );
+}
+
+#[test]
+fn a_super_access_records_the_forwarder_of_the_class_that_delegates() {
+    let source = r#"
+interface Ops<T> {
+    fun accept(x: T): T
+    fun count(): Int
+    var slot: T
+}
+
+open class Base(d: Ops<Int>) : Ops<Int> by d
+open class Middle(d: Ops<Int>) : Base(d) {
+    override fun count(): Int = 1
+}
+class Sub(d: Ops<Int>) : Middle(d) {
+    fun delegated(): Int {
+        super.slot = super.accept(1)
+        return super.slot
+    }
+
+    fun overridden(): Int = super.count()
+}
+"#;
+    let (body, index) =
+        checked_function_body_with_platform(source, "delegated", jvm_stdlib_semantics());
+    let base = index
+        .classifier_declaration(crate::types::type_name("Base"))
+        .expect("Base classifier");
+    let selected: Vec<_> = calls_and_accesses(&body)
+        .iter()
+        .map(|(forwarder, _)| forwarder.map(|id| id.classifier))
+        .collect();
+    assert_eq!(selected, vec![Some(base); 3]);
+
+    let (body, _) =
+        checked_function_body_with_platform(source, "overridden", jvm_stdlib_semantics());
+    assert_eq!(calls_and_accesses(&body), vec![(None, "call")]);
 }

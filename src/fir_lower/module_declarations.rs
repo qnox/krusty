@@ -879,11 +879,15 @@ pub(super) fn publish_referenced(
                 crate::fir::ResolvedFunctionOverrideTarget::External(_) => None,
             }),
     );
-    properties.extend(ir.property_overrides.values().flatten().filter_map(|edge| {
-        match edge.overridden {
-            crate::fir::ResolvedPropertyOverrideTarget::Module(target) => Some(target),
-            crate::fir::ResolvedPropertyOverrideTarget::External(_) => None,
-        }
+    // The same two ends of a property's override.
+    properties.extend(ir.property_overrides.values().flatten().flat_map(|edge| {
+        [edge.implementation.checked(), Some(edge.overridden)]
+            .into_iter()
+            .flatten()
+            .filter_map(|target| match target {
+                crate::fir::ResolvedPropertyOverrideTarget::Module(target) => Some(target),
+                crate::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+            })
     }));
     // Declaration headers for overrides and delegations of sibling-file superclasses, so JVM bridge
     // inheritance deduplication reads the same internal/boxed facts as the superclass's own file.
@@ -909,6 +913,28 @@ pub(super) fn publish_referenced(
                     properties.insert(property);
                 }
             }
+        }
+        for inherited in index.inherited_forwarders(declaration) {
+            callables.extend(
+                inherited
+                    .function_targets()
+                    .filter_map(|target| match target {
+                        crate::fir::ResolvedFunctionOverrideTarget::Module(callable) => {
+                            Some(callable)
+                        }
+                        crate::fir::ResolvedFunctionOverrideTarget::External(_) => None,
+                    }),
+            );
+            properties.extend(
+                inherited
+                    .property_targets()
+                    .filter_map(|target| match target {
+                        crate::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+                            Some(property)
+                        }
+                        crate::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+                    }),
+            );
         }
         for delegation in &header.interface_delegations {
             for member in &delegation.members {

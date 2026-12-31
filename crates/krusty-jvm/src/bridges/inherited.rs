@@ -310,6 +310,9 @@ fn other_file_class_bridges(
             }
         }
     }
+    let (functions, properties) = superclasses.inherited_forwarder_edges(members)?;
+    function_overrides.extend(functions);
+    property_overrides.extend(properties);
 
     let target = BridgeTargetClass {
         fq_name: superclass,

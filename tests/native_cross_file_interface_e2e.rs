@@ -5,14 +5,7 @@
 //! calling file needs nothing but the number, so the interface, its implementors and the caller can
 //! sit in separate files. Each program is first run on the JVM, then on Native.
 
-use crate::common::{expect_box_ok_files_with_stdlib, expect_native_sources, native_decline};
-
-/// The native backend must decline the module `sources` with exactly `reason`.
-fn expect_native_sources_decline_exactly(sources: &[(&str, &str)], reason: &str) {
-    if let Some(said) = native_decline(sources) {
-        assert_eq!(said, reason);
-    }
-}
+use crate::common::{expect_box_ok_files_with_stdlib, expect_native_sources};
 
 /// A portable multi-file program: the JVM answer is established first, then Native must agree.
 fn expect_portable_sources(sources: &[(&str, &str)]) {
@@ -305,8 +298,8 @@ fn a_redeclared_any_member_is_called_through_an_interface_of_another_file() {
 }
 
 #[test]
-fn a_default_reached_through_a_bridge_of_another_file_declines() {
-    let sources: &[(&str, &str)] = &[
+fn a_default_reached_through_a_bridge_of_another_file_answers() {
+    expect_portable_sources(&[
         (
             "box",
             r#"
@@ -336,12 +329,7 @@ fn a_default_reached_through_a_bridge_of_another_file_declines() {
                     }
                 "#,
         ),
-    ];
-    expect_native_sources_decline_exactly(
-        sources,
-        "krusty: the native backend does not support an interface default reached through a \
-         bridge, declared in another file (`demo.IntSource`) yet",
-    );
+    ]);
 }
 
 #[test]

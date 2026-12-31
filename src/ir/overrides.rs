@@ -34,6 +34,8 @@ pub struct IrPropertyOverride {
     /// Common-IR accessors of a compiler-generated implementation (see `IrFunctionOverride`).
     pub implementation_getter: Option<FunId>,
     pub implementation_setter: Option<FunId>,
+    /// As on [`IrFunctionOverride::implementation_forwarder`].
+    pub implementation_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
     pub implementation_owner: TypeName,
     pub overridden: crate::fir::ResolvedPropertyOverrideTarget,
     pub overridden_owner: TypeName,
@@ -64,6 +66,7 @@ impl IrPropertyOverride {
             implementation: edge.implementation.into(),
             implementation_getter: None,
             implementation_setter: None,
+            implementation_forwarder: None,
             implementation_owner: edge.implementation_owner,
             overridden: edge.overridden,
             overridden_owner: edge.overridden_owner,
@@ -97,6 +100,39 @@ impl IrPropertyOverride {
         implementation_getter: Option<FunId>,
         implementation_setter: Option<FunId>,
     ) -> Vec<Self> {
+        Self::from_forwarder(
+            implementation_owner,
+            property,
+            &property.overridden,
+            (implementation_getter, implementation_setter),
+            None,
+        )
+    }
+
+    /// The edges of a class that inherits `property`'s forwarder from `implementation_owner` as
+    /// the implementation of `overridden`.
+    pub fn from_inherited_property(
+        inherited: &crate::fir::ResolvedInheritedForwarder,
+        property: &crate::fir::ResolvedDelegatedProperty,
+        overridden: &[crate::fir::ResolvedDelegatedPropertyDeclaration],
+        accessors: (Option<FunId>, Option<FunId>),
+    ) -> Vec<Self> {
+        Self::from_forwarder(
+            inherited.owner,
+            property,
+            overridden,
+            accessors,
+            Some(inherited.forwarder),
+        )
+    }
+
+    fn from_forwarder(
+        implementation_owner: TypeName,
+        property: &crate::fir::ResolvedDelegatedProperty,
+        overridden: &[crate::fir::ResolvedDelegatedPropertyDeclaration],
+        (implementation_getter, implementation_setter): (Option<FunId>, Option<FunId>),
+        implementation_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
+    ) -> Vec<Self> {
         let Some(first) = property.overridden.first() else {
             return Vec::new();
         };
@@ -109,8 +145,7 @@ impl IrPropertyOverride {
             .map(|receiver| receiver.get());
         let name = property.name.to_string();
         let implementation_mutable = property.setter.is_some();
-        property
-            .overridden
+        overridden
             .iter()
             .map(|overridden| Self {
                 // As for a delegated function, the forwarders realize this exact interface
@@ -119,6 +154,7 @@ impl IrPropertyOverride {
                 implementation: implementation.into(),
                 implementation_getter,
                 implementation_setter,
+                implementation_forwarder,
                 implementation_owner,
                 overridden: overridden.target,
                 overridden_owner: overridden.owner,
@@ -148,6 +184,10 @@ pub struct IrFunctionOverride {
     /// delegation forwarder. Source overrides use their stable callable identity and leave this
     /// empty; backends consume either edge without matching a method by name.
     pub implementation_function: Option<FunId>,
+    /// The interface-delegation forwarder of a superclass that implements the overridden member,
+    /// where the class owning this edge inherits it. `implementation_function` names it too when
+    /// the superclass stands in this file.
+    pub implementation_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
     pub implementation_owner: TypeName,
     pub overridden: crate::fir::ResolvedFunctionOverrideTarget,
     pub overridden_owner: TypeName,
@@ -178,6 +218,7 @@ impl IrFunctionOverride {
         Self {
             implementation: edge.implementation,
             implementation_function: None,
+            implementation_forwarder: None,
             implementation_owner: edge.implementation_owner,
             overridden: edge.overridden,
             overridden_owner: edge.overridden_owner,
@@ -209,6 +250,39 @@ impl IrFunctionOverride {
         member: &crate::fir::ResolvedDelegatedFunction,
         implementation_function: Option<FunId>,
     ) -> Vec<Self> {
+        Self::from_forwarder(
+            implementation_owner,
+            member,
+            &member.overridden,
+            implementation_function,
+            None,
+        )
+    }
+
+    /// The edges of a class that inherits `member`'s forwarder from a superclass as the
+    /// implementation of `overridden`.
+    pub fn from_inherited_function(
+        inherited: &crate::fir::ResolvedInheritedForwarder,
+        member: &crate::fir::ResolvedDelegatedFunction,
+        overridden: &[crate::fir::ResolvedDelegatedFunctionDeclaration],
+        implementation_function: Option<FunId>,
+    ) -> Vec<Self> {
+        Self::from_forwarder(
+            inherited.owner,
+            member,
+            overridden,
+            implementation_function,
+            Some(inherited.forwarder),
+        )
+    }
+
+    fn from_forwarder(
+        implementation_owner: TypeName,
+        member: &crate::fir::ResolvedDelegatedFunction,
+        overridden: &[crate::fir::ResolvedDelegatedFunctionDeclaration],
+        implementation_function: Option<FunId>,
+        implementation_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
+    ) -> Vec<Self> {
         let Some(first) = member.overridden.first() else {
             return Vec::new();
         };
@@ -223,14 +297,14 @@ impl IrFunctionOverride {
         let implementation_result = member.call.result.get();
         let implementation_parameter_identities = member.parameter_identities.to_vec();
         let suspend = member.call.suspend;
-        member
-            .overridden
+        overridden
             .iter()
             .map(|overridden| Self {
                 // The forwarder semantically realizes this exact interface declaration;
                 // `implementation_function` names its generated common-IR body.
                 implementation,
                 implementation_function,
+                implementation_forwarder,
                 implementation_owner,
                 overridden: overridden.target,
                 overridden_owner: overridden.owner,

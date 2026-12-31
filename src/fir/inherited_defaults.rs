@@ -13,25 +13,29 @@ use super::{DeclarationId, ExternalCallableId, ResolvedModuleIndex, ResolvedPara
 use crate::types::{Ty, TypeName};
 
 /// The members each source classifier inherits rather than declares, published by Pass 1: the
-/// interface defaults it inherits without overriding and the dependency superclass members that
-/// implement an interface member it does not override.
+/// interface defaults it inherits without overriding, the dependency superclass members that
+/// implement an interface member it does not override, and the superclass delegation forwarders
+/// that implement one.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct InheritedMembers {
     pub(super) defaults: LayeredMap<DeclarationId, Box<[ResolvedInheritedDefault]>>,
     pub(super) superclass_members:
         LayeredMap<DeclarationId, Box<[super::ResolvedInheritedSuperclassMember]>>,
+    pub(super) forwarders: LayeredMap<DeclarationId, Box<[super::ResolvedInheritedForwarder]>>,
 }
 
 impl InheritedMembers {
     pub(super) fn freeze(&mut self) {
         self.defaults.freeze();
         self.superclass_members.freeze();
+        self.forwarders.freeze();
     }
 
     pub(super) fn fork(&self) -> Self {
         Self {
             defaults: self.defaults.fork(),
             superclass_members: self.superclass_members.fork(),
+            forwarders: self.forwarders.fork(),
         }
     }
 
@@ -47,6 +51,12 @@ impl InheritedMembers {
                     + members.len()
                         * std::mem::size_of::<super::ResolvedInheritedSuperclassMember>()
             }))
+            .chain(
+                self.forwarders
+                    .values()
+                    .flat_map(|forwarders| forwarders.iter())
+                    .map(|forwarder| entry + forwarder.storage_bytes()),
+            )
             .sum()
     }
 }
@@ -115,6 +125,11 @@ pub struct ResolvedInheritedDefault {
     pub parameters: Box<[Ty]>,
     pub parameter_identities: Box<[ResolvedParameterIdentity]>,
     pub result: Ty,
+    /// The results the module declarations' overridden members declare, before any substitution:
+    /// what a function or a getter overrides. A target whose representation of the result depends
+    /// on them (a scalar over a type parameter) reads them here. A setter and a dependency
+    /// declaration, whose provider publishes its physical shape, leave them empty.
+    pub overridden_results: Box<[Ty]>,
     /// The same parameters and result as the classifier sees them through its applied supertype
     /// (`f(value: String): String` for `I<String>`). A realization that specializes the inherited
     /// member declares these; a call to the inherited declaration still uses the declared shape.

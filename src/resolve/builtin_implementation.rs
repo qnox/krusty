@@ -142,6 +142,19 @@ pub(crate) fn record_override_edges(
                 }
             }
         }
+        // So does a forwarder the declaration inherits, for the interfaces the declaration adds.
+        for inherited in index.inherited_forwarders(declaration) {
+            for target in inherited.function_targets() {
+                if let crate::fir::ResolvedFunctionOverrideTarget::External(identity) = target {
+                    record_member(facts, source, identity)?;
+                }
+            }
+            for target in inherited.property_targets() {
+                if let crate::fir::ResolvedPropertyOverrideTarget::External(identity) = target {
+                    record_member(facts, source, identity)?;
+                }
+            }
+        }
         // A classifier that inherits a dependency interface's default body without overriding it
         // dispatches to that declaration (or its holder) from its own class tables, and its
         // compatibility override names the declaration whose annotations it carries.

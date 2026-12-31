@@ -34,8 +34,24 @@ pub struct SourceClassMembers {
     pub property_overrides: Box<[crate::fir::ResolvedPropertyOverride]>,
     /// Interface delegations declared by this classifier in Pass 1.
     pub interface_delegations: Box<[crate::fir::ResolvedInterfaceDelegation]>,
+    /// Superclass delegation forwarders that implement members of the interfaces this classifier
+    /// adds, selected in Pass 1.
+    pub inherited_forwarders: Box<[crate::fir::ResolvedInheritedForwarder]>,
     /// Inherited interface defaults for this classifier selected in Pass 1.
     pub inherited_defaults: Box<[crate::fir::ResolvedInheritedDefault]>,
+}
+
+impl SourceClassMembers {
+    /// The member `forwarder`, one this classifier's interface delegations generate, forwards.
+    pub fn delegated_member(
+        &self,
+        forwarder: crate::fir::ResolvedDelegatedMemberId,
+    ) -> Option<&crate::fir::ResolvedDelegatedMember> {
+        self.interface_delegations
+            .get(forwarder.delegation as usize)?
+            .members
+            .get(forwarder.member as usize)
+    }
 }
 
 /// One instance property a source classifier declares.
@@ -141,6 +157,7 @@ pub(super) fn from_resolved_index(
             .classifier_header(declaration)
             .map(|header| header.interface_delegations.clone())
             .unwrap_or_default(),
+        inherited_forwarders: index.inherited_forwarders(declaration).into(),
         inherited_defaults: index
             .inherited_defaults(declaration)
             .map(|defaults| defaults.to_vec().into_boxed_slice())

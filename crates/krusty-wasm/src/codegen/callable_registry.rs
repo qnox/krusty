@@ -857,6 +857,7 @@ impl CallableRegistry {
         targets: &mut FileCallTargets,
     ) {
         use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
+        use krusty::backend::class_tables::planned_itable::{InterfaceEntry, ModuleBody};
         for expression in krusty::ir::emitted_body_roots(ir)
             .into_iter()
             .flat_map(|root| krusty::ir::value_namespace_expressions(ir, root))
@@ -872,7 +873,14 @@ impl CallableRegistry {
                 continue;
             };
             for (_, entry) in object.entries {
-                if let LambdaEntry::ModuleAccessor { property, setter } = entry {
+                if let LambdaEntry::Supplied(
+                    InterfaceEntry::Module(ModuleBody::Accessor { property, setter })
+                    | InterfaceEntry::ModuleBridge {
+                        body: ModuleBody::Accessor { property, setter },
+                        ..
+                    },
+                ) = entry
+                {
                     targets.module_accessors.insert(
                         (property, setter),
                         self.module_accessor_index(property, setter, wasm),
