@@ -229,7 +229,11 @@ impl Emitter<'_> {
                         self.frame
                             .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
                     });
-                let operand = self.emit_cast_operand(arg, code);
+                let operand = if self.ir.written_casts.contains(&expression) {
+                    self.marking_boxed_operand(arg, |emitter| emitter.emit_cast_operand(arg, code))
+                } else {
+                    self.emit_cast_operand(arg, code)
+                };
                 if let Some(reserved) = reserved {
                     self.frame.leave_temp(reserved);
                 }
@@ -268,6 +272,12 @@ impl Emitter<'_> {
         {
             self.emit_implicit_coercion(arg, type_operand, physical_arg, code);
             return;
+        }
+        // kotlinc marks a written cast's operand once it is evaluated, ahead of its conversion.
+        if matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
+            && self.ir.written_casts.contains(&expression)
+        {
+            self.mark_initializer_start(arg, code);
         }
         match op {
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf if type_operand.is_nullable() => {
@@ -320,6 +330,7 @@ impl Emitter<'_> {
                         semantic_scalar_adapter(semantic_arg, physical_arg),
                     );
                 }
+                self.mark_written_cast_check(expression, code);
                 // Only a written `as` asks `TypeIntrinsics`; a compiler-inserted narrowing (an
                 // `as?` after its `is`) is kotlinc's implicit cast, a plain `checkcast`.
                 if let Some(intrinsic) = self.written_cast_intrinsic(expression, type_operand) {
@@ -579,6 +590,14 @@ impl Emitter<'_> {
                     .has(Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull))
     }
 
+    /// Mark a written cast's own line ahead of its check, once its operand is converted, as
+    /// kotlinc does.
+    fn mark_written_cast_check(&mut self, cast: ExprId, code: &mut CodeBuilder) {
+        if self.ir.written_casts.contains(&cast) {
+            self.mark_expression_start(cast, code);
+        }
+    }
+
     /// kotlinc's `TypeIntrinsics.checkcast` for a non-safe cast to a mutable collection or a
     /// function type.
     fn emit_intrinsic_cast(
@@ -827,6 +846,7 @@ impl Emitter<'_> {
                 self.release_temporary(lease);
             }
         }
+        self.mark_written_cast_check(expression, code);
         // Written `as` casts always emit `checkcast` so `RedundantCheckCast` owns elimination
         // (retaining `this as T` / `this as C` under `"fake"` and casts in reified inline bodies,
         // plus casts to `java/lang/Object` from narrower types). Compiler-inserted non-null casts

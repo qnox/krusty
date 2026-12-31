@@ -490,8 +490,8 @@ mod selected_result_aliases;
 mod selected_result_publication;
 pub(crate) use selected_argument_commitment::SelectedArgumentCommitment;
 use selected_argument_commitment::{
-    indexed_operator_argument_parameters, indexed_operator_argument_slots, CalleeDeclaration,
-    CalleeSignature, SelectedArgumentBinding, SelectedParameters,
+    indexed_operator_argument_slots, CalleeDeclaration, CalleeSignature, IndexedOperatorParameters,
+    SelectedArgumentBinding, SelectedParameters,
 };
 mod erased_overload_keys;
 mod signature_collection;
@@ -13117,7 +13117,9 @@ impl<'a> Checker<'a> {
         } else {
             ErrorProvenance::None
         };
+        let alias = self.aliased_smart_cast(scope, (is_var, declared), init, it);
         let bind = match declared {
+            _ if alias.is_some() => alias.as_ref().map_or(it, |alias| alias.declared),
             Some(d) => {
                 if !deferred {
                     let actual = self.recorded_expression_type_for_expected(scope, init, it, d);
@@ -13224,13 +13226,7 @@ impl<'a> Checker<'a> {
                 implications,
             );
         }
-        if declared.is_none() && !is_var {
-            if let Some(path) = self.visible_value_path(scope, &name) {
-                for constituent in self.inferred_expression_intersection(init) {
-                    scope.narrow_intersection(path.clone(), constituent);
-                }
-            }
-        }
+        self.inherit_initializer_proofs(scope, &name, (is_var, declared), init, alias);
         // A declared type is what the initializer leaves: kotlinc reads `var x: Base = Derived()` as
         // `Base` until an assignment narrows it.
     }
@@ -32724,32 +32720,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn expect_indexed_operator_params(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        params: &[Ty],
-        vararg_index: Option<usize>,
-        set: bool,
-        args: &[ExprId],
-        arg_tys: &[Ty],
-    ) -> bool {
-        let Some(parameters) =
-            indexed_operator_argument_parameters(params, vararg_index, arg_tys.len(), set)
-        else {
-            return false;
-        };
-        for (source, parameter) in parameters.into_iter().enumerate() {
-            let declared = params[parameter];
-            let expected = if vararg_index == Some(parameter) {
-                declared.array_read_elem().unwrap_or(declared)
-            } else {
-                declared
-            };
-            self.expect_call_arg(scope, expected, args[source], arg_tys[source]);
-        }
-        true
-    }
-
     /// Commit the expected type supplied by the selected declaration. Candidate probing is allowed
     /// to leave lambdas and generic-return calls provisional; after selection every argument form,
     /// including a whole-array vararg spread, must pass through this one contextual-typing seam before
@@ -36305,9 +36275,13 @@ impl<'a> Checker<'a> {
                     .call_sig
                     .vararg_index
                     .and_then(|index| index.checked_sub(selected.context_count));
-                if !self
-                    .expect_indexed_operator_params(scope, &params, vararg, false, &indices, &its)
-                {
+                let signature = Some(selected.semantic_signature());
+                let parameters = IndexedOperatorParameters {
+                    params: &params,
+                    vararg,
+                    signature: signature.as_deref(),
+                };
+                if !self.expect_indexed_operator_params(scope, parameters, false, &indices, &its) {
                     return self.set(e, Ty::Error);
                 }
                 if !self.commit_indexed_operator_arguments(
@@ -38824,13 +38798,7 @@ impl<'a> Checker<'a> {
         trailing: Option<ExprId>,
     ) -> Ty {
         let t = {
-            if let Some(access) = self.file.incdec_accesses.get(&e) {
-                let runtime_operands = incdec_runtime_operands(self.file, access, |operand| {
-                    self.qualifier(scope, QualifierInput::Expression(operand))
-                });
-                self.expr_lowers
-                    .insert(e, ExprLowering::IncDecAccessOperands(runtime_operands));
-            }
+            self.record_incdec_access_operands(scope, e);
             // True once a statement always transfers control (`throw`/`return`/break/continue/a
             // `Nothing` call): everything after it — including the trailing value — is unreachable,
             // so the block's type is `Nothing` (it never falls through). Without this, a `try` whose
@@ -39024,6 +38992,7 @@ impl<'a> Checker<'a> {
             t
         };
         self.promote_block_flow(scope);
+        let t = self.finish_incdec_access(e, t);
         self.set(e, t)
     }
 
