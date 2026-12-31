@@ -24,6 +24,7 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Result<Option<Value>, Unsupported> {
         let krusty::ir::IrCheckedOperation::ForeignStructCall {
             target,
+            pointer,
             arguments,
             parameters,
             result,
@@ -35,15 +36,21 @@ impl BodyLowering<'_, '_, '_> {
         else {
             return Err("a checked operation that is not a C struct call".into());
         };
-        let Some(function) = self
-            .file
-            .callables
-            .callable(*target)
-            .and_then(|fact| fact.direct_c_function.as_ref())
-        else {
-            return Err("a C struct call without its direct C function".into());
+        // The C function: a symbol the call names, or the address its pointer holds.
+        let symbol = match pointer {
+            Some(_) => None,
+            None => Some(
+                self.file
+                    .callables
+                    .callable(*target)
+                    .and_then(|fact| fact.direct_c_function.as_ref())
+                    .ok_or_else(|| {
+                        Unsupported::from("a C struct call without its direct C function")
+                    })?
+                    .symbol()
+                    .to_owned(),
+            ),
         };
-        let symbol = function.symbol().to_owned();
         // The scratch memory is as large as the largest struct the call moves.
         let mut scratch = 0u32;
         let mut layouts = Vec::with_capacity(parameters.len());
@@ -92,6 +99,23 @@ impl BodyLowering<'_, '_, '_> {
             let variable = self.declare_value(*result_slot, struct_type)?;
             self.builder.def_var(variable, address);
         }
+
+        // The receiver of a call through a pointer is evaluated before its arguments.
+        let function_address = match pointer {
+            Some(pointer) => {
+                let Some(pointer_type) = self.checked_type(*pointer) else {
+                    return Err("a C call through a pointer of an unknown type".into());
+                };
+                let Some(address) = self.coerce(*pointer, pointer_type)? else {
+                    return Err("a function pointer of `Unit`".into());
+                };
+                if self.terminated {
+                    return Ok(None);
+                }
+                Some(address)
+            }
+            None => None,
+        };
 
         // Evaluate the operands in order, writing each struct to the scratch memory and loading
         // its eightbytes at once, before the next operand can reuse the memory.
@@ -189,14 +213,30 @@ impl BodyLowering<'_, '_, '_> {
                 .returns
                 .push(AbiParam::new(register_type(*second)));
         }
-        let id = self.file.import_signature(&symbol, signature)?;
         let mut registers: Vec<Value> = Vec::new();
-        self.foreign_call(&mut |body| {
-            let func_ref = body.func_ref(id);
-            let call = body.builder.ins().call(func_ref, &values);
-            registers = body.builder.inst_results(call).to_vec();
-            Ok(call)
-        })?;
+        match (&symbol, function_address) {
+            (Some(symbol), _) => {
+                let id = self.file.import_signature(symbol, signature)?;
+                self.foreign_call(&mut |body| {
+                    let func_ref = body.func_ref(id);
+                    let call = body.builder.ins().call(func_ref, &values);
+                    registers = body.builder.inst_results(call).to_vec();
+                    Ok(call)
+                })?;
+            }
+            (None, Some(address)) => {
+                self.foreign_call(&mut |body| {
+                    let signature = body.builder.import_signature(signature.clone());
+                    let call = body
+                        .builder
+                        .ins()
+                        .call_indirect(signature, address, &values);
+                    registers = body.builder.inst_results(call).to_vec();
+                    Ok(call)
+                })?;
+            }
+            (None, None) => return Err("a C struct call without a function".into()),
+        }
         match result_read {
             Some(read) => {
                 for (eightbyte, value) in registers.iter().enumerate() {

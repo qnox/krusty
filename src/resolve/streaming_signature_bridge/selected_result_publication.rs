@@ -218,6 +218,21 @@ impl crate::fir::SelectedResultPublicationSemantics for ProductionSignatureSeman
         publication.is_some_and(|publication| publication.is_open(arguments))
     }
 
+    fn declared_parameter_abbreviations(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        index: u32,
+    ) -> Option<crate::fir::ResolvedTypeAbbreviations> {
+        let (spelled, vararg) =
+            super::declaration_spellings::declared_parameter_spelling(self, declaration, index)?;
+        let ty = self
+            .parameters
+            .get(&declaration)?
+            .get(index as usize)?
+            .get();
+        crate::resolve::declared_abbreviations::of_parameter(&spelled, vararg, ty)
+    }
+
     fn call_result_abbreviations(
         &self,
         origin: crate::fir::OriginId,
