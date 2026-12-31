@@ -47,6 +47,7 @@ use krusty::conformance::{BoxJdkRoots, TestTarget};
 use krusty::kotlin_version::{environment_release, KotlinVersion};
 
 use super::box_inventory;
+use super::box_junit;
 use super::box_jvm_compile::{compile_box_case, CompileFailure, COROUTINE_HELPERS};
 use super::box_ratchet;
 use super::box_reference_classes::{self, refusals, strip_diagnostic_markers, ReferenceFailure};
@@ -829,6 +830,7 @@ fn krusty_rejects_what_kotlinc_rejects_in_its_diagnostics_test_data() {
         )
         .unwrap_or_else(|error| panic!("record the {version} {directory}: {error}"));
     });
+    box_junit::report_rows("diagnostics false accepts", &problems);
     assert!(
         problems.is_empty(),
         "{} diagnostics case(s) disagree with the expectations{}:\n  {}",

@@ -22,6 +22,7 @@ use rayon::prelude::*;
 use krusty::conformance::{BoxJdk, BoxJdkRoots};
 use krusty::kotlin_version::KotlinVersion;
 
+use super::box_junit;
 use super::box_ratchet;
 use super::box_reference_classes;
 use super::common;
@@ -611,6 +612,7 @@ impl Suite {
             "no {label} case passed: check the corpus and the ASM text server"
         );
         let problems: Vec<&String> = tally.fatal.iter().chain(&tally.problems).collect();
+        box_junit::report_rows(label, &problems);
         assert!(
             problems.is_empty(),
             "{} {label} case(s) disagree with {}:\n  {}",
@@ -652,6 +654,7 @@ impl Suite {
                 _ => {}
             }
         }
+        box_junit::report_rows(&format!("{} reference", self.label), &problems);
         assert!(
             problems.is_empty(),
             "{} {} case(s) disagree with the reference compiler:\n  {}",

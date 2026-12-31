@@ -63,6 +63,9 @@ With `KRUSTY_TEST_REPORTS=<directory>` the harness writes what it finds in the f
   box lane also writes `box-<lane>.xml` (`tests/box_junit.rs`) with one test case per corpus case,
   named by its corpus key. A failure's `type` is `outcome-changed`, `stale-expectation` (the message
   names the list to remove the case from) or `invalid-expectation`; a known failure is skipped.
+  The other corpus lanes (diagnostics, CLI, bytecode text and listing, plugin boxes) are one test each
+  that prints a row per case it rejects. Each also writes `corpus-<lane>.xml` with a failed test case
+  per row, of `type` `expectation-mismatch`, so the report names the case and not only the lane.
 - **SARIF** for diagnostics. `scripts/sarif-report.sh` hands `clippy-sarif` the errors of a build that
   did not compile, or the findings `just clippy-baseline-check` rejected. `scripts/run-jvm-build.sh`
   does the same with `errorformat` for the kotlinc and javac errors of a Gradle or Maven build.

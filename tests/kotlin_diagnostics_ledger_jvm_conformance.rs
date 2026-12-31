@@ -41,6 +41,7 @@ use krusty::diag::{DiagnosticKind, DiagnosticName, Severity};
 use krusty::kotlin_version::KotlinVersion;
 
 use super::box_inventory;
+use super::box_junit;
 use super::box_jvm_compile::{
     compile_box_case, recording_diagnostics, CompileFailure, ReportedFile,
 };
@@ -644,6 +645,7 @@ fn krusty_reports_kotlinc_s_diagnostics_in_its_diagnostics_test_data() {
             .unwrap_or_else(|error| panic!("record the {version} {MISMATCHES}: {error}"));
         return;
     }
+    box_junit::report_rows("diagnostics ledger", &rows(&problems));
     assert!(
         problems.is_empty(),
         "{} diagnostics case(s) disagree with {}:\n  {}",
@@ -664,12 +666,39 @@ struct Problem {
     fatal: bool,
 }
 
-fn render(problems: &[Problem]) -> String {
+fn rows(problems: &[Problem]) -> Vec<&str> {
     problems
         .iter()
         .map(|problem| problem.message.as_str())
+        .collect()
+}
+
+fn render(problems: &[Problem]) -> String {
+    rows(problems).join("\n  ")
+}
+
+/// What krusty misses and adds on a case, by name. One name on both sides is a diagnostic at
+/// another range.
+fn differing(absent: &[Entry], added: &[Entry]) -> String {
+    let counted = |what: &str, entries: &[Entry]| {
+        let mut counts = BTreeMap::<&str, usize>::new();
+        for entry in entries {
+            *counts.entry(&entry.name).or_default() += 1;
+        }
+        let names: Vec<String> = counts
+            .into_iter()
+            .map(|(name, count)| match count {
+                1 => name.to_string(),
+                _ => format!("{count} × {name}"),
+            })
+            .collect();
+        (!names.is_empty()).then(|| format!("{what} {}", names.join(", ")))
+    };
+    [counted("misses", absent), counted("adds", added)]
+        .into_iter()
+        .flatten()
         .collect::<Vec<_>>()
-        .join("\n  ")
+        .join("; ")
 }
 
 /// Every disagreement between the run and the listed mismatches. A case the harness could not
@@ -697,7 +726,13 @@ fn judge(cases: &[Case], listed: &BTreeSet<String>, path: &Path) -> Vec<Problem>
                         "{key}: krusty newly gives no ledger on it ({})",
                         first_line(reason)
                     ),
-                    _ => format!("{key}: krusty's diagnostics newly differ from kotlinc's"),
+                    Outcome::Compared(absent, added) => format!(
+                        "{key}: krusty's diagnostics newly differ from kotlinc's ({})",
+                        differing(absent, added)
+                    ),
+                    Outcome::CommandLine(None) | Outcome::Unobservable(_) => {
+                        unreachable!("not a mismatch")
+                    }
                 }));
             }
             outcome if !outcome.mismatched() && listed.contains(key) => {
@@ -998,7 +1033,13 @@ mod tests {
         ]);
         let cases = [
             case("exact.kt", exact()),
-            case("differs.kt", differs()),
+            case(
+                "differs.kt",
+                Outcome::Compared(
+                    vec![entry("A", Some(0..1)), entry("A", Some(2..3))],
+                    vec![entry("B", None)],
+                ),
+            ),
             case(
                 "crash.kt",
                 Outcome::NoLedger("panicked: boom\nat".to_string()),
@@ -1014,7 +1055,7 @@ mod tests {
             judge(&cases, &listed, Path::new("list.txt")),
             vec![
                 problem(
-                    "differs.kt: krusty's diagnostics newly differ from kotlinc's",
+                    "differs.kt: krusty's diagnostics newly differ from kotlinc's (misses 2 × A; adds B)",
                     false
                 ),
                 problem(

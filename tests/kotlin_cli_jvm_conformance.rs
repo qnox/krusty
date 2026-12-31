@@ -25,6 +25,7 @@ use rayon::prelude::*;
 
 use krusty::kotlin_version::KotlinVersion;
 
+use super::box_junit;
 use super::box_ratchet;
 use super::common;
 
@@ -918,6 +919,7 @@ fn krusty_reproduces_kotlincs_cli_test_corpus() {
         passed > 0,
         "no CLI case passed: check the corpus and the krusty binary"
     );
+    box_junit::report_rows("cli", &problems);
     assert!(
         problems.is_empty(),
         "{} CLI corpus case(s) disagree with {}:\n  {}",
@@ -988,6 +990,7 @@ fn the_reference_compiler_reproduces_every_applicable_cli_case() {
             ));
         }
     }
+    box_junit::report_rows("cli reference", &problems);
     assert!(
         problems.is_empty(),
         "the reference compiler disagrees with the CLI corpus runner:\n  {}",
