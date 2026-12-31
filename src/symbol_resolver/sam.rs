@@ -265,7 +265,7 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
     // as kotlinc does; a function type is no SAM interface.
     let hosted_receiver = !target_classifier.represents_function_type()
         && conventions.hosted.as_ref().is_some_and(|queries| {
-            queries.sam_takes_receiver(&crate::plugin_ir::types::class_name(internal))
+            queries.sam_takes_receiver(&crate::plugin_types::class_name(internal))
         });
 
     let mut declarations: Vec<OverrideSlot> = Vec::new();
