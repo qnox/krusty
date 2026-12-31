@@ -9,6 +9,34 @@ pub(super) fn is_non_null_nothing(ty: Ty) -> bool {
 }
 
 impl super::Emitter<'_> {
+    /// `KotlinNothingValueExceptionLowering` follows a call of type `Nothing` with a throw at
+    /// the call's offsets. Where the call was inlined and its body cannot complete, that throw is
+    /// dead code, and its line can survive (see `line_numbers::DeadLine`). A call whose own
+    /// result is `Nothing` marks it where it is inlined; this marks a generic result substituted
+    /// by `Nothing`, which only the coercion around the call records.
+    pub(super) fn mark_dead_bottom_completion(
+        &mut self,
+        producer: ExprId,
+        started_live: bool,
+        code: &mut CodeBuilder,
+    ) {
+        let substituted = matches!(
+            self.ir.expr(producer),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if self.value_ty(*arg) != Ty::Nothing
+        );
+        if !substituted || !started_live || code.can_fall_through() {
+            return;
+        }
+        if let Some(line) = self.ir.source_line(producer).filter(|&line| line != 0) {
+            let restores_line = self.restores_line_after_inline();
+            code.line_after_inlined_exit(restores_line, line);
+        }
+    }
+
     pub(super) fn bottom_value_completes_at(&self, expression: ExprId) -> bool {
         if self.in_default_argument && !self.ir.is_inline_copy(expression) {
             return false;
