@@ -272,7 +272,9 @@ fn rewrite(
     });
     ir.set_logical_type(clear, Ty::Unit);
     ir.call_declared_ret.insert(clear, Ty::Unit);
-    ir.member_dispatch.classes.insert(clear, bridge.scope.classifier);
+    ir.member_dispatch
+        .classes
+        .insert(clear, bridge.scope.classifier);
     stmts.push(clear);
     ir.exprs[expression as usize] = IrExpr::Block { stmts, value };
     ir.set_logical_type(expression, ret);
