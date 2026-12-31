@@ -36,7 +36,7 @@ use executable_owners::local_executable_owner;
 pub use flags::{HeaderParameterFlags, HeaderTypeFlags, HeaderTypeParameterFlags};
 use inventory_args::{header_arenas, stub_build, ClassStubKind, HeaderArenas, StubBuild};
 use nested_classifiers::{
-    bind_companion_identities, bind_parser_identity, classifier_identity, companion_declarations,
+    bind_companion_identities, bind_parser_identity, companion_declarations,
     nested_classifier_owners,
 };
 use type_use_annotations::HeaderTypeUseAnnotationArena;

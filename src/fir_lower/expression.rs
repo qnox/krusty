@@ -405,8 +405,23 @@ impl BodyLowering<'_> {
                             ))
                             .and_then(|callable| self.index.signature(callable.declaration))
                             .map(|signature| signature.result.get()),
-                        crate::fir::FirCallTarget::External { result, .. }
-                        | crate::fir::FirCallTarget::Intrinsic { result, .. }
+                        // Only a declaration that returns a bare type parameter hands the call an
+                        // erased reference to read at the substituted type. An expanded inline body
+                        // leaves its result at the call-site type: no erased slot remains.
+                        crate::fir::FirCallTarget::External {
+                            result,
+                            declared_result,
+                            inline,
+                            ..
+                        } => Some(
+                            declared_result
+                                .filter(|declared| {
+                                    !inline.can_inline() && declared.get().non_null().is_ty_param()
+                                })
+                                .unwrap_or(result)
+                                .get(),
+                        ),
+                        crate::fir::FirCallTarget::Intrinsic { result, .. }
                         | crate::fir::FirCallTarget::Classifier { result, .. } => {
                             Some(result.get())
                         }
@@ -1073,6 +1088,10 @@ impl BodyLowering<'_> {
                         init: Some(lhs_value),
                         named: false,
                     });
+                    // The temporary is a variable declaration: kotlinc restores its line before
+                    // the store, so an inlined call's result adaptation belongs to it, as to a
+                    // source initializer.
+                    self.ir.mark_early_safe_call_result_adaptation(lhs_value);
                     // fir2ir declares the temporary where the elvis starts: for a later link of a
                     // chain, where the chain starts. Its store marks that line, after a multi-line left
                     // side has marked its own.
@@ -2128,6 +2147,8 @@ impl BodyLowering<'_> {
 
     pub(super) fn short_circuit_and(&mut self, lhs: ExprId, rhs: ExprId) -> ExprId {
         let false_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        // As in fir2ir, the constant that decides the result is written where that operand is.
+        self.ir.copy_position(rhs, false_value);
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), rhs), (None, false_value)],
             origin: crate::ir::IrWhenOrigin::Synthesized,
@@ -2141,6 +2162,7 @@ impl BodyLowering<'_> {
 
     pub(super) fn short_circuit_or(&mut self, lhs: ExprId, rhs: ExprId) -> ExprId {
         let true_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        self.ir.copy_position(lhs, true_value);
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), true_value), (None, rhs)],
             origin: crate::ir::IrWhenOrigin::Synthesized,
@@ -2337,6 +2359,10 @@ impl BodyLowering<'_> {
             .ty
             .get();
         let (variable, temporary) = self.value_temporary(receiver_value, receiver_type);
+        // The receiver temporary is a variable declaration: its initializer's inlined result is
+        // adapted after the line comes back, as for the elvis temporary.
+        self.ir
+            .mark_early_safe_call_result_adaptation(receiver_value);
         // The selector executes only on the non-null branch. Publish that data-flow fact as an
         // explicit conversion so nullable primitive receivers are unboxed before their selected
         // operation; a raw nullable-slot read would put a wrapper into a primitive local.

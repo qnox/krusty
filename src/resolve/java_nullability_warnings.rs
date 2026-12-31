@@ -124,18 +124,22 @@ impl Checker<'_> {
         if !takes_function || lambda_literal {
             return;
         }
-        self.java_nullable_arguments.insert(
-            argument.0,
-            JavaNullableArgument {
-                call,
-                span: self.java_operand_span(call, argument),
-                actual,
-                expected,
-                formals: Vec::new(),
-                result: false,
-                function_value: true,
-            },
-        );
+        // The value may itself be `null` according to Java, which is noted as a result.
+        let span = self.java_operand_span(call, argument);
+        let noted =
+            self.java_nullable_arguments
+                .entry(argument.0)
+                .or_insert(JavaNullableArgument {
+                    call,
+                    span,
+                    actual,
+                    expected,
+                    formals: Vec::new(),
+                    result: false,
+                    function_value: false,
+                });
+        noted.call = call;
+        noted.function_value = true;
     }
 
     /// The type of the function value `argument` of function type `actual`: a callable reference
@@ -453,16 +457,20 @@ impl Checker<'_> {
         {
             return;
         }
+        let noted = self.java_nullable_arguments.get(&value.0);
+        let passed = noted.filter(|noted| noted.function_value);
+        let call = passed.map_or(value, |noted| noted.call);
+        let function_value = passed.is_some();
         self.java_nullable_arguments.insert(
             value.0,
             JavaNullableArgument {
-                call: value,
+                call,
                 span: self.file.expr_spans[value.0 as usize],
                 actual,
                 expected,
                 formals: Vec::new(),
                 result: true,
-                function_value: false,
+                function_value,
             },
         );
     }
@@ -546,11 +554,12 @@ impl Checker<'_> {
         for (value, noted) in std::mem::take(&mut self.java_nullable_arguments) {
             // A declared type reaches into a conditional or a vararg, but kotlinc does not judge
             // their parts.
-            if noted.result
-                && (unreported.contains(&ExprId(value))
-                    || self.reads_lambda_input(ExprId(value))
-                        && !self.value_enhancement(ExprId(value)).warns_on_use())
-            {
+            let result = noted.result
+                && !unreported.contains(&ExprId(value))
+                && !(self.reads_lambda_input(ExprId(value))
+                    && !self.value_enhancement(ExprId(value)).warns_on_use());
+            // Where the value itself is not `null`, its inputs can still reject one.
+            if noted.result && !result && !noted.function_value {
                 continue;
             }
             let solutions: HashMap<String, Ty> = self
@@ -569,7 +578,8 @@ impl Checker<'_> {
             let solved = solutions.keys().cloned().collect::<Vec<_>>();
             let expected =
                 crate::types::ty_subst_formals(noted.expected, &solved, &solutions).non_null();
-            let expected = if noted.function_value {
+            let function_value = noted.function_value && !result;
+            let expected = if function_value {
                 let Some(expected) =
                     self.java_nullable_inputs(noted.call, ExprId(value), noted.actual, expected)
                 else {
@@ -584,7 +594,7 @@ impl Checker<'_> {
                 TyKind::Null => "Nothing?".to_string(),
                 TyKind::PlatformNullable(_) => self.java_nullable_name(noted.actual),
                 _ => {
-                    let actual = if noted.function_value {
+                    let actual = if function_value {
                         self.written_function_value_type(ExprId(value), noted.actual)
                     } else {
                         noted.actual
@@ -672,7 +682,12 @@ impl Checker<'_> {
     /// How kotlinc names a flexible type whose Java declaration states a possible `null`.
     fn java_nullable_name(&self, flexible: Ty) -> String {
         let name = self.diagnostic_type_name(flexible, &[flexible]);
-        format!("{}?", name.strip_suffix('!').unwrap_or(&name))
+        let name = name.strip_suffix('!').unwrap_or(&name);
+        if matches!(flexible.non_null().kind(), TyKind::Fun(_)) {
+            format!("({name})?")
+        } else {
+            format!("{name}?")
+        }
     }
 
     /// Report each receiver, written or implicit, that may be `null` by its Java declaration and is used by a

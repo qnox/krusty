@@ -32,6 +32,7 @@ mod local_function_names;
 mod modifier_containing_declarations;
 mod modifier_pairs;
 mod modifier_targets;
+mod nested_classifier_containers;
 mod no_expect_for_actual;
 pub(crate) mod pass_two;
 mod plugin_declarations;
@@ -1352,6 +1353,7 @@ where
             underscore_type_usage::check(&file, diags);
             modifier_containing_declarations::check(&file, &features, diags);
             context_parameter_modifiers::check(&file, diags);
+            nested_classifier_containers::check(&file, &features, diags);
             explicit_api::check(&file, &features, diags);
             // `expect`/`actual` outside a multiplatform project is an ERROR, not a no-op. Accepting
             // it emitted an artifact that could not link: a call to an unmatched `expect fun` was

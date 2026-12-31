@@ -173,8 +173,8 @@ fn is_top_level(file: &File, id: DeclId) -> bool {
 }
 
 /// The declaration containing classifier `id`, when the parser records it: the file, the
-/// classifier whose body declares it, or the enum entry whose body does. A classifier nested in a
-/// local class or an object literal has no recorded owner and is not checked here.
+/// classifier whose body declares it, the enum entry whose body does, or the local class whose body
+/// does. An object literal has no container to check.
 fn classifier_container(file: &File, companions: &Companions, id: DeclId) -> Option<Container> {
     // A local class's companion has no hoisted owner; the class's own edge names it.
     let owner = companions.get(&id).copied();
@@ -186,6 +186,13 @@ fn classifier_container(file: &File, companions: &Companions, id: DeclId) -> Opt
     }
     if file.enum_entry_nested_classifier_owners.contains_key(&id) {
         return Some(ENUM_ENTRY);
+    }
+    let in_local_class = file
+        .local_class_nested
+        .values()
+        .any(|nested| nested.contains(&id));
+    if in_local_class && !file.is_anonymous_object_class(id) {
+        return Some(LOCAL_CLASS);
     }
     let top_level = !file.hoisted_classifier_source_names.contains_key(&id)
         && !file.is_local_declaration(id)
