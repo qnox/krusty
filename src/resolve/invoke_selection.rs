@@ -421,7 +421,7 @@ impl Checker<'_> {
                     call,
                     ProviderMemberFamily {
                         result_constraint: CallResultConstraint::None,
-                        receiver: receiver_ty,
+                        receiver: Some(receiver_ty),
                         members: self
                             .resolver()
                             .member_overloads(receiver_ty, CALLABLE_INVOKE_OPERATOR),

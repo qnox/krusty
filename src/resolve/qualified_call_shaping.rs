@@ -9,21 +9,33 @@
 use super::*;
 
 impl Checker<'_> {
-    /// Type a call's arguments before any candidate is known, holding the result aside.
+    /// Type the arguments of a receiver-less qualified call (`package.name(args)`, or a
+    /// classifier's associated function) against its function family, holding the lambda
+    /// diagnostics aside.
     ///
-    /// This is a PROBE: a lambda is judged with no expected shape, so `flag = true` in a receiver
-    /// lambda has no receiver to resolve against and reports an unresolved reference for a member
-    /// that is perfectly real. The diagnostics are captured the way the bare-name path captures its
-    /// own — a call that never resolves still commits them — and the returned mark is where they
-    /// were taken from, so anything authoritative can be returned there in source order.
-    pub(super) fn probe_argument_types(
+    /// The lambdas take their shape from the candidates and the call's expected result, through
+    /// the same derivation as a provider member family's: judged with no shape, the last
+    /// expression of `p.mine { listOf(1) }` would ignore the `List<Long>` the call owes. The
+    /// returned mark is where the diagnostics were taken from, so anything authoritative can be
+    /// returned there in source order.
+    pub(super) fn probe_function_family_arguments(
         &mut self,
         scope: &CheckerScope<'_>,
-        call: ExprId,
-        args: &[ExprId],
+        (call, name, args): (ExprId, &str, &[ExprId]),
+        (candidates, type_args): (&[crate::libraries::FunctionInfo], &[Ty]),
+        expected: Option<Ty>,
     ) -> (Vec<Ty>, usize) {
         let probe_mark = self.diags.diags.len();
-        let arg_tys = self.arg_tys(scope, args);
+        let family = ProviderMemberFamily {
+            result_constraint: CallResultConstraint::direct(expected),
+            receiver: None,
+            members: candidates.to_vec(),
+        };
+        let arg_tys = self
+            .provider_member_lambda_arg_kinds(scope, call, family, name, args, type_args)
+            .iter()
+            .map(CallArgKind::ty)
+            .collect();
         self.postponed_diagnostics
             .capture_since(call, self.diags, probe_mark);
         (arg_tys, probe_mark)
