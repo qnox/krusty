@@ -11,6 +11,7 @@
 //! library's own is declared in the library too, as cinterop does without platform libraries.
 
 mod callables;
+mod def_exports;
 mod emit;
 mod enums;
 mod headers;
@@ -30,12 +31,14 @@ use std::path::PathBuf;
 use super::compiler_headers::preprocessor_for;
 use super::declarations::parse_with_macros;
 use super::def_file::{CompilerOptions, DefFile};
-use super::model::Origin;
+use super::model::{Origin, Storage};
 use super::preprocessor::IncludeDir;
 use crate::NativeTarget;
 use callables::{function_stubs, global_property, Definition};
+pub(crate) use def_exports::c_compiler;
 use headers::{header_id, header_name, HeaderFilter};
 use krusty::klib::write::{KlibPlatform, KlibStamp, KlibWriter};
+use krusty::kotlin_version::{Quirk, QuirkFixes};
 use mirror::{EnumStyles, Mapper};
 use registry::Registry;
 use stub::Package;
@@ -57,8 +60,25 @@ pub(crate) struct InteropRequest<'a> {
     pub(crate) extra_headers: Vec<String>,
     /// Compiler options given beside the `.def` file (`-compiler-option`), after its own.
     pub(crate) extra_compiler_options: Vec<String>,
+    /// The kotlinc quirks this library is built without: a fixed defect gives the behavior the
+    /// language and the C library say, and an unfixed one reproduces kotlinc-native's cinterop.
+    pub(crate) fixes: QuirkFixes,
     /// The libraries the `.def` file's `depends` names, which declare their own headers' types.
     pub(crate) dependencies: Vec<InteropDependency>,
+    /// What the library does with the C code of its `.def` file.
+    pub(crate) def_code: DefCode,
+}
+
+/// What building a library does with the C code its `.def` file defines functions in.
+#[derive(Clone, Debug)]
+pub(crate) enum DefCode {
+    /// Leave the code out: its functions stay declared but not callable. For a library whose
+    /// functions the program reaches through another library, such as a platform library.
+    Skip,
+    /// Compile the code with this C compiler into machine code shipped in the library. The compiler
+    /// is needed to build the library only; compiling and linking a program that uses it needs none.
+    /// `None` is a build with no compiler found, an error when the code defines a function.
+    Compile(Option<PathBuf>),
 }
 
 /// An interop library this one depends on: what its headers declare is referred to, not declared
@@ -245,19 +265,74 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
             .aliases
             .extend(enums::enum_aliases(&mapper, id).unwrap_or_default());
     }
+    let def_functions: Vec<&str> = registry
+        .functions
+        .iter()
+        .map(|&index| &declarations.functions[index])
+        .filter(|function| {
+            function.has_body
+                && &*function.origin.file == MAIN_FILE
+                && !excluded.contains(&*function.name)
+        })
+        .map(|function| &*function.name)
+        .collect();
+    let def_archive = match (&request.def_code, def_functions.is_empty()) {
+        (DefCode::Skip, _) | (_, true) => None,
+        (DefCode::Compile(None), false) => {
+            return Err(CinteropError(format!(
+                "the .def file defines functions in C ({}), and building the library needs a C \
+                 compiler: install clang (or gcc, for the host's own target) or set \
+                 KRUSTY_CINTEROP_CC. A program that uses the built library needs none",
+                def_functions.join(", ")
+            )));
+        }
+        (DefCode::Compile(Some(compiler)), false) => Some(def_exports::compile(
+            &def_exports::Section {
+                compiler,
+                target: request.target,
+                include_dirs: options.include_dirs.iter().map(PathBuf::from).collect(),
+                system_dirs: request
+                    .system_dirs
+                    .iter()
+                    .filter_map(|dir| match dir {
+                        IncludeDir::Disk(path) => Some(path.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                macros: options.macros.clone(),
+                library: request.unique_name,
+                headers: &header_list,
+                code: &def.code,
+            },
+            &def_functions,
+        )?),
+    };
     for &index in &registry.functions {
         let function = &declarations.functions[index];
         if excluded.contains(&*function.name) {
             continue;
         }
-        let definition = function.has_body.then(|| {
-            if &*function.origin.file == MAIN_FILE {
-                Definition::DefFile
-            } else {
-                Definition::Header
+        // A body in a header leaves a function without a symbol only when its linkage is internal.
+        // An `extern` one (glibc's `extern inline` of `stat`) is still defined by the C library the
+        // program links. `cinterop -Xccall-mode direct` marks it uncallable all the same.
+        let definition = match function.has_body {
+            false => None,
+            true if &*function.origin.file == MAIN_FILE => Some(Definition::DefFile),
+            true if function.storage == Storage::Extern
+                && request.fixes.fixes(
+                    Quirk::NativeCinteropDirectModeLeavesAnExternInlineFunctionUncallable,
+                ) =>
+            {
+                None
             }
-        });
-        if let Ok(stubs) = function_stubs(&mapper, function, definition) {
+            true => Some(Definition::Header),
+        };
+        if let Ok(stubs) = function_stubs(
+            &mapper,
+            function,
+            definition,
+            def_archive.is_some().then_some(request.unique_name),
+        ) {
             contents.functions.extend(stubs);
         }
     }
@@ -366,6 +441,15 @@ pub(crate) fn interop_library(request: InteropRequest<'_>) -> Result<KlibWriter,
     writer.set_property("package", &package);
     writer.add_directory("default/resources");
     writer.add_directory(&format!("default/targets/{konan_target}/included"));
+    if let Some(archive) = def_archive {
+        writer.add_file(
+            &format!(
+                "default/targets/{konan_target}/included/{}.a",
+                request.unique_name
+            ),
+            archive,
+        );
+    }
     writer.add_directory(&format!("default/targets/{konan_target}/native"));
     Ok(writer)
 }

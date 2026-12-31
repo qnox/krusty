@@ -78,5 +78,6 @@ pub(crate) fn serialized_class_contract(
         hidden: declaration_visibility(class.base.flags) == crate::types::Visibility::Private,
         compiled_constructors: Default::default(),
         struct_type: None,
+        struct_layout: None,
     })
 }

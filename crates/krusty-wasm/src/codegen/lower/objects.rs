@@ -1752,8 +1752,8 @@ impl Body<'_> {
     /// interface or an array type of the program or of a library, `String` and `Any` included.
     /// The checker decided the cast is checked and against which type; the test itself is this
     /// generator's, and a classifier it cannot test declines the cast rather than reading the
-    /// value unchecked. A number, a value class and `Unit` are carried as scalars or unboxed
-    /// values, which their own casts read.
+    /// value unchecked. A number, a value class carried as its number and `Unit` are read by their
+    /// own casts; any other value class travels as an object of its class and is tested as one.
     pub(super) fn is_classifier_cast(&self, target: Ty) -> bool {
         let tested = target.non_null();
         if tested.is_array() {
@@ -1765,11 +1765,22 @@ impl Body<'_> {
         matches!(carrier(tested), Ok(Some(ValType::Ref { .. })))
             && tested != Ty::Unit
             && self.classifiers.classifier(name).is_none_or(|fact| {
-                fact.value_declaration.is_none()
-                    && fact.value_underlying.is_none()
-                    // The host owns an external interface's values: `as` leaves them unchecked.
-                    && fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
+                // The host owns an external interface's values: `as` leaves them unchecked.
+                fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
             })
+    }
+
+    /// The structure of `ty`, a value class of this program, whose instances are objects of its
+    /// own class.
+    pub(super) fn boxed_value_class_structure(&self, ty: Ty) -> Option<u32> {
+        let TyKind::Obj(name, _) = ty.non_null().kind() else {
+            return None;
+        };
+        self.classifiers
+            .classifier(name)
+            .is_some_and(|fact| fact.source && fact.value_underlying.is_some())
+            .then(|| self.class_structure(ty.non_null()).ok().flatten())
+            .flatten()
     }
 
     /// The library classifier `ty` names, which no file of the program declares and which has no
@@ -2899,7 +2910,12 @@ impl Body<'_> {
     fn initialize_own_companion(&mut self, class: ClassId) -> Result<(), Unsupported> {
         let declaration = &self.ir.classes[class as usize];
         let step = krusty::ir::IrClassActivationStep::Companion(declaration.fq_name);
-        if declaration.activation.steps.contains(&step) {
+        let wasm = &declaration.activation.wasm;
+        // A class whose construction initializes nothing (a value class of a release that never
+        // initializes its companion by construction) has no companion to reach here.
+        if declaration.activation.steps.contains(&step)
+            && (wasm.before_arguments.contains(&step) || wasm.on_constructor_entry.contains(&step))
+        {
             self.initialize_companion(class)?;
         }
         Ok(())

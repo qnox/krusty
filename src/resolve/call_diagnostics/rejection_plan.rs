@@ -25,7 +25,7 @@ pub(super) struct MappedRejectionCandidate<'f> {
     pub(super) specificity: Vec<Ty>,
     pub(super) omitted_defaults: usize,
     pub(super) generic: bool,
-    pub(super) missing_context: Option<MissingContextParameter>,
+    pub(super) missing_context: Option<MissingContextParameters>,
     pub(super) type_arity_matches: bool,
 }
 
@@ -112,10 +112,16 @@ impl Checker<'_> {
                         };
                         // Context lookup consumes the applied shape, but kotlinc names an
                         // unavailable parameter with its declaration type (`x: T`, not `x: String`).
-                        let diagnostic_missing = MissingContextParameter {
-                            index: missing.index,
-                            ty: signature.params[missing.index],
-                        };
+                        let diagnostic_missing = MissingContextParameters(
+                            missing
+                                .0
+                                .iter()
+                                .map(|missing| MissingContextParameter {
+                                    index: missing.index,
+                                    ty: signature.params[missing.index],
+                                })
+                                .collect(),
+                        );
                         (shape, Some(diagnostic_missing))
                     }
                 };

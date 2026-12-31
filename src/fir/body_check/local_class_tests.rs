@@ -46,13 +46,13 @@ fn production_frontend_ok(source: &str) {
         &Session::default(),
         &mut diagnostics,
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
 
 #[test]
-fn anonymous_interface_delegate_is_a_checked_constructor_argument() {
+fn anonymous_interface_delegate_is_captured_and_evaluated_by_its_constructor() {
     let (body, index) = checked_function_body(
         "interface A { fun value(): String }\n\
          class Impl : A { override fun value(): String = \"OK\" }\n\
@@ -71,15 +71,14 @@ fn anonymous_interface_delegate_is_a_checked_constructor_argument() {
             Some(object)
         })
         .expect("anonymous object FIR");
-    assert!(object.captures.is_empty());
-    let [argument] = object.delegate_arguments.as_ref() else {
-        panic!("one checked delegate argument expected: {object:?}")
+    let [capture] = object.captures.as_ref() else {
+        panic!("the delegate operand is captured: {object:?}")
     };
-    assert_eq!(argument.delegation, 0);
-    assert!(matches!(
-        body.expr(argument.value).map(|expression| &expression.kind),
-        Some(FirExprKind::ValueRead(_))
-    ));
+    assert!(!capture.stored);
+    assert_eq!(
+        capture.source,
+        FirLocalClassCaptureSource::Value(body.parameters()[0].value)
+    );
     let [delegation] = index
         .classifier_header(object.declaration)
         .expect("anonymous classifier plan")
@@ -90,13 +89,13 @@ fn anonymous_interface_delegate_is_a_checked_constructor_argument() {
     };
     assert_eq!(
         delegation.source,
-        crate::fir::ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(0)
+        crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer
     );
 }
 
 #[test]
 fn inferred_intersection_delegate_carries_its_selected_interface_projection() {
-    let (body, _) = checked_function_body(
+    let (_, bodies) = checked_streamed_bodies(
         "interface A\n\
          interface B { fun value(): String }\n\
          abstract class C : A, B\n\
@@ -107,21 +106,24 @@ fn inferred_intersection_delegate_carries_its_selected_interface_projection() {
              val delegated = object : B by intersection {}\n\
              return \"OK\"\n\
          }\n",
-        "box",
     );
-    let object = (0..body.expression_count())
-        .find_map(|raw| {
-            let expression = body.expr(FirExprId::from_raw(raw as u32))?;
-            let FirExprKind::AnonymousObject(object) = &expression.kind else {
-                return None;
-            };
-            Some(object)
+    let values = bodies
+        .iter()
+        .flat_map(|body| {
+            (0..body.statement_count()).filter_map(move |raw| {
+                match &body.statement(FirStatementId::from_raw(raw as u32))?.kind {
+                    FirStatementKind::InterfaceDelegationInitializer { value, .. } => {
+                        Some((body, *value))
+                    }
+                    _ => None,
+                }
+            })
         })
-        .expect("anonymous object FIR");
-    let [argument] = object.delegate_arguments.as_ref() else {
-        panic!("one checked delegate argument expected: {object:?}")
+        .collect::<Vec<_>>();
+    let [(body, value)] = values.as_slice() else {
+        panic!("one checked delegate initializer expected")
     };
-    let conversion = body.expr(argument.value).expect("converted delegate value");
+    let conversion = body.expr(*value).expect("converted delegate value");
     assert_eq!(conversion.ty.get(), Ty::obj("B"));
     assert!(matches!(
         &conversion.kind,
@@ -379,7 +381,6 @@ fn forwarded_nested_anonymous_super_argument_reads_the_live_dispatch_receiver() 
         })
         .expect("outer C subclass");
     assert!(outer.captures.is_empty());
-    assert!(outer.delegate_arguments.is_empty());
     let [outer_argument] = outer.super_arguments.as_ref() else {
         panic!("one complete C superclass argument")
     };
@@ -396,7 +397,6 @@ fn forwarded_nested_anonymous_super_argument_reads_the_live_dispatch_receiver() 
     };
     assert_ne!(inner.declaration, outer.declaration);
     assert!(inner.captures.is_empty());
-    assert!(inner.delegate_arguments.is_empty());
     assert_eq!(
         index.recorded_direct_supertypes(
             index

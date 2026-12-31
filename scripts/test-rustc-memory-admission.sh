@@ -142,6 +142,19 @@ finish second
 next_case
 exec 7>&- 8>&-
 
+# The unit-test harness is compiled without incremental state; every other compile keeps it.
+printf '#!/usr/bin/env bash\nprintf "%%s " "$@"\n' >"$fixture/echo-rustc"
+chmod +x "$fixture/echo-rustc"
+passed() { # <rustc arguments...>: what reaches rustc
+  CARGO_PKG_NAME=krusty KRUSTY_RUSTC_LEDGER=$fixture/ledger KRUSTY_RUSTC_MEMORY_MIB=100000 \
+    "$wrapper" "$fixture/echo-rustc" --crate-name krusty "$@"
+}
+incremental=(-C opt-level=2 -C incremental=/t/inc "$link")
+[ "$(passed --test "${incremental[@]}")" = "--crate-name krusty --test -C opt-level=2 $link " ] ||
+  fail "the harness loses its incremental session"
+[ "$(passed "${incremental[@]}")" = "--crate-name krusty -C opt-level=2 -C incremental=/t/inc $link " ] ||
+  fail "the library keeps its incremental session"
+
 # Without a budget nothing is held back, and a displaced wrapper still runs rustc.
 finish plain
 printf '#!/usr/bin/env bash\n: >"$STANDIN_DIR/inner.ran"\nexec "$@"\n' >"$fixture/inner"

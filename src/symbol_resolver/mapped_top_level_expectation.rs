@@ -58,7 +58,7 @@ impl SymbolResolver<'_> {
         family: &MappedTopLevelFamily,
         type_arguments: &[Ty],
     ) -> MappedFamilyOutcome {
-        let (selected, _) = match self.resolve_top_level_candidates_checked(
+        let (selected, value_parameters) = match self.resolve_top_level_candidates_checked(
             spelling,
             family.candidates.clone(),
             FamilyArguments::Shared(&family.kinds),
@@ -66,7 +66,14 @@ impl SymbolResolver<'_> {
             None,
             false,
         ) {
-            Ok(TopLevelSelection::Selected(selected)) => selected,
+            Ok(TopLevelSelection::Selected((selected, _))) => {
+                let parameters =
+                    specialized_function_params(&selected, &family.kinds, type_arguments);
+                let Some(value_parameters) = parameters.get(selected.context_count..) else {
+                    return MappedFamilyOutcome::InternalMismatch;
+                };
+                (selected, value_parameters.to_vec())
+            }
             Ok(TopLevelSelection::None) => {
                 return if self.family_admits_typed_arguments(
                     spelling,
@@ -79,18 +86,25 @@ impl SymbolResolver<'_> {
                     MappedFamilyOutcome::Inapplicable
                 };
             }
-            Ok(TopLevelSelection::Ambiguous(_)) => return MappedFamilyOutcome::Undecided,
+            Ok(TopLevelSelection::Ambiguous(tied)) => {
+                let Some((selected, value_parameters)) =
+                    super::postponed_lambda_selection::provisional_lambda_result_refinement(
+                        &tied,
+                        &family.kinds,
+                        type_arguments,
+                    )
+                else {
+                    return MappedFamilyOutcome::Undecided;
+                };
+                (selected, value_parameters)
+            }
             Err(TopLevelSelectionError::UnpairedDefaultBridge) => {
                 return MappedFamilyOutcome::InternalMismatch;
             }
         };
-        let parameters = specialized_function_params(&selected, &family.kinds, type_arguments);
-        let Some(value_parameters) = parameters.get(selected.context_count..) else {
-            return MappedFamilyOutcome::InternalMismatch;
-        };
         MappedFamilyOutcome::Selected(Box::new(MappedTopLevelSelection {
             selected,
-            value_parameters: value_parameters.to_vec(),
+            value_parameters,
             kinds: family.kinds.clone(),
             slots: family.slots.clone(),
         }))

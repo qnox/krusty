@@ -21,22 +21,6 @@ pub(super) enum CallExpectationMatch {
 }
 
 impl ProductionSignatureSemantics<'_> {
-    /// The name each probed source argument carries, in source order.
-    pub(super) fn probe_argument_names(
-        arguments: &[SigCallArgumentProbe<'_>],
-    ) -> Vec<Option<String>> {
-        arguments
-            .iter()
-            .map(|argument| match argument {
-                SigCallArgumentProbe::Typed(argument) => argument.name.map(str::to_owned),
-                SigCallArgumentProbe::PostponedLambda { name, .. }
-                | SigCallArgumentProbe::PostponedCallableReference { name, .. } => {
-                    name.map(str::to_owned)
-                }
-            })
-            .collect()
-    }
-
     pub(super) fn probe_call_arguments(
         candidates: &[FunctionInfo],
         arguments: &[SigCallArgumentProbe<'_>],
@@ -51,7 +35,7 @@ impl ProductionSignatureSemantics<'_> {
         }) {
             return None;
         }
-        let names = Self::probe_argument_names(arguments);
+        let names = crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         let has_omitted_default = candidates.iter().any(|candidate| {
             candidate.semantic_params().len() > arguments.len()
                 && candidate.call_sig.param_defaults.contains(&true)

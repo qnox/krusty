@@ -214,15 +214,18 @@ pub(super) fn emit_annotation_impl_class(
     }
     cw.set_access(0x0001 | 0x0010 | 0x0020 | 0x1000); // PUBLIC | FINAL | SUPER | SYNTHETIC
     cw.add_interface(iface);
-    let (owner, method) = env
-        .inner_classes
-        .enclosure_of(c)
-        .expect("an annotation implementation has an owner");
-    assert!(
-        method.is_none(),
-        "an annotation implementation is enclosed by its owner as a whole"
-    );
-    cw.set_enclosure(owner, None);
+    // A member `Impl` is declared by its annotation class and records no enclosure.
+    if !c.annotation_impl_is_member {
+        let (owner, method) = env
+            .inner_classes
+            .enclosure_of(c)
+            .expect("an annotation implementation has an owner");
+        assert!(
+            method.is_none(),
+            "an annotation implementation is enclosed by its owner as a whole"
+        );
+        cw.set_enclosure(owner, None);
+    }
     for (((name, _), declared), jt) in members.iter().zip(&applied).zip(&stored) {
         // SYNTHETIC: nothing in source declares these — the class is generated for an annotation
         // instantiation, and kotlinc marks its fields and member accessors so tooling skips them.
@@ -233,7 +236,11 @@ pub(super) fn emit_annotation_impl_class(
             access,
             name,
             &type_descriptor(*jt),
-            annotation_impl_field_signature(&formatter, *declared, *jt).as_deref(),
+            // kotlinc writes the member `Impl`'s `Class` fields raw.
+            (!c.annotation_impl_is_member)
+                .then(|| annotation_impl_field_signature(&formatter, *declared, *jt))
+                .flatten()
+                .as_deref(),
             None,
             None,
         );
@@ -251,7 +258,21 @@ pub(super) fn emit_annotation_impl_class(
                 .collect::<String>()
         );
         let signature = annotation_impl_constructor_signature(&formatter, &applied, &desc);
-        cw.reserve_method_pool("<init>", &desc, signature.as_deref(), &[]);
+        // The member `Impl` states its parameters' nullability, as a declared class does, unless
+        // a value-class member makes its constructor private.
+        let parameter_nullability = members
+            .iter()
+            .map(|(_, jt)| {
+                (c.annotation_impl_is_member && !hides_constructor && jt.is_reference())
+                    .then_some("Lorg/jetbrains/annotations/NotNull;")
+            })
+            .collect::<Vec<_>>();
+        let annotation_types = parameter_nullability
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        cw.reserve_method_pool("<init>", &desc, signature.as_deref(), &annotation_types);
         let mut ctor = CodeBuilder::new(1 + params_words);
         // Every REFERENCE member is guarded at entry, before `super()` — kotlinc's shape, and the
         // same `Intrinsics.checkNotNullParameter` any non-null parameter gets. An annotation member
@@ -336,6 +357,7 @@ pub(super) fn emit_annotation_impl_class(
             );
         }
         cw.set_method_debug("<init>", &desc, None, &locals);
+        cw.set_method_nullability("<init>", &desc, None, &parameter_nullability);
         // A default on any annotation member (`annotation class C(val i: Int = 1)`) → the same synthetic
         // `<init>(members…, int mask, DefaultConstructorMarker)` overload an ordinary class gets. The impl
         // class is what `C()` actually constructs, so without it a call omitting a default targets a
@@ -354,7 +376,7 @@ pub(super) fn emit_annotation_impl_class(
                     real_params: &param_tys,
                     defaults,
                     secondary_lines: None,
-                    target_uses_marker_accessor: false,
+                    target_uses_marker_accessor: hides_constructor,
                     deprecated: false,
                     access: 0x1001,
                 },
@@ -385,28 +407,35 @@ pub(super) fn emit_annotation_impl_class(
         );
     }
 
-    emit_annotation_equals(env, &mut cw, &fq, iface, &members, &stored, &plan);
-    let declared = declared_member_types(ir, c, &stored);
-    emit_annotation_hashcode(ir, env, &mut cw, &fq, &stored, &declared, &plan);
-    emit_annotation_tostring(env.run, &mut cw, &fq, &stored, &declared, &plan);
-    // annotationType(): return <iface>.class. LAST, after the `Object` overrides — kotlinc's member
-    // order, and the method table is part of the class file, so emitting it beside the member
-    // accessors diverged from the reference on every annotation that is instantiated.
-    {
-        cw.reserve_method_pool("annotationType", "()Ljava/lang/Class;", None, &[]);
-        let mut m = CodeBuilder::new(1);
-        m.ldc_class(iface, &mut cw);
-        m.areturn();
-        // SYNTHETIC like the accessors: `annotationType()` is the `Annotation` contract, not a
-        // source declaration.
-        env.run
-            .finish_code::<0x1011>(&mut cw, "annotationType", "()Ljava/lang/Class;", &mut m, 1);
-        cw.set_method_debug(
-            "annotationType",
-            "()Ljava/lang/Class;",
-            None,
-            &[("this".to_string(), format!("L{fq};"), 0)],
-        );
+    if !c.annotation_impl_is_member {
+        emit_annotation_equals(env, &mut cw, &fq, iface, &members, &stored, &plan);
+        let declared = declared_member_types(ir, c, &stored);
+        emit_annotation_hashcode(ir, env, &mut cw, &fq, &stored, &declared, &plan);
+        emit_annotation_tostring(env.run, &mut cw, &fq, &stored, &declared, &plan);
+        // annotationType(): return <iface>.class. LAST, after the `Object` overrides — kotlinc's member
+        // order, and the method table is part of the class file, so emitting it beside the member
+        // accessors diverged from the reference on every annotation that is instantiated.
+        {
+            cw.reserve_method_pool("annotationType", "()Ljava/lang/Class;", None, &[]);
+            let mut m = CodeBuilder::new(1);
+            m.ldc_class(iface, &mut cw);
+            m.areturn();
+            // SYNTHETIC like the accessors: `annotationType()` is the `Annotation` contract, not a
+            // source declaration.
+            env.run.finish_code::<0x1011>(
+                &mut cw,
+                "annotationType",
+                "()Ljava/lang/Class;",
+                &mut m,
+                1,
+            );
+            cw.set_method_debug(
+                "annotationType",
+                "()Ljava/lang/Class;",
+                None,
+                &[("this".to_string(), format!("L{fq};"), 0)],
+            );
+        }
     }
     if hides_constructor {
         let parameters: Vec<Ty> = members.iter().map(|(_, ty)| *ty).collect();
@@ -430,6 +459,16 @@ pub(super) fn emit_annotation_impl_class(
             env.metadata_stamp,
             super::metadata_policy::synthetic_class_xi(super::metadata_policy::SYNTHETIC_LOCAL)
                 | super::metadata_policy::METADATA_PUBLIC_ABI_FLAG,
+            &[],
+            &[],
+        );
+        return env.run.finish_class(cw);
+    }
+    if c.annotation_impl_is_member {
+        cw.set_kotlin_metadata(
+            3,
+            env.metadata_stamp,
+            super::metadata_policy::synthetic_class_xi(super::metadata_policy::SYNTHETIC_PUBLIC),
             &[],
             &[],
         );

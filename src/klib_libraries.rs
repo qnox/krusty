@@ -42,6 +42,7 @@ use crate::types::TypeName;
 
 pub use archives::OpenedKlibLibraries;
 pub use archives::{KlibLibrariesOpenError, KlibLibraryInput, KlibStdlibSemantics};
+pub(crate) use declaration_bodies::FileLocalFunctionKind;
 pub(crate) use declaration_bodies::{
     member_signature, EmittedBody, EmittedRootsReach, EmittedTypeArgument, KlibCalleeOrigin,
     LocatedClass, LocatedMember, LocatedStaticField, DEFAULT_PROPERTY_ACCESSOR,
@@ -417,6 +418,10 @@ impl KlibLibraries {
 }
 
 impl SymbolSource for KlibLibraries {
+    fn declaration_walk_memo(&self) -> Option<&crate::symbol_source::ProviderMemoSlot> {
+        Some(&self.per.memos.declaration_walks)
+    }
+
     fn builtin_implementation_memo(
         &self,
     ) -> Option<&crate::symbol_source::BuiltinImplementationMemo> {
@@ -432,13 +437,11 @@ impl SymbolSource for KlibLibraries {
     }
 
     fn bind_klib_body_references(&self, identity: &crate::libraries::KlibDependencyCallable) {
-        self.references.bind(
-            &identity.module,
-            self.bodies
-                .tree_references(identity)
-                .into_iter()
-                .chain(self.inline_bodies.tree_references(identity)),
-        );
+        for bodies in [&self.bodies, &self.inline_bodies] {
+            if let Some((arena, _)) = bodies.function(identity) {
+                self.references.bind_tree(&identity.module, arena);
+            }
+        }
     }
 
     fn classifier_declaration_name(
@@ -511,6 +514,7 @@ impl SymbolSource for KlibLibraries {
         if let Some((owner, class)) = self.inventory.dependency_declaring_class(bound) {
             let mut contract = class.body_contract(owner, linked.module.clone());
             contract.struct_type = self.inventory.struct_type(class);
+            contract.struct_layout = self.inventory.struct_layout(class);
             realization.klib_body_class_contract = Some(contract);
         }
         realization.dependency_callable = Some(linked);

@@ -158,6 +158,7 @@ pub(crate) use lambda_class_lookup::{ClassLambdaMethods, LambdaClassLookup};
 mod method_access;
 pub(crate) use method_access::is_reifiable;
 mod method_defaults;
+pub(crate) use method_defaults::is_value_class_box_result;
 pub(crate) use method_defaults::{
     body_has_reified_markers, default_stub_descriptor, default_stub_mask_count,
 };
@@ -243,6 +244,7 @@ mod type_parameter_signatures;
 mod unified_lambda_splice;
 mod value_emission;
 mod vararg;
+pub(crate) use vararg::produces_erased_reference_spread;
 mod when;
 mod when_mappings;
 use declared_property_accessor::{
@@ -608,7 +610,7 @@ fn attach_synth_nullability(
     let desc = |t: Ty| krusty::jvm::names::type_descriptor(t);
     // A reference type (descriptor `L…;`/`[…`) gets `@NotNull` unless it is `Ty::Nullable`, then
     // `@Nullable`; a primitive gets no annotation.
-    let ann = |t: Ty| nullability_annotation(field_nullability_kind(t));
+    let ann = |t: Ty| nullability_annotation(field_nullability_kind(ir, t));
     // Interfaces have accessors but no backing fields. The annotation targets the PHYSICAL field
     // (`result$1` when mangled away from a same-named hoisted companion static). The constructor
     // prefix's fields and other compiler-generated storage are not annotated.
@@ -619,7 +621,7 @@ fn attach_synth_nullability(
             if !field_visibility::publishes_field_nullability(c, index) {
                 continue;
             }
-            if let Some(a) = declared_field_annotation(c, index) {
+            if let Some(a) = declared_field_annotation(ir, c, index) {
                 cw.set_field_nullability(
                     &instance_field_jvm_name(ir, run, c, index),
                     &desc(jvm_value_ty(&f.ty)),
@@ -697,7 +699,7 @@ fn attach_synth_nullability(
             // `copy`'s parameters mirror the primary-constructor properties, so each reference param
             // takes the SAME `@NotNull`/`@Nullable` annotation kotlinc puts on the constructor's.
             let copy_params: Vec<Option<&str>> = (0..data_fields.len())
-                .map(|index| declared_property_annotation(c, index))
+                .map(|index| declared_property_annotation(ir, c, index))
                 .collect();
             cw.set_method_nullability(
                 &function.name,
@@ -725,7 +727,7 @@ fn attach_synth_nullability(
             );
         }
         for i in 0..data_fields.len() {
-            if let Some(a) = declared_property_annotation(c, i) {
+            if let Some(a) = declared_property_annotation(ir, c, i) {
                 let fid = ir
                     .data_class_member(c.fq_name_id(), IrDataClassMemberRole::Component(i as u32))
                     .expect("a data-class component records its generated identity");
@@ -1644,7 +1646,7 @@ fn emit_class(
     let c = &ir.classes[class_id as usize];
     assert_determined_member_signatures(ir, c);
     if c.is_enum {
-        return emit_enum_class(ir, c, facade, env, opts);
+        return emit_enum_class(ir, class_id, facade, env, opts);
     }
     if let Some(iface) = &c.annotation_impl_of {
         return emit_annotation_impl_class(ir, c, *iface, facade, env, opts);
@@ -1889,7 +1891,7 @@ fn emit_class(
             // the local `type_parameter` above is the `Signature` attribute's spelling, a wider source
             // that must not become a second answer to the same question.
             let field_ann = field_visibility::publishes_field_nullability(c, field_index)
-                .then(|| declared_field_annotation(c, field_index))
+                .then(|| declared_field_annotation(ir, c, field_index))
                 .flatten();
             // A class regenerated from an inline declaration is copied: kotlinc visits every field
             // (name and descriptor only) before the constructor body introduces field refs. A
@@ -2133,7 +2135,7 @@ fn emit_class(
         }
         ctor.ensure_locals(max_slot);
         ctor.link();
-        if byte_parity {
+        if byte_parity && !env.run.emission_failed() {
             seed_plain_constructor_locals(pool_seed(), &ctor, &mut cw);
         }
         if env.run.add_method_sig(
@@ -2707,11 +2709,12 @@ fn emit_interface_class(
 /// `<clinit>` that constructs the entries and fills `$VALUES`, and synthetic `values()`/`valueOf`.
 fn emit_enum_class(
     ir: &IrFile,
-    c: &krusty::ir::IrClass,
+    class_id: krusty::ir::ClassId,
     facade: &str,
     env: &EmitEnv,
     opts: &EmitOptions,
 ) -> Vec<u8> {
+    let c = &ir.classes[class_id as usize];
     const ACC_ENUM: u16 = 0x4000;
     const ACC_SYNTHETIC: u16 = 0x1000;
     let fq = c.fq_name();
@@ -2749,7 +2752,7 @@ fn emit_enum_class(
     let owner = c.fq_name();
     let primary_constructor = enum_primary_constructor::EnumPrimaryConstructor::new(
         ir,
-        c,
+        class_id,
         env,
         facade,
         &owner,
@@ -2777,7 +2780,7 @@ fn emit_enum_class(
         field_table.before_instance_field(ir, c, f, &signature_formatter, &mut cw);
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
         let nullability = (!f.is_lateinit())
-            .then(|| declared_field_annotation(c, field_index))
+            .then(|| declared_field_annotation(ir, c, field_index))
             .flatten();
         let access = field_visibility::declared_field_access(c, field_index, false);
         let signature = signature_formatter
@@ -2870,12 +2873,8 @@ fn emit_enum_class(
         byte_parity: false,
         owner_prefix: &OwnerConstructorPrefix::enum_class(),
     };
-    let enum_members = source_ordered_members(ir, c, None, Some(env.super_accessors))
-        .into_iter()
-        .filter(|member| {
-            !matches!(member, SourceOrderedMember::Function(function) if !schedule.declared.contains(function))
-        })
-        .collect::<Vec<_>>();
+    let (enum_members, delegated_members) =
+        member_schedule::enum_source_members(ir, c, &schedule, env);
     let overload_sites = jvm_overloads::sites(&enum_members);
     for member in enum_members {
         emit_scheduled_member(&declared_members, member, &mut cw);
@@ -3022,6 +3021,9 @@ fn emit_enum_class(
         Some(&format!("()Lkotlin/enums/EnumEntries<L{fq};>;")),
     );
     emit_members(&mut cw, &schedule.frontend_generated);
+    for member in delegated_members {
+        emit_scheduled_member(&declared_members, member, &mut cw);
+    }
     // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
     emit_default_impls_forwarders(ir, c, &mut cw, env);
     // `@JvmOverloads` follows the synthesized members: kotlinc's enum lowering runs before it.
@@ -3948,6 +3950,9 @@ struct Emitter<'a> {
     /// The body is a `$$forInline` copy with its suspension markers, so kotlinc's optimizer never
     /// folds its temporaries and each one stays a written `store`/`load` pair.
     keeps_marked_body: bool,
+    /// The marker-stream unit of each expression and the units whose stream is unparseable (see
+    /// [`Emitter::inline_arguments_poisoned`]); computed on first use.
+    inline_argument_units: std::cell::OnceCell<in_place_arguments::InlineArgumentUnits>,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
@@ -4067,12 +4072,14 @@ struct Emitter<'a> {
     /// carries its own line leaves that line in effect; the instruction that CONSUMES the operand
     /// belongs to the statement, and kotlinc marks it back to this line.
     statement_line: Option<u32>,
-    /// The comparison being emitted and its source line. The jump carries that line, mapped when
-    /// the comparison is a copied inline expression.
-    comparison_line: Option<(ExprId, u32)>,
+    /// The comparison being emitted, with the source line its jump carries.
+    comparison: comparison_branches::CurrentComparison,
     /// A `try` a local declaration stores: kotlinc's `visitVariable` marks the initializer's line
     /// before it loads the `try`'s saved value.
     declared_try: Option<ExprId>,
+    /// The inlined-call block a named local declaration stores: kotlinc's `visitVariable` marks
+    /// the initializer's line again before it narrows the block's erased result.
+    declared_block: Option<ExprId>,
     /// Whether this method records source-local debug entries.
     record_locals: bool,
     /// The source class whose primary-constructor property initializers and `init` blocks are
@@ -4084,8 +4091,8 @@ struct Emitter<'a> {
     /// kotlinc's `isInsideCondition`: a `when` branch condition is being emitted, so an inlined
     /// call in it marks its own line again after the inlined code.
     inside_condition: bool,
-    /// Words of the temporary of an elvis whose safe-call left value is being emitted.
-    inside_folded_elvis_safe_call: Option<u16>,
+    /// An elvis whose left value is a safe call is being evaluated.
+    inside_folded_elvis_safe_call: bool,
     /// An operand of an `@InlineOnly` call is being evaluated: kotlinc coerces it into the
     /// inliner's temporary with an ASM type, so a cast it needs maps no nested class.
     inline_only_operand_cast: bool,
@@ -4096,9 +4103,15 @@ struct Emitter<'a> {
     /// Receiver declarations of the block being emitted that take their slot before their operand
     /// is evaluated, because the block reads the receiver more than once.
     receivers_reserved_ahead: krusty::fx_hash::HashSet<ExprId>,
+    /// How many receivers reserved ahead are being evaluated: the checked value's temporary is
+    /// that receiver's own slot, not a second one.
+    receivers_ahead_evaluating: u32,
     /// The operand binding of a same-module inline call being emitted: kotlinc stores the operand
     /// into its parameter slot without marking a line.
     copied_operand_binding: Option<ExprId>,
+    /// The `!!` that is a local declaration's whole initializer: it marks its start line before
+    /// its check, as kotlinc's declaration does.
+    declared_assertion: Option<ExprId>,
     /// The same-module callee frames that have opened but not yet reached their frame marker,
     /// innermost last. A default evaluated ahead of the marker can run an inline call of its own,
     /// so each expansion keeps its own entry.
@@ -4118,6 +4131,8 @@ struct Emitter<'a> {
     /// Active `finally` bodies, outermost first. A source-level control transfer executes these
     /// before leaving its protected region; the stack carries exact IR identities, not syntax.
     return_finalizers: Vec<u32>,
+    /// The line of the inlined call whose cleanup a `finally` in `return_finalizers` is.
+    inlined_finalizer_lines: HashMap<u32, u32>,
     /// Protected-region accumulators for the active `try`s, outermost first. A copy of a finalizer
     /// must not lie inside the ranges of its own `try` or of any `try` nested in it, or an exception
     /// raised while the finalizer runs re-enters a handler the transfer has already left.
@@ -4182,6 +4197,7 @@ impl<'a> Emitter<'a> {
             method_exports_private_access: false,
             finally_markers: false,
             keeps_marked_body: false,
+            inline_argument_units: std::cell::OnceCell::new(),
             finally_marker_depth: 0,
             classifiers: env.signature_symbols,
             dispatch_classifiers: env.dispatch_classifiers.clone(),
@@ -4230,17 +4246,20 @@ impl<'a> Emitter<'a> {
             inline_lambda_aliases: HashMap::default(),
             block_depth: 0,
             statement_line: None,
-            comparison_line: None,
+            comparison: Default::default(),
             declared_try: None,
+            declared_block: None,
             record_locals: false,
             constructor_initializer_class: None,
             render_initializer_boundaries: false,
             inside_condition: false,
-            inside_folded_elvis_safe_call: None,
+            inside_folded_elvis_safe_call: false,
             inline_only_operand_cast: false,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
+            receivers_ahead_evaluating: 0,
             copied_operand_binding: None,
+            declared_assertion: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
             this_uninitialized: false,
@@ -4255,6 +4274,7 @@ impl<'a> Emitter<'a> {
                 }),
             inline_scope_units: Vec::new(),
             return_finalizers: Vec::new(),
+            inlined_finalizer_lines: HashMap::default(),
             protected_regions: Vec::new(),
             terminal_statement_target: None,
             regeneration_site: None,

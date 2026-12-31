@@ -30,7 +30,8 @@ use crate::ast::{
     File, FunBody, FunDecl, LocalClassNameProvenance, PropDecl, Stmt, StmtId,
 };
 use crate::enclosing_declarations::EnclosingDeclaration::{
-    self, EnumEntry, Function, Getter, InstanceInitializer, Lambda, Setter, StaticInitializer,
+    self, EnumEntry, Function, Getter, InstanceInitializer, Lambda, MemberInitializer, Setter,
+    StaticInitializer,
 };
 
 /// The names one walk invents for a file's local nodes.
@@ -539,7 +540,7 @@ impl Inventor<'_> {
         let initializer = if class.singleton && !anonymous {
             StaticInitializer
         } else {
-            InstanceInitializer
+            MemberInitializer
         };
         for entry in &class.enum_entries {
             // An entry with a body is an instance of its own class, whose constructor passes the
@@ -615,14 +616,14 @@ impl Inventor<'_> {
         for step in order {
             match step {
                 ClassInit::Block(block) => {
-                    self.expr(*block, &chain.clone().inside(InstanceInitializer))
+                    self.expr(*block, &chain.clone().inside(MemberInitializer))
                 }
                 ClassInit::PropInit(index) => {
-                    self.property(&properties[*index], chain, InstanceInitializer)
+                    self.property(&properties[*index], chain, MemberInitializer)
                 }
             }
         }
-        self.uninitialized_properties(order, properties, chain, InstanceInitializer);
+        self.uninitialized_properties(order, properties, chain, MemberInitializer);
     }
 
     /// An interface or computed member property initializes nothing in `order`, yet its accessor

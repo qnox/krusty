@@ -296,6 +296,7 @@ fn run_backend_passes_after_plugins(
         facts.jvm_default,
     )
     .map_err(|_| SkipReason::SuperCalls)?;
+    crate::annotation_constructions::add_serial_info_implementations(ir, facade);
     crate::annotation_constructions::lower_annotation_constructions(ir, facade);
     crate::platform_visible_constructors::realize(ir);
     // A property's own annotations become a synthetic marker method — a JVM realization of a Kotlin
@@ -345,6 +346,7 @@ fn run_backend_passes_after_plugins(
     // Common IR retains source type-parameter identities and complete intersections. Select the JVM
     // class-bound erasure here, once, before any descriptor-sensitive backend pass runs.
     crate::reified_operations::realize(ir, &facts.lambda_methods);
+    crate::anonymous_spread_parameters::erase_forwarded_spreads(ir);
     // A null check over an erased call result reads the call's own slot, ahead of the coercion
     // that narrows it; erasure and call-result boundaries below rewrite that coercion.
     crate::result_null_checks::check_before_result_coercion(ir);
@@ -463,6 +465,7 @@ fn run_backend_passes_after_plugins(
     ) {
         return Err(SkipReason::ValueClasses);
     }
+    crate::safe_cast_checks::realize(ir);
     crate::companion::finalize_hoisted_static_field_names(
         ir,
         &facts.property_reference_realizations.delegated_arrays,
@@ -1281,6 +1284,7 @@ impl JvmBackend {
         if let Some(omitted) = omitted_null_assertions {
             crate::implicit_null_assertions::omit(&mut ir, omitted);
         }
+        crate::barrier_argument_checks::omit(&mut ir, &dependency_callables);
         // Suspend lowering can move a catch onto a fresh `try`. Rebuild the marker plan from the
         // declaration parameters so emission names the handler that is actually written.
         crate::reified_operations::record_catch_markers(&mut ir, &pass_facts.lambda_methods);
@@ -1709,6 +1713,7 @@ impl Backend for JvmBackend {
         // A checked annotation constructor names the semantic annotation declaration. The JVM
         // realizes it as a generated concrete implementation before ordinary dependency
         // constructors are assigned physical descriptors/default stubs.
+        crate::annotation_constructions::add_serial_info_implementations(&mut file.ir, &facade);
         crate::annotation_constructions::lower_annotation_constructions(&mut file.ir, &facade);
         let mut default_call_operands =
             crate::default_call_operands::DefaultCallOperands::default();
