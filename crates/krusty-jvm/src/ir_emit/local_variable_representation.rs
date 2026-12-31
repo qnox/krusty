@@ -523,7 +523,7 @@ impl Emitter<'_> {
             // mark to do it.
             // An elvis over a safe call shares that call's null test and declares no temporary of
             // its own.
-            let inside_condition = guard.is_some() || is_elvis_temporary && !over_safe_call;
+            let inside_condition = guard.is_some() || is_elvis_temporary;
             let materialize = |emitter: &mut Self, code: &mut CodeBuilder| {
                 emitter.materialize_initializer(
                     declaration,
