@@ -10,6 +10,9 @@ impl super::ReprCtx<'_> {
     /// A selected call, or a read of a static, is non-null when its declaration is non-null, or
     /// when the lowering recorded the call as a value-class construction.
     pub(super) fn operand_nonnull(&self, id: ExprId) -> bool {
+        if self.asserts_nullable_type_parameter(id) {
+            return false;
+        }
         operand_nonnull(
             self.exprs,
             self.rets,
@@ -26,6 +29,24 @@ impl super::ReprCtx<'_> {
                     .physical
                     .logical(id)
                     .is_some_and(|ty| matches!(ty.kind(), TyKind::Obj(..)))
+    }
+
+    /// Whether the value is `t!!` for a `t` of a type parameter whose bound admits null. kotlinc
+    /// gives `T & Any` the representation of `T`, so boxing it keeps the null guard.
+    fn asserts_nullable_type_parameter(&self, id: ExprId) -> bool {
+        match &self.exprs[id as usize] {
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                type_operand,
+                ..
+            } => type_operand.is_ty_param() && self.asserts_nullable_type_parameter(*arg),
+            IrExpr::NotNullAssert { operand, .. } => self
+                .types
+                .get(operand)
+                .is_some_and(|ty| ty.is_ty_param() && ty.upper_bound_admits_null()),
+            _ => false,
+        }
     }
 
     /// Whether the operand's checked declaration is a type parameter rather than a concrete value

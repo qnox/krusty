@@ -3534,7 +3534,7 @@ impl ReprCtx<'_> {
             ..
         } = &self.exprs[id as usize]
         {
-            if !type_operand.non_null().is_ty_param() {
+            if !member_names::is_erased_type_parameter(*type_operand, self.under) {
                 break;
             }
             id = *arg;
