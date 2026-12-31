@@ -123,6 +123,9 @@ pub struct FileLanguagePolicy {
     /// separately from the caller-facing function result. The checked FIR boundary records that
     /// semantic choice so a backend never needs its own language-version switch.
     pub lambda_implementation_uses_inferred_result: bool,
+    /// Before Kotlin 2.5.0, a folded `KCallable.name` read still reads the bound value and discards
+    /// it, unless that value is a `this` kotlinc names `<this>`. From 2.5.0 no plain read survives.
+    pub name_read_keeps_bound_value_reads: bool,
     /// `+FullValueClasses` (boxed value classes with structural members) is enabled when this
     /// is `None`; otherwise it is the `UNSUPPORTED_FEATURE` such a declaration reports.
     pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
@@ -144,6 +147,9 @@ pub struct FileLanguagePolicy {
     /// member of a generic superclass's companion. `None` on a release without the feature, which
     /// does not report it.
     pub subclass_companion_protected_with_generics: Option<FeatureDeprecation>,
+    /// `ForbidJvmSerializableLambdaOnInlinedFunctionLiterals`: `@JvmSerializableLambda` on an
+    /// inlined function literal. `None` on a release or target without the feature.
+    pub jvm_serializable_lambda_on_inlined_literals: Option<FeatureDeprecation>,
     /// Deprecation migrations selected at the language-feature boundary.
     pub deprecation_migrations: crate::features::DeprecationMigrations,
     /// `+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects`: a non-overriding `operator fun
