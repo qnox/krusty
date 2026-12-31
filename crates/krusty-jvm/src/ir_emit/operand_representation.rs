@@ -1071,6 +1071,13 @@ impl Emitter<'_> {
         }
         match self.reference_coercion(source, target) {
             ReferenceCoercion::Unchanged => {}
+            ReferenceCoercion::Cast(internal) if internal == "kotlin/Unit" => {
+                // kotlinc coerces a generic call's erased `Unit` result as it does a `void` one:
+                // the value is dropped and the singleton pushed where a value is consumed.
+                code.pop();
+                let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                code.getstatic(unit, 1);
+            }
             ReferenceCoercion::Cast(internal) => {
                 // kotlinc's `StackValue.coerce` boxes the target as an ASM type without its type
                 // mapper, so a nested class only this cast names gets no `InnerClasses` row.

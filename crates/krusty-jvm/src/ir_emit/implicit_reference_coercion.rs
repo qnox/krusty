@@ -37,6 +37,14 @@ pub(super) fn emit(
     if internal == "java/lang/Object" {
         return false;
     }
+    if internal == "kotlin/Unit" {
+        // kotlinc coerces a generic call's erased `Unit` result as it does a `void` one: the value
+        // is dropped and the singleton pushed where a value is consumed.
+        code.pop();
+        let unit = cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+        code.getstatic(unit, 1);
+        return false;
+    }
     if let Some(line) = restored_line {
         // kotlinc forgets its last line after an inlined body, so the cast writes the call's line
         // even when the body's last entry was already that line.

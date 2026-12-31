@@ -422,6 +422,78 @@ fun first(input: Items): String = input.values().get(0)
 }
 
 #[test]
+fn marked_unit_result_is_dropped_where_kotlinc_coerces_it_from_void() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.PACKAGE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "package-info.java",
+            "@org.jspecify.annotations.NullMarked package sample;\n",
+        ),
+        (
+            "Aborts.java",
+            "package sample;\n\
+             public class Aborts {\n\
+             public static <V> V abort(String message) { throw new IllegalStateException(message); }\n\
+             }\n",
+        ),
+    ];
+    let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java fixture");
+    let source = r#"import sample.Aborts
+
+fun inTryArm() {
+    try {
+        println()
+    } catch (e: Throwable) {
+        Aborts.abort<Unit>("arm ${e.message}")
+    }
+}
+
+fun inIfArm(flag: Boolean) {
+    if (flag) {
+        println()
+        Aborts.abort<Unit>("branch")
+    } else {
+        println()
+    }
+}
+
+fun inWhenArm(flag: Boolean) {
+    when (flag) {
+        true -> Aborts.abort<Unit>("branch")
+        else -> println()
+    }
+}
+
+fun asValue() {
+    val unit = Aborts.abort<Unit>("value")
+    println(unit)
+}
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "MarkedUnitResult",
+        source,
+        "MarkedUnitResultKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the Kotlin facade");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "a marked generic Unit result must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
+    );
+}
+
+#[test]
 fn jspecify_method_can_restore_flexibility_inside_a_marked_class() {
     let java = [
         (
