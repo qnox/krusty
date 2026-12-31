@@ -56,6 +56,22 @@ fn a_generic_superclass_delegation_implements_an_added_interface() {
     );
 }
 
+/// The delegated member's own type parameter is bounded by the class's, so the argument a subclass
+/// gives decides whether the member's parameter admits null.
+#[test]
+fn a_delegated_member_bounded_by_the_class_parameter_is_implemented_at_its_argument() {
+    assert_matches_kotlinc(
+        "interface Source<E> { val <T : E> T.same: T; fun <T : E, U : T> kept(first: T, second: U): T }\n\
+         open class Same<A>(source: Source<A>) : Source<A> by source\n\
+         interface Kept<X> { fun <V : X, W : V> kept(first: V, second: W): V }\n\
+         class Whole(source: Source<String>) : Same<String>(source)\n\
+         class Added(source: Source<String>) : Same<String>(source), Kept<String>\n\
+         class Nullable(source: Source<String?>) : Same<String?>(source), Kept<String?>\n\
+         interface Extra { fun extra(): Int }\n\
+         class Partial(source: Source<String>) : Same<String>(source), Extra\n",
+    );
+}
+
 #[test]
 fn delegation_implements_members_through_any_subclass() {
     common::expect_box_same_as_kotlinc(

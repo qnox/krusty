@@ -245,6 +245,85 @@ fn applied_owner_type(source: &dyn SymbolSource, root: Ty, owner: TypeName) -> O
     None
 }
 
+/// A module declaration as `root` inherits it: its owner's type parameters at the arguments `root`
+/// gives them, in its types and in the bounds of its own type parameters.
+struct AppliedDeclaration<'a> {
+    source: &'a dyn SymbolSource,
+    bindings: crate::symbol_resolver::GSigBinds,
+    /// The declaration's own type parameters whose bounds those arguments change.
+    refreshed: crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
+}
+
+impl<'a> AppliedDeclaration<'a> {
+    fn new(
+        source: &'a dyn SymbolSource,
+        index: &ResolvedModuleIndex,
+        root: Ty,
+        owner: TypeName,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<Self> {
+        let applied_owner = applied_owner_type(source, root, owner)?;
+        let classifier = source.classifier(owner)?;
+        let bindings = crate::symbol_resolver::classifier_bindings(&classifier, applied_owner);
+        let (formals, formal_bounds) = (0..)
+            .map_while(|ordinal| index.type_parameter(declaration, ordinal))
+            .map(|parameter| {
+                Some((
+                    crate::types::TyParamName::new(index.type_parameter_semantic_name(parameter)?),
+                    index
+                        .type_parameter_header(parameter)?
+                        .bounds
+                        .iter()
+                        .map(|bound| bound.ty.get())
+                        .collect(),
+                ))
+            })
+            .collect::<Option<(Vec<_>, Vec<_>)>>()?;
+        let mut signature = crate::libraries::GenericSig {
+            formals,
+            formal_bounds,
+            receiver: None,
+            params: Vec::new(),
+            ret: Ty::Unit,
+            return_policy: Default::default(),
+        };
+        let refreshed = crate::symbol_resolver::apply_formal_bounds(&mut signature, &bindings);
+        Some(Self {
+            source,
+            bindings,
+            refreshed,
+        })
+    }
+
+    fn input(&self, ty: Ty) -> Ty {
+        self.refresh(crate::symbol_resolver::specialize_signature_input_type(
+            self.source,
+            ty,
+            &self.bindings,
+        ))
+    }
+
+    fn output(&self, ty: Ty) -> Ty {
+        self.refresh(crate::symbol_resolver::specialize_signature_output_type(
+            self.source,
+            ty,
+            &self.bindings,
+        ))
+    }
+
+    fn receiver(&self, ty: Ty) -> Ty {
+        self.refresh(crate::symbol_resolver::specialize_signature_receiver_type(
+            self.source,
+            ty,
+            &self.bindings,
+        ))
+    }
+
+    fn refresh(&self, ty: Ty) -> Ty {
+        crate::types::ty_with_transitive_param_bounds(ty, &self.refreshed)
+    }
+}
+
 fn stable_member_signature(
     source: &dyn SymbolSource,
     index: &ResolvedModuleIndex,
@@ -252,27 +331,14 @@ fn stable_member_signature(
     owner: TypeName,
     declaration: crate::fir::DeclarationId,
 ) -> Option<(Vec<Ty>, Ty)> {
-    let applied_owner = applied_owner_type(source, root, owner)?;
-    let classifier = source.classifier(owner)?;
-    let bindings = crate::symbol_resolver::classifier_bindings(&classifier, applied_owner);
+    let applied = AppliedDeclaration::new(source, index, root, owner, declaration)?;
     let signature = index.signature(declaration)?;
     let parameters = signature
         .parameters
         .iter()
-        .map(|parameter| {
-            crate::symbol_resolver::specialize_signature_input_type(
-                source,
-                parameter.get(),
-                &bindings,
-            )
-        })
+        .map(|parameter| applied.input(parameter.get()))
         .collect();
-    let result = crate::symbol_resolver::specialize_signature_output_type(
-        source,
-        signature.result.get(),
-        &bindings,
-    );
-    Some((parameters, result))
+    Some((parameters, applied.output(signature.result.get())))
 }
 
 fn applied_function_result(
@@ -326,12 +392,8 @@ pub(super) fn applied_property_receiver(
         Some(declaration) => {
             let property_id = index.property_for_declaration(declaration)?;
             let receiver = index.property(property_id)?.extension_receiver?.get();
-            let applied_owner = applied_owner_type(source, root, property.owner)?;
-            let classifier = source.classifier(property.owner)?;
-            let bindings = crate::symbol_resolver::classifier_bindings(&classifier, applied_owner);
-            Some(crate::symbol_resolver::specialize_signature_receiver_type(
-                source, receiver, &bindings,
-            ))
+            AppliedDeclaration::new(source, index, root, property.owner, declaration)
+                .map(|applied| applied.receiver(receiver))
         }
         None => property.receiver,
     }
@@ -356,14 +418,14 @@ pub(super) fn function_call(
             declaration,
         )?;
         if let Some(extension_receiver) = callable.shape.extension_receiver {
-            let applied_owner = applied_owner_type(source, receiver, function.callable.owner)?;
-            let classifier = source.classifier(function.callable.owner)?;
-            let bindings = crate::symbol_resolver::classifier_bindings(&classifier, applied_owner);
-            let extension_receiver = crate::symbol_resolver::specialize_signature_receiver_type(
+            let extension_receiver = AppliedDeclaration::new(
                 source,
-                extension_receiver.get(),
-                &bindings,
-            );
+                index,
+                receiver,
+                function.callable.owner,
+                declaration,
+            )?
+            .receiver(extension_receiver.get());
             parameters.insert(
                 callable
                     .shape
@@ -469,15 +531,14 @@ pub(super) fn delegated_function_declaration(
             let (mut applied_parameters, applied_result) =
                 stable_member_signature(source, index, root, function.callable.owner, declaration)?;
             if let Some(receiver) = callable.shape.extension_receiver {
-                let applied_owner = applied_owner_type(source, root, function.callable.owner)?;
-                let classifier = source.classifier(function.callable.owner)?;
-                let bindings =
-                    crate::symbol_resolver::classifier_bindings(&classifier, applied_owner);
-                let receiver = crate::symbol_resolver::specialize_signature_receiver_type(
+                let receiver = AppliedDeclaration::new(
                     source,
-                    receiver.get(),
-                    &bindings,
-                );
+                    index,
+                    root,
+                    function.callable.owner,
+                    declaration,
+                )?
+                .receiver(receiver.get());
                 applied_parameters.insert(
                     callable
                         .shape
@@ -851,14 +912,7 @@ fn delegated_property(
     Some(ResolvedDelegatedProperty {
         overridden: overridden.into_boxed_slice(),
         name: getter.name.clone().into_boxed_str(),
-        type_parameters: match declared.target {
-            crate::fir::ResolvedPropertyOverrideTarget::Module(_) => {
-                module_type_parameters(index, declaration.stable_declaration?)?
-            }
-            crate::fir::ResolvedPropertyOverrideTarget::External(_) => {
-                delegated_type_parameters(source, getter.getter.generic_sig.as_deref())?
-            }
-        },
+        type_parameters: delegated_type_parameters(source, getter.getter.generic_sig.as_deref())?,
         ty: ResolvedTy::new(property_type).ok()?,
         context_parameters: getter
             .context_param_names
@@ -892,23 +946,6 @@ fn delegated_property(
             None => None,
         },
     })
-}
-
-/// A module declaration's own type parameters, from its published type-parameter identities.
-fn module_type_parameters(
-    index: &ResolvedModuleIndex,
-    declaration: crate::fir::DeclarationId,
-) -> Option<Box<[ResolvedDelegatedTypeParameter]>> {
-    (0..)
-        .map_while(|ordinal| index.type_parameter(declaration, ordinal))
-        .map(|parameter| {
-            Some(ResolvedDelegatedTypeParameter {
-                name: index.type_parameter_name(parameter)?.into(),
-                semantic_name: index.type_parameter_semantic_name(parameter)?.into(),
-                bounds: index.type_parameter_header(parameter)?.bounds.clone(),
-            })
-        })
-        .collect()
 }
 
 /// A delegated declaration's own type parameters, as its forwarder redeclares them.

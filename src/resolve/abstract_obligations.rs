@@ -188,51 +188,126 @@ fn function_key(function: &FunctionInfo) -> FunctionKey {
     }
 }
 
-/// The slot a forwarder of `function` fills for `declaration`, its types as `applied` states them:
-/// at the type arguments a subclass gives the delegating class.
-fn delegated_function_key(
-    function: &crate::fir::ResolvedDelegatedFunction,
-    declaration: &crate::fir::ResolvedDelegatedFunctionDeclaration,
-    applied: impl Fn(Ty) -> Ty,
-) -> FunctionKey {
-    let formals = function
-        .type_parameters
-        .iter()
-        .map(|parameter| crate::types::TyParamName::new(&parameter.semantic_name))
-        .collect::<Vec<_>>();
-    let normalize = |ty| {
-        crate::types::ty_canonicalize_params(
-            neutral_formal_occurrences(applied(ty), &formals),
-            &formals,
+/// A forwarder's own type parameters where a subclass gives the delegating class type arguments.
+struct AppliedForwarder {
+    signature: crate::libraries::GenericSig,
+    /// The arguments of the class's own type parameters.
+    bindings: crate::symbol_resolver::GSigBinds,
+    /// The forwarder's type parameters whose bounds those arguments change.
+    refreshed: crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
+}
+
+impl AppliedForwarder {
+    fn new(
+        type_parameters: &[crate::fir::ResolvedDelegatedTypeParameter],
+        class_bindings: &crate::symbol_resolver::GSigBinds,
+    ) -> Self {
+        let mut bindings = class_bindings.clone();
+        for parameter in type_parameters {
+            bindings.remove(&*parameter.semantic_name);
+        }
+        let mut signature = crate::libraries::GenericSig {
+            formals: type_parameters
+                .iter()
+                .map(|parameter| crate::types::TyParamName::new(&parameter.semantic_name))
+                .collect(),
+            formal_bounds: type_parameters
+                .iter()
+                .map(|parameter| {
+                    parameter
+                        .bounds
+                        .iter()
+                        .map(|bound| bound.ty.get())
+                        .collect()
+                })
+                .collect(),
+            receiver: None,
+            params: Vec::new(),
+            ret: Ty::Unit,
+            return_policy: Default::default(),
+        };
+        let refreshed = crate::symbol_resolver::apply_formal_bounds(&mut signature, &bindings);
+        Self {
+            signature,
+            bindings,
+            refreshed,
+        }
+    }
+
+    /// `ty` of the forwarder as the subclass sees it.
+    fn applied(&self, ty: Ty) -> Ty {
+        crate::types::ty_with_transitive_param_bounds(
+            crate::types::ty_subst_keep_unbound(ty, &self.bindings),
+            &self.refreshed,
         )
-    };
-    let mut parameters = declaration
-        .applied_parameters
-        .iter()
-        .map(|parameter| normalize(parameter.get()))
-        .collect::<Vec<_>>();
-    let receiver = function
-        .call
-        .extension_receiver_parameter
-        .map(|index| index as usize)
-        .map(|index| parameters.remove(index));
-    FunctionKey {
-        name: function.name.to_string(),
-        suspend: function.call.suspend,
-        context_count: declaration.context_count,
-        formal_count: formals.len(),
-        formal_bounds: function
-            .type_parameters
+    }
+
+    fn normalized(&self, applied: Ty) -> Ty {
+        let formals = &self.signature.formals;
+        crate::types::ty_canonicalize_params(neutral_formal_occurrences(applied, formals), formals)
+    }
+
+    fn bounds(&self) -> Vec<SemanticBoundSet> {
+        self.signature
+            .formal_bounds
             .iter()
-            .map(|parameter| {
-                semantic_bound_set(
-                    parameter.bounds.iter().map(|bound| bound.ty.get()),
-                    &normalize,
-                )
-            })
-            .collect(),
-        receiver,
-        parameters,
+            .map(|bounds| semantic_bound_set(bounds.iter().copied(), &|ty| self.normalized(ty)))
+            .collect()
+    }
+
+    /// The slot a forwarder of `function` fills for `declaration`.
+    fn function_key(
+        &self,
+        function: &crate::fir::ResolvedDelegatedFunction,
+        declaration: &crate::fir::ResolvedDelegatedFunctionDeclaration,
+    ) -> FunctionKey {
+        let mut parameters = declaration
+            .applied_parameters
+            .iter()
+            .map(|parameter| self.normalized(self.applied(parameter.get())))
+            .collect::<Vec<_>>();
+        let receiver = function
+            .call
+            .extension_receiver_parameter
+            .map(|index| index as usize)
+            .map(|index| parameters.remove(index));
+        FunctionKey {
+            name: function.name.to_string(),
+            suspend: function.call.suspend,
+            context_count: declaration.context_count,
+            formal_count: self.signature.formals.len(),
+            formal_bounds: self.bounds(),
+            receiver,
+            parameters,
+        }
+    }
+
+    /// The forwarder's own type parameters with the result it answers `declaration` with.
+    fn answering(
+        &self,
+        declaration: &crate::fir::ResolvedDelegatedFunctionDeclaration,
+    ) -> crate::libraries::GenericSig {
+        crate::libraries::GenericSig {
+            ret: self.applied(declaration.applied_result.get()),
+            ..self.signature.clone()
+        }
+    }
+
+    /// As [`Self::function_key`], for a property.
+    fn property_key(&self, property: &crate::fir::ResolvedDelegatedProperty) -> PropertyKey {
+        PropertyKey {
+            name: property.name.to_string(),
+            formal_count: self.signature.formals.len(),
+            formal_bounds: self.bounds(),
+            receiver: property.getter.extension_receiver_parameter.map(|index| {
+                self.normalized(self.applied(property.getter.parameters[index as usize].get()))
+            }),
+            context_parameters: property
+                .context_parameters
+                .iter()
+                .map(|parameter| self.normalized(self.applied(parameter.ty.get())))
+                .collect(),
+        }
     }
 }
 
@@ -339,48 +414,6 @@ fn normalized_property_result_type(property: &PropertyInfo) -> Ty {
         crate::types::ty_with_transitive_param_bounds(property.ty, &bounds),
         &property.formals,
     )
-}
-
-/// As [`delegated_function_key`], for a property.
-fn delegated_property_key(
-    property: &crate::fir::ResolvedDelegatedProperty,
-    applied: impl Fn(Ty) -> Ty,
-) -> PropertyKey {
-    let formals = property
-        .type_parameters
-        .iter()
-        .map(|parameter| crate::types::TyParamName::new(&parameter.semantic_name))
-        .collect::<Vec<_>>();
-    let normalize = |ty| {
-        crate::types::ty_canonicalize_params(
-            neutral_formal_occurrences(applied(ty), &formals),
-            &formals,
-        )
-    };
-    let receiver = property
-        .getter
-        .extension_receiver_parameter
-        .map(|index| normalize(property.getter.parameters[index as usize].get()));
-    PropertyKey {
-        name: property.name.to_string(),
-        formal_count: formals.len(),
-        formal_bounds: property
-            .type_parameters
-            .iter()
-            .map(|parameter| {
-                semantic_bound_set(
-                    parameter.bounds.iter().map(|bound| bound.ty.get()),
-                    &normalize,
-                )
-            })
-            .collect(),
-        receiver,
-        context_parameters: property
-            .context_parameters
-            .iter()
-            .map(|parameter| normalize(parameter.ty.get()))
-            .collect(),
-    }
 }
 
 impl Checker<'_> {
@@ -545,7 +578,8 @@ fn unimplemented_abstract_members_in_source(
     // still implemented: the unresolved type is its own diagnostic. Its stable declaration,
     // not a signature key, is the identity, because a failed signature is re-projected with
     // error types in every position and would not match the declaration's real parameters.
-    let mut delegated_functions = crate::fx_hash::HashMap::<FunctionKey, Vec<Ty>>::default();
+    let mut delegated_functions =
+        crate::fx_hash::HashMap::<FunctionKey, Vec<crate::libraries::GenericSig>>::default();
     let mut delegated_properties = crate::fx_hash::HashSet::<PropertyKey>::default();
     let mut error_signature_delegations =
         crate::fx_hash::HashSet::<crate::fir::DeclarationId>::default();
@@ -558,7 +592,6 @@ fn unimplemented_abstract_members_in_source(
                 .classifier(*classifier)
                 .map(|class| crate::symbol_resolver::classifier_bindings(&class, *applied))
                 .unwrap_or_default();
-            let applied = |ty| crate::types::ty_subst_keep_unbound(ty, &bindings);
             let Some(header) = index.classifier_header(declaration) else {
                 continue;
             };
@@ -568,15 +601,19 @@ fn unimplemented_abstract_members_in_source(
                 for member in &delegation.members {
                     match member {
                         crate::fir::ResolvedDelegatedMember::Function(function) => {
+                            let forwarder =
+                                AppliedForwarder::new(&function.type_parameters, &bindings);
                             for overridden in &function.overridden {
                                 delegated_functions
-                                    .entry(delegated_function_key(function, overridden, applied))
+                                    .entry(forwarder.function_key(function, overridden))
                                     .or_default()
-                                    .push(applied(overridden.applied_result.get()));
+                                    .push(forwarder.answering(overridden));
                             }
                         }
                         crate::fir::ResolvedDelegatedMember::Property(property) => {
-                            delegated_properties.insert(delegated_property_key(property, applied));
+                            let forwarder =
+                                AppliedForwarder::new(&property.type_parameters, &bindings);
+                            delegated_properties.insert(forwarder.property_key(property));
                         }
                     }
                 }
@@ -625,9 +662,13 @@ fn unimplemented_abstract_members_in_source(
             // A forwarder with the same inputs implements the member when its result refines the
             // member's own: a clashing result is its own diagnostic, not an implementation.
             let declared_result = function.ret.apply(function.callable.ret);
-            if delegated_functions.get(&key).is_some_and(|results| {
-                results.iter().any(|&result| {
-                    crate::symbol_resolver::resolution_subtype(source, result, declared_result)
+            if delegated_functions.get(&key).is_some_and(|forwarders| {
+                forwarders.iter().any(|forwarder| {
+                    crate::symbol_resolver::applied_result_refines(
+                        source,
+                        (Some(forwarder), forwarder.ret),
+                        (function.generic_sig.as_ref(), declared_result),
+                    )
                 })
             }) || function
                 .stable_declaration

@@ -1,6 +1,7 @@
 //! Declared and inherited member lookup over applied classifier hierarchies.
 
 mod applied_formal_bounds;
+pub(crate) use applied_formal_bounds::apply_formal_bounds;
 mod bound_inner_aliases;
 mod bound_inner_constructors;
 #[cfg(test)]
@@ -29,7 +30,9 @@ use super::{
     resolution_subtype, specialize_call_sig, specialize_callable, specialize_member_type,
     ty_subst_keep_unbound, PropertyAccess, TypePosition,
 };
-use crate::libraries::{Callables, FnKind, FunctionInfo, FunctionSet, PropKind, PropertySet};
+use crate::libraries::{
+    Callables, FnKind, FunctionInfo, FunctionSet, GenericSig, PropKind, PropertySet,
+};
 use crate::symbol_source::{HierarchyMemberView, SymbolNamespace, SymbolSource};
 use crate::types::{Ty, TyKind, TypeName};
 use std::sync::Arc;
@@ -376,15 +379,7 @@ fn specialize_declared_callables(
         // diagnostics. Property-owned formals were removed from `bindings` above and stay open.
         let mut refreshed = crate::fx_hash::HashMap::default();
         if let Some(signature) = &mut property.getter.generic_sig {
-            let declared_bounds = (0..signature.formals.len())
-                .map(|ordinal| signature.primary_formal_bound(ordinal))
-                .collect::<Vec<_>>();
-            for bounds in &mut signature.formal_bounds {
-                for bound in bounds {
-                    *bound = ty_subst_keep_unbound(*bound, &bindings);
-                }
-            }
-            refreshed = applied_formal_bounds::refreshed_formal_bounds(signature, &declared_bounds);
+            refreshed = apply_formal_bounds(signature, &bindings);
             if !refreshed.is_empty() {
                 let refresh =
                     |ty: Ty| crate::types::ty_with_transitive_param_bounds(ty, &refreshed);
@@ -541,15 +536,7 @@ pub(crate) fn specialize_member_function(
         if signature.ret != declared_ret {
             function.callable.ret = signature.ret;
         }
-        let declared_bounds = (0..signature.formals.len())
-            .map(|ordinal| signature.primary_formal_bound(ordinal))
-            .collect::<Vec<_>>();
-        for bounds in &mut signature.formal_bounds {
-            for bound in bounds {
-                *bound = ty_subst_keep_unbound(*bound, &bindings);
-            }
-        }
-        let refreshed = applied_formal_bounds::refreshed_formal_bounds(signature, &declared_bounds);
+        let refreshed = apply_formal_bounds(signature, &bindings);
         if !refreshed.is_empty() {
             let refresh = |ty: Ty| crate::types::ty_with_transitive_param_bounds(ty, &refreshed);
             signature.receiver = signature.receiver.map(refresh);
@@ -570,7 +557,7 @@ pub(crate) fn specialize_member_function(
 }
 
 /// The existing logical suspend-member view, shared with the retained declaration snapshot.
-fn normalize_suspend_member_signature(signature: &mut crate::libraries::GenericSig, suspend: bool) {
+fn normalize_suspend_member_signature(signature: &mut GenericSig, suspend: bool) {
     let suspend_ret = suspend
         .then(|| {
             let continuation = *signature.params.last()?;
@@ -1151,6 +1138,19 @@ pub(crate) fn checked_function_result_refines(
     (implementation, result): (&FunctionInfo, Ty),
     (inherited, inherited_result): (&FunctionInfo, Ty),
 ) -> bool {
+    applied_result_refines(
+        source,
+        (implementation.generic_sig.as_ref(), result),
+        (inherited.generic_sig.as_ref(), inherited_result),
+    )
+}
+
+/// As [`checked_function_result_refines`], for a declaration known by its applied signature.
+pub(crate) fn applied_result_refines(
+    source: &dyn SymbolSource,
+    (implementation, result): (Option<&GenericSig>, Ty),
+    (inherited, inherited_result): (Option<&GenericSig>, Ty),
+) -> bool {
     let result = if source.precise_flexible_lower_constraint() {
         result.platform_lower_bound()
     } else {
@@ -1167,8 +1167,8 @@ pub(crate) fn checked_function_result_refines(
 /// Override input matching has already established that the declarations have the same generic
 /// shape; result covariance must therefore compare their variables by ordinal, not by source or
 /// metadata spelling (`fun <T> f(): T` and `fun <U> f(): U` are the same contract).
-fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
-    let Some(signature) = function.generic_sig.as_ref() else {
+fn normalized_function_result(signature: Option<&GenericSig>, result: Ty) -> Ty {
+    let Some(signature) = signature else {
         return result;
     };
     let default_bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
@@ -2448,7 +2448,7 @@ mod tests {
             let result = Ty::ty_param(formal, bound);
             let mut function = member("sample/Owner", 0, vec![result], None);
             function.callable.ret = result;
-            function.generic_sig = Some(crate::libraries::GenericSig {
+            function.generic_sig = Some(GenericSig {
                 formals: vec![crate::types::TyParamName::new(formal)],
                 formal_bounds: vec![Vec::new()],
                 receiver: None,
