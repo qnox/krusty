@@ -246,22 +246,7 @@ impl Checker<'_> {
     /// branch fits it: each branch is then converted to that type, which a narrower joined type
     /// (`MutableResponse<T>` for an expected `Response<Any>`) would not do.
     fn try_result_under_expectation(&self, e: ExprId, wanted: Wanted, joined: Ty) -> Ty {
-        let takes_expected = self.expectation_frames.last().is_some_and(|frame| {
-            frame.expression() == e
-                && (frame.is_declared()
-                    || self
-                        .expectation_frames
-                        .iter()
-                        .rev()
-                        .nth(1)
-                        .is_some_and(|parent| {
-                            matches!(
-                                self.file.expr(parent.expression()),
-                                crate::ast::Expr::Elvis { rhs, .. } if *rhs == e
-                            )
-                        }))
-        });
-        if !takes_expected {
+        if !self.try_takes_declared_expectation(e) {
             return joined;
         }
         let Some(expected) = wanted.expected.filter(|expected| {
@@ -286,6 +271,55 @@ impl Checker<'_> {
         } else {
             joined
         }
+    }
+
+    /// Whether `e` receives a genuinely declared expectation rather than a call-argument
+    /// expectation or an inferred lambda's upper bound.
+    fn try_takes_declared_expectation(&self, e: ExprId) -> bool {
+        let mut frames = self.expectation_frames.iter().rev();
+        let Some(first) = frames.next() else {
+            return false;
+        };
+        if first.expression() != e {
+            return false;
+        }
+        let mut current = e;
+        let mut declared_root = first.is_declared().then_some(e);
+        if declared_root.is_none() {
+            for parent in frames.by_ref() {
+                if !matches!(
+                    self.file.expr(parent.expression()),
+                    crate::ast::Expr::Elvis { rhs, .. } if *rhs == current
+                ) {
+                    return false;
+                }
+                current = parent.expression();
+                if parent.is_declared() {
+                    declared_root = Some(current);
+                    break;
+                }
+            }
+        }
+        let Some(mut root) = declared_root else {
+            return false;
+        };
+        if let Some((_, body, super::lambda_returns::LambdaResultConstraint::Bounded(_))) =
+            self.lambda_returns.active_result()
+        {
+            for parent in frames {
+                if !matches!(
+                    self.file.expr(parent.expression()),
+                    crate::ast::Expr::Block { trailing, .. } if *trailing == Some(root)
+                ) {
+                    break;
+                }
+                root = parent.expression();
+            }
+            if root == body {
+                return false;
+            }
+        }
+        true
     }
 
     /// The type a catch clause binds, reporting a parameter that is not a non-null `Throwable`.
