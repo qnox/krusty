@@ -133,6 +133,10 @@ pub enum ListStorageConstruction {
     ReadonlyEmpty,
     ReadonlySingleton,
     ReadonlyPacked,
+    /// A read-only list over the receiver array's own storage, with no copy: what an `Array<out T>`
+    /// extension answering a `List<T>` view of the array is. The platform's collection, as the
+    /// elements of a `listOf` are.
+    ReadonlyArrayView,
     MutableEmpty,
     MutablePacked,
 }
@@ -431,6 +435,10 @@ pub enum CompilerIntrinsic {
         sought: crate::types::Ty,
         last: bool,
     },
+    /// Native's runtime replacement of every UTF-16 unit of a `String` equal to one `Char` by
+    /// another (`kotlin.text.replace`, a private `@GCUnsafeCall` external): the receiver, the old
+    /// and the new `Char`.
+    StringReplaceChar,
     /// Native's runtime copy of `count` elements of one array into another of its kind, a
     /// specialized primitive array or `Array<Any?>` (`kotlin.collections.arrayCopy`, a
     /// `@GCUnsafeCall` external without a body). It checks both ranges itself and copies as if

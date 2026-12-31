@@ -7,7 +7,8 @@ parameters.
 
 The `e2e` target declares one module for every `tests/*_e2e.rs` file, through
 `krusty_test_modules::declare_test_modules!` in `tests/e2e.rs`, so a new test file needs no list
-edit anywhere. A module's own child modules live in `tests/<parent>_e2e/` without the suffix, so
+edit anywhere. The Native box conformance test declares every file of
+`tests/kotlin_box_native_conformance/` the same way (`"kotlin_box_native_conformance/*.rs"`). A module's own child modules live in `tests/<parent>_e2e/` without the suffix, so
 they are not also declared at the root; the macro rejects a suffixed child at compile time. Cargo does not notice a file appearing or disappearing, so
 the generated `declared_test_modules_match_the_tests_directory` test fails until the target is
 rebuilt; touch `tests/e2e.rs` to rebuild it. `cargo fmt` does not follow macro-declared modules,
@@ -51,6 +52,25 @@ JVM request/setup failures retain classes or runner source and the original erro
 existing runner recovery. Native e2e verdict failures retain source, executable and process output.
 CI uploads these directories as `e2e-failures` and `conformance-failures-<version>-<target>`, including
 when the test step fails. These are outputs of the original attempt, not diagnostic reruns.
+
+## Test and lint reports
+
+With `KRUSTY_TEST_REPORTS=<directory>` the harness writes what it finds in the formats other tools read:
+
+- **JUnit XML** for tests. `run_test_binary` (`scripts/quiet-test-binary.sh`) records libtest's JSON
+  events and `cargo2junit` converts them, one `<phase>.xml` per run, with every test's time and each
+  failure's whole output. A test that was still running when its run timed out or died has failed. A
+  box lane also writes `box-<lane>.xml` (`tests/box_junit.rs`) with one test case per corpus case,
+  named by its corpus key. A failure's `type` is `outcome-changed`, `stale-expectation` (the message
+  names the list to remove the case from) or `invalid-expectation`; a known failure is skipped.
+- **SARIF** for diagnostics. `scripts/sarif-report.sh` hands `clippy-sarif` the errors of a build that
+  did not compile, or the findings `just clippy-baseline-check` rejected. `scripts/run-jvm-build.sh`
+  does the same with `errorformat` for the kotlinc and javac errors of a Gradle or Maven build.
+
+The CI jobs set the variable, add the JUnit reports Gradle writes itself, and upload the directory as
+the artifact `reports-<job id>`, on success and failure alike. A failure outside these (a formatting
+check, a download, a lost runner) has no report: read the job's log. `scripts/install-report-tools.sh`
+pins the converters. Without them the harness runs the same and says which report is missing.
 
 ## Agent Quick Reference
 
@@ -689,9 +709,11 @@ kotlinc, `javac`, and `java` that the suite runs on every test are pooled. A cac
 start kotlinc. A miss uses a persistent compiler JVM (`KRUSTY_SERVER_POOL` caps the pool). `box()`
 and Java drivers use persistent `BoxRunner` and `JavaRunner` JVMs; `javac` runs once per runner
 source to compile that helper, then in-process. The conformance box runner is a separate persistent
-JVM per test thread, also compiled once. `BoxRunner` gives one `box()` call
-`KRUSTY_BOX_TIMEOUT_MS` (10s by default), and the conformance box runner gives one case
-`KRUSTY_BOX_CASE_TIMEOUT_MS` (2s by default). A live kotlinc-native oracle compile also runs in a
+JVM per test thread, also compiled once. A box program counts as hung
+after 5 minutes on every backend; CI machines have stalled for two, and charged part of it to the
+stalled processes as CPU time. `KRUSTY_BOX_TIMEOUT_MS` overrides it for a `BoxRunner` call and
+`KRUSTY_BOX_CASE_TIMEOUT_MS` for a conformance box case, whose default is also at most half of
+`KRUSTY_CONFORMANCE_TIMEOUT_SECONDS`. A live kotlinc-native oracle compile also runs in a
 persistent compiler JVM per Native distribution, under the same pool cap; one compile gets
 `KRUSTY_NATIVE_COMPILE_TIMEOUT_MS` (five minutes by default) before its server is replaced.
 
@@ -962,7 +984,9 @@ Performance-relevant harness state:
   starts, less 1 GiB). Cargo's job count cannot express this: peaks range from 0.1 GiB to 13 GiB
   (the `krusty` unit-test harness; its library is 6.7 GiB), so on a 16 GiB, 4-CPU host the harness
   ran beside the e2e binary and was OOM-killed. A compile that does not fit even alone still runs,
-  alone, so a host with less than 14 GiB free can still be killed on the harness. The wrapper chains
+  alone, so a host with less than 14 GiB free can still be killed on the harness. The budget respects
+  the memory limit of the command's own cgroup, which a sandbox can set below the host's memory, and
+  the harness is compiled without incremental state, which otherwise adds to its peak on a rebuild. The wrapper chains
   an existing `RUSTC_WRAPPER` and does not change artifact identity, so a plain `cargo` build reuses
   what it built. `KRUSTY_RUSTC_MEMORY_MIB=<n>` sets the budget; without `flock` compiles start at once.
 - `scripts/smoke.sh` holds a machine-wide advisory lock (`flock` on

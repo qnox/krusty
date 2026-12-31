@@ -547,7 +547,7 @@ fn copied_lifting_position(
 /// Relocate one operation to a structurally identical expression with remapped direct operands.
 /// Source/value facts are copied to the replacement while operation-owned selection facts follow
 /// the new operation identity and are retired from the old expression slot.
-pub(crate) fn relocate_with_operands(
+pub fn relocate_with_operands(
     ir: &mut IrFile,
     source: ExprId,
     map: impl FnMut(ExprId) -> ExprId,
@@ -686,6 +686,35 @@ pub(crate) fn remap_direct_children(
                     .iter_mut()
                     .for_each(|value| *value = map(*value));
                 *value = map(*value);
+            }
+            IrCheckedOperation::StaticCStructEntry {
+                function,
+                reads,
+                returned,
+                ..
+            } => {
+                *function = map(*function);
+                for receive in reads.iter_mut().flatten() {
+                    receive.read = map(receive.read);
+                }
+                if let Some(returned) = returned {
+                    returned.write = map(returned.write);
+                }
+            }
+            IrCheckedOperation::ForeignStructCall {
+                arguments,
+                argument_writes,
+                result_read,
+                ..
+            } => {
+                arguments.iter_mut().for_each(|value| *value = map(*value));
+                argument_writes
+                    .iter_mut()
+                    .flatten()
+                    .for_each(|value| *value = map(*value));
+                result_read
+                    .iter_mut()
+                    .for_each(|value| *value = map(*value));
             }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,
