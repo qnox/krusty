@@ -74,6 +74,7 @@ With `KRUSTY_TEST_REPORTS=<directory>` the harness writes what it finds in the f
   The lint checks that print what they reject (attribution, binary files, third-party notices,
   action and JDK pins, cache writers, the IntelliJ patch) add one result per finding to
   `<check>.sarif` through `scripts/report-sarif.sh`, at the file and line it names.
+  `just fmt-check` adds each file rustfmt would reformat to `fmt-check.sarif` (`scripts/fmt-sarif.sh`).
 
 The CI jobs set the variable, add the JUnit reports Gradle writes itself, and upload the directory as
 the artifact `reports-<job id>`, on success and failure alike. A failure outside these (a formatting

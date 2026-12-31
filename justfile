@@ -138,6 +138,7 @@ require-checks-tests:
 report-sarif-tests:
     bash scripts/test-report-sarif.sh
     bash scripts/test-lint-sarif.sh
+    bash scripts/test-fmt-sarif.sh
 
 # The wrapper that reports a Gradle or Maven build's compile errors as SARIF.
 run-jvm-build-tests:
@@ -170,8 +171,11 @@ test-lsp:
 # files are passed to rustfmt directly. So are the modules the Native conformance test declares
 # from tests/kotlin_box_native_conformance/ the same way.
 fmt-check:
-    cargo fmt --all --check
-    rustfmt --edition 2021 --check tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # scripts/fmt-sarif.sh passes the output through and reports each file to reformat (pipefail keeps rustfmt's status).
+    cargo fmt --all --check | bash scripts/fmt-sarif.sh
+    rustfmt --edition 2021 --check tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs | bash scripts/fmt-sarif.sh
 
 # Apply rustfmt across the workspace.
 fmt:
