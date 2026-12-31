@@ -213,6 +213,9 @@ pub(super) struct PackageInventory {
     /// Kotlin/Wasm imports `kotlin.js.*` on both of its targets, as kotlinc's
     /// `WasmPlatformAnalyzerServices` does.
     default_import_packages: &'static [&'static str],
+    /// The classes Kotlin/Native synthesizes for the C structs the libraries forward-declare
+    /// without defining; no KLIB serializes them.
+    forward_declared_structs: HashSet<TypeName>,
 }
 
 impl PackageInventory {
@@ -233,7 +236,32 @@ impl PackageInventory {
             namespaces,
             intrinsics,
             default_import_packages,
+            forward_declared_structs: HashSet::default(),
         }
+    }
+
+    /// Declare the classes of the C structs a library's manifest lists as forward-declared.
+    pub(super) fn attach_forward_declarations<'a>(
+        &mut self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) {
+        for class in names
+            .into_iter()
+            .filter_map(crate::libraries::forward_declarations::struct_class_named)
+        {
+            self.forward_declared_structs.insert(class);
+        }
+        if !self.forward_declared_structs.is_empty() {
+            declare_package(
+                &mut self.namespaces,
+                &["cnames".to_owned(), "structs".to_owned()],
+            );
+        }
+    }
+
+    /// Whether `identity` is a C struct some library forward-declares.
+    pub(super) fn is_forward_declared_struct(&self, identity: TypeName) -> bool {
+        self.forward_declared_structs.contains(&identity)
     }
 
     /// The inventory of the packages `archives` serialize. Their fragments are listed, not

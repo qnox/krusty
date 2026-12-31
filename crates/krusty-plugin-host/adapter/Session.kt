@@ -29,6 +29,7 @@ import org.jetbrains.kotlin.cli.extensionsStorage
 import org.jetbrains.kotlin.fir.pipeline.Fir2IrActualizedResult
 import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationWithName
 import org.jetbrains.kotlin.ir.declarations.IrFile
@@ -385,7 +386,14 @@ internal fun resolveFunction(
     ir: Fir2IrActualizedResult,
     identity: CallableIdentity,
     remappedClasses: MutableMap<ClassId, ClassId>? = null,
-): IrSimpleFunction = match(ir, identity, remappedClasses).second as IrSimpleFunction
+    moduleClasses: Map<ClassId, IrClassSymbol> = emptyMap(),
+): IrSimpleFunction = match(ir, identity, remappedClasses, moduleClasses).second as IrSimpleFunction
+
+internal fun resolveConstructor(
+    ir: Fir2IrActualizedResult,
+    identity: CallableIdentity,
+    remappedClasses: MutableMap<ClassId, ClassId>? = null,
+): IrConstructor = match(ir, identity, remappedClasses).second as IrConstructor
 
 /**
  * Records a round-trip mapping when kotlinc's JVM session resolves a KLIB/common class alias (such
@@ -410,6 +418,7 @@ private fun match(
     ir: Fir2IrActualizedResult,
     identity: CallableIdentity,
     remappedClasses: MutableMap<ClassId, ClassId>? = null,
+    moduleClasses: Map<ClassId, IrClassSymbol> = emptyMap(),
 ): Pair<IrElement, IrFunction> {
     val context = ir.pluginContext
     val owner = identity.classes.takeIf { it.isNotEmpty() }?.let { ClassName(identity.packageName, it).classId }
@@ -417,7 +426,8 @@ private fun match(
     // A class's members are its declarations as the class sees them: its own and the fake
     // overrides of what it inherits, which is what a call through that class names.
     val members = owner?.let {
-        val symbol = context.referenceClass(it) ?: throw Refused("$identity names no class on the session's classpath")
+        // The module's own classes, whose inherited members a call may name, are not on the classpath.
+        val symbol = moduleClasses[it] ?: context.referenceClass(it) ?: throw Refused("$identity names no class on the session's classpath")
         if (remappedClasses != null) {
             recordRemappedClass(remappedClasses, it, symbol.owner.classId)
         }

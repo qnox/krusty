@@ -335,6 +335,7 @@ pub(super) fn kclass_literal(ir: &mut IrFile, classifier: TypeName) -> ExprId {
         value: None,
         type_argument: false,
     });
+    // A synthesized literal has no source node whose finalization records its `KClass<T>`.
     ir.set_logical_type(
         literal,
         Ty::obj_args("kotlin/reflect/KClass", &[Ty::obj_name(classifier)]),
@@ -354,7 +355,7 @@ pub(super) fn polymorphic_serializer(
     super::runtime_bindings::SerializationRuntime::construct(
         ir,
         class,
-        runtime.standard_constructor(class),
+        runtime.standard_constructor(class, 2),
         vec![kclass, annotations],
     )
 }
@@ -441,7 +442,7 @@ pub(super) fn object_serializer(
     super::runtime_bindings::SerializationRuntime::construct(
         ir,
         class,
-        runtime.standard_constructor(class),
+        runtime.standard_constructor(class, 3),
         vec![name, instance, annotations],
     )
 }

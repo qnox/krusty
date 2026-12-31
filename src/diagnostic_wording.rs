@@ -92,15 +92,41 @@ pub(crate) const CLASS_SCOPES_REASON: &str = "some 'expect' members have no 'act
 /// The name and the reason text of a pair that differs only in a way kotlinc checks after pairing.
 pub(crate) fn weak_incompatibility(
     reason: crate::fir::WeakIncompatibility,
-) -> (crate::diag::DiagnosticName, &'static str) {
+) -> (crate::diag::DiagnosticName, String) {
+    use crate::fir::WeakIncompatibility::{
+        Modality, ParameterNames, PropertyKind, ReturnType, Visibility,
+    };
     match reason {
-        crate::fir::WeakIncompatibility::ParameterNames => (
+        Modality { expect, actual } => {
+            let word = |modality| match modality {
+                crate::fir::CallableModality::Final => "final",
+                crate::fir::CallableModality::Open => "open",
+                crate::fir::CallableModality::Abstract => "abstract",
+            };
+            (
+                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_MODALITY,
+                format!(
+                    "the modalities are different ('{}' vs '{}')",
+                    word(expect),
+                    word(actual)
+                ),
+            )
+        }
+        ParameterNames => (
             crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_PARAMETER_NAMES,
-            "the parameter names are different",
+            "the parameter names are different".to_string(),
         ),
-        crate::fir::WeakIncompatibility::ReturnType => (
+        PropertyKind => (
+            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_PROPERTY_KIND,
+            "the property kinds are different (val vs var)".to_string(),
+        ),
+        ReturnType => (
             crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
-            "the return types are different",
+            "the return types are different".to_string(),
+        ),
+        Visibility => (
+            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_VISIBILITY,
+            "the visibilities are different".to_string(),
         ),
     }
 }
@@ -522,6 +548,29 @@ pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
     }
 }
 
+/// `MODIFIER_FORM_FOR_NON_BUILT_IN_SUSPEND`: a call named `suspend` that is not the built-in one,
+/// written as `suspend { … }`, which the modifier form takes over.
+pub(crate) fn modifier_form_for_non_built_in_suspend() -> NamedMessage {
+    NamedMessage {
+        name: names::MODIFIER_FORM_FOR_NON_BUILT_IN_SUSPEND,
+        message: "Calls in the form of 'suspend {}' are deprecated because 'suspend' in this \
+                  context will have the meaning of a modifier. Surround the lambda with \
+                  parentheses: 'suspend({ ... })'."
+            .to_string(),
+    }
+}
+
+/// `NON_MODIFIER_FORM_FOR_BUILT_IN_SUSPEND`: the built-in `suspend` written in any form but the
+/// bare `suspend { … }`.
+pub(crate) fn non_modifier_form_for_built_in_suspend() -> NamedMessage {
+    NamedMessage {
+        name: names::NON_MODIFIER_FORM_FOR_BUILT_IN_SUSPEND,
+        message: "'suspend' function can only be called in the form of a modifier of a lambda: \
+                  suspend { ... }."
+            .to_string(),
+    }
+}
+
 /// `UNDERSCORE_IS_RESERVED`: a declaration named with underscores only and without back-ticks.
 pub(crate) fn underscore_is_reserved() -> NamedMessage {
     NamedMessage {
@@ -736,6 +785,11 @@ pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
 /// kotlinc's text of the diagnostic `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`
 /// turns from a warning into an error.
 pub const SUBCLASS_COMPANION_PROTECTED_MESSAGE: &str = "Using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.";
+
+/// kotlinc's text of `JVM_SERIALIZABLE_LAMBDA_ON_INLINED_FUNCTION_LITERALS`: a lambda or anonymous
+/// function written for an inlined parameter has no class to serialize.
+pub const JVM_SERIALIZABLE_LAMBDA_ON_INLINED_MESSAGE: &str =
+    "'@JvmSerializableLambda' is not applicable to inlined function literals.";
 
 /// `===`/`!==` on operands kotlinc refuses to compare by identity (`FORBIDDEN_IDENTITY_EQUALS`).
 pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {

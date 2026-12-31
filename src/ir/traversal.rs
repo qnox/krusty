@@ -89,14 +89,22 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
                 returned.iter().for_each(|returned| f(returned.write));
             }
             IrCheckedOperation::ForeignStructCall {
+                pointer,
                 arguments,
                 argument_writes,
                 result_read,
                 ..
             } => {
+                pointer.iter().for_each(|&pointer| f(pointer));
                 arguments.iter().for_each(|&argument| f(argument));
                 argument_writes.iter().flatten().for_each(|&write| f(write));
                 result_read.iter().for_each(|&read| f(read));
+            }
+            IrCheckedOperation::IndirectCCall {
+                pointer, arguments, ..
+            } => {
+                f(*pointer);
+                arguments.iter().for_each(|&argument| f(argument));
             }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,
@@ -545,7 +553,7 @@ pub fn instances_read(ir: &IrFile, e: ExprId) -> Option<TypeName> {
         IrExpr::SingletonValue { classifier } | IrExpr::EnumEntry { classifier, .. } => {
             Some(*classifier)
         }
-        node => crate::backend::enums::StaticMember::of(node)
+        node => crate::ir::StaticMember::of(node)
             .map(|(classifier, _)| classifier)
             .or_else(|| ir.checked_type(e).and_then(unsigned_array_class)),
     }

@@ -102,6 +102,15 @@ impl BodyLowering<'_> {
             }
             return self.function_invocation(access, arity, ty, false);
         }
+        let values = arguments(access).len().saturating_sub(1);
+        if self.linker.inherits_function_invocation(callee, values) {
+            if !access.type_arguments.is_empty() {
+                return Err(mismatch(
+                    "a function invocation is called with type arguments",
+                ));
+            }
+            return self.function_invocation(access, values, ty, false);
+        }
         // A checked source call or retained external export needs the exact declaration edge.
         // Only a builtin without either obligation is folded into its common-IR operation.
         let operator = match self
@@ -731,7 +740,48 @@ impl BodyLowering<'_> {
     /// `f.invoke(arguments)` of a function value `f`, lowered as checked FIR lowers the source
     /// `f(arguments)`: an invocation of the value with the parameter types its function type
     /// declares, typed with the call's result.
-    fn function_invocation(
+    /// The function type a class implements at `arity`, as the class applies it: `ComposableLambda`
+    /// is a `Function2<Composer, Int, Any?>`. `None` when `actual` is no function value at `arity`.
+    pub(super) fn implemented_function_type(&self, actual: Ty, arity: usize) -> Option<Ty> {
+        let owner =
+            crate::libraries::function_classifiers::function_type(arity).kotlin_class_internal()?;
+        let applied = self.applied_supertype(actual.non_null(), owner)?;
+        match applied.kind() {
+            TyKind::Fun(_) => Some(applied),
+            TyKind::Obj(_, arguments) if arguments.len() == arity + 1 => {
+                Some(Ty::fun(arguments[..arity].to_vec(), arguments[arity]))
+            }
+            _ => None,
+        }
+    }
+
+    /// `func`, of the type `actual`, as the function value its invocation at `arity` takes. A
+    /// class that implements a function type is invoked through that supertype.
+    fn function_value(
+        &mut self,
+        func: ExprId,
+        actual: Ty,
+        arity: usize,
+        suspend: bool,
+    ) -> Lowered<(ExprId, Ty)> {
+        if suspend || matches!(actual.non_null().kind(), TyKind::Fun(_)) {
+            return Ok((func, actual));
+        }
+        let Some(function) = self.implemented_function_type(actual, arity) else {
+            return Ok((func, actual));
+        };
+        let function = if actual.is_nullable() {
+            Ty::nullable(function)
+        } else {
+            function
+        };
+        let converted = self
+            .upcast(func, actual, function)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        Ok((converted, function))
+    }
+
+    pub(super) fn function_invocation(
         &mut self,
         access: &KlibIrMemberAccess,
         arity: usize,
@@ -749,6 +799,7 @@ impl BodyLowering<'_> {
         }
         let func = self.expression(*function)?;
         let function_type = self.lowered_type(func);
+        let (func, function_type) = self.function_value(func, function_type, arity, suspend)?;
         let TyKind::Fun(signature) = function_type.non_null().kind() else {
             return Err(mismatch(
                 "a function invocation's value has no function type",
@@ -1800,7 +1851,9 @@ impl BodyLowering<'_> {
                 )
             })?)
         };
-        // An accessor captures no projection: its arguments are bound as serialized.
+        // An accessor captures a projected receiver as a function does (`KSerializer<out Any>`
+        // handed to `val <T : Any> KSerializer<T>.nullable`), and binds the rest as serialized.
+        let captured = self.captured_type_arguments(CaptureShape::of_accessor(&linked), access)?;
         let TypeArgumentBindings {
             values: _,
             bindings,
@@ -1808,7 +1861,7 @@ impl BodyLowering<'_> {
         } = self.bind_type_arguments(
             &linked.type_parameters,
             access,
-            &crate::fx_hash::HashMap::default(),
+            &captured,
             &crate::fx_hash::HashMap::default(),
             target,
         )?;
@@ -2392,7 +2445,7 @@ impl BodyLowering<'_> {
         if linked.type_parameters.is_empty() {
             return Ok(linked);
         }
-        let captured = self.captured_type_arguments(&linked, access)?;
+        let captured = self.captured_type_arguments(CaptureShape::of_callee(&linked), access)?;
         let mut unset = crate::fx_hash::HashMap::default();
         if access.type_arguments.iter().any(Option::is_none) {
             // The serialized result type binds a formal it names; a result that leaves a formal
@@ -2584,7 +2637,7 @@ impl BodyLowering<'_> {
     /// parameter, used or not. Any other shape declines; nothing is bound.
     fn captured_type_arguments(
         &self,
-        linked: &LinkedCallee,
+        linked: CaptureShape<'_>,
         access: &KlibIrMemberAccess,
     ) -> Lowered<crate::fx_hash::HashMap<crate::types::TyParamName, Ty>> {
         let values = arguments(access)
@@ -2593,7 +2646,9 @@ impl BodyLowering<'_> {
         let mut operands = Vec::with_capacity(linked.params.len());
         for (&declared, argument) in linked.params.iter().zip(values) {
             let actual = match argument.and_then(|argument| self.arena.expr(argument).ty) {
-                Some(serialized) => Some(self.semantic(serialized)?),
+                // A nullable operand reaches a non-null parameter only where a null proof
+                // narrows it, so the capture reads the type the proof leaves.
+                Some(serialized) => Some(self.semantic(serialized)?.non_null()),
                 None => None,
             };
             operands.push((declared, actual));
@@ -2685,7 +2740,7 @@ impl BodyLowering<'_> {
     /// ledger is no proof.
     fn bounds_admit_capture(
         &self,
-        linked: &LinkedCallee,
+        linked: CaptureShape<'_>,
         access: &KlibIrMemberAccess,
         name: crate::types::TyParamName,
         projection: Ty,
@@ -2710,7 +2765,6 @@ impl BodyLowering<'_> {
         own.insert(name, capture);
         let Some(ledger) = linked
             .type_parameter_bounds
-            .as_ref()
             .filter(|ledger| ledger.len() == linked.type_parameters.len())
         else {
             return false;
@@ -2774,6 +2828,36 @@ pub(super) fn names(ty: Ty, name: crate::types::TyParamName) -> bool {
         }
     }
     walk(ty, name, &mut Vec::new())
+}
+
+/// What a call's projection capture reads of its callee: the receiver and parameter types its
+/// operands are matched against and the type parameters with their declared bounds.
+#[derive(Clone, Copy)]
+struct CaptureShape<'a> {
+    receiver: Option<Ty>,
+    params: &'a [Ty],
+    type_parameters: &'a [crate::types::TyParamName],
+    type_parameter_bounds: Option<&'a [Vec<Ty>]>,
+}
+
+impl<'a> CaptureShape<'a> {
+    fn of_callee(linked: &'a LinkedCallee) -> Self {
+        Self {
+            receiver: linked.receiver,
+            params: &linked.params,
+            type_parameters: &linked.type_parameters,
+            type_parameter_bounds: linked.type_parameter_bounds.as_deref(),
+        }
+    }
+
+    fn of_accessor(linked: &'a LinkedAccessor) -> Self {
+        Self {
+            receiver: linked.receiver,
+            params: &linked.params,
+            type_parameters: &linked.type_parameters,
+            type_parameter_bounds: Some(&linked.type_parameter_bounds),
+        }
+    }
 }
 
 /// The declared signature a call's operands are read at.
