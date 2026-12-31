@@ -942,6 +942,11 @@ fn emit_bridge(
         ret: u16::try_from(code.bytes.len()).expect("a bridge fits a method"),
     };
     emit_return(er, &mut code);
+    let debug_tables = bridge_debug_tables(ir, c, b, packs_arguments);
+    if let Some(tables) = &debug_tables {
+        // The local table is visited after the body and before the frames' classes.
+        cw.reserve_local_table_names(&tables.locals);
+    }
     finish_bridge(
         class.run,
         cw,
@@ -969,7 +974,17 @@ fn emit_bridge(
     if !parameter_annotations.is_empty() {
         cw.set_method_param_annotations(&b.name, &erased_desc, parameter_annotations);
     }
-    attach_bridge_debug_tables(ir, c, cw, b, packs_arguments, &erased_desc, offsets);
+    if b.kind == krusty::ir::BridgeKind::ValueClassInterfaceEntry {
+        attach_interface_entry_debug_tables(ir, c, cw, b, &erased_desc, offsets);
+    } else if let Some(tables) = debug_tables {
+        cw.set_method_debug(&b.name, &erased_desc, tables.line, &tables.locals);
+    }
+}
+
+/// What a bridge's `LineNumberTable` and `LocalVariableTable` hold.
+struct BridgeDebugTables {
+    line: Option<(u16, u32)>,
+    locals: Vec<(String, String, u16)>,
 }
 
 /// kotlinc gives every bridge a `LineNumberTable` rooted at the CLASS declaration and a
@@ -983,18 +998,15 @@ fn emit_bridge(
 /// Attached as each bridge is written, not in a pass afterwards: the local-variable table's
 /// strings are interned when they are recorded, and kotlinc interns them with the method they
 /// belong to. Deferring the whole set moved `Ljava/lang/Object;` past the next bridge's descriptor.
-fn attach_bridge_debug_tables(
+/// `None` for an interface entry, whose tables cover its own shape, and for a bridge without any.
+fn bridge_debug_tables(
     ir: &IrFile,
     c: &krusty::ir::IrClass,
-    cw: &mut ClassWriter,
     bridge: &krusty::ir::Bridge,
     packs_arguments: bool,
-    erased_desc: &str,
-    offsets: BridgeCodeOffsets,
-) {
+) -> Option<BridgeDebugTables> {
     if bridge.kind == krusty::ir::BridgeKind::ValueClassInterfaceEntry {
-        attach_interface_entry_debug_tables(ir, c, cw, bridge, erased_desc, offsets);
-        return;
+        return None;
     }
     if packs_arguments {
         // kotlinc maps no line of the array bridge and names its one parameter `args`.
@@ -1006,12 +1018,11 @@ fn attach_bridge_debug_tables(
                 1u16,
             ),
         ];
-        cw.set_method_debug(&bridge.name, erased_desc, None, &locals);
-        return;
+        return Some(BridgeDebugTables { line: None, locals });
     }
     // A class with no declaration behind it has no line, but its bridges still have locals.
     if c.decl_line == 0 && ir.declarationless_class(c.fq_name_id()).is_none() {
-        return;
+        return None;
     }
     // Where the DECLARATION starts, annotations included — the same line the primary constructor's
     // `super()` maps to. The two coincide unless an annotation sits on its own line above the
@@ -1020,40 +1031,32 @@ fn attach_bridge_debug_tables(
         (_, 0) => None,
         (0, line) | (line, _) => Some(line),
     };
-    let this_desc = format!("L{};", c.fq_name());
-    {
-        assert_eq!(
-            bridge.parameters.len(),
-            bridge.erased_params.len(),
-            "bridge debug parameters exactly match physical arity"
-        );
-        let mut locals = vec![(String::from("this"), this_desc.clone(), 0u16)];
-        let mut slot = 1u16;
-        // Named and labelled after the overridden declaration the bridge's signature comes from.
-        let (identities, semantic_types): (Vec<_>, Vec<_>) = bridge
-            .parameters
-            .iter()
-            .map(|parameter| (parameter.identity.clone(), parameter.semantic))
-            .unzip();
-        let parameter_names = crate::parameter_names::bridge_local_variables(
-            &identities,
-            &semantic_types,
-            &bridge.name,
-        );
-        for (parameter, spelling) in jvm_tys(&bridge.erased_params).iter().zip(parameter_names) {
-            let descriptor = local_variable_desc(*parameter);
-            if let Some(spelling) = spelling {
-                locals.push((spelling, descriptor, slot));
-            }
-            slot += slot_words(*parameter);
+    assert_eq!(
+        bridge.parameters.len(),
+        bridge.erased_params.len(),
+        "bridge debug parameters exactly match physical arity"
+    );
+    let mut locals = vec![(String::from("this"), format!("L{};", c.fq_name()), 0u16)];
+    let mut slot = 1u16;
+    // Named and labelled after the overridden declaration the bridge's signature comes from.
+    let (identities, semantic_types): (Vec<_>, Vec<_>) = bridge
+        .parameters
+        .iter()
+        .map(|parameter| (parameter.identity.clone(), parameter.semantic))
+        .unzip();
+    let parameter_names =
+        crate::parameter_names::bridge_local_variables(&identities, &semantic_types, &bridge.name);
+    for (parameter, spelling) in jvm_tys(&bridge.erased_params).iter().zip(parameter_names) {
+        let descriptor = local_variable_desc(*parameter);
+        if let Some(spelling) = spelling {
+            locals.push((spelling, descriptor, slot));
         }
-        cw.set_method_debug(
-            &bridge.name,
-            erased_desc,
-            line.map(|line| (0, line)),
-            &locals,
-        );
+        slot += slot_words(*parameter);
     }
+    Some(BridgeDebugTables {
+        line: line.map(|line| (0, line)),
+        locals,
+    })
 }
 
 /// What an interface entry declares beyond its descriptor: its member's generic `Signature`,
