@@ -10,6 +10,9 @@ use super::*;
 pub(crate) trait BoundNames {
     /// The classifier `name` binds to.
     fn classifier(&self, name: &str) -> Option<TypeName>;
+    /// The formals and expansion of the type alias `name` selects, when that alias expands to the
+    /// classifier `target` the spelling bound to.
+    fn alias(&self, name: &str, target: TypeName) -> Option<(Vec<String>, Ty)>;
     /// The type-use annotations the function type `reference` writes.
     fn function_annotations(&self, reference: &TypeRef) -> Vec<crate::types::FnAnnotation>;
     /// The function type kinds those annotations may name.
@@ -650,7 +653,19 @@ fn tparam_bound_semantic_with(
                         )
                     })
                     .collect::<Vec<_>>();
-                Ty::obj_args_name(internal, &arguments)
+                match written.alias(&b.name, internal) {
+                    // The signature pass reports a wrong argument count where it is written.
+                    Some((formals, expansion)) if formals.len() == arguments.len() => {
+                        let bindings = formals
+                            .into_iter()
+                            .map(crate::types::TyParamName::from)
+                            .zip(arguments)
+                            .collect::<crate::symbol_resolver::GSigBinds>();
+                        crate::types::ty_subst_alias_expansion(expansion, &bindings)
+                    }
+                    Some(_) => Ty::Error,
+                    None => Ty::obj_args_name(internal, &arguments),
+                }
             })
         })
         .unwrap_or_else(|| Ty::obj("kotlin/Any"));
@@ -706,6 +721,10 @@ mod tests {
                 (name == "kotlin/CharSequence")
                     .then(|| Ty::obj("kotlin/CharSequence").obj_internal())
                     .flatten()
+            }
+
+            fn alias(&self, _: &str, _: TypeName) -> Option<(Vec<String>, Ty)> {
+                None
             }
 
             fn function_annotations(&self, _: &TypeRef) -> Vec<crate::types::FnAnnotation> {

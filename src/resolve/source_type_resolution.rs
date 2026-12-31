@@ -516,7 +516,16 @@ fn report_suspend_kind_conflict(
 
 impl BoundNames for ClassNames {
     fn classifier(&self, name: &str) -> Option<TypeName> {
+        // A function type alias is no classifier in the name map; its binding is the alias itself,
+        // whose target a checked scope selects for the same spelling.
         self.get(name)
+            .or_else(|| self.alias_expansion(name).map(|alias| alias.target))
+    }
+
+    fn alias(&self, name: &str, target: TypeName) -> Option<(Vec<String>, Ty)> {
+        self.alias_expansion(name)
+            .filter(|alias| alias.target == target)
+            .map(|alias| (alias.formals.clone(), alias.expansion))
     }
 
     fn function_annotations(&self, reference: &TypeRef) -> Vec<FnAnnotation> {
@@ -547,6 +556,12 @@ impl BoundNames for CheckedBoundNames<'_, '_> {
         }
     }
 
+    fn alias(&self, name: &str, _: TypeName) -> Option<(Vec<String>, Ty)> {
+        // The alias travels on the classifier binding that won the scope tower.
+        let (_, _, alias, _) = self.checker.select_classifier_binding(self.scope, name);
+        alias.map(|alias| (alias.formals, alias.expansion))
+    }
+
     fn function_annotations(&self, reference: &TypeRef) -> Vec<FnAnnotation> {
         self.checker
             .written_function_annotations(self.scope, reference)
@@ -566,6 +581,13 @@ pub(super) struct StreamedBoundNames<'a, 'b> {
 impl BoundNames for StreamedBoundNames<'_, '_> {
     fn classifier(&self, name: &str) -> Option<TypeName> {
         self.semantics.qualified_type_classifier(self.scope, name)
+    }
+
+    fn alias(&self, name: &str, _: TypeName) -> Option<(Vec<String>, Ty)> {
+        // As the checked scope's: the alias travels on the winning classifier binding.
+        self.semantics
+            .signature_source_alias_expansion(self.scope, name)
+            .map(|(_, formals, expansion)| (formals, expansion))
     }
 
     fn function_annotations(&self, reference: &TypeRef) -> Vec<FnAnnotation> {
