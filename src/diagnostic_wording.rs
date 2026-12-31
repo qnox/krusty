@@ -545,6 +545,7 @@ pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
 /// written as `suspend { … }`, which the modifier form takes over.
 pub(crate) fn modifier_form_for_non_built_in_suspend() -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::MODIFIER_FORM_FOR_NON_BUILT_IN_SUSPEND,
         message: "Calls in the form of 'suspend {}' are deprecated because 'suspend' in this \
                   context will have the meaning of a modifier. Surround the lambda with \
@@ -557,6 +558,7 @@ pub(crate) fn modifier_form_for_non_built_in_suspend() -> NamedMessage {
 /// bare `suspend { … }`.
 pub(crate) fn non_modifier_form_for_built_in_suspend() -> NamedMessage {
     NamedMessage {
+        subject: None,
         name: names::NON_MODIFIER_FORM_FOR_BUILT_IN_SUSPEND,
         message: "'suspend' function can only be called in the form of a modifier of a lambda: \
                   suspend { ... }."
