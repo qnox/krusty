@@ -21,6 +21,7 @@ mod lambda_node;
 mod lambda_route;
 use lambda_node::{callable_reference_template, LambdaCapture};
 mod regenerated_objects;
+use crate::ir_emit::try_emission::split_local_range;
 pub(super) use compiled_module_callee::{compile_inline_callees, CompiledInlineCallees};
 pub(super) use compiled_module_classes::{write_class, ModuleClassBodies};
 use default_bridge::CalleeNodes;
@@ -1339,7 +1340,7 @@ impl Emitter<'_> {
                 && !code.can_fall_through()
                 && self.value_ty(call_expression) == Ty::Nothing
         }) {
-            code.line_after_inlined_bottom(restores_line, line);
+            code.line_after_inlined_exit(restores_line, line);
         } else {
             code.line_after_inline(restores_line);
         }
@@ -1953,6 +1954,10 @@ impl Emitter<'_> {
         let mut brackets: Vec<bool> = Vec::new();
         // A marked return is being written: the protected regions reopen after it.
         let mut returning = None;
+        // Where each marked return ran `finally` copies: the locals of this expansion end at the
+        // returned value's spill and resume after the return, as kotlinc's inliner splits them.
+        let mut finally_gaps: Vec<std::ops::Range<u16>> = Vec::new();
+        let mut finally_gap_start = None;
         // A marked return that leaves a loop was written as the jump to it: the return goes.
         let mut jumped = false;
         let baseline_snapshot = code.stack_snapshot();
@@ -2019,10 +2024,21 @@ impl Emitter<'_> {
                         inliner::non_local_return_name(node).and_then(Self::inlined_loop_jump);
                     match leaves {
                         Some((position, brk)) => {
-                            self.emit_inlined_loop_jump(position, brk, code);
+                            // A `break` or `continue` that runs `finally` copies ends the
+                            // locals the same way a return does.
+                            let start = code.bytes.len();
+                            if self.emit_inlined_loop_jump(position, brk, code) {
+                                if let (Ok(start), Ok(end)) =
+                                    (u16::try_from(start), u16::try_from(code.bytes.len()))
+                                {
+                                    finally_gaps.push(start..end);
+                                }
+                            }
                             jumped = true;
                         }
                         None => {
+                            finally_gap_start =
+                                (!self.return_finalizers.is_empty()).then_some(code.bytes.len());
                             returning = Some(self.emit_finalizers_before_return(code));
                         }
                     }
@@ -2068,8 +2084,22 @@ impl Emitter<'_> {
                         code.suspend_marker_call();
                         continue;
                     }
+                    let live = !code.is_dead();
                     self.write_inlined_instruction(insn, &labels, code);
+                    if live
+                        && returning.is_some()
+                        && !result_feeds_condition(&inlined.nodes[at + 1..])
+                    {
+                        code.mark_inlined_return();
+                    }
                     if let Some(transfer) = returning.take() {
+                        if let Some(start) = finally_gap_start.take() {
+                            if let (Ok(start), Ok(end)) =
+                                (u16::try_from(start), u16::try_from(code.bytes.len()))
+                            {
+                                finally_gaps.push(start..end);
+                            }
+                        }
                         transfer.finish(code);
                         self.reopen_finally_segments(code);
                     }
@@ -2081,6 +2111,7 @@ impl Emitter<'_> {
         if !self.record_locals {
             return;
         }
+        let mut resumed = Vec::new();
         for local in &inlined.local_variables {
             let (Some(start), Some(end)) =
                 (bound_at[local.start.index()], bound_at[local.end.index()])
@@ -2097,8 +2128,31 @@ impl Emitter<'_> {
             if bound_dead[local.start.index()] && length == 0 {
                 code.add_dead_local_entry(local.slot, &name, &local.desc);
             } else {
-                code.add_local_entry(start, Some(length), local.slot, &name, &local.desc);
+                // kotlinc writes each local's first segment in place and the segments after a
+                // `finally` copy once every local has its own.
+                let mut segments =
+                    split_local_range(start, Some(length), code.bytes.len(), &finally_gaps)
+                        .into_iter();
+                if let Some((start, length)) = segments.next() {
+                    code.add_local_entry(start, length, local.slot, &name, &local.desc);
+                }
+                resumed.extend(segments.map(|(resumes, length)| {
+                    (
+                        resumes,
+                        start,
+                        length,
+                        local.slot,
+                        name.clone(),
+                        local.desc.clone(),
+                    )
+                }));
             }
+        }
+        // The segments after a `finally` copy follow in the order they resume, the locals that
+        // resume together in the order they were declared.
+        resumed.sort_by_key(|(resumes, declared, ..)| (*resumes, *declared));
+        for (start, _, length, slot, name, desc) in resumed {
+            code.add_local_entry(start, length, slot, &name, &desc);
         }
     }
 
@@ -2390,6 +2444,32 @@ fn methodref_owner<'a>(body: &'a MethodCode, name: &str, descriptor: &str) -> Op
 /// The package of an internal class name (`a/b/C` is `a/b`; a class in the root package is ``).
 fn internal_package(internal: &str) -> &str {
     internal.rsplit_once('/').map_or("", |(package, _)| package)
+}
+
+/// Whether the code after an inlined lambda's return tests the lambda's result (`takeIf`'s
+/// `if (predicate(this))`), past the boxing a generic function type's result goes through. The
+/// dead test stays behind the return, so no safe-call fold applies to the target after it, as it
+/// does where the result is returned or dropped.
+fn result_feeds_condition(following: &[Node]) -> bool {
+    following
+        .iter()
+        .find_map(|node| match node {
+            Node::Insn(_) if is_inline_marker(node, None) => None,
+            Node::Insn(Insn::Type { op: 0xc0, .. }) => None,
+            Node::Insn(Insn::Method {
+                op: 0xb8 | 0xb6,
+                owner,
+                name,
+                ..
+            }) if owner.starts_with("java/lang/") && matches!(&**name, "valueOf" | "booleanValue") => {
+                None
+            }
+            Node::Insn(insn) => Some(insn),
+            _ => None,
+        })
+        .is_some_and(|insn| {
+            matches!(insn, Insn::Jump { op, .. } if (0x99..=0xa6).contains(op) || matches!(*op, 0xc6 | 0xc7))
+        })
 }
 
 #[cfg(test)]
