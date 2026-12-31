@@ -11,7 +11,7 @@ use crate::libraries::{
     Origin, ParamList, PropKind, PropertyInfo, PropertySet, ResolvedSymbols,
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
-use crate::types::{stored_value_ty, Ty, TyKind, TypeName};
+use crate::types::{Ty, TyKind, TypeName};
 
 use super::{
     DeclarationFlags, DeclarationId, DeclarationKind, DeclaredReceiver, ResolvedModuleIndex,
@@ -1509,7 +1509,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             getter.result_alias = signature.result_alias();
             let mut setter = property.mutable.then(|| {
                 let mut parameters = getter_parameters.clone();
-                parameters.push(stored_value_ty(public_ty));
+                parameters.push(public_ty);
                 let setter_name = crate::names::property_setter_name(name);
                 let mut setter = Self::semantic_callable(
                     &setter_name,
@@ -1944,7 +1944,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             getter.result_alias = signature.result_alias();
             let mut setter = property.mutable.then(|| {
                 let mut parameters = getter_parameters.clone();
-                parameters.push(stored_value_ty(public_ty));
+                parameters.push(public_ty);
                 let setter_name = crate::names::property_setter_name(name);
                 let mut setter = Self::semantic_callable(
                     &setter_name,

@@ -69,7 +69,9 @@ pub(super) fn emit_inherited_default_surface(
         let mut semantic_ret = types.semantic_ret;
         // The access bridge returns the member's Kotlin result, unboxed where an overridden
         // declaration makes the member itself return the wrapper.
-        let mut bridge_ret = types.boxed_scalar_ret.unwrap_or(physical_ret);
+        let mut bridge_ret = types.boxed_scalar_ret.unwrap_or_else(|| {
+            access_bridges::jd_access_bridge_result(&semantic_ret, physical_ret)
+        });
         // The member as this interface sees it, with the interface's type parameters promoted
         // ahead of it and its receiver first, as an own member's holder declares itself.
         let member_signature = super::inherited_default_forwarders::forwarder_signature(
@@ -407,7 +409,7 @@ pub(super) fn emit_own_member_forward(
         Vec::new()
     };
     let ret = jvm_declared_ty(&env.override_results.physical_result(ir, fid));
-    let bridge_result = jvm_declared_ty(&f.ret);
+    let bridge_result = access_bridges::jd_access_bridge_result(&f.ret, jvm_declared_ty(&f.ret));
     emit_holder_forward(
         di,
         HolderForward {
@@ -647,6 +649,9 @@ fn emit_holder_forward(cw: &mut ClassWriter, forward: HolderForward<'_>) {
             // of a generic member is declared with on the JVM.
             if result.is_jvm_scalar() && ret.is_reference() {
                 box_prim_free(cw, &mut code, result);
+            } else if result == Ty::Unit && ret.is_reference() {
+                let unit = cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                code.getstatic(unit, 1);
             }
         }
         JdHolderTarget::DependencyHolder {

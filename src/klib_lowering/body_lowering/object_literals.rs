@@ -22,7 +22,7 @@ use crate::metadata::klib_ir::tree::{
     KlibIrMember, KlibIrMemberAccess, KlibIrStatement, KlibIrType,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol};
-use crate::types::{ContextParameterKind, Ty, TypeName};
+use crate::types::{stored_value_ty, ContextParameterKind, Ty, TypeName};
 
 /// One enclosing value a class's instance stores: a value an object literal's constructor
 /// captures, or the outer instance an inner class's constructor receives.
@@ -1631,9 +1631,9 @@ impl<'a> BodyLowering<'a> {
                     overridden_owner: record.owner,
                     overridden_is_interface: interface,
                     name: name.to_owned(),
-                    declared_type: record.declared_result,
-                    applied_type: record.applied_result,
-                    implementation_type: ty,
+                    declared_type: stored_value_ty(record.declared_result),
+                    applied_type: stored_value_ty(record.applied_result),
+                    implementation_type: stored_value_ty(ty),
                     declared_receiver: None,
                     implementation_receiver: None,
                     declared_contexts: Vec::new(),

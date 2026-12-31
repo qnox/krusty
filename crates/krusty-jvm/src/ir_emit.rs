@@ -2624,7 +2624,7 @@ fn emit_interface_class(
                 name: &f.name,
                 param_tys: &physical_params,
                 parameter_names: &parameter_names,
-                ret: jvm_declared_ty(&f.ret),
+                ret: access_bridges::jd_access_bridge_result(&f.ret, jvm_declared_ty(&f.ret)),
                 varargs: method_access::varargs_access(ir, fid),
                 // A split interface member's declaration is the trampoline; `suspend_funs` stays
                 // with the coroutine transformer's `$suspendImpl` carrier. The copied declared

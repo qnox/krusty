@@ -14,7 +14,7 @@ use crate::ir::{
     Callee, IrExpr, IrField, IrFile, IrFunction, IrNodeOrigin, IrProperty, IrTypeOp,
     IrVirtualTarget,
 };
-use crate::types::Ty;
+use crate::types::{stored_value_ty, Ty};
 
 use super::FirFileLoweringFailure;
 
@@ -401,7 +401,7 @@ fn materialize_delegation(
                 let name = property.name.to_string();
                 let return_value_status =
                     index.delegated_property_return_value_status(&property.overridden);
-                let ty = property.ty.get();
+                let ty = stored_value_ty(property.ty.get());
                 let context_params = property
                     .context_parameters
                     .iter()
@@ -821,6 +821,11 @@ pub(super) fn delegated_call(
                     )
                 }
             };
+            // A getter answers a value: one typed `Unit` returns the singleton.
+            let result = match target {
+                ResolvedDelegatedModuleTarget::PropertyGetter(_) => stored_value_ty(result.get()),
+                _ => result.get(),
+            };
             if parameters.len() != semantic_parameters.len() {
                 return Err(FirFileLoweringFailure::InvalidDelegatedCallShape {
                     expected: u32::try_from(parameters.len()).unwrap_or(u32::MAX),
@@ -851,7 +856,7 @@ pub(super) fn delegated_call(
                     descriptor: String::new(),
                     params: Some((
                         parameters.iter().map(|parameter| parameter.get()).collect(),
-                        result.get(),
+                        result,
                     )),
                     interface: *interface,
                     module_target: match target {
@@ -878,7 +883,7 @@ pub(super) fn delegated_call(
                     }),
                 },
                 arguments,
-                result.get(),
+                result,
             )
         }
         ResolvedDelegatedCallTarget::External(target) => (
@@ -915,14 +920,12 @@ pub(super) fn delegated_call(
         ir.dispatch_classes.insert(expression, class);
     }
     match &call.target {
-        ResolvedDelegatedCallTarget::Module {
-            parameters, result, ..
-        } => {
+        ResolvedDelegatedCallTarget::Module { parameters, .. } => {
             ir.call_declared_params.insert(
                 expression,
                 parameters.iter().map(|parameter| parameter.get()).collect(),
             );
-            ir.call_declared_ret.insert(expression, result.get());
+            ir.call_declared_ret.insert(expression, physical_result);
         }
         ResolvedDelegatedCallTarget::External(_) => {
             ir.ext_call_source_receiver

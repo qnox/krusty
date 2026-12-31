@@ -16,7 +16,7 @@ use crate::fir::{
     ResolvedDelegatedMember, ResolvedDelegatedMemberId, ResolvedFunctionOverrideTarget,
     ResolvedInterfaceDelegation, ResolvedModuleIndex, ResolvedPropertyOverrideTarget,
 };
-use crate::types::{any_member::AnyMember, SemanticCallRole, Ty, TypeName};
+use crate::types::{any_member::AnyMember, stored_value_ty, SemanticCallRole, Ty, TypeName};
 
 #[cfg(test)]
 #[path = "module_classes/forwarder_tests.rs"]
@@ -558,15 +558,16 @@ fn dependency_class(superclass: &crate::fir::ResolvedDependencySuperclass) -> Mo
                 accessor_parameters,
                 value,
             } => {
+                let value = stored_value_ty(value.get());
                 ModuleMember::Property {
                     property: ResolvedPropertyOverrideTarget::External(*getter),
                     accessor_parameters: accessor_parameters
                         .iter()
                         .map(|parameter| parameter.get())
                         .collect(),
-                    value: value.get(),
+                    value,
                     // Its accessors dispatch, so its getter answers the declared value.
-                    getter_value: value.get(),
+                    getter_value: value,
                     getter: true,
                     setter: *setter,
                 }
@@ -618,8 +619,8 @@ fn property_override(edge: &crate::fir::ResolvedPropertyOverride) -> ModulePrope
         implementation: edge.implementation,
         overridden: edge.overridden,
         overridden_is_interface: edge.overridden_is_interface,
-        declared_type: edge.declared_type.get(),
-        implementation_type: edge.implementation_type.get(),
+        declared_type: stored_value_ty(edge.declared_type.get()),
+        implementation_type: stored_value_ty(edge.implementation_type.get()),
         declared_receiver: edge.declared_receiver.map(|ty| ty.get()),
         implementation_receiver: edge.implementation_receiver.map(|ty| ty.get()),
         declared_contexts: edge.declared_contexts.iter().map(|ty| ty.get()).collect(),
@@ -692,7 +693,7 @@ fn interface_members(
                     property,
                     mutable: flags.has(DeclarationFlags::MUTABLE),
                     accessor_parameters: parameters.into_boxed_slice(),
-                    value: signature.result.get(),
+                    value: stored_value_ty(signature.result.get()),
                 });
             }
             _ => unreachable!("filtered to functions and properties above"),
@@ -755,7 +756,7 @@ fn members(
                     flags.has(DeclarationFlags::DELEGATED) || shape.extension_receiver.is_some();
                 let mutable = flags.has(DeclarationFlags::MUTABLE);
                 let signature = index.signature(declaration)?;
-                let value = signature.result.get();
+                let value = stored_value_ty(signature.result.get());
                 // An accessor takes the property's context parameters, then a member extension's
                 // receiver, as a callable does.
                 let mut parameters = signature
@@ -774,7 +775,7 @@ fn members(
                 // explicit backing field stores.
                 let reads_field = !accessors && !flags.has(DeclarationFlags::CUSTOM_GETTER);
                 let getter_value = match shape.storage_type {
-                    Some(storage) if reads_field => storage.get(),
+                    Some(storage) if reads_field => stored_value_ty(storage.get()),
                     _ => value,
                 };
                 members.push(ModuleMember::Property {
@@ -859,7 +860,7 @@ fn forwarders(
                         .iter()
                         .map(|declaration| declaration.target)
                         .collect::<Vec<_>>();
-                    let ty = property.ty.get();
+                    let ty = stored_value_ty(property.ty.get());
                     forwarders.push(ModuleForwarder {
                         source: Some(DelegatedForwarderKey::PropertyGetter(member_id)),
                         parameters: parameters.clone().into_boxed_slice(),

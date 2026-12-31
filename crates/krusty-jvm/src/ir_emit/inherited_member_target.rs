@@ -79,9 +79,13 @@ impl InheritedMemberTarget<'_> {
     }
 
     /// Cast the target's erased result back to the realization's substituted `ret`, and unbox a
-    /// value class the realization returns as its carrier.
+    /// value class the realization returns as its carrier. A realization returning nothing drops it.
     pub(super) fn cast_result(&self, cw: &mut ClassWriter, code: &mut CodeBuilder, ret: Ty) {
-        if let Some(carried) = self.value_class_ret {
+        if ret == Ty::Unit {
+            if self.ret != Ty::Unit {
+                code.pop();
+            }
+        } else if let Some(carried) = self.value_class_ret {
             emit_value_class_unbox_adapter(cw, code, carried.owner, ret, carried.null_preserving);
         } else if self.ret.is_reference() && ret.is_jvm_scalar() {
             unbox_prim_from(cw, code, self.ret, ret);

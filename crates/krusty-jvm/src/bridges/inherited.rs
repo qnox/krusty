@@ -181,26 +181,21 @@ pub(super) fn finalize_inherited_bridges(
             }
         }
 
-        // A superclass already published the final renamed bridge at a different result
+        // A superclass already published the final renamed bridge at a narrower result
         // (`final int remove(int)` over this bridge's erased `Object remove(int)`): this class
-        // keeps only the ordinary erased bridge.
+        // keeps only the ordinary erased bridge, whether or not its own result is that one.
         let clear_special = class
             .bridges
             .iter()
             .map(|bridge| {
+                let erased = method_descriptor(&bridge.erased_params, bridge.erased_ret);
                 !class.is_interface
                     && narrower_renamed_special(bridge)
                     && inherited_special.iter().any(|(name, descriptor)| {
                         *name == bridge.name
-                            && jvm_parameters(descriptor)
-                                == jvm_parameters(&method_descriptor(
-                                    &bridge.erased_params,
-                                    bridge.erased_ret,
-                                ))
-                            && *descriptor != published_special_signature(bridge).1
-                            && *descriptor
-                                != method_descriptor(&bridge.erased_params, bridge.erased_ret)
+                            && jvm_parameters(descriptor) == jvm_parameters(&erased)
                     })
+                    && !inherited_special.contains(&(bridge.name.clone(), erased))
             })
             .collect::<Vec<_>>();
         // A superclass already made the erased descriptor final (`final Set keySet()`): this class

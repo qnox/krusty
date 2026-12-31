@@ -22,7 +22,7 @@ use crate::fir::{
 };
 use crate::libraries::{FnKind, FunctionInfo, LibraryCallable, PropKind, PropertyInfo};
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TypeName, Visibility};
+use crate::types::{stored_value_ty, Ty, TypeName, Visibility};
 
 /// The override plan of one classifier, as its inherited defaults are selected from it.
 pub(super) struct ClassifierPlan<'a> {
@@ -76,7 +76,7 @@ impl ClassifierPlan<'_> {
             (InheritedMemberName::PropertyGetter(_), _, Some(target)) => properties
                 .iter()
                 .filter(|edge| edge.implementation == target)
-                .map(|edge| edge.declared_type.get())
+                .map(|edge| stored_value_ty(edge.declared_type.get()))
                 .collect(),
             _ => Box::default(),
         }
@@ -262,6 +262,13 @@ pub(super) fn inherited_defaults(
                     applied_result,
                 );
                 let overridden_results = plan.overridden_results(index, interface, &accessor);
+                // A getter answers a value: one typed `Unit` returns the singleton.
+                let answered = |ty| match accessor.name {
+                    InheritedMemberName::PropertyGetter(_) => stored_value_ty(ty),
+                    _ => ty,
+                };
+                let (result, applied_result) =
+                    (answered(accessor.result), answered(applied_result));
                 defaults.push((
                     !in_superclass_scope,
                     ResolvedInheritedDefault {
@@ -273,7 +280,7 @@ pub(super) fn inherited_defaults(
                         dispatch_interface,
                         parameters: accessor.parameters,
                         parameter_identities: accessor.parameter_identities,
-                        result: accessor.result,
+                        result,
                         overridden_results,
                         applied_parameters,
                         applied_result,

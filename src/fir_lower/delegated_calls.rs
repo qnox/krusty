@@ -7,9 +7,10 @@ use crate::fir::{
 };
 use crate::fx_hash::HashMap;
 use crate::ir::{
-    Callee, ClassId, ExprId, IrCheckedArgument, IrExpr, IrFile, IrForwarderResults, IrVirtualTarget,
+    Callee, ClassId, ExprId, IrCheckedArgument, IrExpr, IrFile, IrForwarderResults, IrTypeOp,
+    IrVirtualTarget,
 };
-use crate::types::Ty;
+use crate::types::{stored_value_ty, Ty};
 
 use super::checked::CheckedPropertyReceivers;
 use super::source_calls::{
@@ -39,14 +40,15 @@ fn function_results(function: &crate::fir::ResolvedDelegatedFunction) -> IrForwa
     }
 }
 
-/// As [`function_results`], for the getter forwarder of a delegated property.
+/// As [`function_results`], for the getter forwarder of a delegated property. The accessors of a
+/// property typed `Unit` take and answer the singleton, in its forwarders as in the property.
 fn getter_results(property: &crate::fir::ResolvedDelegatedProperty) -> IrForwarderResults {
     IrForwarderResults {
-        declared: property.getter.result.get(),
+        declared: stored_value_ty(property.getter.result.get()),
         overridden: property
             .overridden
             .iter()
-            .map(|edge| edge.ty.get())
+            .map(|edge| stored_value_ty(edge.ty.get()))
             .collect(),
     }
 }
@@ -95,9 +97,17 @@ impl BodyLowering<'_> {
                 (setter, results)
             }
         };
+        // A parameter holds a value, and a getter answers one: typed `Unit`, it is the singleton.
         Ok(DelegatedSuperMember {
-            parameters: call.parameters.iter().map(|ty| ty.get()).collect(),
-            result: call.result.get(),
+            parameters: call
+                .parameters
+                .iter()
+                .map(|ty| stored_value_ty(ty.get()))
+                .collect(),
+            result: match kind {
+                FirSuperCallKind::PropertyGetter(_) => stored_value_ty(call.result.get()),
+                _ => call.result.get(),
+            },
             results,
         })
     }
@@ -124,7 +134,7 @@ impl BodyLowering<'_> {
             .call
             .parameters
             .iter()
-            .map(|parameter| parameter.get())
+            .map(|parameter| stored_value_ty(parameter.get()))
             .collect();
         let forwarder_ret = forwarder.call.result.get();
         let extension_pos = forwarder.call.extension_receiver_parameter;
@@ -299,13 +309,15 @@ impl BodyLowering<'_> {
             if property.setter.is_none() {
                 return Err(missing());
             }
-            accessor_params.push(property.ty.get());
+            accessor_params.push(stored_value_ty(property.ty.get()));
         }
-        let overridden = property
-            .overridden
-            .first()
-            .map(|edge| edge.target)
-            .ok_or_else(missing)?;
+        let edge = property.overridden.first().ok_or_else(missing)?;
+        let overridden = edge.target;
+        // `Unit` substituted for a type parameter is coerced to at the read, as the read of any
+        // generic member is.
+        let substituted_unit = !write
+            && property.ty.get() == Ty::Unit
+            && edge.ty.get().canonical_semantic() != Ty::Unit;
         let type_arguments = self
             .delegated_type_arguments(&property.type_parameters, substitutions)
             .ok_or_else(missing)?;
@@ -321,7 +333,7 @@ impl BodyLowering<'_> {
             )
         } else {
             (
-                property.ty.get(),
+                stored_value_ty(property.ty.get()),
                 crate::names::property_getter_name(&property.name),
                 Some(IrVirtualTarget::DelegatedPropertyGetter {
                     member: forwarder_id,
@@ -376,6 +388,13 @@ impl BodyLowering<'_> {
             .call_declared_params
             .insert(call_expr, accessor_params.into_boxed_slice());
         self.ir.call_declared_ret.insert(call_expr, accessor_ret);
+        if substituted_unit {
+            return Ok(self.ir.add_expr(IrExpr::type_op(
+                IrTypeOp::ImplicitCoercion,
+                call_expr,
+                Ty::Unit,
+            )));
+        }
         Ok(call_expr)
     }
 }

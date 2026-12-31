@@ -11,7 +11,7 @@ use super::{erase, Under};
 use crate::bridge_adaptations::ValueClassAdapter;
 use krusty::fir::ResolvedInheritedDefault;
 use krusty::ir::{IrFile, IrModuleCallable};
-use krusty::types::{Ty, TypeName};
+use krusty::types::{stored_value_ty, Ty, TypeName};
 
 /// kotlinc's JVM name for the member: `base`, with the value-class hash when its declared
 /// signature mentions a value class, spelled as the declaring file spells it.
@@ -86,9 +86,9 @@ pub(crate) fn module_member_carrier(ir: &IrFile, ty: Ty) -> Ty {
     erase(&ty, &declarations)
 }
 
-/// The JVM name and descriptor of the forwarder a class writes for an interface member it supplies
-/// by delegation, from the forwarder's own declared signature.
-pub(crate) fn delegated_forwarder_entry(
+/// The JVM name and descriptor of the member a class declares with this signature: the forwarder of
+/// an interface member it supplies by delegation, or a property's accessor.
+pub(crate) fn member_entry(
     ir: &IrFile,
     name: &str,
     params: &[Ty],
@@ -97,10 +97,17 @@ pub(crate) fn delegated_forwarder_entry(
 ) -> (String, String) {
     let physical =
         |ty: Ty| module_member_carrier(ir, super::representation::parameter_bound_underlying(ty));
-    let parameters = params.iter().map(|&ty| physical(ty)).collect::<Vec<_>>();
+    let stored = |ty: Ty| stored_value_ty(physical(ty));
+    let parameters = params.iter().map(|&ty| stored(ty)).collect::<Vec<_>>();
+    // Only a result declared `Unit` returns nothing: a parameter, or a result declared as a type
+    // parameter bounded by `Unit`, carries the object.
+    let result = match *ret {
+        Ty::Unit => Ty::Unit,
+        declared => stored(declared),
+    };
     (
         module_member_jvm_name(ir, name, params, ret, suspend),
-        krusty::jvm::names::method_descriptor(&parameters, physical(*ret)),
+        krusty::jvm::names::method_descriptor(&parameters, result),
     )
 }
 
@@ -199,7 +206,7 @@ pub(crate) fn forwarded_member_types(
                 semantic_params: default
                     .parameters
                     .iter()
-                    .map(|ty| module_member_carrier(ir, *ty))
+                    .map(|ty| semantic_parameter(ir, *ty))
                     .collect(),
                 semantic_ret: boxed.unwrap_or_else(|| semantic_result(ir, default)),
                 value_class_params: vec![None; default.parameters.len()],
@@ -234,13 +241,19 @@ pub(crate) fn forwarded_member_types(
         semantic_params: default
             .parameters
             .iter()
-            .map(|ty| module_member_carrier(ir, *ty))
+            .map(|ty| semantic_parameter(ir, *ty))
             .collect(),
         semantic_ret: boxed.map_or_else(|| semantic_result(ir, default), |(_, wrapper)| wrapper),
         value_class_params: vec![None; default.parameters.len()],
         value_class_ret: None,
         boxed_scalar_ret: boxed.map(|(scalar, _)| scalar),
     }
+}
+
+/// The parameter a forwarder declares: a value class is its carrier, and one typed `Unit` takes the
+/// singleton.
+fn semantic_parameter(ir: &IrFile, ty: Ty) -> Ty {
+    stored_value_ty(module_member_carrier(ir, ty))
 }
 
 /// The result a forwarder declares: the carrier of a value class, as the lowered member returns it,
@@ -344,7 +357,7 @@ pub(crate) fn specialized_member_types(
         } else {
             let applied = semantic(*applied);
             types.physical_params.push(physical(applied));
-            types.semantic_params.push(applied);
+            types.semantic_params.push(stored_value_ty(applied));
             types.value_class_params.push(None);
         }
     }

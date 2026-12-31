@@ -103,8 +103,16 @@ impl BodyFirChecker<'_> {
             return false;
         }
         match &expression.kind {
-            FirExprKind::Call(_)
-            | FirExprKind::LocalCall { .. }
+            // The getter of a property declared `Unit` answers the singleton, as any read of it.
+            FirExprKind::Call(call) => !matches!(
+                &call.target,
+                FirCallTarget::Super {
+                    kind: crate::fir::FirSuperCallKind::PropertyGetter(_),
+                    physical_result,
+                    ..
+                } if physical_result.get() == Ty::Unit
+            ),
+            FirExprKind::LocalCall { .. }
             | FirExprKind::FunctionInvoke { .. }
             | FirExprKind::When { .. }
             | FirExprKind::Try { .. } => true,

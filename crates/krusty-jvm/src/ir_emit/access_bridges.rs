@@ -153,6 +153,17 @@ pub(super) struct JdAccessBridgeMember<'a> {
     pub(super) suspend: bool,
 }
 
+/// The result an `access$<name>$jd` bridge declares for a member whose Kotlin result is `declared`,
+/// carried as `physical`. kotlinc declares the bridge as a function, so the one of a property typed
+/// `Unit` returns nothing, though the getter it calls answers the singleton.
+pub(super) fn jd_access_bridge_result(declared: &Ty, physical: Ty) -> Ty {
+    if physical == Ty::obj("kotlin/Unit") && declared.canonical_semantic() == Ty::Unit {
+        Ty::Unit
+    } else {
+        physical
+    }
+}
+
 /// Emit an `enable`-mode interface's `access$<name>$jd` bridge: for its own default method, or the
 /// one it republishes an inherited default under. The bridge declares `member`'s shape and calls
 /// the default as `target` declares it; an ordinary bridge marks the non-virtual call, and

@@ -959,9 +959,19 @@ impl BodyLowering<'_> {
                         false,
                         String::new(),
                     ),
+                    // A parameter holds a value, and a getter answers one: typed `Unit`, it is the
+                    // singleton.
                     None => (
-                        parameters.iter().map(|parameter| parameter.get()).collect(),
-                        physical_result.get(),
+                        parameters
+                            .iter()
+                            .map(|parameter| crate::types::stored_value_ty(parameter.get()))
+                            .collect(),
+                        match kind {
+                            crate::fir::FirSuperCallKind::PropertyGetter(_) => {
+                                crate::types::stored_value_ty(physical_result.get())
+                            }
+                            _ => physical_result.get(),
+                        },
                         None,
                         *interface,
                         descriptor.clone(),
