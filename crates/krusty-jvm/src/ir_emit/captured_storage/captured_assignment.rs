@@ -31,7 +31,16 @@ pub(in crate::ir_emit) fn emit(
         value
     };
     let (class, descriptor) = ref_class(&elem);
-    if emitter.contains_suspension_point(value) {
+    if emitter.is_suspending_lambda_invocation(value) {
+        // The value is a suspend lambda spliced in place that suspends: kotlinc's holder is on the
+        // stack before the value starts, so it is saved to a local ahead of the lambda's own
+        // parameters.
+        let temps = emitter.spill_to_temps(&[holder, value], code);
+        for &(slot, ty, _) in &temps {
+            load(ty, slot, code);
+        }
+        emitter.release_operand_spills(&temps);
+    } else if emitter.contains_suspension_point(value) {
         // A suspension point in the marked body of a `$$forInline` copy: kotlinc evaluates the
         // holder first, whatever operand of the value holds the suspension point, and keeps it
         // beneath or beside the operands it saves as the call is reached.
