@@ -1,5 +1,6 @@
 //! Selection of stable type-parameter identities and bounds during signature publication.
 
+use super::super::resolved_bound_view as bound_view;
 use crate::ast::TypeRef;
 use crate::libraries::GenericSig;
 use crate::types::Ty;
@@ -220,8 +221,7 @@ pub(super) fn symbolic(
         }
         return first_failure.map_or(Ok(provisional), Err);
     }
-    let unbounded =
-        super::super::resolved_bound_view::unbounded_parameters(declared_names, &provisional);
+    let unbounded = bound_view::unbounded_parameters(declared_names, &provisional);
     let resolved_bounds =
         with_classifier_bound_scope(semantics, scope, &unbounded, declared_names, |lexical| {
             let mut first_failure = None;
@@ -245,20 +245,17 @@ pub(super) fn symbolic(
         .iter()
         .filter_map(|name| provisional.bound(name).ty_param_name())
         .collect::<Vec<_>>();
-    let cyclic = report_cyclic(&types, &identities);
-    let resolved_bounds = super::super::resolved_bound_view::unfold_resolved_bounds(
+    let resolved_bounds = bound_view::unfold_resolved_bounds(
         declared_names,
         &identities,
         resolved_bounds,
-        cyclic,
+        report_cyclic(&types, &identities),
     );
-    Ok(
-        super::super::resolved_bound_view::symbolic_from_resolved_bounds(
-            declared_names,
-            &provisional,
-            &resolved_bounds,
-        ),
-    )
+    Ok(bound_view::symbolic_from_resolved_bounds(
+        declared_names,
+        &provisional,
+        &resolved_bounds,
+    ))
 }
 
 pub(super) fn semantic_name<'a>(
