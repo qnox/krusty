@@ -77,6 +77,10 @@ pub(super) struct GeneratedLineMarks {
     /// adaptation. Source local initializers and branch conditions do so before their store/jump;
     /// a return instead leaves the ordinary post-inline reset pending for the return instruction.
     early_result_adaptations: HashSet<ExprId>,
+    /// A function-value invocation an `@InlineOnly` expansion makes of a caller's local: the
+    /// reference compiler's call took that local as an argument it could not place in place, which
+    /// leaves a stray argument-end marker in the method.
+    stray_argument_ends: HashSet<ExprId>,
 }
 
 impl IrFile {
@@ -257,6 +261,16 @@ impl IrFile {
         }
     }
 
+    pub(crate) fn mark_stray_argument_end(&mut self, invocation: ExprId) {
+        self.generated_lines.stray_argument_ends.insert(invocation);
+    }
+
+    pub fn leaves_stray_argument_end(&self, invocation: ExprId) -> bool {
+        self.generated_lines
+            .stray_argument_ends
+            .contains(&invocation)
+    }
+
     pub fn inline_result_adaptation_restores_early(&self, expression: ExprId) -> bool {
         self.generated_lines
             .early_result_adaptations
@@ -283,6 +297,7 @@ impl InheritedFacts for GeneratedLineMarks {
             invocation_result_adaptations,
             inline_result_adaptation_boundaries,
             early_result_adaptations,
+            stray_argument_ends,
         } = self;
         implicit_return_ends.inherit(source, target);
         evaluated_result_ends.inherit(source, target);
@@ -292,6 +307,7 @@ impl InheritedFacts for GeneratedLineMarks {
         invocation_result_adaptations.inherit(source, target);
         inline_result_adaptation_boundaries.inherit(source, target);
         early_result_adaptations.inherit(source, target);
+        stray_argument_ends.inherit(source, target);
     }
 
     fn truncate_from(&mut self, first: ExprId) {
@@ -305,6 +321,7 @@ impl InheritedFacts for GeneratedLineMarks {
             invocation_result_adaptations,
             inline_result_adaptation_boundaries,
             early_result_adaptations,
+            stray_argument_ends,
         } = self;
         for facts in [
             implicit_return_ends as &mut dyn InheritedFacts,
@@ -316,6 +333,7 @@ impl InheritedFacts for GeneratedLineMarks {
             invocation_result_adaptations,
             inline_result_adaptation_boundaries,
             early_result_adaptations,
+            stray_argument_ends,
         ] {
             facts.truncate_from(first);
         }
