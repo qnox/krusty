@@ -280,7 +280,7 @@ fn replace_in_place<T>(
 /// its range, with the caller's locals below the range's first local left alone. The range's
 /// labels stay. A body the analysis does not model, or a rewrite that would drop a label a table
 /// outside the body still names, is left as it is.
-fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
+pub(crate) fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
     let ranges = method.inline_local_ranges.clone();
     let mut changed = false;
     for scope in ranges {
