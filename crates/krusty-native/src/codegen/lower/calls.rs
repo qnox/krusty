@@ -8,6 +8,7 @@ mod c_calls;
 mod default_entries;
 mod dependency_exports;
 mod foreign_struct;
+mod indirect_c_call;
 
 use super::*;
 use krusty::backend::class_tables::module_slots::PlanKey;
@@ -666,6 +667,11 @@ impl BodyLowering<'_, '_, '_> {
                         &frame.applied_parameters,
                         frame.applied_result,
                     );
+                }
+                if let Some(realized) =
+                    self.builtin_override_call(site, realization, dispatch_receiver, args, *ret)
+                {
+                    return realized;
                 }
                 if let Some(compared) =
                     self.compare_values_of_scalars(realization, dispatch_receiver, args, *ret)
