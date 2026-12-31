@@ -3,7 +3,13 @@
 # Regenerate with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local run.
 constExprInitializer.kt
 funInterface.kt
+inlineFuncInDependencyOfDependency.kt
 inlinedLambda.kt
 interface.kt
 interfaceDelegation.kt
 interfaceWithFakeOverride.kt
+sourceLibModuleInlineClass.kt
+sourceLibModuleInlineFunc.kt
+sourceLibModuleInlineFuncJvmName.kt
+sourceLibModuleInlineFuncOfInnerClass.kt
+sourceLibModuleInlinePropertyGetter.kt
