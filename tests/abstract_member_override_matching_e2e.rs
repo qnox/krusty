@@ -145,3 +145,36 @@ fn an_out_projection_of_the_not_null_face_overrides_a_java_classifier_argument()
         ["Use.kt:10:5: 'apply' overrides nothing. Potential signatures for overriding:"]
     );
 }
+
+const TWO_JAVA: &str = "import java.util.function.Consumer;
+
+public interface Two<T, U> {
+    void u(Consumer<? super U> consumer);
+}
+";
+
+const TWO_KOTLIN: &str = "import java.util.function.Consumer
+
+class Nullable : Two<String, Int> {
+    override fun u(consumer: Consumer<in Int?>) {}
+}
+
+class NotNull : Two<String, Int> {
+    override fun u(consumer: Consumer<in Int>) {}
+}
+";
+
+/// A Java type variable bound to a scalar is that scalar's boxed platform type in an override
+/// slot, so `Consumer<? super U>` with `U = Int` is overridden by `Consumer<in Int?>` as well.
+#[test]
+fn a_flexible_type_variable_bound_to_a_scalar_admits_either_face() {
+    let library = [("Two.java".to_string(), TWO_JAVA.to_string())];
+    let (library, _) = common::javac_compile(&library, &[common::stdlib_jar()])
+        .expect("javac compiles the library");
+    let result = common::compiler_diagnostics(&[("Use.kt", TWO_KOTLIN)], &[library]);
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let krusty = render(common::compiler_errors(&krusty_output));
+    let kotlinc = render(common::compiler_errors(&result.reference_stderr));
+    assert_eq!(krusty, kotlinc);
+    assert_eq!(kotlinc, Vec::<String>::new());
+}

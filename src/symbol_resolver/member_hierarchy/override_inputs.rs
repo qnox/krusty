@@ -22,7 +22,7 @@ pub(crate) fn inherited_override_inputs(inherited: &FunctionInfo) -> std::borrow
                         crate::symbol_resolver::member_specialization::retain_flexible_type_arguments(
                             *declared,
                             *specialized,
-                            crate::symbol_resolver::member_specialization::BoundTypeParameters::Rigid,
+                            crate::symbol_resolver::member_specialization::BoundTypeParameters::Flexible,
                         )
                     })
                     .collect(),
