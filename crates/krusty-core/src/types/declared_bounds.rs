@@ -4,20 +4,6 @@ use super::{Ty, TyKind};
 use crate::fx_hash::HashSet;
 
 impl Ty {
-    /// The type a type parameter's values have by its upper bounds, nullable when the occurrence
-    /// or a bound along the way is: what a `when` over such a value is checked against. Every
-    /// other type is itself.
-    pub fn through_upper_bounds(self) -> Ty {
-        match self.kind() {
-            TyKind::DefinitelyNotNull(inner) => inner.through_upper_bounds().definitely_non_null(),
-            TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => bound.through_upper_bounds(),
-            TyKind::Nullable(inner) if inner.is_ty_param() => {
-                Ty::nullable(inner.through_upper_bounds())
-            }
-            _ => self,
-        }
-    }
-
     /// Whether a value of this occurrence can be `null` at run time, as kotlinc's IR reads it
     /// (`IrType.isNullable`). `parameter` names the type parameter the occurrence stands for, and
     /// `declared` answers a parameter's declared bounds in declaration order.

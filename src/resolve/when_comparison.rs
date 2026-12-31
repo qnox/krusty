@@ -26,12 +26,71 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether subject and condition values can be compared with Kotlin equality.
+    /// The types whose values a `when` subject or condition of type `ty` has: every upper bound
+    /// of a type parameter, followed through the parameters those bounds name and nullable when
+    /// the occurrence or a bound along the way is. Every other type is itself.
+    pub(super) fn when_subject_bounds(&self, ty: Ty) -> Vec<Ty> {
+        let mut bounds = Vec::new();
+        self.collect_when_subject_bounds(ty, &mut Vec::new(), &mut bounds);
+        bounds
+    }
+
+    fn collect_when_subject_bounds(&self, ty: Ty, visiting: &mut Vec<Ty>, bounds: &mut Vec<Ty>) {
+        match ty.kind() {
+            TyKind::DefinitelyNotNull(inner) => {
+                let start = bounds.len();
+                self.collect_when_subject_bounds(inner, visiting, bounds);
+                for bound in &mut bounds[start..] {
+                    *bound = bound.definitely_non_null();
+                }
+            }
+            TyKind::Nullable(inner) if inner.is_ty_param() => {
+                let start = bounds.len();
+                self.collect_when_subject_bounds(inner, visiting, bounds);
+                for bound in &mut bounds[start..] {
+                    *bound = Ty::nullable(*bound);
+                }
+            }
+            TyKind::TyParam(identity, first) | TyKind::Var(identity, first) => {
+                // A cycle of parameters is already diagnosed; it names no further bound.
+                if visiting.contains(&ty) {
+                    return;
+                }
+                visiting.push(ty);
+                let mut declared = self.declared_tparam_bounds(identity.as_str());
+                if declared.is_empty() {
+                    declared.push(first);
+                }
+                // `T & Any` is spelled as `T` over its narrowed first bound.
+                let narrowed =
+                    !first.upper_bound_admits_null() && declared[0].upper_bound_admits_null();
+                let start = bounds.len();
+                for bound in declared {
+                    self.collect_when_subject_bounds(bound, visiting, bounds);
+                }
+                if narrowed {
+                    for bound in &mut bounds[start..] {
+                        *bound = bound.definitely_non_null();
+                    }
+                }
+                visiting.pop();
+            }
+            _ => bounds.push(ty),
+        }
+    }
+
+    /// Whether subject and condition values can be compared with Kotlin equality: some bound of
+    /// the one is comparable with some bound of the other.
     pub(super) fn when_values_comparable(&self, subject: Ty, condition: Ty) -> bool {
-        let subject = subject.through_upper_bounds().non_null();
-        let condition = condition.through_upper_bounds().non_null();
-        subject == condition
-            || Ty::promote(subject, condition).is_some()
-            || self.when_objs_comparable(subject, condition)
+        let conditions = self.when_subject_bounds(condition);
+        self.when_subject_bounds(subject).iter().any(|subject| {
+            let subject = subject.non_null();
+            conditions.iter().any(|condition| {
+                let condition = condition.non_null();
+                subject == condition
+                    || Ty::promote(subject, condition).is_some()
+                    || self.when_objs_comparable(subject, condition)
+            })
+        })
     }
 }
