@@ -81,10 +81,6 @@ impl SafeCallChainState {
         self.selector_result_holds.remove(&guard)
     }
 
-    pub(super) fn elvis_chain_links(&self, find: impl FnOnce() -> HashSet<u32>) -> &HashSet<u32> {
-        self.elvis_chain_links.get_or_init(find)
-    }
-
     pub(super) fn mark_member(&mut self, block: u32) {
         self.members.insert(block);
     }
