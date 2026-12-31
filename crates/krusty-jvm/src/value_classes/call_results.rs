@@ -56,7 +56,7 @@ impl<'a> CallTypes<'a> {
         )
     }
 
-    /// The realized JVM merge type of the exhaustive `when` at `id`, if it is one.
+    /// The realized JVM merge type of the value `when` or `if` at `id`, if recorded.
     pub(super) fn join_result(&self, id: u32) -> Option<Ty> {
         self.joins.get(&id).copied()
     }

@@ -61,7 +61,7 @@ impl Checker<'_> {
                 });
         let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
-            .enter_function(self.expectation_frames.len(), f);
+            .enter_function(self.conditional_flow.expectation_frames.len(), f);
         self.check_infix_declaration(f, true);
         self.reset_body_mutations(
             (!self.signature_defaults_only
@@ -633,7 +633,7 @@ impl Checker<'_> {
         let inline_frame = self.enter_inline_function(scope, f);
         let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
-            .enter_function(self.expectation_frames.len(), f);
+            .enter_function(self.conditional_flow.expectation_frames.len(), f);
         let stable_declaration = source_decl.and_then(|source| {
             self.active_declarations
                 .and_then(|active| active.file_declaration(self.file, source))

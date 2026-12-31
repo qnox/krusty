@@ -998,6 +998,7 @@ impl Checker<'_> {
     /// its denotable primary before an outer `if`, `when`, elvis, or `try` joins it again.
     pub(super) fn publish_conditional_intersection(
         &mut self,
+        scope: &CheckerScope<'_>,
         expression: ExprId,
         edges: impl IntoIterator<Item = (ExprId, Ty)>,
         selected_result: Ty,
@@ -1018,7 +1019,13 @@ impl Checker<'_> {
                     through_flexible |= fact.through_flexible;
                     fact.parts
                 } else {
-                    vec![ty]
+                    // A smart cast to an unrelated type leaves the value both types.
+                    let flow = self.explicit_receiver_intersection(scope, value);
+                    if flow.len() > 1 && flow.contains(&ty) {
+                        flow
+                    } else {
+                        vec![ty]
+                    }
                 }
             })
             .collect::<Vec<_>>();

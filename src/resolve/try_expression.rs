@@ -203,6 +203,15 @@ impl Checker<'_> {
             &branch_types,
             result,
         );
+        if wanted.value_required {
+            result = conditional_branch::declared_conditional_result(
+                self,
+                e,
+                fixed,
+                result,
+                conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+            );
+        }
         let result = self.complete_conditional_branches(
             scope,
             e,
@@ -216,7 +225,7 @@ impl Checker<'_> {
             result,
             false,
         );
-        self.publish_conditional_intersection(e, branch_types.iter().copied(), result);
+        self.publish_conditional_intersection(scope, e, branch_types.iter().copied(), result);
         self.publish_joined_local_flow(scope, &locals, &entry_reads, &exits);
         let normal_continuation = scope.flow_snapshot();
         all_exit_writes.extend(written);

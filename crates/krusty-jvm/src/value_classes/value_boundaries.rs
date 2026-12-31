@@ -210,7 +210,14 @@ fn box_branch(
             Repr::Unboxed(value_class) | Repr::Boxed(value_class) => Some(value_class),
             Repr::NotVc => None,
         });
-    if one_class && (nested || matches!(exprs[node as usize], IrExpr::Try { .. })) {
+    // A `try` its checker typed as the box (`X?` declared over branches of `X`) already holds the
+    // box, so each of its branches is boxed instead of the merge of their carriers.
+    let holds_box = matches!(
+        &exprs[node as usize],
+        IrExpr::Try { result, .. }
+            if result.non_null().obj_internal().is_some_and(|name| repr_ctx.under.contains_key(&name))
+    );
+    if one_class && !holds_box && (nested || matches!(exprs[node as usize], IrExpr::Try { .. })) {
         let Some(value_class) = class else {
             return false;
         };

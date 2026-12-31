@@ -716,7 +716,6 @@ compiler/testData/diagnostics/tests/projectionProblemInIsMultiTypealiasArgument.
 compiler/testData/diagnostics/tests/projectionProblemInIsTypealiasArgument.kt
 compiler/testData/diagnostics/tests/projectionProblemWithTypealiasArgument.kt
 compiler/testData/diagnostics/tests/properties/abstarctPropertyInPrimaryConstructor.kt
-compiler/testData/diagnostics/tests/properties/assignToStarProjectedType.kt
 compiler/testData/diagnostics/tests/properties/extensionPropertyMustHaveAccessorsOrBeAbstract3.kt
 compiler/testData/diagnostics/tests/properties/inferenceFromGetters/cantBeInferred.kt
 compiler/testData/diagnostics/tests/properties/javaFieldAndKotlinProperty/javaFieldAndCompanionProperty.kt

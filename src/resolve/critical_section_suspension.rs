@@ -99,6 +99,7 @@ impl Checker<'_> {
             return;
         };
         let frames = self
+            .conditional_flow
             .expectation_frames
             .iter()
             .map(|frame| frame.expression());

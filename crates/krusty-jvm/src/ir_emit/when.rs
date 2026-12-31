@@ -104,6 +104,25 @@ impl Emitter<'_> {
     /// where kotlinc places it, instead of once after the join: `expression` itself, or the value
     /// of the blocks that scope its temporaries (an elvis's checked receiver).
     pub(super) fn conditional_distributing_to(&self, expression: u32, target: Ty) -> Option<u32> {
+        self.distribution_candidate(expression, target, false)
+    }
+
+    /// [`Self::conditional_distributing_to`] for a conversion the flow proved at the conditional
+    /// itself (`val n: Number = if (c) 1 else 2L`), which kotlinc completes at the declared type:
+    /// a scalar join boxes in each branch, into the wrapper (`Int?`) or a supertype of it
+    /// (`Number`, `Comparable<Int>`), never into `Any`, which leaves the one box after the join.
+    /// A conversion that only consumes the conditional's joined value (a call argument) boxes it
+    /// once after the join.
+    pub(super) fn flow_cast_distributing_to(&self, expression: u32, target: Ty) -> Option<u32> {
+        self.distribution_candidate(expression, target, true)
+    }
+
+    fn distribution_candidate(
+        &self,
+        expression: u32,
+        target: Ty,
+        scalar_joins: bool,
+    ) -> Option<u32> {
         let mut conditional = expression;
         while let IrExpr::Block {
             value: Some(value), ..
@@ -120,9 +139,23 @@ impl Emitter<'_> {
         }
         (matches!(self.ir.expr(conditional), IrExpr::When { .. })
             && !self.erased_results.contains(&conditional)
-            && self.when_value_ty(conditional).is_reference()
-            && target.is_reference())
+            && target.is_reference()
+            && (self.when_value_ty(conditional).is_reference()
+                || (scalar_joins
+                    && self.when_value_ty(conditional).is_jvm_scalar()
+                    && !crate::ir_emit::declaration_types::jvm_is_erased_top(target))))
         .then_some(conditional)
+    }
+
+    /// The type a branch's value has when its conversion to the join's consumer is written: a
+    /// scalar branch was boxed into its wrapper, and any other keeps the join's type.
+    pub(super) fn distributed_branch_source(&self, body: u32, joined: Ty) -> Ty {
+        let value = self.value_ty(body);
+        if value.is_jvm_scalar() {
+            value.boxed_ref().unwrap_or(joined)
+        } else {
+            joined
+        }
     }
 
     /// Emit `expression` for a consumer that converts it to `expected`. A conditional's branches
@@ -444,7 +477,13 @@ impl Emitter<'_> {
             return;
         }
         // A no-`else` or `Unit` `when` is a statement, so nothing reaches the stack at `end`.
-        let result_ty = self.when_value_ty(expression);
+        let mut result_ty = self.when_value_ty(expression);
+        if result_ty.is_jvm_scalar() && !discarded {
+            if let Some(&target) = self.branch_casts.get(&expression) {
+                // The branches box into the consumer's reference type, so the join holds it.
+                result_ty = target;
+            }
+        }
         let is_stmt =
             (!has_else && exhaustive_result.is_none()) || result_ty == Ty::Unit || discarded;
         let enclosing_terminal_target = self.terminal_statement_target.take();
@@ -494,6 +533,11 @@ impl Emitter<'_> {
             if !has_else && exhaustive_result.is_some() {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }
+            let switch_cast = if is_stmt {
+                None
+            } else {
+                self.branch_casts.remove(&expression)
+            };
             self.emit_switch(
                 &plan,
                 coerces_to_unit,
@@ -504,7 +548,8 @@ impl Emitter<'_> {
                     end,
                     terminal_target,
                 )
-                .discarding_join(keeps_value),
+                .discarding_join(keeps_value)
+                .casting_branches(switch_cast),
                 code,
             );
             if terminal_target.is_none() {
@@ -700,7 +745,7 @@ impl Emitter<'_> {
             if let (Some(target), false) = (branch_cast, diverges) {
                 implicit_reference_coercion::emit(
                     self.ir.expr(body),
-                    result_ty,
+                    self.distributed_branch_source(body, result_ty),
                     target,
                     None,
                     self.cw,

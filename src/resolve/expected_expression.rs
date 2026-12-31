@@ -177,8 +177,11 @@ impl Checker<'_> {
                 && self.integer_constant_provenance(expression).is_some()
             {
                 // A conditional of constants takes its type from its leaves: each constant is
-                // adapted where it is written, not converted after the conditional runs.
-                if !self.adapt_constant_conditional_leaves(scope, expression, contextual) {
+                // adapted where it is written, not converted after the conditional runs. A
+                // reference expectation (`Number`, `Int?`) boxes the conditional's value instead.
+                if !(expected.is_numeric()
+                    && self.adapt_constant_conditional_leaves(scope, expression, contextual))
+                {
                     self.selected_numeric_conversions
                         .insert(expression, expected);
                 }

@@ -92,15 +92,29 @@ impl Checker<'_> {
                     TyKind::Nullable(inner) if !inner.is_ty_param() => inner,
                     _ => lt,
                 };
+                let result = conditional_branch::declared_conditional_result(
+                    self,
+                    e,
+                    fixed,
+                    result,
+                    conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+                );
                 self.record_flexible_alias(e, lhs, true);
-                self.publish_conditional_intersection(e, [(lhs, result)], result);
+                self.publish_conditional_intersection(scope, e, [(lhs, result)], result);
                 result
             } else if lt == Ty::Null
                 || matches!(lt0.kind(), TyKind::Nullable(inner) if inner == Ty::Nothing)
             {
+                let result = conditional_branch::declared_conditional_result(
+                    self,
+                    e,
+                    fixed,
+                    rt,
+                    conditional_branch::ConditionalAssignmentFlow::DeclaredOnly,
+                );
                 self.record_flexible_alias(e, rhs, false);
-                self.publish_conditional_intersection(e, [(rhs, rt)], rt);
-                rt
+                self.publish_conditional_intersection(scope, e, [(rhs, rt)], result);
+                result
             } else {
                 // Both operands are edges into the continuation: the left one when its value was
                 // non-null, the right one after the operand ran. What they both prove holds after
@@ -131,16 +145,33 @@ impl Checker<'_> {
                 );
                 // A constant fallback takes the type the join adapted it to (`n ?: if (c) 0 else 1`
                 // is `Long`), so the literals under it are that type's constants.
-                let adapted = conditional_branch::integer_constant_branch_types(
+                let adapted = conditional_branch::adapted_branch_types(
                     self,
+                    scope,
+                    (e, conditional_expected),
                     &[(lhs, lt), (rhs, rt)],
                 );
                 if adapted[1] != rt {
                     self.expr_expected(&rhs_scope, rhs, adapted[1]);
                 }
-                self.record_flexible_join(e, [lhs, rhs], joined, true);
-                self.publish_conditional_intersection(e, [(lhs, lt), (rhs, rt)], joined);
-                joined
+                // kotlinc completes the elvis at a wider declared type (`x = a ?: B()` with `x: I`),
+                // but a declared type that only adds nullability to the join leaves the elvis typed
+                // as its join, converted where it is used.
+                let completed = conditional_branch::declared_conditional_result(
+                    self,
+                    e,
+                    fixed,
+                    joined,
+                    conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+                );
+                let result = if completed == Ty::nullable(joined) {
+                    joined
+                } else {
+                    completed
+                };
+                self.record_flexible_join(e, [lhs, rhs], result, true);
+                self.publish_conditional_intersection(scope, e, [(lhs, lt), (rhs, rt)], result);
+                result
             };
             self.complete_conditional_branches(
                 scope,

@@ -2,6 +2,8 @@
 
 use super::{Checker, CheckerScope, Wanted};
 use crate::ast::{Expr, ExprId, File, Stmt};
+use crate::diag::Span;
+use crate::fx_hash::HashMap;
 use crate::integer_constant::IntegerConstant;
 use crate::libraries::GenericSig;
 use crate::symbol_resolver::CallArgKind;
@@ -40,6 +42,54 @@ pub(super) fn integer_constant_branch_types(
         .zip(constants)
         .map(|(ty, constant)| if constant.is_some() { target } else { ty })
         .collect()
+}
+
+/// [`integer_constant_branch_types`] for the branches of `conditional`, which keep their own types
+/// where kotlinc fixes them against a declared expectation that is no number primitive.
+///
+/// `val n: Number = if (c) 1 else 2L` types its `1` as `Int`: the declared upper bound closes the
+/// conditional's type variable before a sibling's `Long` can pull the literal along. A declared
+/// `Long` or `Long?` still does, and so does a conditional with no declaration (`if (c) 1 else 2L`
+/// is `Long`; so is the same conditional as a call argument).
+pub(super) fn adapted_branch_types(
+    checker: &Checker<'_>,
+    scope: &CheckerScope<'_>,
+    (conditional, expected): (ExprId, Option<Ty>),
+    branches: &[(ExprId, Ty)],
+) -> Vec<Ty> {
+    if declared_expectation_keeps_literals(checker, scope, conditional, expected) {
+        return branches.iter().map(|(_, ty)| *ty).collect();
+    }
+    integer_constant_branch_types(checker, branches)
+}
+
+fn declared_expectation_keeps_literals(
+    checker: &Checker<'_>,
+    scope: &CheckerScope<'_>,
+    conditional: ExprId,
+    expected: Option<Ty>,
+) -> bool {
+    let declared = checker
+        .conditional_flow
+        .expectation_frames
+        .last()
+        .is_some_and(|frame| frame.expression == conditional && frame.declared);
+    // A lambda's result expression is checked against the lambda's result type, which kotlinc
+    // infers rather than declares: a declared block forwarding it adapts the literal.
+    let forwarded = checker
+        .conditional_flow
+        .expectation_frames
+        .iter()
+        .rev()
+        .nth(1)
+        .is_some_and(|parent| {
+            parent.declared && matches!(checker.file.expr(parent.expression), Expr::Block { .. })
+        });
+    let Some(expected) = usable_expected(scope, expected).filter(|_| declared && !forwarded) else {
+        return false;
+    };
+    let target = expected.non_null();
+    !(target.is_numeric_or_char() || target == Ty::Boolean || target.is_unsigned())
 }
 
 /// The primitive every integer-constant branch fits, taken from the non-constant branches.
@@ -90,22 +140,20 @@ pub(super) fn join_adapted_branches(
     right: BranchValue,
     expression: ExprId,
 ) -> Ty {
-    let adapted = integer_constant_branch_types(
+    let left_facet = checker.branch_join_facet(scope, left.expression, left.ty, &[right.ty]);
+    let right_facet = checker.branch_join_facet(scope, right.expression, right.ty, &[left.ty]);
+    let adapted = adapted_branch_types(
         checker,
+        scope,
+        (expression, expected),
         &[
-            (
-                left.expression,
-                checker.branch_join_facet(scope, left.expression, left.ty, &[right.ty]),
-            ),
-            (
-                right.expression,
-                checker.branch_join_facet(scope, right.expression, right.ty, &[left.ty]),
-            ),
+            (left.expression, left_facet),
+            (right.expression, right_facet),
         ],
     );
     // A constant conditional that took its sibling's primitive adapts its own leaves.
     for (branch, adapted) in [(left, adapted[0]), (right, adapted[1])] {
-        if adapted != branch.ty {
+        if adapted != branch.ty && adapted.is_numeric() {
             checker.adapt_constant_conditional_leaves(scope, branch.expression, adapted);
         }
     }
@@ -200,7 +248,7 @@ pub(super) fn join_types(
 pub(super) fn join_results(
     checker: &mut Checker<'_>,
     scope: &CheckerScope<'_>,
-    expected: Option<Ty>,
+    (conditional, expected): (ExprId, Option<Ty>),
     results: impl IntoIterator<Item = (Ty, ExprId)>,
 ) -> Option<Ty> {
     let results = results.into_iter().collect::<Vec<_>>();
@@ -216,8 +264,10 @@ pub(super) fn join_results(
         .zip(results)
         .map(|(facet, (_, expression))| (facet, expression))
         .collect::<Vec<_>>();
-    let adapted = integer_constant_branch_types(
+    let adapted = adapted_branch_types(
         checker,
+        scope,
+        (conditional, expected),
         &results
             .iter()
             .map(|(ty, expression)| (*expression, *ty))
@@ -261,6 +311,57 @@ pub(super) fn try_branch_join(
         (TyKind::Obj(a, _), TyKind::Obj(b, _)) if a == b => Ty::obj_name(a),
         _ if value_required => Ty::Unit,
         _ => common_value_supertype(checker, left, right).unwrap_or(Ty::Unit),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConditionalAssignmentFlow {
+    PreserveJoined,
+    DeclaredOnly,
+}
+
+/// Resolve a standalone conditional's (`if`, `when`, `try`, elvis) result type when a declared
+/// expectation fixes its branches (see [`Checker::expectation_fixes_branches`]).
+///
+/// In kotlinc K2, a standalone conditional checked under a declared non-`Any`/`Any?`
+/// expectation `E` (`val x: E = …`, `x = …`, `return …`, lambda body with fixed result `E`)
+/// completes at `E` when its joined branch type is assignable to `E`, while assignment
+/// dataflow still narrows the target from the branches' own joined type when
+/// `assignment_flow` is [`ConditionalAssignmentFlow::PreserveJoined`].
+pub(super) fn declared_conditional_result(
+    checker: &mut Checker<'_>,
+    expression: ExprId,
+    fixed_expected: Option<Ty>,
+    joined: Ty,
+    assignment_flow: ConditionalAssignmentFlow,
+) -> Ty {
+    let Some(expected) = fixed_expected else {
+        return joined;
+    };
+    if checker.is_lambda_result(expression) {
+        return joined;
+    }
+    if matches!(joined, Ty::Nothing | Ty::Error)
+        || matches!(expected, Ty::Unit | Ty::Nothing | Ty::Error)
+        || joined == expected
+        || (joined.is_platform_nullable() && joined.non_null() == expected)
+        || (matches!(joined.kind(), TyKind::MutabilityFlexible(_)) && joined.non_null() == expected)
+    {
+        return joined;
+    }
+    if !checker.receiver_is_assignable(joined, expected) {
+        return joined;
+    }
+    if assignment_flow == ConditionalAssignmentFlow::PreserveJoined {
+        checker
+            .conditional_flow
+            .joined_types
+            .insert(expression, joined);
+    }
+    if joined.is_platform_nullable() && !expected.admits_null() {
+        Ty::platform_nullable(expected)
+    } else {
+        expected
     }
 }
 
@@ -564,13 +665,12 @@ impl Checker<'_> {
             })
     }
 
-    /// A branch's type as evidence for its siblings. An open branch offers no type to rebind a
-    /// sibling against (see [`Self::branch_result_is_open`]).
     /// The type a branch brings to a join. A smart cast to an unrelated type leaves the value
     /// both that type and its declared one, and kotlinc joins the whole intersection: where the
-    /// cast type is related to no sibling, a constituent that is stands for the branch.
+    /// cast type is related to no sibling, a constituent that is stands for the branch, and a
+    /// read of the declared type then needs no cast.
     pub(super) fn branch_join_facet(
-        &self,
+        &mut self,
         scope: &CheckerScope<'_>,
         branch: ExprId,
         ty: Ty,
@@ -588,21 +688,25 @@ impl Checker<'_> {
             return ty;
         }
         let value = branch_value_expression(self.file, branch);
-        self.explicit_receiver_intersection(scope, value)
+        let Some(constituent) = self
+            .explicit_receiver_intersection(scope, value)
             .into_iter()
             .find(|&constituent| related(constituent))
-            .map_or(ty, |constituent| {
-                if ty.is_nullable() {
-                    Ty::nullable(constituent)
-                } else {
-                    constituent
-                }
-            })
+        else {
+            return ty;
+        };
+        let facet = if ty.is_nullable() {
+            Ty::nullable(constituent)
+        } else {
+            constituent
+        };
+        self.record_unnarrowed_argument(scope, value, ty, facet);
+        facet
     }
 
     /// [`Self::branch_join_facet`] of every branch beside all the others.
     pub(super) fn branch_join_facets(
-        &self,
+        &mut self,
         scope: &CheckerScope<'_>,
         branches: &[(ExprId, Ty)],
     ) -> Vec<Ty> {
@@ -621,6 +725,8 @@ impl Checker<'_> {
             .collect()
     }
 
+    /// A branch's type as evidence for its siblings. An open branch offers no type to rebind a
+    /// sibling against (see [`Self::branch_result_is_open`]).
     pub(super) fn branch_sibling_type(&self, branch: ExprId, ty: Ty) -> Ty {
         if self.branch_result_is_open(branch) {
             Ty::Error
@@ -753,7 +859,7 @@ impl Checker<'_> {
     /// Whether `conditional` is the value an assignment writes. The write narrows its target to
     /// this type, which kotlinc leaves the branches' own.
     fn is_assigned(&self, conditional: ExprId) -> bool {
-        let Some(parent) = self.expectation_frames.iter().rev().nth(1) else {
+        let Some(parent) = self.conditional_flow.expectation_frames.iter().rev().nth(1) else {
             return false;
         };
         let Expr::Block { stmts, .. } = self.file.expr(parent.expression) else {
@@ -768,7 +874,13 @@ impl Checker<'_> {
     /// trailing expression of blocks that end it.
     fn is_lambda_result(&self, conditional: ExprId) -> bool {
         let mut value = conditional;
-        for frame in self.expectation_frames.iter().rev().skip(1) {
+        for frame in self
+            .conditional_flow
+            .expectation_frames
+            .iter()
+            .rev()
+            .skip(1)
+        {
             let parent = frame.expression;
             if !matches!(self.file.expr(parent), Expr::Block { trailing, .. } if *trailing == Some(value))
             {
@@ -900,6 +1012,7 @@ impl Checker<'_> {
         expected: Option<Ty>,
     ) -> Option<Ty> {
         let declared = self
+            .conditional_flow
             .expectation_frames
             .last()
             .is_some_and(|frame| frame.expression == conditional && frame.declared);
@@ -929,6 +1042,7 @@ impl Checker<'_> {
     /// inherited unchanged through the arguments of the generic calls enclosing it.
     pub(super) fn result_expectation_is_declared(&self, call: ExprId) -> bool {
         let mut frames = self
+            .conditional_flow
             .expectation_frames
             .iter()
             .rev()
@@ -950,14 +1064,18 @@ impl Checker<'_> {
     /// expression: a lambda body's `run { decode() ?: fallback }` elvis keeps the declared type.
     /// A conditional's branch is not declared itself, so a block there forwards nothing.
     pub(super) fn block_forwards_declared_expectation(&self) -> bool {
-        self.expectation_frames.last().is_some_and(|frame| {
-            frame.declared && matches!(self.file.expr(frame.expression), Expr::Block { .. })
-        })
+        self.conditional_flow
+            .expectation_frames
+            .last()
+            .is_some_and(|frame| {
+                frame.declared && matches!(self.file.expr(frame.expression), Expr::Block { .. })
+            })
     }
 
     /// Whether the expression being checked has only a lower bound as its expectation.
     pub(super) fn checking_under_lower_bound(&self) -> bool {
-        self.expectation_frames
+        self.conditional_flow
+            .expectation_frames
             .last()
             .is_some_and(ExpectationFrame::is_lower_bound)
     }
@@ -966,7 +1084,7 @@ impl Checker<'_> {
     /// expression being checked: a block forwards a declared one to its result expression, and a
     /// branching form forwards a lower bound to its branches, each as open as the whole.
     pub(super) fn forward_expectation_provenance(&mut self) {
-        let Some(frame) = self.expectation_frames.last() else {
+        let Some(frame) = self.conditional_flow.expectation_frames.last() else {
             return;
         };
         let lower_bound = frame.is_lower_bound()
@@ -1030,6 +1148,36 @@ impl Checker<'_> {
         );
         recheck(self, expectation)
     }
+
+    /// The branch-joined semantic type for assignment smart-cast flow when `expression` is a
+    /// standalone conditional whose own checked result was fixed to the target's declared type.
+    pub(super) fn conditional_assignment_flow_type(&self, expression: ExprId, fallback: Ty) -> Ty {
+        let value = branch_value_expression(self.file, expression);
+        self.conditional_flow
+            .joined_types
+            .get(&value)
+            .copied()
+            .unwrap_or(fallback)
+    }
+
+    pub(super) fn assignment_narrowing_for_value(
+        &self,
+        name: &str,
+        declared: Ty,
+        value: ExprId,
+        value_ty: Ty,
+        span: Span,
+    ) -> Option<Ty> {
+        let flow_ty = self.conditional_assignment_flow_type(value, value_ty);
+        self.assignment_narrowing(name, declared, flow_ty, span)
+    }
+}
+
+/// Conditional expectation frames and branch-joined types kept for assignment smart-cast flow.
+#[derive(Default)]
+pub(super) struct ConditionalFlowState {
+    pub(super) expectation_frames: Vec<ExpectationFrame>,
+    pub(super) joined_types: HashMap<ExprId, Ty>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

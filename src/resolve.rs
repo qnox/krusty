@@ -13584,7 +13584,8 @@ impl<'a> Checker<'a> {
                             self.update_enhanced_local(&local);
                             self.record_flexible_local_assignment(&local);
                         }
-                        let narrowing = self.assignment_narrowing(&name, lty, vt, target_span);
+                        let flow_ty = self.conditional_assignment_flow_type(value, vt);
+                        let narrowing = self.assignment_narrowing(&name, lty, flow_ty, target_span);
                         if compound {
                             self.set_local_narrow_preserving_implications(scope, &name, narrowing);
                         } else {
@@ -13610,7 +13611,7 @@ impl<'a> Checker<'a> {
                                 if self.closure_assignment_breaks_proof(
                                     &name,
                                     target_span,
-                                    vt,
+                                    flow_ty,
                                     cur.ty,
                                 ) {
                                     scope.decline_cast_at_binding(&name, cur.ty);
@@ -13815,7 +13816,7 @@ impl<'a> Checker<'a> {
                     self.report_val_reassignment(self.assignment_target_span(s));
                     return;
                 };
-                let value_ty = self.expr_expected(scope, value, property.ty);
+                let value_ty = self.expr_declared(scope, value, property.ty);
                 let value_ty =
                     self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
                 self.expect_assignable(
@@ -14029,7 +14030,7 @@ impl<'a> Checker<'a> {
     fn check_local_fun(&mut self, scope: &CheckerScope<'_>, f: &FunDecl, stmt_id: StmtId) {
         let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
-            .enter_local_function(self.expectation_frames.len(), f);
+            .enter_local_function(self.conditional_flow.expectation_frames.len(), f);
         let enclosing_execution = self.local_function_execution.replace(stmt_id);
         self.local_function_receivers
             .extend(f.receiver.as_ref().map(|receiver| receiver.span));
@@ -22915,7 +22916,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         postponed_argument_depth: 0,
         omit_unshaped_any_receiver_type: 0,
         expected_provenance: Default::default(),
-        expectation_frames: Vec::new(),
+        conditional_flow: conditional_branch::ConditionalFlowState::default(),
         unreachable_statement_depth: 0,
         annotation_argument_depth: 0,
         discover_anonymous_captures: false,
@@ -24900,8 +24901,8 @@ struct Checker<'a> {
     /// Where [`Self::expected`] comes from: a declaration, assignment or return (see
     /// [`Self::expr_declared`]) or a lower bound. Consumed with it.
     expected_provenance: conditional_branch::ExpectationProvenance,
-    /// The expressions being checked, innermost last, each with its expectation's provenance.
-    expectation_frames: Vec<conditional_branch::ExpectationFrame>,
+    /// Conditional expectation frames and branch-joined types kept for assignment smart-cast flow.
+    conditional_flow: conditional_branch::ConditionalFlowState,
     /// Nonzero while checking a statement that cannot execute because an earlier statement in the
     /// same block always transfers control. The statement is still checked enough to build local
     /// semantic state, but a write there is not a reachable reassignment and therefore must never
@@ -34646,7 +34647,8 @@ impl<'a> Checker<'a> {
         // a `&&`-chain level), so 500 levels overrun any single grown segment. The per-call check
         // is a stack-pointer read; `stacker` chains further segments only when the current one
         // runs low (see [`crate::wide_stack`]).
-        self.expectation_frames
+        self.conditional_flow
+            .expectation_frames
             .push(conditional_branch::ExpectationFrame::new(e, provenance));
         let policy_depth = self.push_expression_policies(scope, e);
         let t = crate::wide_stack::on_wide_stack(|| {
@@ -34657,7 +34659,7 @@ impl<'a> Checker<'a> {
             expression_finalization::finalize(self, scope, e, t);
         }
         self.active_lexical_policies.truncate(policy_depth);
-        self.expectation_frames.pop();
+        self.conditional_flow.expectation_frames.pop();
         self.expr_depth -= 1;
         // A statement is done: a probe verdict no closed re-check superseded is authoritative.
         if self.expr_depth == 0 {

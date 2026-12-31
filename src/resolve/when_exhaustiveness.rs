@@ -335,7 +335,7 @@ impl Checker<'_> {
             let result = conditional_branch::join_results(
                 self,
                 scope,
-                expected,
+                (e, expected),
                 arm_results.iter().map(|record| (record.ty, record.body)),
             );
             self.record_conditional_flow_type(
@@ -375,7 +375,13 @@ impl Checker<'_> {
                 if !has_else {
                     self.warn_platform_when_without_null(keyword_span, platform_subject, &arms);
                 }
-                result
+                conditional_branch::declared_conditional_result(
+                    self,
+                    e,
+                    fixed,
+                    result,
+                    conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+                )
             } else if needs_else_for_expect {
                 self.diags.error_named(
                     keyword_span,
@@ -404,6 +410,7 @@ impl Checker<'_> {
                     false,
                 );
                 self.publish_conditional_intersection(
+                    scope,
                     e,
                     arm_results.iter().map(|record| (record.body, record.ty)),
                     result_ty,
