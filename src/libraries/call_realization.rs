@@ -529,6 +529,18 @@ impl<'a> KlibBodyCallable<'a> {
         self.singleton_classifier
     }
 
+    /// The singleton an emitted body of this edge publishes as its dispatch receiver. An edge to a
+    /// companion extension (`Double.fromBits`) also names the singleton, but passes it as the
+    /// extension receiver: the declaration has no dispatch receiver, so its body publishes none.
+    pub(crate) fn published_receiver(self) -> Option<Ty> {
+        self.singleton_dispatch.filter(|_| self.is_member())
+    }
+
+    /// The classifier of [`Self::published_receiver`].
+    pub(crate) fn published_classifier(self) -> Option<TypeName> {
+        self.singleton_classifier.filter(|_| self.is_member())
+    }
+
     /// The contract of the class that declares the member, when this edge carries it. An edge
     /// may instead carry the contract of the singleton it dispatches to, which is not the
     /// declaration's own and says nothing about it.

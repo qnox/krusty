@@ -1745,7 +1745,7 @@ mod tests {
             WasmTarget::Js => krusty::klib::write::KlibPlatform::WasmJs,
             WasmTarget::Wasi => krusty::klib::write::KlibPlatform::WasmWasi,
         };
-        let metadata = krusty::klib::backend::KlibBackend::new(
+        let metadata = krusty::klib_writer::backend::KlibBackend::new(
             platform,
             krusty::klib::write::KlibStamp::new(
                 krusty::features::LangFeatures::new().release(),

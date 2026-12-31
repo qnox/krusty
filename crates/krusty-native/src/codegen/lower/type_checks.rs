@@ -9,6 +9,7 @@
 //! `super::objects`.
 
 use super::*;
+use crate::intrinsics::reflection_types;
 
 /// What the checker recorded about a cast, beside its operand and target.
 #[derive(Clone, Copy, Default)]
@@ -312,12 +313,12 @@ impl<'a> FileLowering<'a> {
             // the type written at the site.
             _ if target
                 .obj_internal()
-                .and_then(super::super::super::intrinsics::reflection_type_descriptor)
+                .and_then(reflection_types::reflection_type_descriptor)
                 .is_some() =>
             {
                 target
                     .obj_internal()
-                    .and_then(super::super::super::intrinsics::reflection_type_descriptor)
+                    .and_then(reflection_types::reflection_type_descriptor)
                     .expect("just matched")
             }
             _ => return self.nominal_descriptor(target),
@@ -346,9 +347,47 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok((!self.terminated).then_some(value))
     }
 
+    /// The call whose bare type parameter result `expression` reads at a value class carried as
+    /// its value, and that class, non-null.
+    fn generic_result_read_at_value_class(&self, expression: u32) -> Option<(u32, Ty)> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.file.ir.expr(expression)
+        else {
+            return None;
+        };
+        let class = type_operand.non_null();
+        (self
+            .file
+            .ir
+            .declaration_result_coercions
+            .contains(&expression)
+            && self
+                .declared_call_result(arg)
+                .is_some_and(|declared| declared.non_null().is_ty_param())
+            && self.file.values.unboxed(class).is_some())
+        .then_some((arg, class))
+    }
+
     /// Realize `x!!`: evaluate the receiver once, reject `null`, and otherwise pass its value
     /// through. A nullable primitive is unboxed after the check.
     pub(super) fn not_null_assert(&mut self, operand: u32) -> Result<Option<Value>, Unsupported> {
+        // `!!` over a generic result read at a value class is a question about the object the
+        // call left, not about the value inside it, which may itself be `null`. The non-null cast
+        // of that object asks it and then reads the value out.
+        if let Some((result, class)) = self.generic_result_read_at_value_class(operand) {
+            return self.type_operation(
+                IrTypeOp::CastNonNull,
+                result,
+                class,
+                CastFacts::default(),
+                false,
+                None,
+            );
+        }
         let ty = self.physical_type(operand);
         let value = match ty {
             // Preserve the expression's representation across `!!`. In particular, a value
@@ -400,7 +439,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ///
     /// `function_interface` is the function interface the cast asks for, which common lowering
     /// records on a type operation ([`krusty::ir::IrTypeCheck::function_interface`]).
-    fn checked_cast_target(
+    pub(super) fn checked_cast_target(
         &mut self,
         ty: Ty,
         function_interface: Option<TypeCheckRole>,
@@ -469,7 +508,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.checked_reference(value, tested, descriptor)
     }
 
-    fn checked_reference(
+    pub(super) fn checked_reference(
         &mut self,
         value: Value,
         ty: Ty,
@@ -575,7 +614,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ) -> Result<Option<Value>, Unsupported> {
         match checked {
             Some(object) if !self.terminated => {
-                self.convert(object, Some(Ty::nullable(any())), target)
+                self.convert_checked_reference(object, Some(Ty::nullable(any())), target)
             }
             other => Ok(other),
         }
@@ -755,7 +794,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     if self.terminated {
                         return Ok(None);
                     }
-                    return self.convert(checked, Some(Ty::nullable(target)), type_operand);
+                    return self.convert_checked_reference(
+                        checked,
+                        Some(Ty::nullable(target)),
+                        type_operand,
+                    );
                 }
                 let Some(descriptor) =
                     self.checked_cast_target(erased.unwrap_or(type_operand), function_interface)?
