@@ -1843,25 +1843,7 @@ impl BodyLowering<'_> {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
             | FirConversionKind::NumericClassConversion { to } => {
-                // A platform receiver is read as its own primitive first, so kotlinc unboxes a
-                // `Double!` with `doubleValue()` whatever it converts to. A value of a
-                // scalar-bounded type parameter is first the scalar its bound leads to. That
-                // primitive is then converted.
-                let receiver = source_type.platform_lower_bound();
-                let scalar = source_type.through_scalar_bound();
-                let operand = if source_type.is_platform_nullable()
-                    && receiver.is_jvm_scalar()
-                    && receiver != to.get()
-                {
-                    self.lower_numeric_conversion(expression, receiver)
-                } else {
-                    self.coerce_to_declared(expression, source_type, scalar)
-                };
-                if scalar != source_type && scalar == to.get() {
-                    operand
-                } else {
-                    self.lower_numeric_conversion(operand, to.get())
-                }
+                self.lower_checked_numeric_conversion(expression, source_type, to.get())
             }
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit
@@ -2881,11 +2863,6 @@ impl BodyLowering<'_> {
             self.ir
                 .add_checked_arithmetic(op, lhs, rhs, result, zero_divisor, source_operator)
         }
-    }
-
-    pub(super) fn lower_numeric_conversion(&mut self, operand: ExprId, to: Ty) -> ExprId {
-        self.ir
-            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, operand, to))
     }
 }
 

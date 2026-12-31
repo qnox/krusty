@@ -78,6 +78,7 @@ mod loops;
 mod member_dispatch;
 mod metadata_constants;
 mod module_declarations;
+mod numeric_conversion;
 pub(crate) use module_declarations::{
     module_callable_record, publish_callable, publish_module_classifier,
     publish_module_construction, publish_property,
