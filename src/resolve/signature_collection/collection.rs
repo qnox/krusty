@@ -2807,11 +2807,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             }
                         }
                     };
-                    let mut interfaces: Vec<String> = written
-                        .interfaces
-                        .iter()
-                        .map(|t| resolve_super(&t.name))
-                        .collect();
+                    let is_fun = |t: &_| ty_of_ref_silent(t, &class_names, &symbolic_ctp).is_fun();
+                    let written = written.without_function_shaped(is_fun);
+                    let mut interfaces = written.interface_names(&mut resolve_super);
                     interfaces.extend(implicit_source_supertypes(c).map(TypeName::render));
                     let super_internal = written
                         .superclass
