@@ -140,4 +140,12 @@ pub struct FunctionSubject {
     pub host: FunctionHost,
     pub is_override: bool,
     pub is_public: bool,
+    pub is_suspend: bool,
+}
+
+/// A lambda literal with its final type. `spans` carries the annotations written on the lambda.
+pub struct LambdaSubject {
+    pub spans: SourceSpans,
+    /// The lambda is a suspend function, by its modifier or by the type it is expected to have.
+    pub is_suspend: bool,
 }

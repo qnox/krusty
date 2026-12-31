@@ -411,8 +411,9 @@ fn method_replay_starts(
 /// Where each `orphaned` entry goes: an entry a rewritten method interned that its rewritten
 /// code no longer names, first named (in kotlinc's visit order) by later code, a later header, or
 /// a class attribute, is placed before the first entry that visit names for the first time with or
-/// after it. When none follows, it goes right after the last entry that visit names: the method's
-/// last entry for its code, the header's last entry for a method header.
+/// after it. When none follows, it goes right after the last entry named so far for a method's code,
+/// since ASM appends it to what the methods before interned, and after the header's last entry for a
+/// method header.
 fn orphan_anchors(
     read: &ClassSlots,
     owner: &[Option<usize>],
@@ -436,7 +437,7 @@ fn orphan_anchors(
         })
         .collect();
     let mut method = None;
-    // The last entry the current method names: its header, then its code.
+    // The last entry the methods visited so far name.
     let mut named_max = 0;
     // The last entry the slots since the last code slot name: the next method's header.
     let mut header_max = 0;
@@ -530,7 +531,7 @@ fn orphan_anchors(
                 settle(&mut pending, header_max + 1, &mut anchored);
             }
             method = Some(at);
-            named_max = header_max;
+            named_max = named_max.max(header_max);
         }
         in_code = true;
         header_max = 0;

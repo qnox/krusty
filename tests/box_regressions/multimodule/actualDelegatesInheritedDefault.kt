@@ -1,30 +1,36 @@
 // LANGUAGE: +MultiPlatformProjects
 // ISSUE: KT-88769
-// An `expect` class whose `actual` implements an interface (a dependency declares it, with a
-// default argument) by delegation; the call leaves the default out.
+// An `expect` class whose `actual` implements an interface by delegation. The interface comes
+// from a dependency and declares a default argument; one call leaves that argument out.
 
 // MODULE: lib-common
-interface A {
-    fun foo(x: Int, y: String = "OK"): String
+interface Greeter {
+    fun greet(times: Int, word: String = "K"): String
 }
 
-interface B : A
+interface PoliteGreeter : Greeter
 
-object AImpl : A {
-    override fun foo(x: Int, y: String): String = y
+object Repeating : Greeter {
+    override fun greet(times: Int, word: String): String {
+        var text = ""
+        for (round in 1..times) text += word
+        return text
+    }
 }
 
 // MODULE: lib-platform()()(lib-common)
 
 
 // MODULE: app-common(lib-common)
-expect class C : B {
-    override fun foo(x: Int, y: String): String
+expect class Host : PoliteGreeter {
+    override fun greet(times: Int, word: String): String
 }
 
 // MODULE: app-platform(lib-platform)()(app-common)
-actual class C : B, A by AImpl {}
+actual class Host : PoliteGreeter, Greeter by Repeating
 
 fun box(): String {
-    return C().foo(1)
+    val host = Host()
+    if (host.greet(2, "ab") != "abab") return "Fail explicit word: ${host.greet(2, "ab")}"
+    return "O" + host.greet(1)
 }
