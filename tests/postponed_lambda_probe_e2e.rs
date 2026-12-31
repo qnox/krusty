@@ -54,6 +54,7 @@ fn unbound_top_level_and_member_lambda_inputs_are_reported_in_statement_position
             "cannot infer type for type parameter 'T'. Specify it explicitly.",
             "cannot infer type for type parameter 'T'. Specify it explicitly.",
             "cannot infer type for type parameter 'T'. Specify it explicitly.",
+            "unresolved reference 'foo'.",
             "unresolved reference 'bar'.",
         ]
     );
