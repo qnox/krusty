@@ -217,6 +217,8 @@ mod tests {
             own_type_parameter_count: 0,
             type_param_variances: Box::new([]),
             own_type_parameter_names: Box::default(),
+            own_type_parameter_keys: Box::default(),
+            supertype_templates: Box::default(),
             value_underlying: None,
             value_declaration: None,
             role: None,

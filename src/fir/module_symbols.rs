@@ -477,29 +477,16 @@ impl<'a> StreamedModuleSymbols<'a> {
                 written: None,
             })
             .collect();
-        let mut supertype_templates = classifier_header
+        projected.callable_signatures = classifier_header
             .declared_supertypes()
             .map(|supertype| supertype.get())
-            .collect::<Vec<_>>();
-        if classifier_header.superclass.is_none() && internal != crate::types::wk::any() {
-            // Kotlin's root class is implicit in source syntax, including for a class that lists
-            // only interfaces. Publish that ordinary semantic edge from the source provider so the
-            // core hierarchy finds Any members without a resolver or value-class special case.
-            supertype_templates.push(Ty::obj_name(crate::types::wk::any()));
-        }
-        projected.callable_signatures = supertype_templates
-            .iter()
-            .copied()
             .filter(|supertype| supertype.non_null().is_fun())
             .collect();
         projected.callable_signature = projected.callable_signatures.first().copied();
         // Beside its callable shape, a function supertype is an edge to the function classifier it
         // instantiates (`suspend () -> R` extends `SuspendFunction0<R>`), whose `invoke` an
         // override implements.
-        projected.supertype_templates = supertype_templates
-            .into_iter()
-            .map(crate::libraries::function_classifiers::supertype_classifier)
-            .collect();
+        projected.supertype_templates = classifier_header.direct_supertypes().collect();
         projected.supertypes = projected
             .supertype_templates
             .iter()

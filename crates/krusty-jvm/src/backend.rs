@@ -446,6 +446,7 @@ fn run_backend_passes_after_plugins(
         .value_class_storage_properties()
         .chain(classifiers.module().source_value_storage().iter().copied())
         .collect();
+    let inherited_parameters = crate::inherited_parameters::plan(ir, classifiers, callables);
     if !crate::value_classes::lower_value_classes(
         ir,
         classifiers,
@@ -461,6 +462,7 @@ fn run_backend_passes_after_plugins(
             override_results: &mut facts.override_results,
             property_reference_realizations: &mut facts.property_reference_realizations,
             default_call_operands: &mut facts.default_call_operands,
+            inherited_parameters,
         },
     ) {
         return Err(SkipReason::ValueClasses);

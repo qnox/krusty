@@ -1599,8 +1599,19 @@ fn member_bridges(
     };
     let result_class = carried_value_class(ir, specialized_result);
     let specialized_result = carrier_of(ir, specialized_result);
-    // The final bridge at the carrier itself hands it on (`final String remove(int)`).
-    let boxed_final_result = result_class.filter(|_| substituted_result != specialized_result);
+    // The final bridge at the carrier itself hands it on (`final String remove(int)`). An `Object`
+    // carrier leaves one bridge for it and the erased slot, whose callers read the box
+    // ([`Quirk::JvmInheritedGenericParameterTakesObjectCarrier`]).
+    //
+    // [`Quirk::JvmInheritedGenericParameterTakesObjectCarrier`]: krusty::kotlin_version::Quirk::JvmInheritedGenericParameterTakesObjectCarrier
+    let hands_carrier_to_erased_slot = specialized_result.is_erased_top()
+        && ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::JvmInheritedGenericParameterTakesObjectCarrier);
+    let boxed_final_result = result_class.filter(|_| {
+        substituted_result != specialized_result
+            || specialized_result.is_erased_top() && !hands_carrier_to_erased_slot
+    });
     // A value-class parameter of the specialization holds its carrier (`containsKey-imQSdUA(int)`).
     let entry_parameters: Vec<Ty> = specification
         .parameters

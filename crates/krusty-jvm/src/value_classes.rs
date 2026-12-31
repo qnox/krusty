@@ -2483,7 +2483,7 @@ pub(crate) fn lower_value_classes(
             fields: &orig_fields,
             slots,
             under: &under,
-            types: CallTypes::of(ir),
+            types: CallTypes::of(ir).passing(&facts.inherited_parameters),
             physical: ir.node_types(),
             field_getters: &field_getters,
             carrier_unboxes: &carrier_unboxes,

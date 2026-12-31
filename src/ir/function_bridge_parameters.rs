@@ -256,6 +256,8 @@ mod tests {
                     type_param_variances: vec![crate::types::TypeVariance::Invariant]
                         .into_boxed_slice(),
                     own_type_parameter_names: Box::default(),
+                    own_type_parameter_keys: Box::default(),
+                    supertype_templates: Box::default(),
                     value_underlying: None,
                     value_declaration: None,
                     role: Some(role),
