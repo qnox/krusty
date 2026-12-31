@@ -175,6 +175,8 @@ pub(super) struct SpecializedGenericCallableReference {
     pub(super) ret: Ty,
     /// [`CallSig::vararg_element_mapped_whole`] of the specialized declaration.
     pub(super) vararg_element_mapped_whole: bool,
+    /// [`CallSig::flexible_formal_params`] of the specialized declaration.
+    pub(super) flexible_formal_params: Box<[bool]>,
     /// Final arguments in declaration-formal order. Selection owns inference; checked FIR merely
     /// publishes these bindings and lowering consumes them without reconstructing specialization
     /// from the adapted function shape.
@@ -660,10 +662,29 @@ pub(super) fn specialize_generic_signature(
             crate::symbol_resolver::specialize_signature_input_type(source, *parameter, &bindings)
         })
         .collect::<Vec<_>>();
+    let flexible_formal_params = generic
+        .params
+        .iter()
+        .map(|parameter| {
+            let declared = match parameter.kind() {
+                TyKind::DefinitelyNotNull(inner) => inner,
+                _ => *parameter,
+            };
+            matches!(
+                declared.kind(),
+                TyKind::TyParam(name, _)
+                    if generic.formals.contains(&name)
+                        && bindings
+                            .get(name.as_str())
+                            .is_some_and(|ty| ty.is_platform_nullable())
+            )
+        })
+        .collect();
     Ok(SpecializedGenericCallableReference {
         receiver: specialized_receiver,
         params: values,
         vararg_element_mapped_whole: element_mapped_whole,
+        flexible_formal_params,
         ret: crate::symbol_resolver::specialize_signature_output_type(
             source,
             generic.ret,
@@ -712,6 +733,7 @@ pub(super) fn specialize_candidate_with_type_arguments(
         generic.ret.non_null().kind(),
         TyKind::TyParam(name, _) if generic.formals.contains(&name)
     );
+    function.call_sig.flexible_formal_params = specialized.flexible_formal_params;
     function.generic_sig = None;
     Ok(type_arguments)
 }

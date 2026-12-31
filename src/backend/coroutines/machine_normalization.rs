@@ -5,12 +5,12 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{ExprId, IrConst, IrExpr, IrFile, IrTypeParameter};
 use crate::types::Ty;
 
+use super::block_splicing::splice_cps_statements;
 use super::control_flow::stmt_diverges;
 use super::statement_normalization::demote_block_value_to_statement;
 use super::{
     desugar_suspending_handlers, desugar_value_try, desugar_value_when, function_value_types,
-    hoist_suspensions, normalize_statement_try_results, splice_return_blocks,
-    CoroutineRepresentation, SuspensionTyping,
+    hoist_suspensions, normalize_statement_try_results, CoroutineRepresentation, SuspensionTyping,
 };
 
 /// Continuation fields already have a physical storage default. A field holding a generic
@@ -68,7 +68,8 @@ pub(super) fn normalize(
     suspend_functions: &HashSet<u32>,
     owned_type_parameters: &[IrTypeParameter],
 ) {
-    splice_return_blocks(ir, body);
+    splice_cps_statements(ir, body);
+    super::statement_normalization::unwrap_diverging_assignments(ir, body);
     demote_unobserved_tail(ir, body, &function_result);
     // Every function's declared result, before the continuation pass gave a suspend one `Any?`.
     let orig_rets = (0..ir.functions.len() as u32)
@@ -131,6 +132,16 @@ fn demote_unobserved_tail(ir: &mut IrFile, body: ExprId, function_result: &Ty) {
         || ir.logical_type(value) == Some(Ty::Nothing)
     {
         demote_block_value_to_statement(ir, body);
+    } else if matches!(ir.exprs[value as usize], IrExpr::BottomValue { .. }) {
+        // A bottom value that falls through when discarded (a generic call whose type argument was
+        // inferred as `Nothing`) can still complete, and as the tail its value is the function's
+        // result: return it, so it is a statement of the body like any other.
+        let returned = ir.add_expr(IrExpr::Return(Some(value)));
+        let IrExpr::Block { mut stmts, .. } = ir.exprs[body as usize].clone() else {
+            return;
+        };
+        stmts.push(returned);
+        ir.exprs[body as usize] = IrExpr::Block { stmts, value: None };
     }
 }
 
@@ -161,6 +172,112 @@ mod tests {
         assert!(matches!(
             &ir.exprs[body as usize],
             IrExpr::Block { stmts, value: None } if stmts == &[tail]
+        ));
+    }
+
+    #[test]
+    fn cps_normalization_keeps_a_nested_statement_tail_in_statement_position() {
+        use crate::ir::{Callee, IrExpr, IrFunction};
+
+        let mut ir = IrFile::default();
+        let leaf = ir.add_fun(IrFunction {
+            name: "leaf".to_owned(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        let suspend = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local {
+                function: leaf,
+                type_arguments: Box::new([]),
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        let result = ir.add_expr(IrExpr::UnitInstance);
+        let transfer = ir.add_expr(IrExpr::Return(Some(result)));
+        let nested = ir.add_expr(IrExpr::Block {
+            stmts: vec![suspend],
+            value: Some(transfer),
+        });
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![nested],
+            value: None,
+        });
+        let function = ir.add_fun(IrFunction {
+            name: "resumeAfterNestedStatement".to_owned(),
+            params: Vec::new(),
+            ret: Ty::nullable(Ty::obj_name(wk::any())),
+            body: Some(body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+
+        normalize(
+            &mut ir,
+            function,
+            body,
+            Ty::Unit,
+            &HashSet::from_iter([leaf]),
+            &[],
+        );
+
+        let IrExpr::Block { stmts, value } = ir.expr(body) else {
+            panic!("CPS body remains a block");
+        };
+        assert_eq!(*value, None);
+        assert_eq!(stmts.as_slice(), &[suspend, transfer]);
+    }
+
+    #[test]
+    fn cps_block_splicing_preserves_a_nested_statement_and_an_explicit_operand_value() {
+        use crate::ir::{IrExpr, IrWhenOrigin};
+
+        let mut ir = IrFile::default();
+        let effect = ir.add_expr(IrExpr::UnitInstance);
+        let tail = ir.add_expr(IrExpr::UnitInstance);
+        let nested = ir.add_expr(IrExpr::Block {
+            stmts: vec![effect],
+            value: Some(tail),
+        });
+        let result = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
+        let arm = ir.add_expr(IrExpr::Block {
+            stmts: vec![nested],
+            value: Some(result),
+        });
+        let statement_arm = ir.add_expr(IrExpr::Block {
+            stmts: vec![arm],
+            value: None,
+        });
+        let branch = ir.add_expr(IrExpr::When {
+            branches: vec![(None, statement_arm)],
+            origin: IrWhenOrigin::When,
+        });
+        let operand = ir.add_expr(IrExpr::Block {
+            stmts: vec![effect],
+            value: Some(result),
+        });
+        let ret = ir.add_expr(IrExpr::Return(Some(operand)));
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![branch, ret],
+            value: None,
+        });
+
+        splice_cps_statements(&mut ir, body);
+
+        assert!(matches!(
+            ir.expr(statement_arm),
+            IrExpr::Block { stmts, value: None } if stmts == &[effect, tail, result]
+        ));
+        assert!(matches!(
+            ir.expr(body),
+            IrExpr::Block { stmts, value: None }
+                if stmts.len() == 3 && stmts[0] == branch && stmts[1] == effect
+                    && matches!(ir.expr(stmts[2]), IrExpr::Return(Some(value)) if *value == result)
         ));
     }
 

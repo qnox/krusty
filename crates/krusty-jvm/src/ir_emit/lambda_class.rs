@@ -71,6 +71,7 @@ pub(super) fn emit_lambda_class(
                     .as_ref()
                     .map_or("invoke", |target| target.method.as_str()),
                 &formatter,
+                opts.annotations_in_metadata,
             ) {
                 Ok(reflection) => Some(reflection),
                 Err(error) => {
