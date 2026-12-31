@@ -843,6 +843,15 @@ fn no_target_type_descriptor(_ty: Ty) -> Option<String> {
 pub trait IrPlugin: Send + Sync {
     fn name(&self) -> &str;
 
+    /// The supertypes a source class has beyond those it writes, as kotlinc's plugin supertype
+    /// generators add them. They are part of the class's declaration for every later phase.
+    fn generate_frontend_supertypes(
+        &self,
+        _header: &FrontendClassifierHeader<'_>,
+        _supertypes: &mut Vec<Ty>,
+    ) {
+    }
+
     /// Contribute declarations that source code may reference. These declarations are published
     /// before checking; their bodies and target-specific realization remain later plugin phases.
     fn generate_frontend_declarations(
@@ -1811,6 +1820,16 @@ impl PluginHost {
     ) {
         for plugin in &self.plugins {
             plugin.generate_frontend_declarations(ctx, members);
+        }
+    }
+
+    pub fn generate_frontend_supertypes(
+        &self,
+        header: &FrontendClassifierHeader<'_>,
+        supertypes: &mut Vec<Ty>,
+    ) {
+        for plugin in &self.plugins {
+            plugin.generate_frontend_supertypes(header, supertypes);
         }
     }
 

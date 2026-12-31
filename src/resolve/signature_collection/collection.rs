@@ -2810,16 +2810,22 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         .map(|t| resolve_super(&t.name))
                         .collect();
                     interfaces.extend(implicit_source_supertypes(c).map(TypeName::render));
+                    let plugin_facts = generated_classifiers.take(i, d);
+                    let generated_supertypes = GeneratedSupertypes::append(
+                        frontend_plugins,
+                        &plugin_facts.header(),
+                        &mut interfaces,
+                    );
                     let super_internal = written
                         .superclass
                         .map(|base| resolve_super(&base.name))
-                        .or_else(|| classifier_is_enum.then(|| "kotlin/Enum".to_string()));
+                        .or_else(|| classifier_is_enum.then(|| "kotlin/Enum".to_string()))
+                        .or_else(|| generated_supertypes.superclass_beside());
                     let resolved_annotations: Vec<_> = c
                         .annotations
                         .iter()
                         .filter_map(|annotation| table.resolved_annotation(i as u32, annotation))
                         .collect();
-                    let plugin_facts = generated_classifiers.take(i, d);
                     let semantic_tparam_names = classifier_header
                         .type_parameters
                         .iter()
@@ -3255,24 +3261,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             interfaces: interfaces_ref,
                             callable_signature,
                             callable_signatures,
-                            interface_type_args: written
-                                .interfaces
-                                .iter()
-                                .map(|interface| {
-                                    interface
-                                        .targs
-                                        .iter()
-                                        .map(|argument| {
-                                            ty_of_ref(
-                                                argument,
-                                                &header_class_names,
-                                                &symbolic_ctp,
-                                                diags,
-                                            )
-                                        })
-                                        .collect()
-                                })
-                                .collect(),
+                            interface_type_args: generated_supertypes.interface_type_args(
+                                &written.interfaces,
+                                &header_class_names,
+                                &symbolic_ctp,
+                                diags,
+                            ),
                             delegated_interfaces: classifier_header
                                 .delegated_interfaces
                                 .iter()
