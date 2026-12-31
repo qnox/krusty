@@ -776,8 +776,6 @@ compiler/testData/diagnostics/tests/sealed/privateTypeInConstructor.kt
 compiler/testData/diagnostics/tests/sealed/sealedInheritorErrorMessage.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/companionObjectScope.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/generics3.kt
-compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/accessBaseGenericFromInnerExtendingSameBase2After.kt
-compiler/testData/diagnostics/tests/secondaryConstructors/headerCallChecker/accessBaseWithSameExtensionAfter.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/kt6993.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/propertyInitializationWithPrimary.kt
 compiler/testData/diagnostics/tests/secondaryConstructors/propertyInitializationWithoutPrimary.kt
