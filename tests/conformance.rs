@@ -42,8 +42,6 @@ mod box_ratchet;
 mod box_reference_classes;
 #[path = "box_selection_reference.rs"]
 mod box_selection_reference;
-#[path = "box_vendored.rs"]
-mod box_vendored;
 #[path = "bytecode_corpus.rs"]
 mod bytecode_corpus;
 mod class_initialization_order;
