@@ -138,3 +138,19 @@ fn a_superclass_companion_does_not_make_the_member_under_construction_readable()
          class D : Base(owner)\n",
     );
 }
+
+#[test]
+fn a_header_inside_a_header_reads_the_instance_outside_both() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/ConstructorHeaderInsideAHeader.kt"),
+        "ConstructorHeaderInsideAHeader",
+    );
+}
+
+#[test]
+fn a_labelled_this_of_the_class_under_construction_is_an_instance_access_from_a_nested_object() {
+    common::assert_error_names_match_kotlinc(
+        "open class Base(x: Any)\n\
+         class C : Base(object { fun g(): Any = this@C })\n",
+    );
+}

@@ -403,7 +403,7 @@ impl Checker<'_> {
         let defaults_scope = scope.child(ScopeKind::Block);
         let scope = &defaults_scope;
         self.with_scoped_capture_identities(|checker| {
-            checker.with_this_unavailable(|checker| {
+            checker.with_this_unavailable(scope, |checker| {
                 checker.check_parameter_defaults(
                     scope,
                     class.props.iter().map(DeclaredParameter::from),
@@ -427,7 +427,7 @@ impl Checker<'_> {
     ) {
         let constructor = &class.secondary_ctors[index];
         // Defaults have no dispatch receiver and see preceding parameters in declaration order.
-        self.with_this_unavailable(|checker| {
+        self.with_this_unavailable(scope, |checker| {
             let context_count = parameter_types
                 .len()
                 .saturating_sub(constructor.params.len());

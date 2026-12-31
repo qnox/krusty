@@ -6978,7 +6978,10 @@ impl<'a> Checker<'a> {
                         return;
                     }
                     if matches!(local.origin, ReceiverFnValueOrigin::DispatchProperty { .. }) {
-                        property_shadows.insert(name.to_string());
+                        // One not built yet is passed by a read, so it shadows nothing.
+                        if !receiver_tower::is_unbuilt_property(self, &local) {
+                            property_shadows.insert(name.to_string());
+                        }
                         return;
                     }
                     if property_shadows.contains(name) {
@@ -22742,6 +22745,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         import_levels,
         function_import_scope,
         this_unavailable: false,
+        constructing_rungs: Vec::new(),
         suppress_receiver_capture_accounting: false,
         static_companion_this: None,
         static_singleton_this: None,
@@ -24540,6 +24544,9 @@ struct Checker<'a> {
     function_import_scope: crate::symbol_resolver::FunctionImportScope,
     /// Implicit `this` is unavailable: constructor delegation arguments and parameter defaults.
     this_unavailable: bool,
+    /// The class rungs behind it. They outlive the flag: a classifier declared inside a header
+    /// has an initialized `this` of its own, but cannot read these instances either.
+    constructing_rungs: Vec<(usize, usize)>,
     /// Anonymous super-constructor arguments are evaluated at the construction site. Receiver
     /// selections inside them must not count as uses of the anonymous object's enclosing instance.
     suppress_receiver_capture_accounting: bool,
@@ -25608,17 +25615,6 @@ impl<'a> Checker<'a> {
 
     fn with_ret<R>(&mut self, ret_ty: Ty, f: impl FnOnce(&mut Self) -> R) -> R {
         self.with_ret_allowed(ret_ty, true, f)
-    }
-
-    /// Evaluate a constructor-header region before a dispatch receiver exists. Centralizing the
-    /// save/restore transition keeps primary defaults, secondary defaults, and delegation arguments
-    /// on one rule and prevents an early return in one caller from leaking the state into a body where
-    /// `this` is initialized.
-    fn with_this_unavailable<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let previous = std::mem::replace(&mut self.this_unavailable, true);
-        let result = f(self);
-        self.this_unavailable = previous;
-        result
     }
 
     fn with_ret_allowed<R>(
@@ -31197,15 +31193,16 @@ impl<'a> Checker<'a> {
                             parameters.into_iter().map(|(ty, _)| ty).collect::<Vec<_>>()
                         })
                         .unwrap_or_else(|| checked_constructor_parameter_types.clone());
+                    // Reapply semantic capture bindings after provider-visible synthetic storage
+                    // enters this child rung. A same-named source property gets its capture only in
+                    // the initializer-specific scope below, and a plain constructor parameter,
+                    // declared after, is nearer than a capture.
+                    checker.declare_body_class_storage_captures(property_scope, d);
                     checker.declare_initializer_parameters(
                         property_scope,
                         &cl.props,
                         primary_parameter_types,
                     );
-                    // Reapply non-colliding semantic capture bindings after provider-visible synthetic
-                    // storage and plain constructor parameters enter this child rung. A same-named
-                    // source property gets its capture only in the initializer-specific scope below.
-                    checker.declare_body_class_storage_captures(property_scope, d);
                     for (property_index, property) in cl.body_props.iter().enumerate() {
                         let source_member = crate::libraries::SourceMember::ClassProperty {
                             file: checker.file_index,
@@ -32074,7 +32071,7 @@ impl<'a> Checker<'a> {
                     let delegation_scope = &delegation_scope;
                     let previous_static_this =
                         std::mem::replace(&mut checker.static_companion_this, static_this);
-                    checker.with_this_unavailable(|c| match &sc.delegation {
+                    checker.with_this_unavailable(delegation_scope, |c| match &sc.delegation {
                         CtorDelegation::This(delegation) => {
                             c.type_delegation_arguments(delegation_scope, &delegation.args);
                             // An unboxed value class has no ordinary `$default` constructor. A boxed
@@ -32259,11 +32256,6 @@ impl<'a> Checker<'a> {
                         &p.name,
                         lexical_bindings::LexicalValueRole::Parameter(p.declaration_span),
                     );
-                }
-                if body_local_class {
-                    // Constructor parameters are locals on this rung. Rebinding captures after them
-                    // keeps an enclosing function local in front of a same-named constructor `val`.
-                    self.declare_body_class_storage_captures(scope, d);
                 }
                 if !self.signature_defaults_only || default_owned_class {
                     self.check_primary_constructor_arguments(
@@ -37643,7 +37635,7 @@ impl<'a> Checker<'a> {
         // Expression checking can be revisited while inference settles. Only the binding selected
         // by this check may provide anonymous-super capture provenance.
         self.anonymous_super_lexical_reads.remove(&e);
-        let mut lookup = self.lookup(scope, &n);
+        let mut lookup = receiver_tower::readable_binding(self, scope, &n);
         // A binding whose type is not determined YET — a sibling member, or one inherited from a
         // base class, that the engine has not resolved. Ask for it at the READ, where it is
         // actually needed: resolving every undetermined binding up front costs a full run per
@@ -37661,12 +37653,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // A property of the class under construction is a candidate of the tower's last rung, not
-        // a lexical binding that shadows an outer name of the same spelling.
-        if lookup.is_some_and(|binding| {
-            self.backing_field_shadows(&n, binding.origin)
-                || receiver_tower::is_unavailable_dispatch_property(self, scope, binding.origin)
-        }) {
+        if lookup.is_some_and(|binding| self.backing_field_shadows(&n, binding.origin)) {
             lookup = None;
         }
         if let Some(local) = lookup {

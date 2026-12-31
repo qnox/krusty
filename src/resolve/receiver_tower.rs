@@ -13,22 +13,6 @@ pub(super) fn receiver_label_identity(index: usize) -> (usize, usize) {
     (usize::MAX, index)
 }
 
-/// The identity of the class rung a constructor header may not read yet, when the checker is
-/// inside one.
-fn unavailable_dispatch_receiver(
-    checker: &Checker<'_>,
-    scope: &CheckerScope<'_>,
-) -> Option<(usize, usize)> {
-    if !checker.this_unavailable || !checker.this_labels.iter().any(|(_, _, class, _)| *class) {
-        return None;
-    }
-    Some(
-        scope
-            .innermost_class_receiver_identity()
-            .expect("an unavailable class receiver must have a class scope rung"),
-    )
-}
-
 /// The declared type of the class rung with `identity`.
 fn unavailable_rung_ty(scope: &CheckerScope<'_>, identity: (usize, usize)) -> Option<Ty> {
     scope
@@ -37,21 +21,41 @@ fn unavailable_rung_ty(scope: &CheckerScope<'_>, identity: (usize, usize)) -> Op
         .find_map(|(ty, _, candidate, _)| (candidate == identity).then_some(ty))
 }
 
-/// Whether a lexical dispatch-property binding belongs to the class rung a constructor header may
-/// not read yet.
-pub(super) fn is_unavailable_dispatch_property(
+/// Whether `binding` is a property of a class still under construction: a candidate of the
+/// tower's last rung, not a binding.
+pub(super) fn is_unbuilt_property(checker: &Checker<'_>, binding: &Local) -> bool {
+    matches!(
+        binding.origin,
+        ReceiverFnValueOrigin::DispatchProperty { receiver_identity, .. }
+            if !checker.file.language.legacy_constructor_header_resolution
+                && checker.constructing_rungs.contains(&receiver_identity)
+    )
+}
+
+/// The lexical binding a name read selects. A read passes a property that is not built yet, so
+/// that an outer declaration of the same spelling is selected, and captured, as if it were not
+/// there.
+pub(super) fn readable_binding(
     checker: &Checker<'_>,
     scope: &CheckerScope<'_>,
-    origin: ReceiverFnValueOrigin,
+    name: &str,
+) -> Option<Local> {
+    scope.ancestors().find_map(|rung| {
+        let binding = rung.own_binding(name, Ns::Value)?.value()?;
+        (!is_unbuilt_property(checker, &binding)).then_some(binding)
+    })
+}
+
+/// Whether a read of `name` passes a property that is not built yet and selects an outer binding.
+pub(super) fn reads_past_unbuilt_property(
+    checker: &Checker<'_>,
+    scope: &CheckerScope<'_>,
+    name: &str,
 ) -> bool {
-    let ReceiverFnValueOrigin::DispatchProperty {
-        receiver_identity, ..
-    } = origin
-    else {
-        return false;
-    };
-    !checker.file.language.legacy_constructor_header_resolution
-        && unavailable_dispatch_receiver(checker, scope) == Some(receiver_identity)
+    checker
+        .lookup(scope, name)
+        .is_some_and(|nearest| is_unbuilt_property(checker, &nearest))
+        && readable_binding(checker, scope, name).is_some()
 }
 
 /// The class rung a constructor header may not read yet is the last candidate of a name read: an
@@ -243,6 +247,29 @@ fn complete_class_receivers(
 }
 
 impl Checker<'_> {
+    /// Evaluate a constructor-header region before its class instance exists. One transition
+    /// keeps primary defaults, secondary defaults, and delegation arguments on one rule.
+    /// `scope` is the region's own: its innermost class rung is the class being built.
+    pub(super) fn with_this_unavailable<R>(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = std::mem::replace(&mut self.this_unavailable, true);
+        let depth = self.constructing_rungs.len();
+        if self.this_labels.iter().any(|(_, _, class, _)| *class) {
+            self.constructing_rungs.push(
+                scope
+                    .innermost_class_receiver_identity()
+                    .expect("an unavailable class receiver must have a class scope rung"),
+            );
+        }
+        let result = f(self);
+        self.constructing_rungs.truncate(depth);
+        self.this_unavailable = previous;
+        result
+    }
+
     /// Resolve `this_labels[idx]` to the live semantic receiver rung in `scope`.
     pub(super) fn resolve_this_label_receiver(
         &self,
@@ -257,7 +284,9 @@ impl Checker<'_> {
             .iter()
             .rev()
             .find_map(|(index, span)| (*index == idx).then_some(*span));
-        let semantic_receivers = self.implicit_receivers(scope);
+        // A label names its receiver even while that receiver is unbuilt, so that the selection
+        // is rejected rather than replaced.
+        let semantic_receivers = self.implicit_receivers_with_unavailable(scope);
         let receiver_role = self.this_labels[idx].3;
         // Named context parameters occupy receiver-tower rungs but do not enter the `this@label`
         // stack. Therefore label ordinal is not a receiver depth. Bind extension/receiver-lambda
@@ -377,7 +406,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
     ) -> Vec<ImplicitReceiver> {
         if self.file.language.legacy_constructor_header_resolution
-            || unavailable_dispatch_receiver(self, scope).is_none()
+            || self.constructing_rungs.is_empty()
         {
             return Vec::new();
         }
@@ -454,14 +483,11 @@ pub(super) fn declared_receivers(
             },
         )
         .collect::<Vec<_>>();
-    let unavailable_class_receiver = unavailable_dispatch_receiver(checker, scope);
     // A superclass-constructor argument is evaluated before the current class instance exists.
     // Remove that exact class-rung identity, not the first same-typed receiver: a receiver lambda
     // may introduce another `Outer.Inner` immediately above it, and that value remains valid.
-    if let Some(unavailable) = unavailable_class_receiver {
-        for receiver in &mut receivers {
-            receiver.unavailable |= receiver.identity == unavailable;
-        }
+    for receiver in &mut receivers {
+        receiver.unavailable |= checker.constructing_rungs.contains(&receiver.identity);
     }
     // A retained local/anonymous classifier can be checked independently from the expression
     // that introduced it. Its captured receiver labels carry the already-selected semantic
@@ -526,7 +552,7 @@ pub(super) fn declared_receivers(
                         .obj_internal()
                         .is_some_and(|owner| checker.classifier_has_enum_entry(owner, label)))
         })
-        .skip(usize::from(unavailable_class_receiver.is_some()))
+        .skip(usize::from(checker.this_unavailable))
         .map(|(label_index, (_, ty, _, _))| {
             let receiver_depth = checker
                 .this_labels
@@ -542,11 +568,14 @@ pub(super) fn declared_receivers(
     // from the lexical owner chain; ordinary nested classes remain a receiver cut. Lowering can
     // materialize this exact selection from the object's `INSTANCE`, so no storage inference or
     // name-based retry is involved.
-    let unavailable_owner = unavailable_class_receiver
-        .and_then(|identity| unavailable_rung_ty(scope, identity))
-        .and_then(|ty| ty.kotlin_class_internal());
+    let constructing_owners = checker
+        .constructing_rungs
+        .iter()
+        .filter_map(|identity| unavailable_rung_ty(scope, *identity))
+        .filter_map(|ty| ty.kotlin_class_internal())
+        .collect::<Vec<_>>();
     for owner in checker.lexical_source_class_names() {
-        if unavailable_owner == Some(owner) {
+        if constructing_owners.contains(&owner) {
             continue;
         }
         let receiver = Ty::obj_name(owner);
@@ -581,7 +610,9 @@ pub(super) fn declared_receivers(
         .flat_map(|owner| checker.companions_of(owner).to_vec())
         .collect::<Vec<_>>();
     for companion in companions {
-        if checker.annotated_classifier == Some(companion) || unavailable_owner == Some(companion) {
+        if checker.annotated_classifier == Some(companion)
+            || constructing_owners.contains(&companion)
+        {
             continue;
         }
         let ty = Ty::obj_name(companion);

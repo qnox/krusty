@@ -18,6 +18,7 @@
 //! by read and write discovery on purpose: a body form left out of it records immutable or missing
 //! storage, and checked FIR is then unable to represent the source capture at all.
 
+use super::receiver_tower;
 use super::*;
 use crate::types::TyKind;
 
@@ -204,6 +205,50 @@ pub(super) fn local_class_capture_expressions(class: &ClassDecl) -> Vec<ExprId> 
             .map(|delegation| delegation.value),
     );
     expressions
+}
+
+/// The enclosing names one region of a local classifier can read, by the channel each takes.
+struct CaptureNames {
+    /// Enclosing values, captured one by one.
+    values: crate::fx_hash::HashSet<String>,
+    /// Names whose capture is not modelled.
+    unsupported: crate::fx_hash::HashSet<String>,
+    /// Members reached through the enclosing instance.
+    through_outer: crate::fx_hash::HashSet<String>,
+}
+
+impl CaptureNames {
+    fn new(
+        values: crate::fx_hash::HashSet<String>,
+        unsupported: crate::fx_hash::HashSet<String>,
+        through_outer: crate::fx_hash::HashSet<String>,
+    ) -> Self {
+        Self {
+            values,
+            unsupported,
+            through_outer,
+        }
+    }
+
+    /// Give each name exactly one channel; the nearer binding wins.
+    fn separate(&mut self, is_local: impl Fn(&str) -> bool) {
+        self.through_outer.retain(|name| !is_local(name));
+        for name in self.unsupported.iter().chain(&self.through_outer) {
+            self.values.remove(name);
+        }
+        for name in &self.unsupported {
+            self.through_outer.remove(name);
+        }
+    }
+
+    fn everything(&self) -> crate::fx_hash::HashSet<String> {
+        self.values
+            .iter()
+            .chain(&self.unsupported)
+            .chain(&self.through_outer)
+            .cloned()
+            .collect()
+    }
 }
 
 /// Early storage discovery sees candidate closure dependencies before contextual checking. Final
@@ -586,7 +631,7 @@ impl Checker<'_> {
             // are not independent lexical values. Keeping both creates an impossible constructor
             // capture for `Receiver.() -> Unit { class Local { val x = receiverProperty } }`.
             outer.retain(|name| {
-                !self.lookup(scope, name).is_some_and(|binding| {
+                !receiver_tower::readable_binding(self, scope, name).is_some_and(|binding| {
                     matches!(
                         binding.origin,
                         ReceiverFnValueOrigin::DispatchProperty { .. }
@@ -603,6 +648,14 @@ impl Checker<'_> {
                 through_outer.insert(format!("this@{}", class_declaration_label(&label.0)));
             }
         }
+        // Inside an enclosing class's header, an outer declaration is read past that class's
+        // property of the same name.
+        through_outer
+            .retain(|name| !receiver_tower::reads_past_unbuilt_property(self, scope, name));
+        // A constructor header runs before the class has members, so none of them shadows a name
+        // read there.
+        let mut header_names =
+            CaptureNames::new(outer.clone(), unsupported.clone(), through_outer.clone());
         // A property shadows an enclosing class member of the same spelling, not an enclosing
         // function local. `fun f(head: T) { object { val head get() = head } }` captures `head`.
         for name in cl
@@ -633,18 +686,13 @@ impl Checker<'_> {
         // Before a constructor property is stored, and for a plain parameter, the lexical local is
         // nearer than the property. A nested class there captures that value. After the store the
         // nearer binding is the property, so the nested class captures the enclosing instance.
-        through_outer.retain(|name| {
-            !self
-                .lookup(scope, name)
+        let is_local = |name: &str| {
+            receiver_tower::readable_binding(self, scope, name)
                 .is_some_and(|binding| binding.origin == ReceiverFnValueOrigin::Local)
-        });
-        // Each name belongs to exactly one channel; the nearer binding wins.
-        for name in unsupported.iter().chain(&through_outer) {
-            outer.remove(name);
-        }
-        for name in &unsupported {
-            through_outer.remove(name);
-        }
+        };
+        let mut class_names = CaptureNames::new(outer, unsupported, through_outer);
+        class_names.separate(is_local);
+        header_names.separate(is_local);
         // Construction-time reads must travel through the local class constructor just like member
         // reads travel through its fields. This includes an anonymous object written in a super-call:
         // its declaration body is parser-hoisted, so inspect that body's expressions explicitly and
@@ -665,14 +713,14 @@ impl Checker<'_> {
                 .iter()
                 .map(|delegation| delegation.value),
         );
-        let mut everything = outer.clone();
-        everything.extend(unsupported.iter().cloned());
-        everything.extend(through_outer.iter().cloned());
+        let everything = class_names.everything();
+        let header = header_names.everything();
         let narrows = scope.local_narrowings();
         let mut captured: Vec<String> = Vec::new();
         let mut needs_outer = false;
         let mut record_construction_uses =
             |body: ExprId,
+             names: &CaptureNames,
              visible: &crate::fx_hash::HashSet<String>,
              anonymous_super_argument: bool| {
                 let body = if anonymous_super_argument {
@@ -691,9 +739,9 @@ impl Checker<'_> {
                     body
                 };
                 for name in used_names(self.file, body, visible) {
-                    if unsupported.contains(&name) {
+                    if names.unsupported.contains(&name) {
                         result.unsupported.get_or_insert(name);
-                    } else if through_outer.contains(&name) {
+                    } else if names.through_outer.contains(&name) {
                         // An anonymous object's super-constructor argument is evaluated at the
                         // construction site and forwarded. A property read there does not capture
                         // the enclosing instance; the same name in the object body does.
@@ -705,62 +753,101 @@ impl Checker<'_> {
                     }
                 }
             };
-        let mut primary_default_visible = everything.clone();
+        // A region the constructor runs may construct anonymous objects, whose hoisted bodies read
+        // their names from that region too.
+        let file = self.file;
+        // The anonymous objects recorded under the names their own region sees.
+        let mut covered = crate::fx_hash::HashSet::default();
+        let anonymous_targets = file
+            .anonymous_object_classes
+            .keys()
+            .copied()
+            .collect::<crate::fx_hash::HashSet<_>>();
+        let mut record_constructed =
+            |body: ExprId,
+             names: &CaptureNames,
+             visible: &crate::fx_hash::HashSet<String>,
+             anonymous_super_argument: bool| {
+                record_construction_uses(body, names, visible, anonymous_super_argument);
+                let mut pending = vec![(body, visible.clone())];
+                while let Some((body, visible)) = pending.pop() {
+                    let mut constructions = crate::fx_hash::HashSet::default();
+                    record_expression_targets(file, &anonymous_targets, [body], &mut constructions);
+                    for construction in constructions {
+                        let Some(&anonymous) = file.anonymous_object_classes.get(&construction)
+                        else {
+                            continue;
+                        };
+                        covered.insert(anonymous);
+                        let mut visible = visible.clone();
+                        for bound in anonymous_body_bound_value_names(file, anonymous) {
+                            visible.remove(&bound);
+                        }
+                        for nested_body in anonymous_body_expressions(
+                            file,
+                            anonymous,
+                            ConstructorArgumentUses::Candidates,
+                        ) {
+                            record_construction_uses(nested_body, names, &visible, false);
+                            pending.push((nested_body, visible.clone()));
+                        }
+                    }
+                }
+            };
+        let mut primary_default_visible = header.clone();
         for parameter in &cl.context_params {
             primary_default_visible.remove(&parameter.name);
         }
         for parameter in &cl.props {
             if let Some(default) = parameter.default {
-                record_construction_uses(default, &primary_default_visible, false);
+                record_constructed(default, &header_names, &primary_default_visible, false);
             }
             primary_default_visible.remove(&parameter.name);
         }
         for ctor in &cl.secondary_ctors {
-            let mut visible = everything.clone();
+            let mut visible = header.clone();
+            let mut body_visible = everything.clone();
             for p in &ctor.params {
                 if let Some(default) = p.default {
-                    record_construction_uses(default, &visible, false);
+                    record_constructed(default, &header_names, &visible, false);
                 }
                 visible.remove(&p.name);
+                body_visible.remove(&p.name);
             }
             let delegation_args = match &ctor.delegation {
                 CtorDelegation::None => &[][..],
                 CtorDelegation::This(call) | CtorDelegation::Super(call) => call.args.as_slice(),
             };
-            for body in ctor.body.into_iter().chain(delegation_args.iter().copied()) {
-                record_construction_uses(body, &visible, false);
+            for &argument in delegation_args {
+                record_constructed(argument, &header_names, &visible, false);
+            }
+            if let Some(body) = ctor.body {
+                record_constructed(body, &class_names, &body_visible, false);
             }
         }
-        let anonymous_targets = self
-            .file
-            .anonymous_object_classes
-            .keys()
-            .copied()
-            .collect::<crate::fx_hash::HashSet<_>>();
+        // The primary constructor's header: supertype arguments and interface delegates, which
+        // see its parameters and none of the class's members.
+        let mut header_visible = header.clone();
+        for parameter in &cl.props {
+            header_visible.remove(&parameter.name);
+        }
         for &body in &construction_bodies {
-            record_construction_uses(
+            let in_header = cl.base_args.contains(&body)
+                || cl
+                    .interface_delegations
+                    .iter()
+                    .any(|delegation| delegation.value == body);
+            let (names, visible) = if in_header {
+                (&header_names, &header_visible)
+            } else {
+                (&class_names, &everything)
+            };
+            record_constructed(
                 body,
-                &everything,
+                names,
+                visible,
                 anonymous_object && cl.base_args.contains(&body),
             );
-            let mut constructions = crate::fx_hash::HashSet::default();
-            record_expression_targets(self.file, &anonymous_targets, [body], &mut constructions);
-            for construction in constructions {
-                let Some(&anonymous) = self.file.anonymous_object_classes.get(&construction) else {
-                    continue;
-                };
-                let mut visible = everything.clone();
-                for bound in anonymous_body_bound_value_names(self.file, anonymous) {
-                    visible.remove(&bound);
-                }
-                for nested_body in anonymous_body_expressions(
-                    self.file,
-                    anonymous,
-                    ConstructorArgumentUses::Candidates,
-                ) {
-                    record_construction_uses(nested_body, &visible, false);
-                }
-            }
         }
         // A classifier nested in a local class is parser-hoisted, but it is still lexically inside
         // that local class. Any enclosing local used by the nested declaration must first be
@@ -781,7 +868,9 @@ impl Checker<'_> {
         if let Some(nested) =
             local_statement.and_then(|statement| self.file.local_class_nested.get(&statement))
         {
-            for declaration in nested {
+            // A region above may bind a name nearer than the one `everything` would capture, as
+            // a constructor parameter does in its class's header.
+            for declaration in nested.iter().filter(|nested| !covered.contains(*nested)) {
                 let Decl::Class(nested) = self.file.decl(*declaration) else {
                     continue;
                 };
@@ -823,7 +912,7 @@ impl Checker<'_> {
                             ClassInit::PropInit(_) => None,
                         }));
                 for body in bodies {
-                    record_construction_uses(body, &everything, false);
+                    record_construction_uses(body, &class_names, &everything, false);
                 }
             }
         }
@@ -839,17 +928,17 @@ impl Checker<'_> {
             let mut visible = everything.clone();
             for parameter in &m.params {
                 if let Some(default) = parameter.default {
-                    record_construction_uses(default, &visible, false);
+                    record_construction_uses(default, &class_names, &visible, false);
                 }
                 visible.remove(&parameter.name);
             }
             if let FunBody::Expr(e) | FunBody::Block(e) = m.body {
-                record_construction_uses(e, &visible, false);
+                record_construction_uses(e, &class_names, &visible, false);
             }
         }
         for p in &cl.body_props {
             if let Some(FunBody::Expr(e) | FunBody::Block(e)) = p.getter {
-                record_construction_uses(e, &everything, false);
+                record_construction_uses(e, &class_names, &everything, false);
             }
         }
         if anonymous_object {
@@ -941,7 +1030,7 @@ impl Checker<'_> {
         // known once the class body has been checked.
         captured.sort();
         for name in captured {
-            let Some(local) = self.lookup(scope, &name) else {
+            let Some(local) = receiver_tower::readable_binding(self, scope, &name) else {
                 result.unsupported.get_or_insert(name);
                 continue;
             };
