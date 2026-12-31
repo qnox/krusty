@@ -8,7 +8,9 @@
 //! jars. The compiler binary is an input too, and so is every environment variable in
 //! [`OUTPUT_ENVIRONMENT`], by its presence and value.
 //!
-//! Every input enters by its contents, read afresh. A directory or a jar enters by
+//! Every input enters by its contents, read afresh, except under `classpath-fingerprint`'s view
+//! cache, which remembers the digest of a file for as long as the file is unchanged (see
+//! [`content_digests`]). A directory or a jar enters by
 //! [`krusty_build::dependency_view`], so an upstream module's body-only edit leaves a dependent's
 //! fingerprint unchanged whether it reaches the dependent as classes or as a jar; any other file
 //! enters by its bytes; a missing entry as missing.
@@ -17,8 +19,11 @@
 //! alone ([`classpath_fingerprint`]), for a build tool that already keys a compilation on its
 //! sources, options and compiler and needs only a dependency key that ignores body-only edits.
 
+mod content_digests;
+
 use std::path::{Path, PathBuf};
 
+use content_digests::ContentDigests;
 use krusty::jvm::compilation_inputs::{
     is_archive_entry, JvmCompilationInputInventory, OUTPUT_ENVIRONMENT,
 };
@@ -27,7 +32,7 @@ use krusty_build::dependency_view::{
     directory_fingerprint,
 };
 use krusty_build::parallel;
-use krusty_build::{digest_contents, digest_file, digest_files, Digest, Hasher};
+use krusty_build::{Digest, Hasher};
 
 use crate::{cli, kotlinc_arguments};
 
@@ -35,7 +40,7 @@ use crate::{cli, kotlinc_arguments};
 const FORMAT: &str = "krusty compilation fingerprint 4";
 
 /// [`FORMAT`] for [`classpath_fingerprint`].
-const CLASSPATH_FORMAT: &str = "krusty classpath fingerprint 2";
+const CLASSPATH_FORMAT: &str = "krusty classpath fingerprint 3";
 
 /// The fingerprint of the compilation `argv` describes in this process's environment, or why it
 /// cannot be taken. A command line the compilation itself would reject has no fingerprint.
@@ -136,8 +141,9 @@ fn fingerprint_in(
 /// the compilation applies it; one naming no entry enters by its contents.
 ///
 /// Reading a jar's view parses every class in it. With `view_cache`, the view of each jar is kept
-/// in that directory under the digest of the jar's bytes and of this compiler, so a classpath of
-/// unchanged library jars is read once and then only digested.
+/// in that directory under the digest of the jar's bytes and of this compiler, and the digest of
+/// each file and of this compiler is kept under its file identity, so a classpath of unchanged
+/// library jars is read once and then only looked up.
 pub fn classpath_fingerprint(
     argv: Vec<String>,
     view_cache: Option<&Path>,
@@ -215,31 +221,45 @@ enum Reading {
 }
 
 /// Bumped whenever a cached archive view's meaning changes, so an older cache entry never matches.
-const VIEW_CACHE_FORMAT: &str = "krusty archive view cache 1";
+const VIEW_CACHE_FORMAT: &str = "krusty archive view cache 2";
+
+/// The directory of a view cache that holds the digests remembered per file.
+const DIGEST_RECORDS: &str = "files";
 
 /// The archive views of one fingerprint, read through an optional cache directory.
 struct ArchiveViews {
     /// The cache directory and the digest of this compiler, whose class reader the views come from.
     cache: Option<(PathBuf, Digest)>,
+    /// Remembered in the cache directory when there is one.
+    digests: ContentDigests,
 }
 
 impl ArchiveViews {
     fn new(cache: Option<&Path>) -> Result<Self, String> {
         let Some(cache) = cache else {
-            return Ok(Self { cache: None });
+            return Ok(Self {
+                cache: None,
+                digests: ContentDigests::read_every_time(),
+            });
         };
         let compiler = std::env::current_exe()
             .map_err(|error| format!("cannot locate the compiler binary: {error}"))?;
-        let compiler = digest_file(&compiler)
+        let digests = ContentDigests::remembered_in(cache.join(DIGEST_RECORDS));
+        let compiler = digests
+            .of_files(&[compiler.as_path()], parallel::workers())
+            .pop()
+            .expect("one digest per file")
             .map_err(|error| format!("cannot read {}: {error}", compiler.display()))?;
         Ok(Self {
             cache: Some((cache.to_path_buf(), compiler)),
+            digests,
         })
     }
 
     /// How each jar of `paths` enters a fingerprint: by its [`archive_fingerprint_of`], or by
-    /// its bytes when the zip reader rejects it, in order. A jar is read once, and both its cache
-    /// key and its view come from those bytes, so a jar replaced while it is read cannot publish
+    /// its bytes when the zip reader rejects it, in order. A jar whose remembered digest finds a
+    /// view is not read. Any other is read once, and both its cache key and its view come from
+    /// those bytes, so a jar replaced while it is read cannot publish
     /// one version's view under the other's key. A cache entry is published by renaming a complete
     /// file into place, and an unreadable one is read afresh.
     ///
@@ -302,7 +322,7 @@ impl ArchiveViews {
             Err(error) => Err(error.clone()),
             Ok((digest, view, key)) => {
                 if let (Some(view), Some(key), Some((cache, _))) = (view, key, &self.cache) {
-                    publish(cache, *key, *view)
+                    publish(cache, &key.to_string(), &view.to_string())
                         .map_err(|error| format!("cannot publish a view: {error}"))?;
                 }
                 Ok(view.map_or(Contents::File(*digest), Contents::Archive))
@@ -311,24 +331,18 @@ impl ArchiveViews {
         published
     }
 
-    /// The bytes of the jar at `path` and what the cache holds for them.
+    /// What the cache holds for the jar at `path`, and its bytes when its view is to be computed.
     fn locate(&self, path: &Path) -> std::io::Result<Located> {
-        let bytes = std::fs::read(path)?;
-        let digest = digest_contents(&bytes);
-        let key = self.cache.as_ref().map(|(_, compiler)| {
-            Hasher::new()
-                .text("format", VIEW_CACHE_FORMAT)
-                .nested("compiler", *compiler)
-                .nested("archive", digest)
-                .finish()
-        });
-        if let (Some((cache, _)), Some(key)) = (&self.cache, key) {
-            if let Some(view) = std::fs::read_to_string(cache.join(key.to_string()))
-                .ok()
-                .and_then(|text| Digest::parse_hex(text.trim()))
-            {
+        if let Some(digest) = self.digests.remembered(path) {
+            if let Some(view) = self.view_key(digest).and_then(|key| self.cached_view(key)) {
                 return Ok(Located::Hit { digest, view });
             }
+        }
+        // The key is taken again from the bytes read here, which the view comes from too.
+        let (bytes, digest) = self.digests.read(path)?;
+        let key = self.view_key(digest);
+        if let Some(view) = key.and_then(|key| self.cached_view(key)) {
+            return Ok(Located::Hit { digest, view });
         }
         match archive_entry_count(&bytes) {
             Ok(entries) => Ok(Located::Missed {
@@ -342,6 +356,24 @@ impl ArchiveViews {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// The key of the view of a jar whose contents digest to `archive`, when there is a cache.
+    fn view_key(&self, archive: Digest) -> Option<Digest> {
+        self.cache.as_ref().map(|(_, compiler)| {
+            Hasher::new()
+                .text("format", VIEW_CACHE_FORMAT)
+                .nested("compiler", *compiler)
+                .nested("archive", archive)
+                .finish()
+        })
+    }
+
+    fn cached_view(&self, key: Digest) -> Option<Digest> {
+        let (cache, _) = self.cache.as_ref()?;
+        std::fs::read_to_string(cache.join(key.to_string()))
+            .ok()
+            .and_then(|text| Digest::parse_hex(text.trim()))
     }
 }
 
@@ -361,16 +393,16 @@ enum Located {
     },
 }
 
-/// Publishes `view` as the cache entry `key` by renaming a complete file into place. Each
+/// Publishes `contents` as the cache entry `name` by renaming a complete file into place. Each
 /// publication owns its staging file: two jars with the same bytes miss on the same key at once,
 /// from one process or several.
-fn publish(cache: &Path, key: Digest, view: Digest) -> std::io::Result<()> {
+fn publish(cache: &Path, name: &str, contents: &str) -> std::io::Result<()> {
     static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     std::fs::create_dir_all(cache)?;
     let staged = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let staging = cache.join(format!("{key}.{}.{staged}.tmp", std::process::id()));
-    std::fs::write(&staging, view.to_string())?;
-    std::fs::rename(&staging, cache.join(key.to_string()))
+    let staging = cache.join(format!("{name}.{}.{staged}.tmp", std::process::id()));
+    std::fs::write(&staging, contents)?;
+    std::fs::rename(&staging, cache.join(name))
 }
 
 /// The digest of each of `files`, which must exist, and the [`Contents`] of each of `entries`, on
@@ -418,13 +450,14 @@ fn read(
                 .map(|((entry, _), _)| *entry),
         )
         .collect::<Vec<_>>();
-    let mut digests =
-        all_files
-            .iter()
-            .zip(digest_files(&all_files, workers))
-            .map(|(file, digest)| {
-                digest.map_err(|error| format!("cannot read {}: {error}", file.display()))
-            });
+    let read_every_time = ContentDigests::read_every_time();
+    let content_digests = views.map_or(&read_every_time, |views| &views.digests);
+    let mut digests = all_files
+        .iter()
+        .zip(content_digests.of_files(&all_files, workers))
+        .map(|(file, digest)| {
+            digest.map_err(|error| format!("cannot read {}: {error}", file.display()))
+        });
     let file_digests = digests
         .by_ref()
         .take(files.len())
@@ -562,15 +595,14 @@ mod tests {
         arguments
     }
 
-    /// The JDK image and the standard library's sibling KLIB are read without being named; a
-    /// changed byte in either moves the fingerprint even when its size and time are kept.
+    /// The JDK image is read without being named; a changed byte in it moves the fingerprint even
+    /// when its size and time are kept.
     #[test]
     fn implicit_inputs_enter_by_their_contents() {
         let scratch = Scratch::new("implicit");
         scratch.write("jdk/release", b"JAVA_VERSION=\"25.0.1\"\n");
         let modules = scratch.write("jdk/lib/modules", b"image-one");
         let stdlib = scratch.write("kotlin/kotlin-stdlib.jar", b"stdlib");
-        let klib = scratch.write("kotlin/kotlin-stdlib-wasm-js.klib", b"klib-one");
         let arguments = arguments(
             &scratch,
             &[
@@ -585,13 +617,6 @@ mod tests {
         replace_keeping_size_and_time(&modules, b"image-two");
         let changed_image = fingerprint(arguments.clone()).expect("fingerprint");
         assert_ne!(changed_image, base, "the JDK image");
-
-        replace_keeping_size_and_time(&klib, b"klib-two");
-        assert_ne!(
-            fingerprint(arguments).expect("fingerprint"),
-            changed_image,
-            "the standard library's companion KLIB"
-        );
     }
 
     /// An argument file's arguments are inputs, so editing it moves the fingerprint.
@@ -719,6 +744,15 @@ mod tests {
         writer.finish().expect("finish the jar");
     }
 
+    /// The view entries of a view cache, beside its directory of digest records.
+    fn view_entries(cache: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(cache)
+            .expect("list the cache")
+            .map(|entry| entry.expect("an entry").path())
+            .filter(|path| path.is_file())
+            .collect()
+    }
+
     /// A jar on the classpath enters by its entries, read as a class directory's files are: the
     /// same entries in another order or with other timestamps give the same digest, through the
     /// view cache as without it, and a changed entry moves it.
@@ -750,8 +784,8 @@ mod tests {
         assert_ne!(digest(&changed, Some(&cache)), base, "a changed jar");
 
         // An entry that does not hold a view is read afresh and replaced.
-        for entry in std::fs::read_dir(&cache).expect("list the cache") {
-            std::fs::write(entry.expect("an entry").path(), b"torn").expect("tear an entry");
+        for entry in view_entries(&cache) {
+            std::fs::write(entry, b"torn").expect("tear an entry");
         }
         assert_eq!(digest(&first, Some(&cache)), base, "a torn entry");
     }
@@ -790,8 +824,7 @@ mod tests {
         assert_eq!(read(&views), view(&second), "the replacement's miss");
         std::fs::write(&jar, &first).expect("restore the first version");
         assert_eq!(read(&views), view(&first), "the restored version's hit");
-        let entries = std::fs::read_dir(&cache).expect("list the cache").count();
-        assert_eq!(entries, 2, "one entry per version");
+        assert_eq!(view_entries(&cache).len(), 2, "one entry per version");
     }
 
     /// Jars with the same bytes that miss the cache at the same time each publish their own
@@ -837,10 +870,7 @@ mod tests {
                 _ => panic!("the jar enters by its view"),
             }
         }
-        let entries = std::fs::read_dir(&cache)
-            .expect("list the cache")
-            .map(|entry| entry.expect("an entry").path())
-            .collect::<Vec<_>>();
+        let entries = view_entries(&cache);
         assert_eq!(
             entries.len(),
             1,

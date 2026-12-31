@@ -370,7 +370,9 @@ mod tests {
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         let lambda = ir.add_expr(IrExpr::Lambda {

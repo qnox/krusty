@@ -258,24 +258,23 @@ pub(super) fn report_members(
             declarations,
         ) {
             Ok(Rendered::Actualized) => {
-                if let Some(&expect) = member
+                if let Some(weak) = member
                     .declaration
-                    .and_then(|stable| counterparts.incompatible_results.get(&stable))
+                    .and_then(|stable| counterparts.weak_incompatibilities.get(&stable))
                 {
-                    report_incompatible(
-                        member,
-                        expect,
-                        (
-                            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
-                            "the return types are different",
-                        ),
-                        &Owner {
-                            counterparts,
-                            class,
-                            declarations,
-                        },
-                        diags,
-                    );
+                    for &reason in &weak.reasons {
+                        report_incompatible(
+                            member,
+                            weak.expect,
+                            crate::diagnostic_wording::weak_incompatibility(reason),
+                            &Owner {
+                                counterparts,
+                                class,
+                                declarations,
+                            },
+                            diags,
+                        );
+                    }
                 }
             }
             Ok(Rendered::Incompatible(expect)) => report_incompatible(
@@ -283,7 +282,7 @@ pub(super) fn report_members(
                 expect,
                 (
                     crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_TYPE_PARAMETER_NAMES,
-                    "the names of type parameters are different",
+                    "the names of type parameters are different".to_string(),
                 ),
                 &Owner {
                     counterparts,
@@ -334,7 +333,7 @@ struct Owner<'a> {
 fn report_incompatible(
     member: &Member,
     expect: crate::fir::DeclarationId,
-    (name, reason): (crate::diag::DiagnosticName, &str),
+    (name, reason): (crate::diag::DiagnosticName, String),
     owner: &Owner<'_>,
     diags: &mut DiagSink,
 ) {
@@ -365,7 +364,7 @@ fn report_incompatible(
         Ok((expect, actual)) => diags.error_named(
             member.name,
             name,
-            crate::diagnostic_wording::expect_actual_incompatible(&expect, &actual, reason),
+            crate::diagnostic_wording::expect_actual_incompatible(&expect, &actual, &reason),
         ),
         Err(unreachable) => diags.internal_error(
             member.name,

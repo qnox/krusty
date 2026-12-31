@@ -55,3 +55,29 @@ fun box(): String {
     }
     expect_native_box(source, "NativeHeapOpaquePointed", "OK");
 }
+
+// PLATFORM-SPECIFIC: Kotlin/Native supplies the kotlinx.cinterop stable reference declarations.
+#[test]
+fn a_stable_reference_survives_a_round_trip_through_an_opaque_pointer() {
+    let source = r#"
+import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.StableRef
+import kotlinx.cinterop.asStableRef
+
+@OptIn(ExperimentalForeignApi::class)
+fun box(): String {
+    val reference = StableRef.create("kept")
+    val opaque: COpaquePointer = reference.asCPointer()
+    val back = opaque.asStableRef<String>()
+    if (back.get() != "kept") return "the reference lost its value"
+    if (reference.asCPointer() != opaque) return "the reference changed its address"
+    back.dispose()
+    return "OK"
+}
+"#;
+    if let Some(answer) = kotlin_native_box(source) {
+        assert_eq!(answer, "OK");
+    }
+    expect_native_box(source, "NativeStableReferenceRoundTrip", "OK");
+}

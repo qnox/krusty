@@ -240,6 +240,9 @@ pub(super) fn emit_default_stub(
     }
     code.ensure_locals(emitter.frame.max());
     code.link();
+    if emitter.run.emission_failed() {
+        return;
+    }
     // kotlinc's holder stub for a private member is `public static synthetic` (the private member
     // itself has no interface-side declaration, so nothing restricts the stub's reach).
     let access = if holder_private_dispatch {
@@ -338,7 +341,7 @@ pub(super) fn emit_primitive_box_if_needed(
 /// Whether `expr` already ends in a value-class `box-impl` (or its null-safe wrapper).
 /// kotlinc treats boxing an unboxed value class into a reference supertype default slot as
 /// the coercion itself and emits no trailing `checkcast` before storing the slot.
-pub(super) fn is_value_class_box_result(ir: &IrFile, expr: ExprId) -> bool {
+pub(crate) fn is_value_class_box_result(ir: &IrFile, expr: ExprId) -> bool {
     match ir.expr(expr) {
         IrExpr::Call { callee, .. } => match callee.as_ref() {
             Callee::ValueClassAdapter {

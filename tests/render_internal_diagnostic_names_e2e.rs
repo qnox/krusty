@@ -838,6 +838,44 @@ val r = ::p
                 "val p: String",
             ],
         },
+        // An unresolved qualified type is reported at the segment that failed, wherever the type is
+        // written: a parameter, a local, a cast, a type argument, a base class or an interface.
+        Case {
+            file: "QualifiedPositions.kt",
+            source: "\
+open class S { class M }
+class D : S()
+object A { object B { class C } }
+fun f1(x: D.M) {}
+fun f2(x: A.B.Z) {}
+fun f3(x: A.Q.C) {}
+fun f4(x: Zz.B.C) {}
+fun f5(x: kotlin.collections.Nope) {}
+fun f6(x: A.A.A) {}
+fun g() { val a: D.M? = null; val b: A.Q.C? = null; val c = null as A.B.Z? }
+class H : A.Q.C()
+interface J
+class K : A.Q.C, J
+interface L : A.B.Z
+val p: List<A.Q.C> = TODO()
+",
+            arguments: &[],
+            diagnostics: &[
+                "QualifiedPositions.kt:4:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'M'.",
+                "QualifiedPositions.kt:5:15: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Z'.",
+                "QualifiedPositions.kt:6:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:7:11: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Zz'.",
+                "QualifiedPositions.kt:8:30: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Nope'.",
+                "QualifiedPositions.kt:9:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'A'.",
+                "QualifiedPositions.kt:10:20: error: [UNRESOLVED_REFERENCE] Unresolved reference 'M'.",
+                "QualifiedPositions.kt:10:40: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:10:73: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Z'.",
+                "QualifiedPositions.kt:11:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:13:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:14:19: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Z'.",
+                "QualifiedPositions.kt:15:15: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+            ],
+        },
         // Two extension properties that import equally: kotlinc reports the ambiguity on the name
         // and lists every candidate, for a read and for a write.
         Case {
@@ -940,6 +978,83 @@ fun nullable(e: E?): Int = when (e) { E.A -> 1; E.B -> 2; E.C -> 3 }
                 "Exhaustive.kt:7:26: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
                 "Exhaustive.kt:8:29: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'false' branch or an 'else' branch.",
                 "Exhaustive.kt:9:28: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'null' branch or an 'else' branch.",
+            ],
+        },
+        // kotlinc's `usedAsExpression` is syntactic: only a position that uses the value makes a
+        // missing `else` an error. A lambda tail, a statement and a loop body never do.
+        Case {
+            file: "UsedAsExpression.kt",
+            source: "\
+fun a(b: Boolean, x: Int, l: List<Int>) {
+    val v = if (b) 1
+    l.forEach { if (b) println(it) }
+    l.map { if (b) println(it) }
+    run { when (x) { 1 -> println() } }
+    for (i in l) if (b) println(i)
+    when (x) { 1 -> if (b) println() }
+    val w = when (x) { 1 -> if (b) 2 else 3 }
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "UsedAsExpression.kt:2:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+                "UsedAsExpression.kt:8:13: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
+            ],
+        },
+        // kotlinc parses a missing then-branch (`else` or `;` right after the condition) and a
+        // missing else-branch (`;` right after `else`); used as a value, either is invalid.
+        Case {
+            file: "EmptyIfBranches.kt",
+            source: "\
+fun a(b: Boolean, x: Int?) {
+    if (x != null) else println()
+    if (b);
+    val p = if (b) else 1
+    val q = if (b) 1 else;
+    val r = if (b);
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "EmptyIfBranches.kt:4:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+                "EmptyIfBranches.kt:5:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+                "EmptyIfBranches.kt:6:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+            ],
+        },
+        // The grammar takes any modifier list before `get`/`set`; a getter or setter may carry
+        // only a visibility, `inline` and `external`.
+        Case {
+            file: "AccessorModifiers.kt",
+            source: "\
+class C {
+    var p: Int = 0
+        final get
+        open set
+    var q: Int = 0
+        private set
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "AccessorModifiers.kt:3:9: error: [WRONG_MODIFIER_TARGET] Modifier 'final' is not applicable to 'getter'.",
+                "AccessorModifiers.kt:4:9: error: [WRONG_MODIFIER_TARGET] Modifier 'open' is not applicable to 'setter'.",
+            ],
+        },
+        // An explicit backing field takes no modifier at all.
+        Case {
+            file: "BackingFieldModifiers.kt",
+            source: "\
+class A {
+    val a: Number
+        abstract field = 1
+    val b: Number
+        const field = 1
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "BackingFieldModifiers.kt:3:9: error: [WRONG_MODIFIER_TARGET] Modifier 'abstract' is not applicable to 'backing field'.",
+                "BackingFieldModifiers.kt:5:9: error: [WRONG_MODIFIER_TARGET] Modifier 'const' is not applicable to 'backing field'.",
             ],
         },
         // A runtime type test whose target's arguments the operand does not prove.

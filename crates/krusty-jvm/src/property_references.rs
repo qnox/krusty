@@ -230,7 +230,10 @@ pub(super) fn realize(
                             .map_err(|_| PropertyReferenceRealizationTarget::Module(target))?
                             .map(Ty::nullable),
                     },
-                )?
+                )
+                .map(|(property_ref, realization)| {
+                    (property_ref, with_constant_line(ir, target, realization))
+                })?
             }
             FirPropertyReferenceTarget::SpecializedModule {
                 property,
@@ -255,7 +258,7 @@ pub(super) fn realize(
                 let setter_name = written_setter.or(setter_name.as_deref()).map(str::to_owned);
                 let (written_getter, written_setter) =
                     (written_getter.is_some(), written_setter.is_some());
-                let (property_ref, mut realization) = module_property(
+                let (property_ref, realization) = module_property(
                     declaration,
                     file_classes,
                     property,
@@ -281,6 +284,7 @@ pub(super) fn realize(
                             .map(Ty::nullable),
                     },
                 )?;
+                let mut realization = with_constant_line(ir, property, realization);
                 realization.module_suffix_getter &= !written_getter;
                 realization.module_suffix_setter &= !written_setter;
                 (property_ref, realization)
@@ -719,6 +723,7 @@ fn classifier_property(
             physical_getter_ret: None,
             physical_setter_value: None,
             getter_constant: None,
+            getter_constant_line: 0,
             getter_field: None,
             setter_field: None,
             declares_value_class_storage: false,
@@ -917,6 +922,7 @@ fn external_property(
             physical_getter_ret: Some(callable.physical_ret),
             physical_setter_value,
             getter_constant,
+            getter_constant_line: 0,
             getter_field,
             setter_field,
             declares_value_class_storage,
@@ -1047,6 +1053,21 @@ fn referenced_member_dispatch(
         class,
         is_interface,
     }))
+}
+
+/// A module constant's reference class marks the constant on its declaration's line.
+fn with_constant_line(
+    ir: &IrFile,
+    target: PropertyId,
+    mut realization: PropertyReferenceRealization,
+) -> PropertyReferenceRealization {
+    if realization.getter_constant.is_some() {
+        realization.getter_constant_line = ir
+            .checked_properties
+            .get(&target)
+            .map_or(0, |property| property.decl_line);
+    }
+    realization
 }
 
 fn module_property(
@@ -1301,6 +1322,7 @@ fn module_property(
             physical_getter_ret: getter_descriptor.is_some().then_some(getter_ret),
             physical_setter_value,
             getter_constant,
+            getter_constant_line: 0,
             getter_field,
             setter_field,
             declares_value_class_storage: declared.value_class_storage,

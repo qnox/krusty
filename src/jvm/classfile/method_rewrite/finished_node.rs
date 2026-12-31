@@ -120,6 +120,14 @@ impl ClassWriter {
                     .insert(0, (Node::Label(label), false));
                 node.unnamed_labels.push(label);
             }
+            for &offset in &source.builder.inlined_return_ends {
+                let label = node.new_label();
+                builder_labels
+                    .entry(offset)
+                    .or_default()
+                    .insert(0, (Node::Label(label), false));
+                node.inlined_return_ends.push(label);
+            }
         }
         for (range, first_local) in source.builder.inline_local_ranges() {
             let mut add_boundary = |offset| {
@@ -338,6 +346,22 @@ fn builder_labels(
         if !node.dead_arrival_labels.contains(&target) {
             node.dead_arrival_labels.push(target);
         }
+    }
+    for &label in &builder.flow_ended_labels {
+        if label.builder != builder.id {
+            continue;
+        }
+        let Some(&offset) = builder.labels.get(label.index as usize) else {
+            continue;
+        };
+        if offset > code_len || builder.is_dead_bound(label.index) {
+            continue;
+        }
+        let ended = *own.entry(label.index).or_insert_with(|| {
+            fresh.push(label.index);
+            node.new_label()
+        });
+        node.flow_ended_labels.insert(ended);
     }
     fresh.sort_by_key(|&label| (builder.bind_sequence(label as usize), label));
     let mut standing: BTreeMap<usize, Vec<(Node, bool)>> = BTreeMap::new();

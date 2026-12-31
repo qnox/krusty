@@ -541,12 +541,10 @@ impl Emitter<'_> {
                 if let Some(method) = exported {
                     code.invokestatic(method, 1, slot.words());
                 } else {
-                    if !is_static {
-                        self.record_property_read_realization(
-                            operation.expression,
-                            PropertyReadRealization::Named(name.clone()),
-                        );
-                    }
+                    self.record_property_read_realization(
+                        operation.expression,
+                        PropertyReadRealization::Named(name.clone()),
+                    );
                     let fref = self.cw.fieldref(&owner, &name, &descriptor);
                     if is_static {
                         code.getstatic(fref, slot.words());
@@ -913,6 +911,9 @@ impl Emitter<'_> {
             return None;
         };
         let planned = self.run.static_accessor_plan.borrow();
+        if static_storage(self.ir, self.ir.classes.get(*class as usize)?) {
+            return None;
+        }
         static_accessors::cross_class_backing_field_accessor_shape(
             self.ir,
             self.run,
