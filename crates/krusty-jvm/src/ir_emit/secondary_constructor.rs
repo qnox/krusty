@@ -486,8 +486,16 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             // constructors, and a private one that a nested subclass delegates to.
             let targets_hidden_primary =
                 target.primary() && e.ir.has_value_param_ctor(&target_class);
+            let external_super_ctor = e.ir.external_secondary_super_constructors.get(&(
+                c.fq_name_id(),
+                u32::try_from(secondary_ordinal)
+                    .expect("too many secondary constructors for packed identity"),
+            ));
+            let dependency_marker = !delegates_to_this
+                && super::primary_super_call::uses_dependency_marker(external_super_ctor);
             if emitted_default_masks.is_empty()
                 && (targets_hidden_primary
+                    || dependency_marker
                     || super::constructor_accessors::reached_through_accessor(
                         target,
                         Some(c.fq_name_id()),
@@ -499,13 +507,7 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             }
             let aw: i32 = target_jvm_tys.iter().map(|t| slot_words(*t) as i32).sum();
             let external_descriptor =
-                e.ir.external_secondary_super_constructors
-                    .get(&(
-                        c.fq_name_id(),
-                        u32::try_from(secondary_ordinal)
-                            .expect("too many secondary constructors for packed identity"),
-                    ))
-                    .and_then(|target| target.descriptor.as_deref());
+                external_super_ctor.and_then(|target| target.descriptor.as_deref());
             let delegate_descriptor = external_descriptor
                 .map(str::to_owned)
                 .unwrap_or_else(|| method_descriptor(&target_jvm_tys, Ty::Unit));

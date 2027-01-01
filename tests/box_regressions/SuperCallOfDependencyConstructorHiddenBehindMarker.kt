@@ -2,9 +2,7 @@
 // `DefaultConstructorMarker` overload; a subclass's `super(...)` call, primary or secondary,
 // reaches it through that overload as a construction does.
 // MODULE: lib
-import kotlin.jvm.JvmInline
-
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Tag(val value: String)
 
 open class Base(val tag: Tag)
@@ -16,8 +14,24 @@ class Other(text: String) : Base(Tag(text)) {
     constructor() : this("d")
 }
 
+class Secondary : Base {
+    constructor(text: String) : super(Tag(text))
+    constructor() : this("k")
+}
+
 fun box(): String {
     val child = Child()
     val other = Other()
-    return if (child.tag.value == "z" && other.tag.value == "d") "OK" else "Fail: ${child.tag.value} ${other.tag.value}"
+    val secondary = Secondary("p")
+    val secondaryDefault = Secondary()
+    return if (
+        child.tag.value == "z" &&
+        other.tag.value == "d" &&
+        secondary.tag.value == "p" &&
+        secondaryDefault.tag.value == "k"
+    ) {
+        "OK"
+    } else {
+        "Fail: ${child.tag.value} ${other.tag.value} ${secondary.tag.value} ${secondaryDefault.tag.value}"
+    }
 }
