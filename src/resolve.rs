@@ -29605,25 +29605,13 @@ impl<'a> Checker<'a> {
             return;
         }
         let is_anonymous_object = self.anonymous_lexical_scope.declarations.contains(&d);
-        if cl.is_singleton() && self.file.is_local_declaration(d) && !is_anonymous_object {
-            self.diags.error(
-                cl.span,
-                format!(
-                    "named object '{}' cannot be local. Try to use an anonymous object instead.",
-                    class_declaration_label(&cl.name)
-                ),
-            );
-        }
-        if cl.is_interface() && self.file.is_local_declaration(d) {
-            self.diags.error(
-                cl.span,
-                format!(
-                    "interface '{}' cannot be local. Try to use an anonymous object or abstract class instead.",
-                    class_declaration_label(&cl.name)
-                ),
-            );
-        }
-        self.check_member_declaration_rules(scope, cl, current_owner, is_anonymous_object);
+        self.check_member_declaration_rules(
+            scope,
+            cl,
+            current_owner,
+            is_anonymous_object,
+            self.file.is_local_declaration(d),
+        );
         // `@JvmField` changes only a target backend's physical property realization, but its Kotlin
         // declaration restrictions are frontend semantics. Validate them from resolved annotation
         // identities and finalized declaration types; the JVM pass may then assume a valid shape.
