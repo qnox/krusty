@@ -4,6 +4,7 @@
 constructorCallFromJava.kt
 initializersWithoutInvokeInitializers.kt
 javaAnnotationWithInnerEnum.kt
+kt18245.kt
 kt18667.kt
 kt18668.kt
 kt53122.kt

@@ -4,11 +4,12 @@ use krusty::fx_hash::{HashMap, HashSet};
 
 mod copied_frame_results;
 mod inline_coercion;
+mod spliced_lambda_frame_close;
 mod spliced_lambda_return;
 
 pub(super) use inline_coercion::{InlineCoercionState, InlineResultCoercionOwner};
 
-use super::frame_map::{FrameKey, Mark, TempRole, TempSlot};
+use super::frame_map::{FrameKey, Mark};
 use super::local_variable_representation::is_defaulted_parameter;
 use super::{CodeBuilder, Emitter, Label, Ty};
 use copied_frame_results::{CopiedFrameResult, CopiedFrameTail};
@@ -129,7 +130,6 @@ impl Emitter<'_> {
                 || delayed_marker.is_some_and(|marker| {
                     marker == StackFrameMarker::Function || self.ir.is_inline_copy(block)
                 }));
-        let within_inline_lambda = normalizes_inline_stack && self.within_inline_lambda_frame();
         // A spliced lambda's marker follows evaluation of the inline call's ordinary operands.
         // Preserve the caller stack there so argument temporaries keep kotlinc's slot order. An
         // expansion without a lambda marker (for example an iteration plan) still starts at the
@@ -146,8 +146,6 @@ impl Emitter<'_> {
         self.mark_initializer_line(block, false, code);
         let entry = InlineBodyEntry {
             normalize_at_frame: delayed_marker.filter(|_| delays_stack_normalization),
-            stack_height: inline_stack_height,
-            within_inline_lambda,
             opening: self.external_inline_body_opening(block, stmts),
             copied_function: copied_caller.is_some().then_some(block),
             discarded_frame_result: value
@@ -167,7 +165,7 @@ impl Emitter<'_> {
         let EmittedBlock {
             discard_after_close,
             retains_postfix_temporary,
-            reserved_inline_stack,
+            inline_stack_opened_at_frame,
             close_lambda_before_locals,
             emit_after_frame_close,
             discard_after_frame,
@@ -238,8 +236,7 @@ impl Emitter<'_> {
         if let Some(expression) = emit_after_frame_close {
             self.emit_discarding(expression, code);
         }
-        if normalizes_inline_stack
-            && (!delays_stack_normalization || reserved_inline_stack.is_some())
+        if normalizes_inline_stack && (!delays_stack_normalization || inline_stack_opened_at_frame)
         {
             close_inline_stack(inline_stack_height, code);
         }
@@ -272,7 +269,6 @@ impl Emitter<'_> {
         }
         self.block_depth -= 1;
         self.restore_slot_scope(saved, code);
-        self.release_reserved_inline_stack(reserved_inline_stack);
         // A statement-position inline expansion ran under the callee. Forget the line in effect so
         // the next mark is written even when it names that same line: a one-line `Unit` body marks
         // its closing `return` again (`markLineNumberAfterInlineIfNeeded`).
@@ -307,7 +303,6 @@ impl Emitter<'_> {
                 || delayed_marker.is_some_and(|marker| {
                     marker == StackFrameMarker::Function || self.ir.is_inline_copy(block)
                 }));
-        let within_inline_lambda = normalizes_inline_stack && self.within_inline_lambda_frame();
         let delays_stack_normalization = normalizes_inline_stack && delayed_marker.is_some();
         let function_bracket =
             delays_stack_normalization && delayed_marker == Some(StackFrameMarker::Function);
@@ -346,7 +341,7 @@ impl Emitter<'_> {
             self.open_unit_lambda_return_brace(vec![frame]);
         }
         let mut dead = false;
-        let mut reserved_inline_stack = None;
+        let mut inline_stack_opened_at_frame = false;
         let mut anchored_lambda_result = false;
         let mut lambda_stack_closed = false;
         let mut deferred_invocation_result = None;
@@ -389,12 +384,8 @@ impl Emitter<'_> {
                     lambda_frame_open = true;
                 }
                 if normalize_at_frame.is_some_and(|marker| marker.opens_at(self.ir, statement)) {
-                    reserved_inline_stack = Some(self.open_inline_stack_at_frame(
-                        normalize_at_frame,
-                        inline_stack_height,
-                        within_inline_lambda,
-                        code,
-                    ));
+                    self.open_inline_stack_at_frame(normalize_at_frame, code);
+                    inline_stack_opened_at_frame = true;
                     normalize_at_frame = None;
                 }
                 // A statement nets zero on the operand stack (its value is stored/discarded). Reset the
@@ -442,21 +433,15 @@ impl Emitter<'_> {
                             self.bind_unit_lambda_braces(brace_join_depth, code);
                             self.emit_value(unit, code);
                             if normalizes_inline_stack
-                                && (!delays_stack_normalization || reserved_inline_stack.is_some())
+                                && (!delays_stack_normalization || inline_stack_opened_at_frame)
                             {
-                                self.close_or_defer_inline_stack(
-                                    block,
-                                    inline_stack_height,
-                                    &mut reserved_inline_stack,
-                                    code,
-                                );
+                                self.close_or_defer_inline_stack(block, inline_stack_height, code);
                             }
                             if let Some(frame_depth) = lambda_body_frame {
                                 self.copied_frames.body_locals.pop_lambda_frame(frame_depth);
                             }
                             self.block_depth -= 1;
                             self.restore_slot_scope(saved, code);
-                            self.release_reserved_inline_stack(reserved_inline_stack);
                             self.statement_line = enclosing_statement_line;
                             self.leave_external_operand_scope(enclosing_operands);
                             self.leave_copied_value_body(block, copied_caller, false, code);
@@ -480,7 +465,7 @@ impl Emitter<'_> {
                         // kotlinc brackets only the lambda's body: the caller stack it saved is
                         // back before `return this` loads the result on the call's line.
                         if delays_stack_normalization
-                            && reserved_inline_stack.is_some()
+                            && inline_stack_opened_at_frame
                             && self.inline_coercions.pending_for(block).is_none()
                         {
                             close_inline_stack(inline_stack_height, code);
@@ -558,12 +543,7 @@ impl Emitter<'_> {
                 if let Some(result) = copied_frame_result.take() {
                     self.adapt_copied_frame_result(result, code);
                 }
-                self.close_or_defer_inline_stack(
-                    block,
-                    inline_stack_height,
-                    &mut reserved_inline_stack,
-                    code,
-                );
+                self.close_or_defer_inline_stack(block, inline_stack_height, code);
                 lambda_stack_closed = true;
             }
             if !copied_frame_result.is_some_and(CopiedFrameResult::is_provider) {
@@ -575,14 +555,9 @@ impl Emitter<'_> {
         }
         if normalizes_inline_stack
             && !lambda_stack_closed
-            && (!delays_stack_normalization || reserved_inline_stack.is_some())
+            && (!delays_stack_normalization || inline_stack_opened_at_frame)
         {
-            self.close_or_defer_inline_stack(
-                block,
-                inline_stack_height,
-                &mut reserved_inline_stack,
-                code,
-            );
+            self.close_or_defer_inline_stack(block, inline_stack_height, code);
         }
         // After the lambda locals, including when this block is itself a callable scope and those
         // locals stay open through the return. The `nop` is the inline body's line, not the brace.
@@ -611,7 +586,6 @@ impl Emitter<'_> {
         }
         self.block_depth -= 1;
         self.restore_slot_scope(saved, code);
-        self.release_reserved_inline_stack(reserved_inline_stack);
         self.statement_line = enclosing_statement_line;
         self.leave_external_operand_scope(enclosing_operands);
         self.leave_copied_value_body(block, copied_caller, anchored, code);
@@ -654,8 +628,7 @@ impl Emitter<'_> {
             return None;
         };
         let target = krusty::types::stored_value_ty(type_operand);
-        if self.inline_coercions.is_deferred(value) || !super::ir_ty_to_jvm(&target).is_reference()
-        {
+        if self.inline_coercions.is_deferred(value) {
             return None;
         }
         if self.erased_suspension_point(value) == Some(arg) {
@@ -674,15 +647,49 @@ impl Emitter<'_> {
         {
             return None;
         }
+        // An unboxing is owned here only where the call leaves a reference slot.
+        let physical = super::ir_ty_to_jvm(&target);
+        if !physical.is_reference() && !self.value_ty(arg).is_reference() {
+            return None;
+        }
         let before = code.stack_height();
         self.emit_value(arg, code);
-        (code.stack_height() - before == 1).then_some(PendingResultCast::Call(target))
+        // kotlinc writes the call's line again before the adaptation of an inlined call's result.
+        let restored_line = (self.declared_block == Some(block))
+            .then_some(arg)
+            .filter(|arg| self.ir.inline_call_sites.contains(arg))
+            .and_then(|arg| self.ir.source_line(arg))
+            .map(|line| self.mapped_expression_line(arg, line));
+        (code.stack_height() - before == 1).then_some(if physical.is_reference() {
+            PendingResultCast::Call(target, restored_line)
+        } else {
+            PendingResultCast::Unboxing {
+                call: arg,
+                target: physical,
+                restored_line,
+            }
+        })
     }
 
     fn finish_result_cast(&mut self, cast: PendingResultCast, code: &mut CodeBuilder) {
         match cast {
-            PendingResultCast::Call(target) => {
+            PendingResultCast::Call(target, restored_line) => {
+                if let Some(line) = restored_line {
+                    code.forget_line();
+                    code.mark_line(line);
+                }
                 self.coerce_reference_on_stack(Ty::obj("java/lang/Object"), target, code);
+            }
+            PendingResultCast::Unboxing {
+                call,
+                target,
+                restored_line,
+            } => {
+                if let Some(line) = restored_line {
+                    code.forget_line();
+                    code.mark_line(line);
+                }
+                self.adapt_physical_operand_for(call, self.value_ty(call), target, code);
             }
             PendingResultCast::Suspension(result) => {
                 self.coerce_erased_suspension_result(result, code);
@@ -929,7 +936,7 @@ impl Emitter<'_> {
 
     /// The expression a value inline-return frame stores as its result: the frame declares the
     /// result slot, then loops over `{ result = body; break }`.
-    fn stored_frame_result(&self, stmts: &[u32]) -> Option<(u32, u32)> {
+    pub(super) fn stored_frame_result(&self, stmts: &[u32]) -> Option<(u32, u32)> {
         let [declaration, frame_loop, ..] = stmts else {
             return None;
         };
@@ -990,40 +997,6 @@ impl Emitter<'_> {
                 )
             )
         })
-    }
-
-    /// Mark a spliced lambda's `}`. A same-file copy keeps the raw line unless a containing frame
-    /// maps it. A class regenerated from the inline declaration files the caller as its second
-    /// source, so the brace maps with the body; a raw caller line would keep a `nop` the sweep
-    /// drops when the brace and the body share a mapped line.
-    fn mark_spliced_lambda_brace(&mut self, block: u32, line: u32, code: &mut CodeBuilder) {
-        if self.regenerated_inline_template().is_some()
-            || self
-                .ir
-                .inline_copy_provenance(block)
-                .is_some_and(|frames| frames.len() > 1)
-        {
-            // The brace is the caller's lambda literal's: it maps as the lambda's body does, under
-            // the caller, not under the declaration whose body the frame sits in.
-            let lambda_body = match self.ir.expr(block) {
-                IrExpr::Block {
-                    value: Some(body), ..
-                } => *body,
-                _ => block,
-            };
-            self.mark_expression_line(lambda_body, line, code);
-        } else {
-            code.mark_line(line);
-        }
-    }
-
-    /// The spliced lambda's closing brace, while its locals are still open.
-    fn emit_spliced_lambda_brace(&mut self, block: u32, code: &mut CodeBuilder) {
-        let Some(line) = self.ir.end_line(block).filter(|line| *line != 0) else {
-            return;
-        };
-        self.mark_spliced_lambda_brace(block, line, code);
-        code.nop();
     }
 
     /// Put the inline call's line on the instruction that follows, without a `nop`. The result
@@ -1485,6 +1458,36 @@ impl Emitter<'_> {
         .then_some(line)
     }
 
+    /// Whether the variable `declaration` is bound straight from a local's read.
+    fn binds_local_read(&self, declaration: u32) -> bool {
+        matches!(
+            self.ir.expr(declaration),
+            IrExpr::Variable { init: Some(init), .. } if self.plain_local_operand(*init)
+        )
+    }
+
+    /// Whether the variable `declaration` is bound straight from a read of an earlier variable of
+    /// `block` itself (the call's receiver operand): the read is the first instruction of its
+    /// store, where the call's line starts. A local read from outside the block keeps the lines
+    /// its own emission writes.
+    fn reads_variable_of_block(&self, block: u32, declaration: u32) -> bool {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
+            return false;
+        };
+        let IrExpr::Variable {
+            init: Some(init), ..
+        } = self.ir.expr(declaration)
+        else {
+            return false;
+        };
+        let IrExpr::GetValue(read) = self.ir.expr(*init) else {
+            return false;
+        };
+        stmts.iter().take_while(|&&statement| statement != declaration).any(|&statement| {
+            matches!(self.ir.expr(statement), IrExpr::Variable { index, .. } if index == read)
+        })
+    }
+
     /// The inline callable's parameters bound before an external expansion's first frame marker hold
     /// the call's operands. kotlinc's `genValueAndPut` stores each straight into its parameter
     /// slot, with no line of its own, as a same-module call's operands are bound
@@ -1503,13 +1506,37 @@ impl Emitter<'_> {
         if index < opening.marker_index {
             if opening.binds_operands {
                 self.copied_operand_binding = Some(statement);
+            } else if matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(IrDebugLocalProvenance::InlineLambdaParameter { .. })
+            ) && !code.is_dead()
+            {
+                // The lambda's parameter takes the call's operand ahead of the frame marker, and
+                // the call's line starts at that store, after the operand's own lines.
+                if let Some(line) = opening.line {
+                    if self.reads_variable_of_block(opening.block, statement) {
+                        self.mark_expression_line(opening.block, line, code);
+                        self.operand_lines.receiver_line_written = Some(statement);
+                    } else if !self.binds_local_read(statement) {
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
+                    }
+                }
+            } else if self.ir.debug_local_provenance(statement).is_none()
+                && self.ir.call_operand_bindings.contains(&statement)
+                && !self.binds_local_read(statement)
+            {
+                // The call's receiver is evaluated first and stored into its parameter slot with
+                // no line of its own.
+                self.copied_operand_binding = Some(statement);
             } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
                 // In a direct lambda expansion, the receiver load starts the call's line.
                 // A value class local is stored into the receiver through the box coercion the
                 // inliner erases, so the line starts at that store.
                 if let Some(line) = opening.line {
                     if self.receiver_stores_value_class_local(statement) {
-                        self.operand_lines.value_class_receiver_line = Some((opening.block, line));
+                        self.operand_lines.value_class_receiver_line =
+                            Some((statement, opening.block, line));
                     } else {
                         self.mark_expression_line(opening.block, line, code);
                     }
@@ -1755,95 +1782,6 @@ impl Emitter<'_> {
         false
     }
 
-    /// Close the frame of a lambda body spliced into an inline call.
-    ///
-    /// `brace` is the `{ effects; }` coercion to `Unit`: kotlinc marks the lambda literal's `}`
-    /// and emits a `nop` while the lambda locals are still open, then materializes `Unit`. A brace
-    /// on its own line starts a new entry; the local-end label on the following `Unit` keeps the
-    /// `nop`. A one-line brace shares the body's line and the `nop` goes.
-    ///
-    /// Otherwise the locals have already ended. The `nop` returns to the inline body's own line
-    /// at the invocation the lambda replaced. The local-end label sits on the `nop`, and the next
-    /// debug point (the inline-function frame's end, or the consumer) keeps it.
-    fn close_spliced_lambda_frame(&mut self, block: u32, brace: bool, code: &mut CodeBuilder) {
-        self.close_spliced_lambda_frame_with(block, brace, true, false, code);
-    }
-
-    /// [`Self::close_spliced_lambda_frame`], where `marks_line` is false when the coercion of the
-    /// frame's result already wrote the call's line back (see `restored_call_line`): the closing
-    /// mark would repeat that entry. `returned` when [`Self::return_from_spliced_lambda`] already
-    /// wrote the lambda's return.
-    fn close_spliced_lambda_frame_with(
-        &mut self,
-        block: u32,
-        brace: bool,
-        marks_line: bool,
-        returned: bool,
-        code: &mut CodeBuilder,
-    ) {
-        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
-            return;
-        };
-        let opens_frame = stmts.iter().any(|&statement| {
-            matches!(
-                self.ir.debug_local_provenance(statement),
-                Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
-            )
-        });
-        if !opens_frame || code.is_dead() {
-            return;
-        }
-        if brace {
-            if let Some(line) = self.ir.end_line(block).filter(|line| *line != 0) {
-                // The brace belongs to the lambda supplied by the inner frame's caller. It is a
-                // raw source line there, but maps through the containing frame when that caller is
-                // itself copied into another inline call.
-                self.mark_spliced_lambda_brace(block, line, code);
-            } else if let Some(line) = self.ir.source_line(block) {
-                code.forget_line();
-                self.mark_expression_line(block, line, code);
-            }
-            // The closing brace is an instruction of its own on the lambda's last line.
-            code.nop();
-        } else {
-            // kotlinc's inliner replaces the lambda's return with `nop; goto end`
-            // (`MethodInliner.processReturns`), where the line in effect resumes. The jump ends the
-            // coroutine transformer's search for the line after a suspension in the body
-            // (`nextDefinitelyHitLineNumber`); the optimizer then removes both.
-            if !returned {
-                code.nop();
-                jump_to_next(code);
-            }
-            self.mark_frame_resumption_line(block, marks_line, code);
-            if self.binds_inlined_suspend_lambda(stmts) {
-                self.mark_after_inlined_suspend_lambda(block, code);
-            }
-            // An external declaration whose body is this call returns its result right away: the
-            // inliner replaces that return the same way, keeping the `nop` on the resumed line.
-            if self.ir.external_inline_expansions.contains(&block)
-                && !self.ir.external_frame_closes.contains_key(&block)
-            {
-                code.nop();
-                jump_to_next(code);
-            }
-            // A `nop` stays on the resumed line of a method the transformer does not take: after
-            // a `Unit` lambda kotlinc's `getstatic Unit.INSTANCE; pop` leaves one where its
-            // pop-backward step removes the pair, and this frame never materializes that result.
-            if !self.transformer_owns_method() {
-                code.nop();
-            }
-        }
-    }
-
-    /// The spliced body ran under its own lines: kotlinc resets the line in effect after an
-    /// inlined body, so the frame's closing mark is written even when it names that line.
-    fn mark_frame_resumption_line(&mut self, block: u32, marks_line: bool, code: &mut CodeBuilder) {
-        if let Some(line) = self.ir.source_line(block).filter(|_| marks_line) {
-            code.forget_line();
-            self.mark_expression_line(block, line, code);
-        }
-    }
-
     /// Emit one IR block while leaving its lexical slot scope open. The ordinary `Block` arm closes
     /// it immediately; a post-test loop closes it only after emitting the bottom condition, whose
     /// Kotlin scope includes declarations from the body.
@@ -1898,13 +1836,11 @@ impl Emitter<'_> {
         }
         let InlineBodyEntry {
             mut normalize_at_frame,
-            stack_height: inline_stack_height,
-            within_inline_lambda,
             opening,
             copied_function,
             discarded_frame_result,
         } = entry;
-        let mut reserved_inline_stack = None;
+        let mut inline_stack_opened_at_frame = false;
         // The trailing read is thrown away. Record it before the statements, so a break inside
         // them can see that the landing label will not consume the result.
         let discarded_result = (!opens_lambda_frame)
@@ -1953,12 +1889,8 @@ impl Emitter<'_> {
                 self.mark_line_before_operands(statement, code);
             }
             if normalize_at_frame.is_some_and(|marker| marker.opens_at(self.ir, statement)) {
-                reserved_inline_stack = Some(self.open_inline_stack_at_frame(
-                    normalize_at_frame,
-                    inline_stack_height,
-                    within_inline_lambda,
-                    code,
-                ));
+                self.open_inline_stack_at_frame(normalize_at_frame, code);
+                inline_stack_opened_at_frame = true;
                 normalize_at_frame = None;
             }
             let base = code.stack_snapshot();
@@ -2119,7 +2051,7 @@ impl Emitter<'_> {
             discard_after_close: discard_after_frame_close,
             discard_after_scope,
             retains_postfix_temporary,
-            reserved_inline_stack,
+            inline_stack_opened_at_frame,
             close_lambda_before_locals,
             emit_after_frame_close,
             discard_after_frame,
@@ -2131,30 +2063,21 @@ impl Emitter<'_> {
     /// Open the bracket FixStack saves the caller's operand stack across, at the inline lambda's
     /// frame marker, after the call's operands are stored.
     ///
-    /// Where the saved words go follows where kotlinc's FixStack runs over the bracket. In the
-    /// method's own body it runs over the finished method, so the words go above every local the
-    /// method uses (`LocalVariablesManager`'s initial `maxLocals`): a plain opening marker. Within
-    /// an enclosing inline lambda's body (`within_inline_lambda`, read before this expansion enters
-    /// its own frame markers) it ran over that lambda's node before the node was copied here
-    /// (`MethodInliner.preprocessNodeBeforeInline`), which claimed them ahead of the lambda's own
-    /// frame marker: the words are reserved before that marker takes its slot.
-    /// `inline_stack_height` is captured at the expansion boundary: declarations before the delayed
-    /// marker are stack-neutral, while their nested emission may make the builder's linear counter
-    /// drift from that verified boundary. The emitted marker preserves the allocation boundary until
-    /// the finished method is normalized; the reservations themselves keep subsequent frame-map
-    /// entries above it.
+    /// FixStack, not the emitter, decides where the saved words go: kotlinc's FixStack runs over
+    /// the finished method (or over an enclosing lambda's node, at that node's final `maxLocals`),
+    /// so the words sit above every local the enclosing body ever held, whatever the frame map
+    /// has free at this point. `inline_stack_height` is captured at the expansion boundary:
+    /// declarations before the delayed marker are stack-neutral, while their nested emission may
+    /// make the builder's linear counter drift from that verified boundary.
     ///
     /// A copied function's frame, and its operands' debug ranges, start after the saved stack: the
     /// inlined body begins once the caller's operands are stored.
     fn open_inline_stack_at_frame(
         &mut self,
         marker: Option<StackFrameMarker>,
-        inline_stack_height: i32,
-        within_inline_lambda: bool,
         code: &mut CodeBuilder,
-    ) -> Vec<TempSlot> {
-        let reserved =
-            self.open_inline_stack_at_lambda_frame(inline_stack_height, within_inline_lambda, code);
+    ) {
+        open_inline_stack(code);
         if marker == Some(StackFrameMarker::Function) {
             if let Some(frame) = self
                 .copied_frames
@@ -2165,34 +2088,6 @@ impl Emitter<'_> {
                 frame.start = u16::try_from(code.bytes.len()).ok();
             }
         }
-        reserved
-    }
-
-    fn open_inline_stack_at_lambda_frame(
-        &mut self,
-        inline_stack_height: i32,
-        within_inline_lambda: bool,
-        code: &mut CodeBuilder,
-    ) -> Vec<TempSlot> {
-        if !within_inline_lambda {
-            open_inline_stack(code);
-            return Vec::new();
-        }
-        let Ok(words) = u16::try_from(inline_stack_height) else {
-            self.run.set_emit_error(
-                "the operand stack at an inline lambda boundary exceeds the JVM limit".to_string(),
-            );
-            code.inline_call_marker_with_reserved_locals();
-            code.save_inline_stack_prefix();
-            return Vec::new();
-        };
-        let mut reserved = Vec::with_capacity(usize::from(words));
-        for _ in 0..words {
-            reserved.push(self.frame.enter_temp(TempRole::InlineStackSpill, Ty::Int));
-        }
-        code.inline_call_marker_with_reserved_locals();
-        code.save_inline_stack_prefix();
-        reserved
     }
 
     /// Whether code emitted now belongs to an inline lambda's body: kotlinc builds that body as a
@@ -2224,28 +2119,15 @@ impl Emitter<'_> {
         })
     }
 
-    fn close_or_defer_inline_stack(
-        &mut self,
-        block: u32,
-        saved: i32,
-        reserved: &mut Option<Vec<TempSlot>>,
-        code: &mut CodeBuilder,
-    ) {
+    fn close_or_defer_inline_stack(&mut self, block: u32, saved: i32, code: &mut CodeBuilder) {
         if let Some(pending) = self
             .inline_coercions
             .pending_for(block)
             .filter(|pending| pending.brackets_stack)
         {
             pending.saved = Some(saved);
-            pending.reserved = reserved.take();
         } else {
             close_inline_stack(saved, code);
-        }
-    }
-
-    fn release_reserved_inline_stack(&mut self, reserved: Option<Vec<TempSlot>>) {
-        for slot in reserved.into_iter().flatten().rev() {
-            self.frame.leave_temp(slot);
         }
     }
 
@@ -2261,7 +2143,6 @@ impl Emitter<'_> {
                 return false;
             };
             close_inline_stack(saved, code);
-            self.release_reserved_inline_stack(pending.reserved);
         }
         if pending.closes_spliced_frame {
             self.close_spliced_lambda_frame_with(
@@ -2272,7 +2153,7 @@ impl Emitter<'_> {
                 code,
             );
             if pending.marks_after_inlined_call {
-                code.line_after_inline(self.inside_condition);
+                self.line_after_inlined_body(pending.block, code);
             }
         }
         true
@@ -2693,11 +2574,6 @@ struct EnclosingOperandBinding(Option<krusty::ir::ExprId>, bool);
 pub(super) struct InlineBodyEntry {
     /// The frame marker the caller stack is preserved at, rather than at the block boundary.
     normalize_at_frame: Option<StackFrameMarker>,
-    /// The caller's operand stack height when the block began.
-    pub(super) stack_height: i32,
-    /// Whether the block is emitted inside an enclosing inline lambda's body (see
-    /// [`Emitter::open_inline_stack_at_lambda_frame`]).
-    pub(super) within_inline_lambda: bool,
     opening: Option<InlineBodyOpening>,
     /// The same-module copied function whose caller state is suspended at its frame marker.
     pub(super) copied_function: Option<u32>,
@@ -2752,7 +2628,8 @@ pub(super) struct EmittedBlock {
     pub(super) discard_after_close: Option<u32>,
     /// A non-`iinc` postfix statement keeps its old-value temporary through block close.
     pub(super) retains_postfix_temporary: bool,
-    pub(super) reserved_inline_stack: Option<Vec<TempSlot>>,
+    /// The block opened its inline-stack bracket at its lambda frame marker.
+    pub(super) inline_stack_opened_at_frame: bool,
     /// A statement-position spliced lambda whose `Unit` value follows its effects closes on the
     /// brace while its frame locals are still live, before the surrounding lexical scope ends.
     pub(super) close_lambda_before_locals: bool,
@@ -2913,7 +2790,13 @@ fn jump_to_next(code: &mut CodeBuilder) {
 /// The narrowing of a block's trailing call result that waits for the block's locals to end.
 enum PendingResultCast {
     /// An ordinary call's erased `Object` result, narrowed to this type.
-    Call(Ty),
+    Call(Ty, Option<u32>),
+    /// An ordinary call's boxed result, unboxed to this primitive.
+    Unboxing {
+        call: u32,
+        target: Ty,
+        restored_line: Option<u32>,
+    },
     /// A suspension point's erased result, narrowed to the callee's declared result.
     Suspension(Ty),
 }

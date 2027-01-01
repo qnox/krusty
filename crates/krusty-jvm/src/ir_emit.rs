@@ -158,6 +158,7 @@ pub(crate) use lambda_class_lookup::{ClassLambdaMethods, LambdaClassLookup};
 mod method_access;
 pub(crate) use method_access::is_reifiable;
 mod method_defaults;
+pub(crate) use method_defaults::is_value_class_box_result;
 pub(crate) use method_defaults::{
     body_has_reified_markers, default_stub_descriptor, default_stub_mask_count,
 };
@@ -243,6 +244,7 @@ mod type_parameter_signatures;
 mod unified_lambda_splice;
 mod value_emission;
 mod vararg;
+pub(crate) use vararg::produces_erased_reference_spread;
 mod when;
 mod when_mappings;
 use declared_property_accessor::{
@@ -2134,7 +2136,7 @@ fn emit_class(
         }
         ctor.ensure_locals(max_slot);
         ctor.link();
-        if byte_parity {
+        if byte_parity && !env.run.emission_failed() {
             seed_plain_constructor_locals(pool_seed(), &ctor, &mut cw);
         }
         if env.run.add_method_sig(
@@ -2828,9 +2830,7 @@ fn emit_enum_class(
     // The owner-scoped statics the serialization plugin synthesized were emitted with the leading
     // fields above, next to `Companion`, where kotlinc puts them; this binding is the one `<clinit>`
     // below initializes.
-    // Private constructor `(Ljava/lang/String;I<user params>)V` → `super(name, ordinal)` then store the
-    // property params / run the body-property initializers.
-    primary_constructor.emit(&self_desc, &mut cw);
+    let init_locals = primary_constructor.emit(&self_desc, &mut cw);
     if let Some(defaults) = crate::default_wrappers::primary_constructor(ir, c) {
         constructor_defaults::emit_ctor_default_stub_with_prefix(
             ir,
@@ -3184,6 +3184,7 @@ fn emit_enum_class(
                 method: primary_constructor
                     .is_emitted()
                     .then_some((ctor_desc.as_str(), 0)),
+                init_locals: &init_locals,
                 ..Default::default()
             },
         );
@@ -3949,6 +3950,9 @@ struct Emitter<'a> {
     /// The body is a `$$forInline` copy with its suspension markers, so kotlinc's optimizer never
     /// folds its temporaries and each one stays a written `store`/`load` pair.
     keeps_marked_body: bool,
+    /// The marker-stream unit of each expression and the units whose stream is unparseable (see
+    /// [`Emitter::inline_arguments_poisoned`]); computed on first use.
+    inline_argument_units: std::cell::OnceCell<in_place_arguments::InlineArgumentUnits>,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
@@ -3963,6 +3967,9 @@ struct Emitter<'a> {
     /// The public facade a multifile part's non-private members are invoked through.
     multifile_facade: Option<String>,
     slots: HashMap<u32, (u16, Ty)>,
+    /// The locals of this body that hold a safe cast's temporary, by local index: the indexes of
+    /// one body only, so another function's temporaries never match a read here.
+    safe_cast_locals: HashSet<u32>,
     /// The slots the backend owns, leased and released by `backend_temporaries`. They are not
     /// semantic locals and deliberately do not live in `slots`, which is keyed by real value ids.
     temporaries: backend_temporaries::BackendTemporaries,
@@ -4015,6 +4022,12 @@ struct Emitter<'a> {
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
     /// Invocations, coercions and copied bodies whose consumer takes the erased `Object` as is.
     erased_results: HashSet<krusty::ir::ExprId>,
+    /// Invokes of inline lambda parameters whose erased result is already held in a local while
+    /// the operand that contains them is emitted: the invoke reads it instead of running again.
+    held_invoke_results: HashMap<krusty::ir::ExprId, (u16, Ty)>,
+    /// The types already on the stack beneath the operand sequence about to be emitted, which an
+    /// inlined invoke inside it saves together with its own prefix.
+    operand_base: Vec<Ty>,
     polymorphic_results: discarding::PolymorphicResults,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
     /// inlined type-parameter value (`b.also { }`). A read unboxes the value.
@@ -4068,12 +4081,14 @@ struct Emitter<'a> {
     /// carries its own line leaves that line in effect; the instruction that CONSUMES the operand
     /// belongs to the statement, and kotlinc marks it back to this line.
     statement_line: Option<u32>,
-    /// The comparison being emitted and its source line. The jump carries that line, mapped when
-    /// the comparison is a copied inline expression.
-    comparison_line: Option<(ExprId, u32)>,
+    /// The comparison being emitted, with the source line its jump carries.
+    comparison: comparison_branches::CurrentComparison,
     /// A `try` a local declaration stores: kotlinc's `visitVariable` marks the initializer's line
     /// before it loads the `try`'s saved value.
     declared_try: Option<ExprId>,
+    /// The inlined-call block a named local declaration stores: kotlinc's `visitVariable` marks
+    /// the initializer's line again before it narrows the block's erased result.
+    declared_block: Option<ExprId>,
     /// Whether this method records source-local debug entries.
     record_locals: bool,
     /// The source class whose primary-constructor property initializers and `init` blocks are
@@ -4085,8 +4100,8 @@ struct Emitter<'a> {
     /// kotlinc's `isInsideCondition`: a `when` branch condition is being emitted, so an inlined
     /// call in it marks its own line again after the inlined code.
     inside_condition: bool,
-    /// Words of the temporary of an elvis whose safe-call left value is being emitted.
-    inside_folded_elvis_safe_call: Option<u16>,
+    /// An elvis whose left value is a safe call is being evaluated.
+    inside_folded_elvis_safe_call: bool,
     /// An operand of an `@InlineOnly` call is being evaluated: kotlinc coerces it into the
     /// inliner's temporary with an ASM type, so a cast it needs maps no nested class.
     inline_only_operand_cast: bool,
@@ -4125,6 +4140,8 @@ struct Emitter<'a> {
     /// Active `finally` bodies, outermost first. A source-level control transfer executes these
     /// before leaving its protected region; the stack carries exact IR identities, not syntax.
     return_finalizers: Vec<u32>,
+    /// The line of the inlined call whose cleanup a `finally` in `return_finalizers` is.
+    inlined_finalizer_lines: HashMap<u32, u32>,
     /// Protected-region accumulators for the active `try`s, outermost first. A copy of a finalizer
     /// must not lie inside the ranges of its own `try` or of any `try` nested in it, or an exception
     /// raised while the finalizer runs re-enters a handler the transfer has already left.
@@ -4189,6 +4206,7 @@ impl<'a> Emitter<'a> {
             method_exports_private_access: false,
             finally_markers: false,
             keeps_marked_body: false,
+            inline_argument_units: std::cell::OnceCell::new(),
             finally_marker_depth: 0,
             classifiers: env.signature_symbols,
             dispatch_classifiers: env.dispatch_classifiers.clone(),
@@ -4196,6 +4214,7 @@ impl<'a> Emitter<'a> {
             facade: facade.to_string(),
             multifile_facade: env.multifile_facade.map(str::to_string),
             slots: HashMap::default(),
+            safe_cast_locals: HashSet::default(),
             temporaries: backend_temporaries::BackendTemporaries::default(),
             unassigned_values: HashSet::default(),
             label_unassigned_values: HashMap::default(),
@@ -4215,6 +4234,8 @@ impl<'a> Emitter<'a> {
             transformed_suspensions: Default::default(),
             suspend_lambda_parameter_reads: HashSet::default(),
             erased_results: HashSet::default(),
+            held_invoke_results: HashMap::default(),
+            operand_base: Vec::new(),
             polymorphic_results: Default::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,
@@ -4237,13 +4258,14 @@ impl<'a> Emitter<'a> {
             inline_lambda_aliases: HashMap::default(),
             block_depth: 0,
             statement_line: None,
-            comparison_line: None,
+            comparison: Default::default(),
             declared_try: None,
+            declared_block: None,
             record_locals: false,
             constructor_initializer_class: None,
             render_initializer_boundaries: false,
             inside_condition: false,
-            inside_folded_elvis_safe_call: None,
+            inside_folded_elvis_safe_call: false,
             inline_only_operand_cast: false,
             guard_receiver_declaration: None,
             receivers_reserved_ahead: Default::default(),
@@ -4264,6 +4286,7 @@ impl<'a> Emitter<'a> {
                 }),
             inline_scope_units: Vec::new(),
             return_finalizers: Vec::new(),
+            inlined_finalizer_lines: HashMap::default(),
             protected_regions: Vec::new(),
             terminal_statement_target: None,
             regeneration_site: None,
@@ -4711,25 +4734,11 @@ impl<'a> Emitter<'a> {
                 ..
             }
         );
-        // A value that cannot carry the operand stack (a handler, suspension, or loop transfer)
-        // spills BOTH operands in source order (receiver, then value), then reloads them. Spilling
-        // only the value would reverse observable side effects. An ordinary branchy value keeps the
-        // receiver on the stack, as kotlinc does.
-        let spilled = if takes_receiver && self.spills_operand_prefix(value) {
-            Some(
-                self.spill_to_temps(
-                    &[
-                        operation
-                            .receiver
-                            .expect("instance property writes have a dispatch receiver"),
-                        value,
-                    ],
-                    code,
-                ),
-            )
-        } else {
-            None
-        };
+        let target = property_access::property_store_slot(&access, *operation.ty);
+        let value = self.stored_operand(value, target);
+        let plan =
+            self.plan_property_write_operands(operation.receiver, takes_receiver, value, code);
+        let spilled = plan.spilled;
         if let Some(temps) = &spilled {
             let (slot, receiver_ty, _) = temps[0];
             load(receiver_ty, slot, code);
@@ -4763,14 +4772,20 @@ impl<'a> Emitter<'a> {
             ));
             return;
         }
-        // The assigned value is bridged to what the realization stores, the mirror of the read's bridge.
-        let target = property_access::property_store_slot(&access, *operation.ty);
         if let Some(temps) = &spilled {
-            let (slot, value_ty, _) = temps[1];
-            load(value_ty, slot, code);
+            if let Some(scalar) = plan.erased_scalar {
+                self.load_unboxed_invoke_result(*operation.ty, temps[1], scalar, code);
+            } else {
+                let (slot, value_ty, _) = temps[1];
+                load(value_ty, slot, code);
+            }
             self.release_operand_spills(temps);
         } else {
+            if plan.receiver_below {
+                self.operand_base = vec![accessor_receiver_ty(&access, access_owner)];
+            }
             self.emit_value(value, code);
+            self.operand_base.clear();
         }
         let source = self.value_ty(value);
         if source.is_jvm_scalar() && !target.is_jvm_scalar() && target.is_reference() {

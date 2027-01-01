@@ -15,4 +15,5 @@ mod properties;
 mod published_descriptors;
 mod value_boxes;
 
+pub(in crate::codegen) use extended_classes::planned_class_slots;
 pub(super) use extended_classes::{exported_classes, ExtensionEntries};
