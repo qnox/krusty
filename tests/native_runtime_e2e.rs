@@ -113,6 +113,8 @@ fn compile_flags() -> Vec<&'static str> {
         "-fno-pic",
         "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables",
+        // Without it `__builtin_sqrt` also calls the libm `sqrt`, to set `errno`; there is no libm.
+        "-fno-math-errno",
         "-O2",
         "-Wall",
         "-Wextra",
@@ -939,6 +941,11 @@ fn an_unregistered_callback_cannot_request_persistent_object_slots() {
 #[test]
 fn threads_started_by_foreign_code_share_the_heap_through_collections() {
     run_driver_everywhere("threads_share_the_heap");
+}
+
+#[test]
+fn collections_stop_threads_that_run_in_unlocked_windows_and_keep_what_they_hold() {
+    run_driver_everywhere("unlocked_windows");
 }
 
 #[test]
@@ -2225,6 +2232,12 @@ fn a_clock_read_uses_the_vdso_and_agrees_with_the_system_call() {
     run_driver("clock_vdso");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn reading_a_per_thread_object_slot_makes_no_system_call() {
+    run_driver("thread_object_slot_no_syscall");
+}
+
 #[test]
 fn string_literals_share_one_root_and_stay_interned_and_alive() {
     run_driver("string_literal_roots");
@@ -2414,6 +2427,20 @@ const NATIVE_RUNTIME_BUILD_DIRECTIVES: &str = "\
     cargo:rerun-if-changed=runtime/krusty_math_powf.c\n\
     cargo:rerun-if-changed=runtime/krusty_math_atan.c\n\
     cargo:rerun-if-changed=runtime/krusty_math_round.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_log10.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_log2.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_log1p.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_expm1.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_hyperbolic.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_inverse_hyperbolic.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_cbrt.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_hypot.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_trigonometry.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_trigonometry_data.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_trigonometryf.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_asin_acos.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_inverse_trigonometryf.c\n\
+    cargo:rerun-if-changed=runtime/krusty_math_exact.c\n\
     cargo:rerun-if-changed=runtime/krusty_gc.c\n\
     cargo:rerun-if-changed=runtime/krusty_threads.c\n\
     cargo:rerun-if-changed=runtime/krusty_workers.c\n\
@@ -2432,6 +2459,7 @@ const NATIVE_RUNTIME_BUILD_DIRECTIVES: &str = "\
     cargo:rerun-if-changed=runtime/krusty_darwin_threads.h\n\
     cargo:rerun-if-changed=runtime/krusty_windows_threads.h\n\
     cargo:rerun-if-changed=runtime/krusty_math.h\n\
+    cargo:rerun-if-changed=runtime/krusty_math_trigonometry.h\n\
     cargo:rerun-if-changed=runtime/krusty_rt.h\n\
     cargo:rerun-if-changed=runtime/krusty_internal.h\n\
     cargo:rerun-if-changed=runtime/krusty_posix.h\n\
@@ -2440,6 +2468,51 @@ const NATIVE_RUNTIME_BUILD_DIRECTIVES: &str = "\
     cargo:rerun-if-env-changed=KRUSTY_BUILD_CHECKOUT\n\
     cargo:rerun-if-env-changed=KRUSTY_RUNTIME_CC\n\
 ";
+
+fn collect_relative_files(root: &Path, relative: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(root.join(relative)).expect("read build-script watched directory") {
+        let entry = entry.expect("read build-script watched entry");
+        let child_relative = relative.join(entry.file_name());
+        if entry
+            .file_type()
+            .expect("read build-script entry type")
+            .is_dir()
+        {
+            collect_relative_files(root, &child_relative, files);
+        } else {
+            files.push(child_relative);
+        }
+    }
+}
+
+fn expected_build_script_directives() -> String {
+    let native_dir = native_crate_dir();
+    let mut files = vec![PathBuf::from("../../scripts/platform-libraries.sh")];
+    collect_relative_files(&native_dir, Path::new("src/cinterop"), &mut files);
+    let mut named: Vec<(String, PathBuf)> = files
+        .into_iter()
+        .map(|file| {
+            let name = file
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            (name, file)
+        })
+        .collect();
+    named.sort();
+    let mut directives = String::new();
+    for (_, file) in &named {
+        directives.push_str(&format!("cargo:rerun-if-changed={}\n", file.display()));
+    }
+    directives.push_str("cargo:rerun-if-changed=src/cinterop\n");
+    directives.push_str(&format!(
+        "cargo:rustc-env=KRUSTY_PLATFORM_GENERATOR={}\n",
+        krusty_native::GENERATOR
+    ));
+    directives.push_str(NATIVE_RUNTIME_BUILD_DIRECTIVES);
+    directives
+}
 
 fn compiled_build_script() -> PathBuf {
     static BUILD_SCRIPT: OnceLock<PathBuf> = OnceLock::new();
@@ -2481,12 +2554,13 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
     let missing = scratch.join("compiler-that-does-not-exist");
 
     let output = run_build_script(&missing, &out_dir);
+    let directives = expected_build_script_directives();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stderr, b"");
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={0}\n\
+            "{directives}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={0}\n\
              cargo:warning=native runtime: compiler `{0}` was not found; no native target will be available. Install clang, or set KRUSTY_RUNTIME_CC.\n\
              cargo:rerun-if-env-changed=PATH\n",
             missing.display()
@@ -2503,7 +2577,7 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
          /// The runtime sources every target's objects were compiled from, in the table's order. Only\n\
          /// the test that checks the table against them reads it.\n\
          #[cfg(test)]\n\
-         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_type_reflection.c\", \"krusty_lang.c\", \"krusty_stack_trace.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_regex_decomposition.c\", \"krusty_regex_decomposition_data.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_log.c\", \"krusty_math_logf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_math_round.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_workers.c\", \"krusty_platform.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\", \"krusty_posix_sort.c\"];\n"
+         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_type_reflection.c\", \"krusty_lang.c\", \"krusty_stack_trace.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_regex_decomposition.c\", \"krusty_regex_decomposition_data.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_log.c\", \"krusty_math_logf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_math_round.c\", \"krusty_math_log10.c\", \"krusty_math_log2.c\", \"krusty_math_log1p.c\", \"krusty_math_expm1.c\", \"krusty_math_hyperbolic.c\", \"krusty_math_inverse_hyperbolic.c\", \"krusty_math_cbrt.c\", \"krusty_math_hypot.c\", \"krusty_math_trigonometry.c\", \"krusty_math_trigonometry_data.c\", \"krusty_math_trigonometryf.c\", \"krusty_math_asin_acos.c\", \"krusty_math_inverse_trigonometryf.c\", \"krusty_math_exact.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_workers.c\", \"krusty_platform.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\", \"krusty_posix_sort.c\"];\n"
     );
 }
 
@@ -2521,6 +2595,7 @@ fn a_failing_runtime_compiler_fails_the_build() {
     fs::set_permissions(&compiler, permissions).expect("make failing compiler executable");
 
     let output = run_build_script(&compiler, &out_dir);
+    let directives = expected_build_script_directives();
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stderr).expect("build-script stderr is UTF-8"),
@@ -2533,7 +2608,7 @@ fn a_failing_runtime_compiler_fails_the_build() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
+            "{directives}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
             compiler.display()
         )
     );
@@ -2568,6 +2643,7 @@ fn a_runtime_compiler_that_emits_another_machines_code_fails_the_build() {
     fs::set_permissions(&compiler, permissions).expect("make wrong-machine compiler executable");
 
     let output = run_build_script(&compiler, &out_dir);
+    let directives = expected_build_script_directives();
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stderr).expect("build-script stderr is UTF-8"),
@@ -2580,7 +2656,7 @@ fn a_runtime_compiler_that_emits_another_machines_code_fails_the_build() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
+            "{directives}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
             compiler.display()
         )
     );
@@ -2627,6 +2703,7 @@ fn a_runtime_object_aligned_past_the_targets_page_fails_the_build() {
     fs::set_permissions(&compiler, permissions).expect("make over-aligned compiler executable");
 
     let output = run_build_script(&compiler, &out_dir);
+    let directives = expected_build_script_directives();
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stderr).expect("build-script stderr is UTF-8"),
@@ -2640,7 +2717,7 @@ fn a_runtime_object_aligned_past_the_targets_page_fails_the_build() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
+            "{directives}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
             compiler.display()
         )
     );

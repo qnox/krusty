@@ -18,8 +18,10 @@ impl BodyLowering<'_> {
     /// Realize the conversion of an already-materialized function value to the suspend and/or
     /// `Unit`-returning function type `to` as a callable reference bound to that value. Its adapter
     /// takes the value, then the target's parameters, invokes the value (suspending when the value
-    /// is itself `suspend`) and coerces the result to the target's. `from` and `to` are complete checked callable shapes and `ordinal`
-    /// the conversion's checked place in its callable; this routine selects nothing.
+    /// is itself `suspend`) and coerces the result to the target's. `from` and `to` are complete
+    /// checked callable shapes and `ordinal` the conversion's checked place in its callable; this
+    /// routine selects nothing. The adapter keeps the value at `held` and reads it as `from` only
+    /// to invoke it: a SAM wrapper's operand keeps its own checked type, a plain conversion `from`.
     pub(super) fn function_value_conversion(
         &mut self,
         from: ResolvedTy,
@@ -27,6 +29,7 @@ impl BodyLowering<'_> {
         ordinal: u32,
         keeps_null: bool,
         value: ExprId,
+        held: Ty,
     ) -> Option<ConvertedFunctionValue> {
         let (from, to) = (from.get(), to.get());
         let (TyKind::Fun(source), TyKind::Fun(target)) =
@@ -39,7 +42,7 @@ impl BodyLowering<'_> {
             return None;
         }
         if !keeps_null {
-            let reference = self.function_value_adapter(from, to, ordinal, value);
+            let reference = self.function_value_adapter(held, from, to, ordinal, value);
             return Some(ConvertedFunctionValue {
                 value: reference,
                 reference,
@@ -52,7 +55,7 @@ impl BodyLowering<'_> {
         let (stored, slot) = match stable {
             Some(slot) => (None, slot),
             None => {
-                let (stored, temporary) = self.value_temporary(value, from);
+                let (stored, temporary) = self.value_temporary(value, held);
                 (Some(stored), temporary)
             }
         };
@@ -64,10 +67,15 @@ impl BodyLowering<'_> {
         let present = self.ir.add_expr(IrExpr::type_op(
             crate::ir::IrTypeOp::ImplicitCoercion,
             read,
-            from.non_null(),
+            held.non_null(),
         ));
-        let reference =
-            self.function_value_adapter(from.non_null(), to.non_null(), ordinal, present);
+        let reference = self.function_value_adapter(
+            held.non_null(),
+            from.non_null(),
+            to.non_null(),
+            ordinal,
+            present,
+        );
         let null = self.ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
         let condition = self.ir.add_expr(IrExpr::primitive_bin_op(
             crate::ir::IrBinOp::Ne,
@@ -93,7 +101,14 @@ impl BodyLowering<'_> {
 
     /// The callable reference to a generated adapter that converts `value`, of function type
     /// `from`, to the function type `to` that has the same parameters.
-    fn function_value_adapter(&mut self, from: Ty, to: Ty, ordinal: u32, value: ExprId) -> ExprId {
+    fn function_value_adapter(
+        &mut self,
+        held: Ty,
+        from: Ty,
+        to: Ty,
+        ordinal: u32,
+        value: ExprId,
+    ) -> ExprId {
         let (TyKind::Fun(source), TyKind::Fun(target)) =
             (from.non_null().kind(), to.non_null().kind())
         else {
@@ -108,7 +123,7 @@ impl BodyLowering<'_> {
             self.next_temporary = u32::try_from(target.params.len() + 1)
                 .expect("too many converted-function parameters");
             let value = self.ir.add_expr(IrExpr::GetValue(0));
-            self.value_temporary(value, from)
+            self.value_temporary(value, held)
         });
         let callee = match guard {
             Some((_, temporary)) => {
@@ -119,7 +134,18 @@ impl BodyLowering<'_> {
                     from.non_null(),
                 ))
             }
-            None => self.ir.add_expr(IrExpr::GetValue(0)),
+            None => {
+                let read = self.ir.add_expr(IrExpr::GetValue(0));
+                if held == from {
+                    read
+                } else {
+                    self.ir.add_expr(IrExpr::type_op(
+                        crate::ir::IrTypeOp::ImplicitCoercion,
+                        read,
+                        from,
+                    ))
+                }
+            }
         };
         let arguments = (1..=target.params.len())
             .map(|parameter| {
@@ -174,7 +200,7 @@ impl BodyLowering<'_> {
         let adapter = self
             .add_callable_reference_adapter(CallableReferenceAdapterSpec::from_signature(
                 "$fir_function_value_conversion",
-                vec![from],
+                vec![held],
                 target,
                 body,
             ))
@@ -190,10 +216,10 @@ impl BodyLowering<'_> {
                 bound_receiver: Some(value),
                 bound_contexts: 0,
                 function_type: to,
-                declaration_parameters: self.ir.functions[adapter as usize]
-                    .params
-                    .clone()
-                    .into_boxed_slice(),
+                // Reflection describes the conversion over the function type it converts.
+                declaration_parameters: std::iter::once(from)
+                    .chain(target.params.iter().copied())
+                    .collect(),
                 declaration_result: target.ret,
                 declaration_suspend: target.suspend,
                 adaptation: None,
