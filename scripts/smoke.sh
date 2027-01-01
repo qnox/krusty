@@ -17,10 +17,12 @@
 # In order, stopping at the first failure:
 #   1. attribution and outcome lists of the commits in base..HEAD;
 #   2. every check of CI's lint job, run on this branch merged into origin/master (what the merge
-#      queue builds), as parallel jobs beside the build of step 3: rustfmt (`just fmt-check`, which
+#      queue builds), as parallel jobs beside the build of step 3, listed by that merged tree's
+#      scripts/smoke-lint-checks.sh: rustfmt (`just fmt-check`, which
 #      also covers `tests/*_e2e.rs`), the legacy baseline, the workflow pins, the Gradle wrappers,
 #      the pinned IntelliJ patch, the site's build and tests, and, when the change
-#      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
+#      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`). Each
+#      reports as soon as it ends; a failed one's log follows the build, which stops the run there;
 #   3. ONE cargo build of every test binary the later steps run, so the compiler is built once;
 #      then the clippy baseline, which waits for the build instead of running beside it (two rustc
 #      processes over the whole workspace exhaust a 16 GB machine). Inside a cargo run, a compile
@@ -49,7 +51,8 @@
 #      parallel jobs, on the newest Kotlin version, and on the others too if it fails: per lane
 #      (JVM, Native, wasm-js, wasm-wasi) an even sample of the box corpus and the owned regressions
 #      (`tests/box_regressions/`), the non-box conformance (CLI and bytecode corpora), the focused
-#      Native and Wasm tests, and the diagnostics lane when this change touches its expectations.
+#      Native and Wasm tests, and the diagnostics lane when this change can move what krusty
+#      reports (see select_diagnostics).
 #      On the newest version the JVM lane runs the whole box corpus instead of a sample, so the
 #      byte-identity ratchet (`tests/box_byte_non_identical/`) is judged in both directions: a case
 #      that newly diverges from kotlinc and a listed case that is identical now both fail here,
@@ -60,7 +63,7 @@
 #
 # Knobs: KRUSTY_SMOKE_BOX_LIMIT (corpus cases sampled per lane, default 150; 0 runs the owned
 # regressions only), KRUSTY_SMOKE_LANES (overrides the selected lanes, e.g. "jvm native wasm-js
-# wasm-wasi"; empty runs none), KRUSTY_SMOKE_VERSIONS (default: newest, then the rest on failure;
+# wasm-wasi"; empty runs no box lane), KRUSTY_SMOKE_VERSIONS (default: newest, then the rest on failure;
 # "all" runs every version, or list versions), KRUSTY_SMOKE_JOBS (parallel jobs, default half the CPUs, fewer on a host with less memory),
 # KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS (deadline of the owned-regression run per lane, default
 # 7200), KRUSTY_SMOKE_DIAGNOSTICS=1 (always run the diagnostics lane),
@@ -70,6 +73,9 @@
 # each of its two sources, default 3600),
 # KRUSTY_SMOKE_NO_BUILD_LOCK=1 (skip the machine-wide build lock, below),
 # KRUSTY_JDK_CACHE (where missing JDK 8, 11, 17, 21 and 25 are downloaded),
+# CARGO_INCREMENTAL (default 0: the builds keep no incremental state; 1 keeps it, at about 20 GB).
+# KRUSTY_HARNESS_OPT_LEVEL (default 0, the krusty unit-test harness alone; empty keeps the gate
+# profile's level), KRUSTY_SMOKE_LIB_TEST_TIMEOUT_SECONDS (its deadline, default 600),
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -79,7 +85,17 @@ source scripts/test-gate-defaults.sh
 source scripts/test-deadline.sh
 source scripts/smoke-preflight.sh
 source scripts/build-lock.sh
+source scripts/smoke-lint.sh
 source scripts/rustc-memory-budget.sh
+
+# A run builds each checkout once, so it keeps no incremental state: that state took over 20 GB of a
+# sandbox's disk, more than the rest of the build together, and filled it.
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+# The setting alone, for the scenario test: no checks, no build.
+if [ "${KRUSTY_SMOKE_PRINT_INCREMENTAL:-}" = 1 ]; then
+  printf '%s\n' "$CARGO_INCREMENTAL"
+  exit 0
+fi
 
 # A shallow clone fails history checks deep into a run, so it is completed before anything else.
 require_full_history
@@ -120,7 +136,7 @@ select_lanes() {
       crates/krusty-native/* | tests/box_expected_failures/native* | tests/klib_uncovered_implementations/native/*) native=1 ;;
       crates/krusty-wasm/* | tests/box_expected_failures/wasm*) wasm=1 ;;
       src/klib_lowering/* | src/klib/*) native=1 wasm=1 ;;
-      *.md | docs/* | scripts/smoke.sh | scripts/smoke-provision.sh | scripts/test-smoke-selection.sh | scripts/test-smoke-provision.sh | .github/*) ;;
+      *.md | docs/* | scripts/smoke.sh | scripts/smoke-lint-checks.sh | scripts/check-quirk-table.sh | scripts/smoke-provision.sh | scripts/test-smoke-selection.sh | scripts/test-smoke-provision.sh | .github/*) ;;
       src/* | crates/* | tests/* | scripts/* | build.rs | Cargo.toml | Cargo.lock | .cargo/* | justfile)
         jvm=1 native=1 wasm=1 ;;
     esac
@@ -132,6 +148,44 @@ select_lanes() {
   printf '%s\n' "${selected[*]}"
 }
 lanes="${KRUSTY_SMOKE_LANES-$(select_lanes)}"
+
+# Whether to run the diagnostics lane, which scores what krusty reports on kotlinc's diagnostics test
+# data. It compiles for the JVM, so any compiler source or build change can move its verdicts, except
+# one confined to the Native or Wasm backend or the KLIB code; the merge queue runs it for every
+# change. So do its expectations, its tests and its script.
+select_diagnostics() {
+  local file
+  [ "${KRUSTY_SMOKE_DIAGNOSTICS:-}" != 1 ] || { echo 1; return; }
+  while IFS= read -r file; do
+    case "$file" in
+      tests/diagnostics_false_accepts/* | tests/diagnostics_not_scored/* | tests/diagnostics_ledger_mismatches/* | \
+        tests/kotlin_diagnostics_jvm_conformance.rs | tests/kotlin_diagnostics_ledger_jvm_conformance.rs | \
+        tests/diagnostic_markers.rs | scripts/diagnostics-conformance.sh) echo 1; return ;;
+      crates/krusty-native/* | crates/krusty-wasm/* | src/klib_lowering/* | src/klib/* | *.md) ;;
+      src/* | crates/* | build.rs | Cargo.toml | Cargo.lock | .cargo/* | kotlin-versions) echo 1; return ;;
+    esac
+  done < <(affected)
+  echo 0
+}
+diagnostics="$(select_diagnostics)"
+
+# The conformance jobs of <version>, given the <newest> supported one.
+version_jobs() { # <version> <newest>
+  local lane
+  for lane in $lanes; do echo "$lane"; done
+  [ -z "$lanes" ] || echo nonbox
+  case " $lanes " in *" native "*) echo native-focus ;; esac
+  case " $lanes " in *" wasm-js "* | *" wasm-wasi "*) echo wasm-focus ;; esac
+  if [ "$diagnostics" = 1 ] && [ "$1" = "$2" ]; then echo diagnostics; fi
+}
+# The jobs alone, for the scenario test: "<version> <newest>", no checks, no build.
+if [ -n "${KRUSTY_SMOKE_PRINT_JOBS:-}" ]; then
+  version_jobs $KRUSTY_SMOKE_PRINT_JOBS
+  exit 0
+fi
+# Whether any job runs, so the conformance binary has to be built.
+conformance=0
+[ -z "$lanes" ] && [ "$diagnostics" != 1 ] || conformance=1
 
 # The e2e modules a change can affect: the modules it changes, and the modules that name a plugin
 # whose source it changes. A plugin is the directory (or file stem) directly under src/plugins/ that
@@ -164,6 +218,11 @@ if [ "${KRUSTY_SMOKE_PRINT_LANES:-}" = 1 ]; then
   exit 0
 fi
 
+if [ "${KRUSTY_SMOKE_PRINT_DIAGNOSTICS:-}" = 1 ]; then
+  printf '%s\n' "$diagnostics"
+  exit 0
+fi
+
 # How much of the box corpus the JVM lane of <version> runs, given the <newest> supported version:
 # "full" judges the byte-identity ratchet both ways, "sampled" only catches a newly divergent case
 # among the sample and the owned regressions.
@@ -180,10 +239,59 @@ if [ -n "${KRUSTY_SMOKE_PRINT_JVM_SCOPE:-}" ]; then
   exit 0
 fi
 
+# The krusty unit-test harness is by far the heaviest compile. Unoptimized it peaks about 2.4 GiB
+# lower and builds four times faster, so a sandbox has room to spare for it; it runs slower, so it
+# gets a deadline of its own below, and is removed afterwards so no later cargo run takes it for the
+# gate profile's.
+export KRUSTY_HARNESS_OPT_LEVEL="${KRUSTY_HARNESS_OPT_LEVEL-0}"
+# The setting alone, for the scenario test: no checks, no build.
+if [ "${KRUSTY_SMOKE_PRINT_HARNESS_OPT_LEVEL:-}" = 1 ]; then
+  printf '%s\n' "$KRUSTY_HARNESS_OPT_LEVEL"
+  exit 0
+fi
+
 # The budget alone, for the scenario test: no checks, no build.
 if [ "${KRUSTY_SMOKE_PRINT_RUSTC_MEMORY:-}" = 1 ]; then
   budget_rustc_memory
   printf '%s\n' "$KRUSTY_RUSTC_MEMORY_MIB"
+  exit 0
+fi
+
+# What cleanup removes. Each stays empty until the step that creates it.
+merge_dir=""
+lint_logs=""
+artifacts=""
+logdir=""
+cleanup() {
+  [ "${#lint_pids[@]}" = 0 ] || kill "${lint_pids[@]}" 2>/dev/null || true
+  [ -z "$merge_dir" ] || { git worktree remove --force "$merge_dir" >/dev/null 2>&1 || true; rm -rf "$merge_dir"; }
+  [ -z "$lint_logs" ] || rm -rf "$lint_logs"
+  [ -z "$logdir" ] || rm -rf "$logdir"
+  [ -z "$artifacts" ] || { drop_overridden_harness "$artifacts"; rm -f "$artifacts"; }
+}
+trap cleanup EXIT
+
+# Checks out what the merge queue builds, this branch merged into origin/master, into the throwaway
+# worktree $merge_dir.
+merge_with_master() {
+  local merge_tree merge_commit
+  step "fetching origin/master"
+  git fetch --quiet origin master || echo "smoke: could not fetch origin/master; merging with the local copy" >&2
+  step "merging with origin/master"
+  merge_tree="$(git merge-tree --write-tree HEAD origin/master)" || {
+    echo "smoke: this branch does not merge cleanly into origin/master; resolve the conflict first" >&2
+    exit 1
+  }
+  merge_commit="$(git commit-tree "$merge_tree" -p HEAD -p origin/master -m 'smoke merge')"
+  merge_dir="$(mktemp -d)"
+  git worktree add --quiet --detach "$merge_dir" "$merge_commit"
+}
+
+# The lint list alone, for the scenario test: the checks' names, without running them.
+if [ "${KRUSTY_SMOKE_PRINT_LINT:-}" = 1 ]; then
+  merge_with_master
+  lint_job() { printf '%s\n' "$1"; }
+  source "$merge_dir/scripts/smoke-lint-checks.sh"
   exit 0
 fi
 
@@ -199,70 +307,13 @@ bash scripts/check-outcome-lists.sh "$fork" HEAD
 # drift in a neighbouring file), so none of them is judged on the branch alone. The checks are
 # independent, so they run as parallel jobs while the test binaries build; their logs are printed
 # only for a failure, and the step after the build waits for all of them.
-step "fetching origin/master"
-git fetch --quiet origin master || echo "smoke: could not fetch origin/master; merging with the local copy" >&2
-step "merging with origin/master"
-merge_tree="$(git merge-tree --write-tree HEAD origin/master)" || {
-  echo "smoke: this branch does not merge cleanly into origin/master; resolve the conflict first" >&2
-  exit 1
-}
-merge_commit="$(git commit-tree "$merge_tree" -p HEAD -p origin/master -m 'smoke merge')"
-merge_dir="$(mktemp -d)"
-lint_names=()
-lint_pids=()
+merge_with_master
 lint_logs="$(mktemp -d)"
-artifacts=""
-logdir=""
-cleanup() {
-  [ "${#lint_pids[@]}" = 0 ] || kill "${lint_pids[@]}" 2>/dev/null || true
-  git worktree remove --force "$merge_dir" >/dev/null 2>&1 || true
-  rm -rf "$lint_logs" "$merge_dir"
-  [ -z "$logdir" ] || rm -rf "$logdir"
-  [ -z "$artifacts" ] || rm -f "$artifacts"
-}
-trap cleanup EXIT
-git worktree add --quiet --detach "$merge_dir" "$merge_commit"
 
-# lint_job <name> <command...>: one lint check in the merge worktree, in the background.
-lint_job() {
-  local name=$1
-  shift
-  lint_names+=("$name")
-  (cd "$merge_dir" && "$@") >"$lint_logs/${name// /_}.log" 2>&1 &
-  lint_pids+=($!)
-}
 step "lint checks on the merge with origin/master (parallel)"
-lint_job "rustfmt" just fmt-check
-lint_job "legacy baseline" just legacy-baseline-check
-lint_job "workflow pins" scripts/check-workflow-pins.sh
-lint_job "workflow expressions" scripts/check-workflow-expressions.sh
-lint_job "cache writers" scripts/check-cache-writers.sh
-lint_job "gradle wrappers" scripts/check-gradle-wrappers.sh origin/master
-lint_job "pinned IntelliJ patch" scripts/check-intellij-patch.sh
-# The site is built from files outside site/; CI rejects a change the page cannot follow.
-lint_job "the site builds and its tests pass" scripts/check-site.sh
-# The scripts' own tests, which `just lint` depends on. A merge that changes none of them runs the
-# very scripts and recipes master's own run already checked.
-if [ -n "$(affected 'scripts/*' 'justfile' '.github/*')" ]; then
-  lint_job "script self-tests" just lint-tests
-fi
-
-# Waits for the lint jobs and reports each; fails if any failed.
-finish_lint() {
-  local i failed_lint=0
-  for i in "${!lint_names[@]}"; do
-    if wait "${lint_pids[$i]}"; then
-      step "ok: ${lint_names[$i]}"
-    else
-      step "FAILED: ${lint_names[$i]}"
-      tail -n 80 "$lint_logs/${lint_names[$i]// /_}.log" >&2
-      failed_lint=1
-    fi
-  done
-  lint_names=()
-  lint_pids=()
-  [ "$failed_lint" = 0 ] || { echo "smoke: lint checks failed" >&2; exit 1; }
-}
+# The list is read from the tree the checks run on, not from this branch: a branch behind master
+# would otherwise name a script master has removed, or miss a check master has added.
+source "$merge_dir/scripts/smoke-lint-checks.sh"
 
 # Exported here as well as inside the locked builds below, which run in subshells: whatever builds
 # later (an e2e test, the packaging script) then shares the same target and the same admission.
@@ -292,7 +343,7 @@ done < <(changed 'tests/box_regressions/*.kt' 'tests/box_regressions/**/*.kt')
 libs=(krusty krusty-native krusty-wasm krusty-jvm)
 build=(--lib)
 for package in "${libs[@]}"; do build+=(-p "$package"); done
-[ -z "$lanes" ] || build+=(--test conformance)
+[ "$conformance" = 0 ] || build+=(--test conformance)
 [ "${#e2e_modules[@]}" = 0 ] || build+=(--test e2e)
 step "building test binaries (${build[*]})"
 artifacts="$(mktemp)"
@@ -350,7 +401,10 @@ step "lib tests"
 for package in "${libs[@]}"; do
   lib_bin="$(binary "${package//-/_}" lib)"
   [ -x "$lib_bin" ] || { echo "smoke: no lib test binary for $package" >&2; exit 1; }
-  if ! run_with_deadline "$KRUSTY_TEST_TIMEOUT_SECONDS" "$lib_bin" -q; then
+  deadline=$KRUSTY_TEST_TIMEOUT_SECONDS
+  # The unoptimized harness takes about two minutes on an idle 4-CPU host.
+  [ "$package" != krusty ] || deadline="${KRUSTY_SMOKE_LIB_TEST_TIMEOUT_SECONDS:-600}"
+  if ! run_with_deadline "$deadline" "$lib_bin" -q; then
     [ "$provision_failed" = 0 ] || echo "smoke: environment: the lib tests failed after a failed download (see the environment lines above); a failure naming that artifact is the environment, not the change" >&2
     exit 1
   fi
@@ -385,7 +439,7 @@ if [ -n "$(changed 'tools/krusty-analysis-api/*' 'tests/psi_ranges/*')" ]; then
     tools/krusty-analysis-api/gradlew --no-daemon -p tools/krusty-analysis-api test
 fi
 
-if [ -z "$lanes" ]; then
+if [ "$conformance" = 0 ]; then
   step "no conformance lane is affected by this change"
   step "passed"
   exit 0
@@ -401,8 +455,8 @@ build_cli
 #                     and the bytecode corpora against the reference compiler
 #   <v> native-focus  scripts/target-conformance-regressions.sh native
 #   <v> wasm-focus    scripts/target-conformance-regressions.sh wasm
-#   <max> diagnostics the diagnostics test data lane; a full run compiles every case, so it runs
-#                     when the branch changes its expectations or KRUSTY_SMOKE_DIAGNOSTICS=1
+#   <max> diagnostics the diagnostics test data lane, when the change can move what krusty reports
+#                     (see select_diagnostics) or KRUSTY_SMOKE_DIAGNOSTICS=1
 # Deadlines and parallelism: see KRUSTY_SMOKE_JOBS and the *_TIMEOUT_SECONDS defaults below.
 # A job's output goes to a log that is printed only when the job fails. All jobs run to the end so
 # one push fixes every failure the try would have reported.
@@ -441,12 +495,6 @@ regressions_timeout_seconds="${KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS:-7200}"
 
 export KRUSTY_REQUIRE_SERIALIZATION_CONFORMANCE=1
 export KRUSTY_KLIB_REFERENCE_CACHE="${KRUSTY_KLIB_REFERENCE_CACHE:-$PWD/target/cache/klib-references}"
-
-diagnostics=0
-[ "${KRUSTY_SMOKE_DIAGNOSTICS:-}" = 1 ] && diagnostics=1
-if [ -n "$(affected 'tests/diagnostics_false_accepts/**' 'tests/diagnostics_not_scored/**' 'tests/kotlin_diagnostics_jvm_conformance.rs' 'tests/diagnostics_ledger_mismatches/**' 'tests/kotlin_diagnostics_ledger_jvm_conformance.rs' 'tests/diagnostic_markers.rs')" ]; then
-  diagnostics=1
-fi
 
 # One lane of one version: the sampled corpus slice, then owned regressions. JVM, wasm-js and
 # wasm-wasi run every owned regression; their inventory keeps only the ones that apply to the
@@ -548,11 +596,7 @@ run_versions() {
     esac
   done
   for v in "$@"; do
-    for lane in $lanes; do start_job "$v" "$lane"; done
-    start_job "$v" nonbox
-    case " $lanes " in *" native "*) start_job "$v" native-focus ;; esac
-    case " $lanes " in *" wasm-js "*|*" wasm-wasi "*) start_job "$v" wasm-focus ;; esac
-    if [ "$diagnostics" = 1 ] && [ "$v" = "$newest" ]; then start_job "$v" diagnostics; fi
+    for lane in $(version_jobs "$v" "$newest"); do start_job "$v" "$lane"; done
   done
   # A run that scheduled nothing must not read as a pass.
   [ "${#order[@]}" -gt 0 ] || { echo "smoke: no conformance job was scheduled" >&2; exit 1; }
@@ -569,6 +613,12 @@ run_versions() {
   done
   }
 
+if [ "$diagnostics" != 1 ]; then
+  step "diagnostics lane not run: this change cannot move what krusty reports"
+elif ! printf '%s\n' $first $rest | grep -qxF "$newest"; then
+  echo "smoke: the diagnostics lane runs on Kotlin $newest, which KRUSTY_SMOKE_VERSIONS leaves out: add it, or unset the variable" >&2
+  exit 1
+fi
 run_versions $first
 # Only the default falls back; an explicit list runs exactly that list.
 if [ "${#failed[@]}" -gt 0 ] && [ -z "${KRUSTY_SMOKE_VERSIONS:-}" ]; then

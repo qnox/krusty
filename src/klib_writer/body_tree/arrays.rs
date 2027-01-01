@@ -151,7 +151,7 @@ pub(super) fn array_member(array: Ty, operation: IrIntrinsic) -> Option<CallTarg
     let index = KotlinType::class("kotlin/Int");
     match operation {
         IrIntrinsic::ArrayGet { .. } => builtin_class_member(array, "get", &[index]),
-        IrIntrinsic::ArraySet => builtin_class_member(array, "set", &[index, element]),
+        IrIntrinsic::ArraySet { .. } => builtin_class_member(array, "set", &[index, element]),
         IrIntrinsic::ArraySize => {
             let class = array.obj_internal()?;
             let (package, classes) = builtin_class_scope(array, &class)?;

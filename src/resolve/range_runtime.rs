@@ -176,7 +176,7 @@ pub(crate) fn comparable_compare_to(source: &dyn SymbolSource) -> Option<IrRunti
     };
     Some(IrRuntimeFunction {
         function: selected.callable.external_identity?,
-        parameters: selected.callable.params.clone(),
+        parameters: selected.callable.params.to_vec(),
         result: selected.callable.ret,
     })
 }
@@ -200,14 +200,14 @@ pub(super) fn unsigned_compare(
         .value_underlying?;
     let symbols = source.symbols(SymbolNamespace::Package(type_name("kotlin")), name);
     let mut candidates = symbols.callables.functions().iter().filter(|function| {
-        function.callable.params == [carrier, carrier] && function.callable.ret == Ty::Int
+        function.callable.params == vec![carrier, carrier] && function.callable.ret == Ty::Int
     });
     let (Some(selected), None) = (candidates.next(), candidates.next()) else {
         return None;
     };
     Some(IrRuntimeFunction {
         function: selected.callable.external_identity?,
-        parameters: selected.callable.params.clone(),
+        parameters: selected.callable.params.to_vec(),
         result: selected.callable.ret,
     })
 }

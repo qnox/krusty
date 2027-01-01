@@ -126,7 +126,7 @@ impl Parser<'_> {
             let name = self.ident_or_error("variable name");
             let name_span = self.declaration_name_span;
             self.expect(TokenKind::Colon, "':'");
-            let ty = self.parse_type();
+            let ty = self.parse_declared_type();
             return self.finish_stmt(
                 Stmt::LocalLateinit {
                     name,
@@ -475,13 +475,7 @@ impl Parser<'_> {
                             self.bump();
                             self.skip_semicolons();
                             let rhs = self.parse_unlabelled_expr();
-                            let lhs = self.file.add_expr(
-                                Expr::Index {
-                                    array,
-                                    indices: indices.clone(),
-                                },
-                                op_span,
-                            );
+                            let lhs = self.file.add_compound_assignment_read(e, op_span);
                             let value = self.file.add_expr(
                                 Expr::Binary {
                                     op,
