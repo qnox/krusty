@@ -16,12 +16,26 @@ use super::{intern, Ty, TyParamName};
 pub struct TyParamBindings {
     map: HashMap<TyParamName, Ty>,
     open: crate::fx_hash::HashSet<TyParamName>,
+    /// Formals whose declaration itself excludes null (`class C<T : Any>`), as opposed to an
+    /// occurrence tightened to `T & Any`: the two carry the same occurrence bound.
+    declared_non_null: crate::fx_hash::HashSet<TyParamName>,
 }
 
 impl TyParamBindings {
     /// Whether `formal`'s binding rests only on upper constraints.
     pub fn is_open(&self, formal: &str) -> bool {
         self.open.contains(formal) && self.map.contains_key(formal)
+    }
+
+    /// Record that `formal` is declared with a bound that excludes null.
+    pub fn mark_declared_non_null(&mut self, formal: TyParamName) {
+        self.declared_non_null.insert(formal);
+    }
+
+    /// Whether the declaration of `formal` excludes null, so a flexible binding read through it
+    /// stays flexible.
+    pub fn is_declared_non_null(&self, formal: &str) -> bool {
+        self.declared_non_null.contains(formal)
     }
 
     /// Record that `formal`'s binding rests only on upper constraints.
@@ -37,7 +51,7 @@ impl TyParamBindings {
     /// Bind every formal of `inferred` that is still unbound here, keeping the formals it records
     /// as open.
     pub fn bind_missing(&mut self, inferred: Self) {
-        let Self { map, open } = inferred;
+        let Self { map, open, .. } = inferred;
         for (formal, actual) in map {
             let is_open = open.contains(&formal);
             if let std::collections::hash_map::Entry::Vacant(slot) = self.map.entry(formal) {
@@ -77,6 +91,7 @@ impl FromIterator<(TyParamName, Ty)> for TyParamBindings {
         Self {
             map: iter.into_iter().collect(),
             open: Default::default(),
+            declared_non_null: Default::default(),
         }
     }
 }
@@ -135,9 +150,10 @@ enum BoundNarrowing {
     /// The occurrence is a written `T & Any`: the binding becomes `binding & Any`, which keeps a
     /// type parameter's identity (`V` becomes `V & Any`).
     DefinitelyNonNull,
-    /// The occurrence is Java's flexible `T!`: a not-null reference binding becomes its flexible
-    /// `binding!`. A nullable or flexible binding already says all it can, and a type variable
-    /// binding keeps its own identity.
+    /// The occurrence is Java's flexible `T!`: a not-null binding becomes its flexible `binding!`,
+    /// a primitive one included, since a Java type variable holds its boxed form. A nullable or
+    /// flexible binding already says all it can, and a type variable binding keeps its own
+    /// identity.
     Flexible,
 }
 
@@ -151,7 +167,7 @@ pub fn binding_satisfies_bound(binding: Ty, bound: Ty) -> bool {
 fn flexible_binding(binding: Ty) -> Ty {
     if !binding.is_nullable()
         && !binding.is_platform_nullable()
-        && binding.is_reference()
+        && (binding.is_reference() || binding.scalar_value_repr().is_some())
         && !binding.is_ty_param()
     {
         Ty::platform_nullable(binding)

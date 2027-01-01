@@ -1715,7 +1715,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         symbol: &KlibIrSymbol,
         supertypes: &[Ty],
         declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
-        property: bool,
+        accessor: Option<crate::libraries::KlibAccessorRole>,
     ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         let signature = match &symbol.signature {
             KlibIrSignature::Public(public) => KlibDeclarationSignature::Public(public.clone()),
@@ -1746,7 +1746,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 self.sources.declarations,
                 self.sources.bodies,
                 supertypes,
-                property,
+                accessor,
                 &|sub, owner| self.applied_supertype(sub, owner),
             )? {
                 overrides.push(record);
@@ -2656,11 +2656,11 @@ impl<'s> Linker<'_, 's> {
         if let Some(receiver) = header.value_receiver() {
             self.member_receivers.insert(identity.clone(), receiver);
         }
-        if let Some(singleton) = selected.and_then(KlibBodyCallable::singleton_dispatch) {
+        if let Some(singleton) = selected.and_then(KlibBodyCallable::published_receiver) {
             self.authenticated_singleton_dispatches
                 .insert(identity.clone(), singleton);
         }
-        if let Some(classifier) = selected.and_then(KlibBodyCallable::singleton_classifier) {
+        if let Some(classifier) = selected.and_then(KlibBodyCallable::published_classifier) {
             self.authenticated_singleton_classifiers
                 .insert(identity.clone(), classifier);
         }
