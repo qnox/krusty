@@ -317,19 +317,23 @@ fn receiver_validated_projected_formals(
     validated
 }
 
+/// The array classifier an input is, looking through the bound of a type parameter or variable:
+/// `None` for an input no array can stand in for, such as an unbounded `T` or a captured type
+/// (`CapturedType(out Array<…>)`, which kotlinc does not map whole onto a vararg parameter).
+fn array_classifier(ty: Ty) -> Option<Ty> {
+    match ty.non_null().kind() {
+        TyKind::TyParam(_, bound) | TyKind::Var(_, bound) | TyKind::PlatformNullable(bound) => {
+            array_classifier(bound)
+        }
+        TyKind::Obj(..) if ty.non_null().is_array() => Some(ty.non_null()),
+        _ => None,
+    }
+}
+
 /// Whether an expected input can supply a whole vararg array: it must be the declared array's own
 /// classifier (`Array<out E>` takes an `Array<…>`; `IntArray` takes an `IntArray`). Any other
 /// input, including a primitive array against `Array<out E>`, is one collected vararg element.
 fn same_array_classifier(actual: Ty, declared: Ty) -> bool {
-    fn array_classifier(ty: Ty) -> Option<Ty> {
-        match ty.non_null().kind() {
-            TyKind::TyParam(_, bound) | TyKind::Var(_, bound) | TyKind::PlatformNullable(bound) => {
-                array_classifier(bound)
-            }
-            TyKind::Obj(..) if ty.non_null().is_array() => Some(ty.non_null()),
-            _ => None,
-        }
-    }
     match (array_classifier(actual), array_classifier(declared)) {
         (Some(actual), Some(declared)) => match (actual.kind(), declared.kind()) {
             (TyKind::Obj(actual, _), TyKind::Obj(declared, _)) => actual == declared,
@@ -387,7 +391,15 @@ impl TypeVariableInputs {
 
     /// The type-variable inputs of `declared`, the call's declared parameter type with only its
     /// receiver's type arguments substituted.
-    pub(super) fn of_declared(declared: Ty) -> Self {
+    ///
+    /// Only a variable the call itself declares is one (`own_formals`): a type parameter in the
+    /// declared input is a receiver's type argument already substituted by an enclosing
+    /// declaration's own type parameter otherwise. `None` for a call whose formals are not known
+    /// separately, where every type parameter is the call's own.
+    pub(super) fn of_declared(
+        declared: Ty,
+        own_formals: Option<&[crate::types::TyParamName]>,
+    ) -> Self {
         let TyKind::Fun(function) = declared.non_null().kind() else {
             return Self::NONE;
         };
@@ -396,11 +408,11 @@ impl TypeVariableInputs {
             .iter()
             .take(u64::BITS as usize)
             .enumerate()
-            .filter(|(_, input)| {
-                matches!(
-                    input.non_null().kind(),
-                    TyKind::TyParam(..) | TyKind::Var(..)
-                )
+            .filter(|(_, input)| match input.non_null().kind() {
+                TyKind::TyParam(name, _) | TyKind::Var(name, _) => {
+                    own_formals.is_none_or(|formals| formals.contains(&name))
+                }
+                _ => false,
             })
             .fold(0, |bits, (index, _)| bits | 1 << index);
         Self(bits)
@@ -1034,13 +1046,17 @@ impl<F: FnMut(Ty, Ty) -> bool> ParameterPlan<'_, F> {
     }
 
     fn whole_vararg_array_fits(&mut self, actual: Ty, target: Ty) -> bool {
-        self.fits(actual, target)
-            || (actual.is_reference_array()
-                && target.is_reference_array()
-                && actual
-                    .array_read_elem()
-                    .zip(target.array_read_elem())
-                    .is_some_and(|(actual, target)| self.fits(actual, target)))
+        // An input that is no array (an enclosing declaration's unbounded `T`) is one collected
+        // element: a whole array needs a value that is an array, which a type parameter's bound
+        // would have to promise. A still-unfixed variable of the call may become one.
+        (matches!(actual.non_null().kind(), TyKind::Var(..)) || array_classifier(actual).is_some())
+            && (self.fits(actual, target)
+                || (actual.is_reference_array()
+                    && target.is_reference_array()
+                    && actual
+                        .array_read_elem()
+                        .zip(target.array_read_elem())
+                        .is_some_and(|(actual, target)| self.fits(actual, target))))
     }
 
     fn map_from(&mut self, target: usize, value: usize, out: &mut Vec<AdaptedRefArgument>) -> bool {
@@ -1518,16 +1534,32 @@ mod tests {
     fn a_bare_or_nullable_formal_input_is_a_type_variable_input() {
         let t = formal("call:T");
         let declared = Ty::fun(vec![t, Ty::nullable(t), Ty::array(t), Ty::String], Ty::Int);
-        let inputs = TypeVariableInputs::of_declared(declared);
+        let inputs = TypeVariableInputs::of_declared(declared, None);
         assert_eq!(
             (0..5).map(|index| inputs.has(index)).collect::<Vec<_>>(),
             [true, true, false, false, false]
         );
         assert_eq!(
-            TypeVariableInputs::of_declared(Ty::nullable(declared)),
+            TypeVariableInputs::of_declared(Ty::nullable(declared), None),
             inputs
         );
-        assert_eq!(TypeVariableInputs::of_declared(t), TypeVariableInputs::NONE);
+        assert_eq!(
+            TypeVariableInputs::of_declared(t, None),
+            TypeVariableInputs::NONE
+        );
+    }
+
+    #[test]
+    fn an_enclosing_declarations_type_parameter_is_not_a_variable_of_the_call() {
+        let own = formal("call:R");
+        let outer = formal("outer:T");
+        let declared = Ty::fun(vec![outer, own], Ty::Int);
+        let own_formals = [crate::types::TyParamName::new("call:R")];
+        let inputs = TypeVariableInputs::of_declared(declared, Some(&own_formals));
+        assert_eq!(
+            (0..2).map(|index| inputs.has(index)).collect::<Vec<_>>(),
+            [false, true]
+        );
     }
 
     #[test]
@@ -1706,5 +1738,60 @@ mod tests {
             true,
             |actual, target| actual == target || (actual == animal && target == enum_animal),
         ));
+    }
+
+    #[test]
+    fn a_captured_array_input_does_not_supply_a_whole_vararg_array() {
+        let strings = Ty::array(Ty::String);
+        let captured = Ty::captured_argument(
+            crate::types::CaptureId(1),
+            Ty::out_projection(strings),
+            Ty::nullable(Ty::obj("kotlin/Any")),
+            crate::types::CaptureOrigin {
+                classifier: crate::types::TypeName::from("Holder"),
+                argument: 0,
+            },
+        );
+        assert_eq!(array_classifier(strings), Some(strings));
+        assert_eq!(array_classifier(formal("outer:T")), None);
+        assert_eq!(array_classifier(captured), None);
+
+        let string_vararg = CallSig {
+            vararg: true,
+            vararg_index: Some(0),
+            ..CallSig::default()
+        };
+        let same_type = |actual, target| actual == target;
+        assert_eq!(
+            plain_parameter_plan(&[strings], &string_vararg, &[strings], same_type),
+            Some(vec![AdaptedRefArgument::Vararg {
+                values: vec![0],
+                whole_array: true,
+                mapped_whole: false,
+                default_at_or_before: false,
+                array: strings,
+            }])
+        );
+        assert_eq!(
+            plain_parameter_plan(&[strings], &string_vararg, &[captured], same_type),
+            None
+        );
+
+        let any_vararg_array = Ty::array(Ty::obj("kotlin/Any"));
+        assert_eq!(
+            plain_parameter_plan(
+                &[any_vararg_array],
+                &string_vararg,
+                &[captured],
+                |_, target| { target == Ty::obj("kotlin/Any") }
+            ),
+            Some(vec![AdaptedRefArgument::Vararg {
+                values: vec![0],
+                whole_array: false,
+                mapped_whole: false,
+                default_at_or_before: false,
+                array: any_vararg_array,
+            }])
+        );
     }
 }

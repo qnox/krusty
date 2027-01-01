@@ -440,3 +440,189 @@ fn which_objdump() -> Result<&'static str, ()> {
         .map(|_| "objdump")
         .map_err(|_| ())
 }
+
+#[test]
+fn foreign_calls_omit_lock_hand_off_only_for_direct_non_blocking_symbols() {
+    use krusty::backend::Backend as _;
+    use krusty::diag::DiagSink;
+    use krusty::features::Session;
+    use krusty::source::SourceInput;
+    use krusty_native::{Arch, CraneliftBackend, Entry, NativeTarget};
+
+    let target = NativeTarget::new(Arch::X86_64, krusty_native::Os::Linux);
+    let Some(stdlib) = krusty::toolchain::kotlin_stdlib_klib(
+        krusty::compilation_target::CompilationTarget::Native,
+    ) else {
+        assert!(
+            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+            "required Native stdlib KLIB is unavailable"
+        );
+        return;
+    };
+    if let Err(error) = krusty_native::cinterop::target_sysroot(target) {
+        panic!("the pinned Native sysroot is required: {error}");
+    }
+    let scratch = Scratch::new();
+    let header = scratch.0.join("calls.h");
+    std::fs::write(
+        &header,
+        "typedef struct { double x; double y; } Pair;\n\
+         int fast_add(int a, int b);\n\
+         int slow_call(int a);\n\
+         Pair fast_pair(double x, double y);\n\
+         Pair slow_pair(double x, double y);\n",
+    )
+    .expect("write header");
+    let definition = scratch.0.join("calls.def");
+    std::fs::write(
+        &definition,
+        "package = calls\nheaders = calls.h\nheaderFilter = calls.h\n",
+    )
+    .expect("write def");
+    let klib = scratch.0.join("calls.klib");
+    let built = Command::new(common::krusty_binary())
+        .arg("cinterop")
+        .arg("-target")
+        .arg(target.konan_name().expect("a Kotlin/Native target name"))
+        .arg("-def")
+        .arg(&definition)
+        .arg("-compiler-option")
+        .arg(format!("-I{}", scratch.0.display()))
+        .arg("-o")
+        .arg(&klib)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new())
+    );
+
+    let non_blocking: krusty::fx_hash::HashSet<String> = ["fast_add", "fast_pair"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let emit_objects = |source: &str| -> Vec<Vec<u8>> {
+        let (libraries, _imports) = krusty_native::NativeKlibInputs::open(
+            &[
+                krusty::klib_libraries::KlibLibraryInput::dependency(klib.clone()),
+                krusty::klib_libraries::KlibLibraryInput::platform_stdlib(
+                    stdlib.clone(),
+                    krusty::klib_libraries::KlibStdlibSemantics::Native,
+                ),
+            ],
+            target,
+            krusty::klib_libraries::KlibSignatureLink::default(),
+        )
+        .expect("open interop library")
+        .into_parts();
+        let inputs = [SourceInput::kotlin(source).with_file_stem("calls")];
+        let stems = ["calls".to_owned()];
+        let mut diags = DiagSink::new();
+        let backend = CraneliftBackend::new(target)
+            .with_entry(Entry::Box)
+            .with_non_blocking_c_functions(non_blocking.clone())
+            .verified();
+        let analysis = krusty::frontend::analyze_source_set_streaming(
+            &inputs,
+            krusty::frontend::PlatformProvider::new(
+                backend.compilation_target(),
+                Box::new(libraries),
+            ),
+            &Session::new(krusty::features::LangFeatures::from_environment(), "calls"),
+            &mut diags,
+        );
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+        assert_eq!(
+            diags.render_all(
+                &[("calls.kt", source)],
+                krusty::diag::DiagnosticNames::Hidden
+            ),
+            ""
+        );
+        artifacts
+            .into_iter()
+            .filter(|(name, _)| name.ends_with(".o"))
+            .map(|(_, bytes)| bytes)
+            .collect()
+    };
+    let references_lock_handoff = |objects: &[Vec<u8>]| -> bool {
+        let enter = b"\0kt_native_enter\0";
+        objects
+            .iter()
+            .any(|bytes| bytes.windows(enter.len()).any(|w| w == enter))
+    };
+
+    let cases = [
+        (
+            "direct non-blocking C call",
+            "@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)\n\
+             import calls.fast_add\n\
+             fun run(a: Int, b: Int): Int = fast_add(a, b)\n\
+             fun box(): String = \"OK\"\n",
+            false,
+        ),
+        (
+            "direct blocking C call",
+            "@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)\n\
+             import calls.slow_call\n\
+             fun run(a: Int): Int = slow_call(a)\n\
+             fun box(): String = \"OK\"\n",
+            true,
+        ),
+        (
+            "direct non-blocking struct C call",
+            "@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)\n\
+             import calls.fast_pair\n\
+             import calls.Pair\n\
+             import kotlinx.cinterop.CValue\n\
+             fun run(x: Double, y: Double): CValue<Pair> = fast_pair(x, y)\n\
+             fun box(): String = \"OK\"\n",
+            false,
+        ),
+        (
+            "direct blocking struct C call",
+            "@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)\n\
+             import calls.slow_pair\n\
+             import calls.Pair\n\
+             import kotlinx.cinterop.CValue\n\
+             fun run(x: Double, y: Double): CValue<Pair> = slow_pair(x, y)\n\
+             fun box(): String = \"OK\"\n",
+            true,
+        ),
+        (
+            "indirect scalar C call",
+            "@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)\n\
+             import kotlinx.cinterop.CFunction\n\
+             import kotlinx.cinterop.CPointer\n\
+             import kotlinx.cinterop.invoke\n\
+             fun run(fn: CPointer<CFunction<(Int) -> Int>>): Int = fn(1)\n\
+             fun box(): String = \"OK\"\n",
+            true,
+        ),
+        (
+            "indirect struct C call",
+            "@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)\n\
+             import calls.Pair\n\
+             import calls.fast_pair\n\
+             import kotlinx.cinterop.CFunction\n\
+             import kotlinx.cinterop.CPointer\n\
+             import kotlinx.cinterop.CValue\n\
+             import kotlinx.cinterop.invoke\n\
+             fun run(fn: CPointer<CFunction<(CValue<Pair>) -> Double>>): Double = fn(fast_pair(1.0, 2.0))\n\
+             fun box(): String = \"OK\"\n",
+            true,
+        ),
+    ];
+    for (label, source, expects_handoff) in cases {
+        let objects = emit_objects(source);
+        assert!(!objects.is_empty(), "{label}: lowered to an object");
+        assert_eq!(
+            references_lock_handoff(&objects),
+            expects_handoff,
+            "{label}"
+        );
+    }
+}

@@ -391,6 +391,7 @@ impl Parser<'_> {
                                 Span::new(lspan.lo, end.hi),
                             );
                             self.file.operator_token_spans.insert(lhs.0, range_token);
+                            self.file.membership_token_spans.insert(lhs.0, membership);
                         }
                         None => {
                             // `value in container` → `container.contains(value)`.
@@ -501,6 +502,11 @@ impl Parser<'_> {
                         Span::new(lspan.lo, rspan.hi),
                     );
                     self.file.infix_calls.insert(lhs.0);
+                    if matches!(self.file.expr(rhs), Expr::Lambda { .. })
+                        && !self.parenthesized_expressions.contains(&rhs.0)
+                    {
+                        self.file.lambda_only_calls.insert(lhs.0);
+                    }
                     continue;
                 }
             }
@@ -1032,6 +1038,11 @@ impl Parser<'_> {
                             self.file.expr(old),
                             Expr::Call { .. } | Expr::SafeCall { .. }
                         );
+                    // The lambda is the whole argument list: the callee is no call yet, or a safe
+                    // call `recv?.name` written without a `(…)` list.
+                    let bare_trailing_lambda = !self.parenthesized_expressions.contains(&old.0)
+                        && (!append_to_existing_call
+                            || matches!(self.file.expr(old), Expr::SafeCall { args: None, .. }));
                     let has_named_parenthesized_args =
                         append_to_existing_call && self.file.call_arg_names.contains_key(&old.0);
                     let close_paren_end = match (self.file.expr(old), has_named_parenthesized_args)
@@ -1124,6 +1135,9 @@ impl Parser<'_> {
                     // Mark this call as having a SYNTACTIC trailing lambda so default-omission lowering
                     // binds it to the callee's LAST parameter (preceding gaps take defaults).
                     self.file.call_has_trailing_lambda.insert(lhs.0);
+                    if bare_trailing_lambda {
+                        self.file.lambda_only_calls.insert(lhs.0);
+                    }
                     if let Some(close_paren_end) = close_paren_end {
                         self.file
                             .trailing_call_close_paren_ends
@@ -1603,7 +1617,7 @@ impl Parser<'_> {
                 self.skip_semicolons();
                 self.expect(TokenKind::Colon, "':'");
                 self.skip_semicolons();
-                let ty = self.parse_type();
+                let ty = self.parse_declared_type();
                 self.skip_semicolons();
                 // A trailing comma is allowed (`catch (e: E,)`), matching Kotlin's parameter lists.
                 if self.eat(TokenKind::Comma) {
@@ -1664,7 +1678,7 @@ impl Parser<'_> {
                 let name = self.ident_or_error("variable name");
                 let name_span = self.declaration_name_span;
                 let ty = if self.eat(TokenKind::Colon) {
-                    Some(self.parse_type())
+                    Some(self.parse_declared_type())
                 } else {
                     None
                 };
@@ -1837,6 +1851,7 @@ impl Parser<'_> {
                 self.bump(); // '!'
             }
             let membership = Span::new(start.lo, self.tok().span.hi);
+            let token = membership;
             self.bump(); // 'in'
             self.skip_semicolons();
             let rstart = self.parse_bp(9);
@@ -1871,6 +1886,7 @@ impl Parser<'_> {
                     self.file
                         .operator_token_spans
                         .insert(membership.0, range_token);
+                    self.file.membership_token_spans.insert(membership.0, token);
                     membership
                 }
                 None => {

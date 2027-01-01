@@ -166,3 +166,43 @@ fn a_parent_without_a_primary_constructor_keeps_its_initialized_elements_optiona
     let krusty = fixture.krusty("main", &sources, &runtime, &switches);
     assert_same_classes_and_box(&reference, &krusty, &runtime);
 }
+
+const GENERIC_PARENTS: &str = "package gen\n\
+                               import kotlinx.serialization.Serializable\n\
+                               @Serializable\n\
+                               open class Holder<T>(val value: T, var extra: T? = null)\n\
+                               @Serializable\n\
+                               open class Middle<A, B>(val a: A, val b: B) : Holder<List<B>>(listOf(b))\n";
+
+const GENERIC_MAIN: &str = "import kotlinx.serialization.Serializable\n\
+                            import kotlinx.serialization.json.Json\n\
+                            @Serializable\n\
+                            class Text(val n: Int) : gen.Holder<String>(\"s\")\n\
+                            @Serializable\n\
+                            class Chained : gen.Middle<String, Int>(\"q\", 1)\n\
+                            fun box(): String {\n\
+                            \x20   val text = Json.encodeToString(Text.serializer(), Text(2))\n\
+                            \x20   if (text != \"{\\\"value\\\":\\\"s\\\",\\\"n\\\":2}\") return text\n\
+                            \x20   val chained = Json.encodeToString(Chained.serializer(), Chained())\n\
+                            \x20   if (chained != \"{\\\"value\\\":[1],\\\"a\\\":\\\"q\\\",\\\"b\\\":1}\") return chained\n\
+                            \x20   val back = Json.decodeFromString(Chained.serializer(), \"{\\\"value\\\":[2,3],\\\"extra\\\":[4],\\\"a\\\":\\\"z\\\",\\\"b\\\":5}\")\n\
+                            \x20   return if (back.value == listOf(2, 3) && back.extra == listOf(4) && back.a == \"z\" && back.b == 5) \"OK\" else \"back\"\n\
+                            }\n";
+
+/// A generic superclass's elements are inherited at the subclass's type arguments, through a
+/// second generic superclass too.
+#[test]
+fn subclasses_of_a_sibling_file_generic_parent_substitute_their_type_arguments() {
+    let (plugin, mut runtime) = plugin_and_runtime()
+        .expect("the serialization plugin and runtime must be available to this regression");
+    runtime.push(
+        krusty::toolchain::serialization_json_jar()
+            .expect("kotlinx-serialization-json must be available to this regression"),
+    );
+    let switches = vec![format!("-Xplugin={}", plugin.display())];
+    let fixture = PluginFixture::new("serializable-generic-parent-same-module");
+    let sources = [("Parents.kt", GENERIC_PARENTS), ("Main.kt", GENERIC_MAIN)];
+    let reference = fixture.kotlinc("main", &sources, &runtime, &switches);
+    let krusty = fixture.krusty("main", &sources, &runtime, &switches);
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
+}
