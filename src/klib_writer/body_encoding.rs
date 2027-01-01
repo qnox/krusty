@@ -10,7 +10,7 @@ use super::body_tree::{
 };
 use super::ir_tables::{
     lattice, symbol, IrTables, ParameterNames, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL, FIELD_SYMBOL,
-    FUNCTION_SYMBOL, RETURNABLE_BLOCK_SYMBOL, VALUE_PARAMETER_SYMBOL,
+    FUNCTION_SYMBOL, PROPERTY_SYMBOL, RETURNABLE_BLOCK_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::IrConst;
@@ -418,6 +418,15 @@ impl<'t> BodyEncoder<'t> {
                 }
                 41
             }
+            BodyKind::DelegatedPropertyReference { property, getter } => {
+                let signature = self.tables.public_signature(property);
+                operation.field_varint(2, symbol(signature, PROPERTY_SYMBOL));
+                let getter = self.local_function(body, getter);
+                operation.field_message(3, &getter);
+                let origin = self.tables.string("PROPERTY_REFERENCE_FOR_DELEGATE");
+                operation.field_varint(5, u64::from(origin));
+                42
+            }
             BodyKind::LambdaReturn { lambda, value } => {
                 operation.field_varint(1, self.lambdas[lambda]);
                 let value = self.expression(body, *value);
@@ -613,7 +622,11 @@ impl<'t> BodyEncoder<'t> {
             let mut encoded = Pb::new();
             encoded.field_message(1, &base);
             encoded.field_varint(2, lattice(name, ty));
-            function_base.repeated_message(6, &encoded);
+            if index == 0 && lambda.extension_receiver {
+                function_base.field_message(5, &encoded);
+            } else {
+                function_base.repeated_message(6, &encoded);
+            }
         }
         let enclosing_declaration = self.local_function_owner;
         if enclosing_declaration.is_some() {
@@ -710,6 +723,7 @@ mod tests {
             parameter_names: Vec::new(),
             id,
             name: "<anonymous>".to_string(),
+            extension_receiver: false,
             parameters: Vec::new(),
             result: Ty::Unit,
             statements,
@@ -812,6 +826,7 @@ mod tests {
                 parameter_names: Vec::new(),
                 id: 0,
                 name: "<anonymous>".to_string(),
+                extension_receiver: false,
                 parameters: Vec::new(),
                 result: Ty::Unit,
                 statements: Vec::new(),
