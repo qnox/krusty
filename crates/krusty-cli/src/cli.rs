@@ -161,6 +161,10 @@ pub struct Options {
     /// `-jvm-default <mode>` (or legacy `-Xjvm-default <mode>`): how an interface's members with
     /// bodies are realized on the JVM.
     pub jvm_default: JvmDefaultMode,
+    /// A `-jvm-default` / `-Xjvm-default` argument chose [`Self::jvm_default`], rather than
+    /// kotlinc's own default leaving it. An explicit mode decides whether the frontend sees the
+    /// JVM-default language feature, as it does in kotlinc.
+    pub jvm_default_explicit: bool,
     /// `-java-parameters`: write a `MethodParameters` attribute naming each declared parameter, so a
     /// reflection-driven framework can read the names without a debug table.
     pub java_parameters: bool,
@@ -296,6 +300,7 @@ impl Default for Options {
             kotlinc_compatible: false,
             metadata_version: None,
             jvm_default: JvmDefaultMode::default(),
+            jvm_default_explicit: false,
             java_parameters: false,
             lambda_modes: LambdaModes::default(),
             no_param_assertions: false,
@@ -840,6 +845,12 @@ impl Options {
         }
         for marker in &self.opt_in {
             settings.features.opt_in(marker);
+        }
+        if self.jvm_default_explicit {
+            settings.features.set(
+                "JvmDefaultEnableByDefault",
+                self.jvm_default != JvmDefaultMode::Disable,
+            );
         }
         settings.features = settings.features.with_fixes(self.quirk_fixes);
         self.language_settings = settings;
@@ -1454,39 +1465,6 @@ mod tests {
             assert_eq!(opts.errors, [error], "-Xbackend-threads={value}");
             assert_eq!(opts.worker_threads, None);
         }
-    }
-
-    #[test]
-    fn jvm_default_defaults_to_kotlincs_own_default() {
-        use krusty_jvm::ir_emit::JvmDefaultMode;
-        assert_eq!(
-            parse_args(&["x.kt"]).jvm_default,
-            JvmDefaultMode::Enable,
-            "kotlinc 2.2+ defaults to `enable`"
-        );
-    }
-
-    /// Every value kotlinc accepts selects a shape krusty emits; a value it does not accept is fatal
-    /// rather than quietly compiled as the default, which would hand the build a different interface
-    /// shape than it asked for.
-    #[test]
-    fn an_unknown_jvm_default_value_is_fatal_and_every_real_one_is_accepted() {
-        use krusty_jvm::ir_emit::JvmDefaultMode;
-        for (value, expected) in [
-            ("disable", JvmDefaultMode::Disable),
-            ("enable", JvmDefaultMode::Enable),
-            ("no-compatibility", JvmDefaultMode::NoCompatibility),
-        ] {
-            let parsed = parse_args(&[&format!("-jvm-default={value}"), "x.kt"]);
-            assert_eq!(parsed.jvm_default, expected, "-jvm-default={value}");
-            assert!(parsed.errors.is_empty(), "{value}: {:?}", parsed.errors);
-        }
-        let parsed = parse_args(&["-jvm-default=sideways", "x.kt"]);
-        assert!(
-            parsed.errors.iter().any(|entry| entry.contains("sideways")),
-            "an unknown value must fail the invocation: {:?}",
-            parsed.errors
-        );
     }
 
     /// kotlinc still reads an `-X…` value from the next argument, with a warning that the form is

@@ -67,7 +67,6 @@ callableReference/property/extensionPropertyWithExtensionType.kt
 callableReference/property/kt12044.kt
 callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
-casts/asForConstants.kt
 casts/asSafeForConstants.kt
 casts/asUnit.kt
 casts/castToDefinitelyNotNullType.kt
@@ -109,14 +108,10 @@ contextParameters/functionalType.kt
 contextParameters/invokeMultipleContextParametersOfSameType.kt
 contextParameters/kt51290.kt
 contextParameters/kt66368.kt
-contextParameters/suspendContextParemetersWithExtension.kt
-contextParameters/suspendContextualWithExtension.kt
 contracts/kt45236.kt
 controlStructures/breakContinueInExpressions/inlineWithStack.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/continueInTryBlock.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/initializerBlock.kt
-controlStructures/forInArray/forInDoubleArrayWithUpcast.kt
-controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
 controlStructures/tryCatchInExpressions/splitTry.kt
 coroutines/32defaultParametersInSuspend.kt
@@ -189,7 +184,6 @@ coroutines/tailCallOptimizations/innerObjectRetransformation.kt
 coroutines/tailCallOptimizations/unit/overrideCrossinline.kt
 coroutines/tailCallOptimizations/wrapContinuation/multilineSuspendingCallWithDefaultParameterValue.kt
 coroutines/tailOperations/tailInlining.kt
-coroutines/unitTypeReturn/coroutineNonLocalReturn.kt
 coroutines/unitTypeReturn/inlineUnitFunction.kt
 coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
@@ -268,8 +262,6 @@ inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
 inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt60291b.kt
-inference/pcla/issues/kt63840b.kt
-inference/pcla/issues/kt63840c.kt
 inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
 inference/pcla/specialCallsWithLambdas.kt
@@ -320,7 +312,6 @@ inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/interfaceDelegation/kt38337.kt
 inlineClasses/interfaceDelegation/kt38337Generic.kt
-inlineClasses/iterateOverArrayOfInlineClassValuesGeneric.kt
 inlineClasses/jvmInline.kt
 inlineClasses/kt27096Generic.kt
 inlineClasses/kt27096_enum.kt

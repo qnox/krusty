@@ -49,6 +49,32 @@ impl Emitter<'_> {
         )
     }
 
+    /// kotlinc splices a library inline function's body and then reads its result at the call's
+    /// type, so a generic result typed as a scalar is unboxed, inside the call's frame, even when
+    /// nothing consumes it.
+    pub(super) fn unbox_library_inline_result(
+        &mut self,
+        block: u32,
+        value: u32,
+        code: &mut CodeBuilder,
+    ) {
+        if code.is_dead() || !self.ir.external_inline_expansions.contains(&block) {
+            return;
+        }
+        let Some(result) = self
+            .ir
+            .logical_type(block)
+            .map(|logical| super::ir_ty_to_jvm(&logical))
+            .filter(|result| result.is_jvm_scalar())
+        else {
+            return;
+        };
+        let physical = self.value_ty(value);
+        if physical.is_reference() {
+            self.adapt_physical_operand_for(value, physical, result, code);
+        }
+    }
+
     /// Pop the `words` a discarded statement pushed, and remember the line it was dropped on.
     fn drop_pushed_value(&mut self, statement: u32, words: i32, code: &mut CodeBuilder) {
         if words > 0 {
@@ -383,6 +409,9 @@ impl Emitter<'_> {
                 _ => {}
             }
         }
+        if self.emit_discarded_reference_read(expression, node, code) {
+            return;
+        }
         if self.emit_discarded_boxed_call(expression, node, code) {
             return;
         }
@@ -539,6 +568,67 @@ impl Emitter<'_> {
             return;
         }
         self.emit_discarding(operand, code);
+    }
+
+    /// A value the JVM holds as a reference is dropped as that reference: an unboxing exists only
+    /// for a consumer. An array element stays its wrapper, `!!` checks a generic call's erased
+    /// result, and a cast checks and casts without unboxing. `false`, having emitted nothing, for
+    /// anything else.
+    fn emit_discarded_reference_read(
+        &mut self,
+        expression: u32,
+        node: &IrExpr,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        if self.machine_suspensions.contains_key(&expression)
+            || self.transformed_result(expression).is_some()
+        {
+            return false;
+        }
+        if self.emit_retained_array_element(expression, code).is_some() {
+            code.pop();
+            return true;
+        }
+        match node {
+            IrExpr::NotNullAssert {
+                operand,
+                check: krusty::ir::NullCheck::Source,
+            } => {
+                let Some(call) = self.scalar_read_of_erased_call(*operand) else {
+                    return false;
+                };
+                self.emit_value(call, code);
+                code.dup();
+                let check = self.cw.methodref(
+                    "kotlin/jvm/internal/Intrinsics",
+                    "checkNotNull",
+                    "(Ljava/lang/Object;)V",
+                );
+                code.invokestatic(check, 1, 0);
+                code.pop();
+                true
+            }
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::CastNonNull,
+                ..
+            } if self.value_ty(expression).is_jvm_scalar() => {
+                let before = code.stack_height();
+                let inserted = self.erased_results.insert(expression);
+                self.emit_value(expression, code);
+                if inserted {
+                    self.erased_results.remove(&expression);
+                }
+                if !self.diverges(expression) && !code.is_dead() {
+                    match code.stack_height() - before {
+                        2 => code.pop2(),
+                        1 => code.pop(),
+                        _ => {}
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Kotlin's polymorphic signature lowering propagates a discarded result through its

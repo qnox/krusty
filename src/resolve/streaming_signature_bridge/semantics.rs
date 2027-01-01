@@ -1675,12 +1675,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                         );
                 let sam = crate::symbol_resolver::semantic_sam_signature(&source, target)
                     .expect("the SAM signature was just selected");
-                let shape = Ty::fun_with_shape(
-                    sam.params.clone(),
-                    sam.ret,
-                    sam.context_count,
-                    sam.has_receiver,
-                    sam.suspend,
+                let shape = crate::resolve::sam_constructors::sam_argument_shape(
+                    &source,
+                    &sam,
+                    expected.map(crate::fir::ResolvedTy::get),
                 );
                 return Ok(vec![crate::fir::SigCallArgumentExpectation::deferred(
                     crate::fir::ResolvedTy::new(shape).ok(),

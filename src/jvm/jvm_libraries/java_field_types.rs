@@ -58,12 +58,15 @@ impl JvmLibraries {
         &self,
         getter: &mut LibraryCallable,
         field: &FieldSig,
+        field_ty: Ty,
         class: &ClassInfo,
     ) {
         let warns = self
             .qualified_field(field, class)
             .is_some_and(|field| field.warns_nullable);
-        mark_field_read(getter, warns);
+        let guarded =
+            !class.meta.is_present() && java_field_read_is_guarded(field_ty, field.access, false);
+        mark_field_read(getter, warns, guarded);
     }
 
     /// The type an instance field of a Java class declares, from its `Signature`.
@@ -119,7 +122,21 @@ pub(super) fn parse_declared_concrete_field_gsig(
 }
 
 /// A Java field only warns that a read may be `null` where its qualifiers say so.
-pub(super) fn mark_field_read(getter: &mut LibraryCallable, warns_nullable: bool) {
-    getter.enhanced_result.marks =
-        crate::libraries::TypeEnhancement::NONE.with_use_warning(warns_nullable);
+pub(super) fn mark_field_read(getter: &mut LibraryCallable, warns_nullable: bool, guarded: bool) {
+    getter.enhanced_result.marks = crate::libraries::TypeEnhancement::new(guarded, Vec::new())
+        .with_use_warning(warns_nullable);
+}
+
+/// Whether kotlinc guards a read of a Java field where it is committed to a non-null type.
+///
+/// A field's qualifiers (`@NotNull`, a `@NullMarked` container) make its type rigid not-null, yet
+/// the read keeps the `EnhancedNullability` attribute that nothing has checked, so `fun f(): T =
+/// Holder.FIELD` asserts the value, where the same qualifier on a method result asserts nothing.
+/// An enum constant and a compile-time constant are never `null`.
+pub(super) fn java_field_read_is_guarded(ty: Ty, access: u16, has_constant: bool) -> bool {
+    !has_constant
+        && access & crate::jvm::classreader::ACC_ENUM == 0
+        && ty.is_reference()
+        && !ty.is_nullable()
+        && !ty.is_platform_nullable()
 }

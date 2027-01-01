@@ -90,7 +90,6 @@ sam/samWithAbstractToString3.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/innerClasses.kt
 secondaryConstructors/innerClassesInheritance.kt
-secondaryConstructors/localClasses.kt
 specialBuiltins/enumAsOrdinaled.kt
 stringTrim/stringTrim.kt
 syntheticAccessors/accessorForProtectedInvokeVirtual.kt

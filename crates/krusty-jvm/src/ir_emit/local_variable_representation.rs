@@ -36,6 +36,9 @@ pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
     if let Some(element) = spliced_cell_element(ir, declaration) {
         return crate::shared_captures::holder_ty(&element);
     }
+    if let Some(wrapper) = enhanced_scalar_elvis_wrapper(ir, declaration, semantic) {
+        return wrapper;
+    }
     let declared = ir
         .deferred_local_types
         .get(&declaration)
@@ -62,6 +65,33 @@ fn spliced_cell_element(ir: &IrFile, declaration: ExprId) -> Option<Ty> {
     matches!(ir.expr(*initializer), IrExpr::GetField { .. })
         .then(|| ir.shared_cell_element(*initializer))
         .flatten()
+}
+
+/// kotlinc's JVM type mapper keeps a primitive carrying `EnhancedNullability` at its wrapper
+/// (`java/lang/Integer` for `Int`). An elvis temporary over such a call therefore holds the
+/// wrapper reference so the null check runs against the Java result before unboxing.
+fn enhanced_scalar_elvis_wrapper(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Option<Ty> {
+    if !ir.elvis_temporaries.contains_key(&declaration) {
+        return None;
+    }
+    let wrapper = semantic.jvm_boxed_ref()?;
+    let IrExpr::Variable {
+        init: Some(initializer),
+        ..
+    } = ir.expr(declaration)
+    else {
+        return None;
+    };
+    let produced = match ir.expr(*initializer) {
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } => *arg,
+        _ => *initializer,
+    };
+    let physical = ir.physical_type(produced)?;
+    (ir.is_enhanced_value(produced) && ir_ty_to_jvm(&physical).is_reference()).then_some(wrapper)
 }
 
 /// A safe cast snapshots an object cell's field before testing it, without narrowing that field
@@ -419,6 +449,7 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
+        self.record_suspension_result_temporary(index, named, initializer);
         // The checked value is the initializer itself, or the same value under the declared
         // type's coercion.
         self.declared_assertion = initializer.and_then(|initializer| {
@@ -730,6 +761,7 @@ impl Emitter<'_> {
         }
         let mut stored = Vec::with_capacity(operands.len());
         for &(declaration, index, semantic_ty, initializer, named) in &operands {
+            self.record_suspension_result_temporary(index, named, Some(initializer));
             // The body's own table restates a line before this operand, and the inliner copies it.
             if !stored.is_empty() {
                 if let Some(frame) = self
@@ -1218,6 +1250,24 @@ impl Emitter<'_> {
             if let Some((call, slot)) = self.erased_scalar_result(initializer) {
                 self.emit_deferred_coercion(initializer, call, code);
                 return PendingInitializerAdaptation::Slot(slot);
+            }
+            if slot_ty.is_reference() {
+                if let IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } = self.ir.expr(initializer)
+                {
+                    if self.ir.is_enhanced_value(*arg)
+                        && self
+                            .ir
+                            .physical_type(*arg)
+                            .is_some_and(|physical| ir_ty_to_jvm(&physical).is_reference())
+                    {
+                        self.emit_deferred_coercion(initializer, *arg, code);
+                        return PendingInitializerAdaptation::Slot(self.value_ty(*arg));
+                    }
+                }
             }
             if let Some((arg, type_operand)) =
                 self.deferrable_initializer_coercion(initializer, code.stack_height())

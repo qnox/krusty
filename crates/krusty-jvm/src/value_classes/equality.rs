@@ -23,13 +23,159 @@
 //! a data class's through this pass, a value class's where its `equals-impl` is built, since the
 //! pass does not visit a generated static.
 
-use super::{desc, erase, Repr, ReprCtx, Under};
+use super::{desc, erase, is_ieee_fp, BoxOp, Repr, ReprCtx, Under};
 use krusty::ir::{
     Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile, IrIntrinsic, IrTypeOp, IrValueClassAnyMember,
     ValueClassAdapter,
 };
 use krusty::libraries::InlineKind;
 use krusty::types::{type_name, wk, Ty, TypeName};
+
+/// What one `==`/`!=` over a value class needs.
+pub(super) enum Decision {
+    /// A non-null value class against `null`: the answer is a constant (`!=` when `true`).
+    Vacuous(bool),
+    /// kotlinc's specialized comparison.
+    Specialized(Equality),
+    /// A boxed `areEqual`, with the operands that have to be boxed for it.
+    Box([Option<(ExprId, BoxOp)>; 2]),
+}
+
+/// How the `==`/`!=` at `id` compares, or `None` when `id` is not an equality.
+///
+/// kotlinc compares two values of the SAME value class by their unboxed underlying
+/// (`areEqual`/`icmp`), but a value class against ANY OTHER operand (`Any`, a different type) is
+/// compared BOXED, so the synthesized `equals` (with its `is X` type check) decides:
+/// `A("") == ""` must be `false`, not a raw `areEqual("","")`.
+///
+/// The built-in unsigned classes are value classes too. They are absent from the file-wide
+/// representation map, since their values travel as ordinary primitives, so they join it here and
+/// only where one of them meets a value that is not of its class.
+pub(super) fn decide(ctx: &ReprCtx<'_>, with_unsigned: &Under, id: ExprId) -> Option<Decision> {
+    let (op, l, r) = match ctx.exprs[id as usize] {
+        IrExpr::PrimitiveBinOp {
+            op: op @ (IrBinOp::Eq | IrBinOp::Ne),
+            lhs,
+            rhs,
+            ..
+        }
+        | IrExpr::Equality {
+            op: op @ (IrBinOp::Eq | IrBinOp::Ne),
+            lhs,
+            rhs,
+            ..
+        } => (op, lhs, rhs),
+        _ => return None,
+    };
+    let is_null = |e: ExprId| matches!(ctx.exprs[e as usize], IrExpr::Const(IrConst::Null));
+    // `vc == null` on a NON-NULL value class is vacuously `false` (`!=` → `true`), regardless of
+    // the underlying (a non-null `A(null)` is NOT null). kotlinc folds it to a constant.
+    let vc_side = if is_null(l) {
+        Some(r)
+    } else if is_null(r) {
+        Some(l)
+    } else {
+        None
+    };
+    if let Some(vc) = vc_side {
+        krusty::trace_compiler!(
+            "value_classes",
+            "value/null comparison expr {id} value={vc} {:?} repr={} nonnull={}",
+            &ctx.exprs[vc as usize],
+            match ctx.repr(vc) {
+                Repr::Unboxed(_) => "Unboxed",
+                Repr::Boxed(_) => "Boxed",
+                Repr::NotVc => "NotVc",
+            },
+            ctx.operand_nonnull(vc),
+        );
+        if matches!(ctx.repr(vc), Repr::Unboxed(_)) && ctx.operand_nonnull(vc) {
+            return Some(Decision::Vacuous(matches!(op, IrBinOp::Ne)));
+        }
+    }
+    let unsigned = ReprCtx {
+        under: with_unsigned,
+        ..*ctx
+    };
+    let ctx = if unsigned_meets_reference(&unsigned, l, r) {
+        &unsigned
+    } else {
+        ctx
+    };
+    if let Some(specialized) = specialize(ctx, l, r, matches!(op, IrBinOp::Ne)) {
+        return Some(Decision::Specialized(specialized));
+    }
+    let boxed = |a: ExprId, other: ExprId| {
+        let Repr::Unboxed(x) = ctx.repr(a) else {
+            return None;
+        };
+        // A `Float`/`Double` underlying uses IEEE TOTAL-ORDER equality (`NaN == NaN`,
+        // `0.0 != -0.0`), which the synthesized `equals`/`areEqual` path implements but a raw
+        // `dcmp`/`fcmp` does not — so box even a same-class pair to route through it.
+        // `kotlin_class_internal` (not `obj_internal`): the erased underlying arrives as a bare
+        // `Ty::Float`/`Ty::Double` variant, whose `obj_internal()` is `None` — which would miss
+        // the total-order case and leave a raw `fcmp`/`dcmp` in place.
+        let total_order = matches!(
+            ctx.under
+                .get(&x)
+                .map(|u| erase(u, ctx.under))
+                .and_then(|u| u.non_null().kotlin_class_internal()),
+            Some(fq_name) if is_ieee_fp(fq_name)
+        );
+        // "Same value class, same representation" — both UNBOXED. If the other side is BOXED (a
+        // nullable-`X` over a primitive, say), box this one too so both compare boxed
+        // (`areEqual` → `equals`), not a raw `icmp` of `LX;` against the underlying.
+        let same_vc = !total_order && matches!(ctx.repr(other), Repr::Unboxed(o) if o == x);
+        // A non-null operand boxes directly; a possibly-null one (`A?` over a reference) boxes
+        // null-safely (`a == null ? null : box-impl(a)`) so the ctor null-check isn't hit. Either
+        // way `areEqual` then runs the synthesized `equals`.
+        (!same_vc && !is_null(other)).then(|| (a, ctx.box_op(a, x)))
+    };
+    Some(Decision::Box([boxed(l, r), boxed(r, l)]))
+}
+
+/// Whether one operand is a built-in unsigned value and the other is a reference that is not of
+/// its class. Two values of one unsigned class compare as their primitive carriers, which needs no
+/// realization. The other operand has to be known to be a reference: an unsigned result that
+/// nothing classifies (`a and b`) must not pass for one.
+fn unsigned_meets_reference(ctx: &ReprCtx<'_>, left: ExprId, right: ExprId) -> bool {
+    let class = |id| match ctx.repr(id) {
+        Repr::Unboxed(x) | Repr::Boxed(x) => Some(x),
+        Repr::NotVc => None,
+    };
+    let is_null = |id: ExprId| matches!(ctx.exprs[id as usize], IrExpr::Const(IrConst::Null));
+    let meets = |value: ExprId, other: ExprId| {
+        class(value).is_some_and(|x| {
+            is_builtin_unsigned(x)
+                && class(other) != Some(x)
+                && (class(other).is_some() || is_reference_operand(ctx, other))
+        })
+    };
+    !is_null(left) && !is_null(right) && (meets(left, right) || meets(right, left))
+}
+
+/// Whether the declared or recorded type of the value at `id` is a reference.
+fn is_reference_operand(ctx: &ReprCtx<'_>, id: ExprId) -> bool {
+    let ty = match &ctx.exprs[id as usize] {
+        IrExpr::GetValue(slot) => ctx.slots.get(slot).copied(),
+        IrExpr::GetStatic(index) => ctx.types.static_type(*index),
+        IrExpr::RefGet { elem, .. } => Some(*elem),
+        IrExpr::PropertyRead { ty, .. } | IrExpr::InvokeFunction { ret: ty, .. } => Some(*ty),
+        IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion | IrTypeOp::Cast | IrTypeOp::CastNonNull,
+            type_operand,
+            ..
+        } => Some(*type_operand),
+        _ => ctx.types.get(&id),
+    };
+    ty.is_some_and(Ty::is_reference)
+}
+
+fn is_builtin_unsigned(class: TypeName) -> bool {
+    [Ty::UByte, Ty::UShort, Ty::UInt, Ty::ULong]
+        .into_iter()
+        .any(|ty| ty.kotlin_class_internal() == Some(class))
+}
 
 /// The specialized comparison chosen for one `==`/`!=`, `equals` call, or generated property
 /// comparison.
@@ -90,25 +236,7 @@ fn carrier_type(ctx: &ReprCtx<'_>, value_class: TypeName, nullable: bool) -> Opt
     })
 }
 
-/// The specialization kotlinc applies to the `==`/`!=` at `id`, if any.
-pub(super) fn specialize(ctx: &ReprCtx<'_>, id: ExprId) -> Option<Equality> {
-    let (negate, lhs, rhs) = match ctx.exprs[id as usize] {
-        IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } | IrExpr::Equality { op, lhs, rhs, .. }
-            if matches!(op, IrBinOp::Eq | IrBinOp::Ne) =>
-        {
-            (matches!(op, IrBinOp::Ne), lhs, rhs)
-        }
-        _ => return None,
-    };
-    specialize_operands(ctx, lhs, rhs, negate)
-}
-
-fn specialize_operands(
-    ctx: &ReprCtx<'_>,
-    lhs: ExprId,
-    rhs: ExprId,
-    negate: bool,
-) -> Option<Equality> {
+fn specialize(ctx: &ReprCtx<'_>, lhs: ExprId, rhs: ExprId, negate: bool) -> Option<Equality> {
     if is_null(ctx, lhs) || is_null(ctx, rhs) {
         return None;
     }
@@ -220,7 +348,7 @@ pub(super) fn unboxed_property_comparison(
 /// The specialization of the property comparison a generated `equals` makes at `id`.
 pub(super) fn specialize_generated_property(ctx: &ReprCtx<'_>, id: ExprId) -> Option<Equality> {
     let (left, right) = generated_property_operands(&ctx.exprs[id as usize])?;
-    specialize_operands(ctx, left, right, false)
+    specialize(ctx, left, right, false)
 }
 
 fn generated_property_operands(expression: &IrExpr) -> Option<(ExprId, ExprId)> {

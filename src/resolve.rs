@@ -324,7 +324,8 @@ pub(crate) use import_diagnostics::{check_import_deprecations, check_module_impo
 pub(crate) mod equality_bounds;
 use equality_bounds::equality_types_compatible;
 mod integer_constants;
-mod interface_delegate_calls;
+pub(crate) mod interface_delegate_calls;
+pub use interface_delegate_calls::CheckedInterfaceDelegate;
 mod interface_delegation;
 mod intersection_inference;
 pub(crate) use intersection_inference::SelectedGenericCall;
@@ -349,6 +350,7 @@ mod lexical_bindings;
 mod lexical_policies;
 mod library_constructor_failure;
 mod library_default_realization;
+mod literal_argument_adaptation;
 mod local_call_applicability;
 mod local_call_arguments;
 mod local_callable_reference_selection;
@@ -1570,7 +1572,7 @@ pub struct TypeInfo {
     pub enhanced_values: crate::fx_hash::HashSet<ExprId>,
     /// The calls each interface delegation's forwarders make on the delegate value, keyed by that
     /// value; see [`interface_delegate_calls`].
-    pub interface_delegate_calls: HashMap<ExprId, Box<[crate::fir::ResolvedDelegateMemberCalls]>>,
+    pub interface_delegate_calls: HashMap<ExprId, CheckedInterfaceDelegate>,
     /// Extension callables the checker resolved for a SYNTHESIZED call that has no source-call `ExprId` —
     /// a destructuring `componentN`, a `for`-loop `iterator`, a `+=` `plusAssign` — keyed by the receiver
     /// expression's `ExprId` (the destructured value / iterable / assignment target) and the operator
@@ -7733,10 +7735,10 @@ impl<'a> Checker<'a> {
                                 ) {
                                     return Ty::Error;
                                 }
-                                if self.reject_suspend_super_call(
-                                    m.suspend(),
+                                if self.reject_unsupported_super_call(
+                                    &m,
                                     &dispatch_receiver,
-                                    span,
+                                    call,
                                     &name,
                                 ) {
                                     return Ty::Error;
@@ -7815,10 +7817,10 @@ impl<'a> Checker<'a> {
                             ) {
                                 return Ty::Error;
                             }
-                            if self.reject_suspend_super_call(
-                                member.suspend(),
+                            if self.reject_unsupported_super_call(
+                                &member,
                                 &dispatch_receiver,
-                                span,
+                                call,
                                 &name,
                             ) {
                                 return Ty::Error;
@@ -12827,35 +12829,13 @@ impl<'a> Checker<'a> {
                 // A `kotlin.contracts.contract { … }` statement is erased metadata: it is never
                 // executed and produces no bytecode (kotlinc drops it). It is checked like any
                 // other call; the declaration its call selected decides that it is one.
-                let result = self.expr_statement(scope, e);
+                self.expr_statement(scope, e);
                 if self.selects_contract_intrinsic(e) {
                     self.check_contract_statement(
                         contract_declarations::BlockElement::Statement(s),
                         e,
                     );
                     self.stmt_lowers.insert(s, StmtLowering::Erased);
-                } else {
-                    // A successful unsafe cast is also a data-flow fact for a stable access path.
-                    // The cast expression itself retains its checked result/FIR operation, while
-                    // subsequent reads use the proven target (`a as () -> Unit; KRunnable(a)`). A
-                    // safe cast cannot establish this fact because it may evaluate to null.
-                    if let Expr::As {
-                        operand,
-                        nullable: false,
-                        ..
-                    } = self.file.expr(e)
-                    {
-                        if result != Ty::Error {
-                            if let Some(path) = self.expr_access_path(*operand) {
-                                if self
-                                    .stable_path_ty(scope, &path, self.span(*operand))
-                                    .is_some()
-                                {
-                                    self.apply_narrowings(scope, &[(path, result)], &[], false);
-                                }
-                            }
-                        }
-                    }
                 }
             }
             Stmt::LocalFun(f) => {
@@ -23218,15 +23198,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         c.report_unresolved_command_line_opt_ins();
     }
 
-    // Typealiases have no `Decl` node, so their declaration type-parameter annotations enter the
-    // same checker path explicitly at file scope. Capture discovery is a scratch expression pass;
-    // the authoritative check below owns annotation validation and folded values.
-    if !capture_discovery && !fragment.publishes_annotation_metadata() {
-        for &declaration_start in &file.type_alias_declaration_starts {
-            c.check_declaration_type_parameter_annotations(scope, declaration_start);
-        }
-    }
-
+    c.check_type_alias_file_annotations(scope, selected_declarations);
     if fragment.is_type_use_annotations() {
         c.check_owned_type_use_annotations(scope, None);
     }
@@ -24585,10 +24557,8 @@ struct Checker<'a> {
     enhanced_locals: enhanced_values::EnhancedLocals,
     flexible_values: declaration_publication::FlexibleValues,
     /// See [`TypeInfo::interface_delegate_calls`].
-    interface_delegate_calls: selected_external_members::SelectionTable<
-        ExprId,
-        Box<[crate::fir::ResolvedDelegateMemberCalls]>,
-    >,
+    interface_delegate_calls:
+        selected_external_members::SelectionTable<ExprId, CheckedInterfaceDelegate>,
     synthetic_ext_calls: HashMap<(ExprId, String), crate::libraries::LibraryCallable>,
     delegate_getvalue_targets:
         selected_external_members::SelectionTable<ExprId, DelegateGetValueTarget>,
@@ -28193,7 +28163,7 @@ impl<'a> Checker<'a> {
                 *selected
             }
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                let reported = self.report_rejected_delegation(
+                let reported = self.report_rejected_secondary_delegation(
                     scope,
                     arguments,
                     &candidates,
@@ -29271,7 +29241,8 @@ impl<'a> Checker<'a> {
         } else if runtime_target.is_reference() {
             Some(runtime_target)
         } else {
-            (target.is_numeric_or_char() || target == Ty::Boolean).then_some(target)
+            // A value type: a primitive, an unsigned integer or `Unit`.
+            (target != Ty::Error).then_some(target)
         }?;
         // A successful cast contributes an intersection with the path's existing stable type; it
         // never widens that type. In particular, evaluating `nonNull as T?` does not make later
@@ -29612,25 +29583,13 @@ impl<'a> Checker<'a> {
             return;
         }
         let is_anonymous_object = self.anonymous_lexical_scope.declarations.contains(&d);
-        if cl.is_singleton() && self.file.is_local_declaration(d) && !is_anonymous_object {
-            self.diags.error(
-                cl.span,
-                format!(
-                    "named object '{}' cannot be local. Try to use an anonymous object instead.",
-                    class_declaration_label(&cl.name)
-                ),
-            );
-        }
-        if cl.is_interface() && self.file.is_local_declaration(d) {
-            self.diags.error(
-                cl.span,
-                format!(
-                    "interface '{}' cannot be local. Try to use an anonymous object or abstract class instead.",
-                    class_declaration_label(&cl.name)
-                ),
-            );
-        }
-        self.check_member_declaration_rules(scope, cl, current_owner, is_anonymous_object);
+        self.check_member_declaration_rules(
+            scope,
+            cl,
+            current_owner,
+            is_anonymous_object,
+            self.file.is_local_declaration(d),
+        );
         // `@JvmField` changes only a target backend's physical property realization, but its Kotlin
         // declaration restrictions are frontend semantics. Validate them from resolved annotation
         // identities and finalized declaration types; the JVM pass may then assume a valid shape.
@@ -32640,90 +32599,14 @@ impl<'a> Checker<'a> {
             ))
         );
         if let Some(sam) = sam {
-            let sam_function = Ty::fun_with_shape(
-                sam.params.clone(),
-                sam.ret,
-                sam.context_count,
-                sam.has_receiver,
-                sam.suspend,
-            );
-            if self.callable_reference_types.get(&argument).copied() == Some(sam_function) {
-                if let Some(conversion) = self.sam_conversion_record(scope, argument, actual, sam) {
-                    self.resolved_sam_conversions.insert(argument, conversion);
-                }
-                return;
-            }
-            if self.callable_reference_adapts_to(scope, argument, sam_function) {
-                let recorded = self.sam_conversion_record(scope, argument, actual, sam);
-                self.expr_expected(scope, argument, sam_function);
-                if let Some(recorded) = recorded {
-                    self.resolved_sam_conversions.insert(argument, recorded);
-                }
-                return;
-            }
-            let function = self
-                .expression_function_type_for_sam(
-                    scope,
-                    argument,
-                    actual.non_null(),
-                    sam.params.len(),
-                    sam.suspend,
-                )
-                .unwrap_or(actual.non_null());
-            if matches!(self.file.expr(argument), Expr::Lambda { .. }) {
-                if self.report_written_lambda_parameter_mismatch(argument, sam_function) {
-                    return;
-                }
-                // Recheck the body if it has not been bound to the selected SAM inputs.
-                let parameters = sam.argument_parameters();
-                let checked = self.expr_types[argument.0 as usize].non_null();
-                let has_selected_inputs = matches!(checked.kind(), TyKind::Fun(signature)
-                    if signature.params == parameters
-                        && signature.context_count == sam.context_count
-                        && signature.has_receiver == sam.has_receiver
-                        && signature.suspend == sam.suspend);
-                let accepts_shape = matches!(sam_function.kind(), TyKind::Fun(signature)
-                    if self.contextual_lambda_accepts_function_shape(argument, signature));
-                if !has_selected_inputs && accepts_shape {
-                    self.check_lambda_with_sam_signature_labeled(
-                        scope,
-                        argument,
-                        &sam,
-                        implicit_lambda_label,
-                    );
-                    if let Some(conversion) =
-                        self.sam_conversion_record(scope, argument, actual, sam)
-                    {
-                        self.resolved_sam_conversions.insert(argument, conversion);
-                    }
-                    return;
-                }
-                let return_matches = function.fun_ret().is_some_and(|actual_return| {
-                    crate::symbol_resolver::sam_return_matches(
-                        &self.fed_source(),
-                        sam.ret,
-                        actual_return,
-                        true,
-                    )
-                });
-                if return_matches {
-                    if let Some(conversion) =
-                        self.sam_conversion_record(scope, argument, actual, sam)
-                    {
-                        self.resolved_sam_conversions.insert(argument, conversion);
-                    }
-                    return;
-                }
-                if self.report_open_sam_lambda_result_mismatch(scope, argument, function, &sam) {
-                    return;
-                }
-            } else if (!actual.is_nullable() || expected.admits_null())
-                && self.function_value_fits_selected_sam(argument, function, sam_function)
-                && !self.sam_argument_already_implements(argument, actual, expected)
-            {
-                if let Some(conversion) = self.sam_conversion_record(scope, argument, actual, sam) {
-                    self.resolved_sam_conversions.insert(argument, conversion);
-                }
+            if self.commit_selected_sam_argument(
+                scope,
+                argument,
+                expected,
+                actual,
+                sam,
+                implicit_lambda_label,
+            ) {
                 return;
             }
         }
