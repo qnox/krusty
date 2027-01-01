@@ -412,7 +412,11 @@ impl Checker<'_> {
                 });
         // A scalar smart cast is read as the scalar: the conditional joins its arms as that
         // primitive and boxes once, where a declared read would join them as the reference.
+        // `Any` fixes no branch type: kotlinc types the conditional by its branches' own types,
+        // so each read stays narrowed.
         if !declared_conditional
+            || matches!(expected.non_null().kind(), TyKind::Obj(name, _)
+                if crate::types::same(name, crate::types::wk::any()))
             || !actual.is_reference()
             || self.unnarrowed_read_path(branch, false).is_none()
         {
