@@ -968,7 +968,9 @@ impl Checker<'_> {
             None
         };
         let bindings = &member_bindings[candidate_index];
-        if !self.constructor_accessible(internal, &member) {
+        // A constructor is as invisible as its classifier: the candidate yields to every later
+        // tower level either way, as kotlinc's does.
+        if !self.constructor_accessible(internal, &member) || self.classifier_hidden(internal) {
             return Ok(LibraryConstructorSelection::Invisible(Box::new(
                 InvisibleConstructor {
                     owner: internal,
