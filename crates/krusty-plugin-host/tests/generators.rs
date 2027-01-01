@@ -8,7 +8,9 @@ mod support;
 
 use compilation::{session, stdlib};
 use krusty_plugin_api::ir::{
-    ClassName, Classifier, TypeArgument, TypeIdentity, TypeParameterOwner,
+    self, BodyIr, ClassIr, ClassName, Classifier, Constant, ConstructorIr, ExpressionIr,
+    ExpressionKind, FileIr, FunctionIr, ModuleIr, ParameterIr, Span, StatementIr, TypeArgument,
+    TypeIdentity, TypeParameterOwner,
 };
 use krusty_plugin_host::{
     provision_artifact, AnnotationHeader, AnnotationValue, ArtifactPin, ClassHeader, ClassKind,
@@ -74,7 +76,8 @@ fn callable(kind: MemberKind, simple: &str, ty: TypeIdentity) -> MemberHeader {
     }
 }
 
-const KEY: &str = "fixture.Key";
+/// The fixture's one declaration key, as the host names it.
+const KEY: &str = "fixture.Key#0";
 
 fn generated(header: MemberHeader) -> GeneratedCallable {
     GeneratedCallable {
@@ -281,6 +284,84 @@ fn generators_add_classes_members_and_top_level_callables() {
 
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
+fn an_ir_extension_finds_a_generated_function_by_its_declaration_key() {
+    let mut host = hosted_generator("bodies");
+    let mut thing = sent("Thing", ClassKind::Class, vec![]);
+    thing.annotations = vec![AnnotationHeader::bare(name("demo", &["Marker"]))];
+    let declarations = host
+        .fir_generate(&ModuleHeaders {
+            classes: vec![sent("Marker", ClassKind::Annotation, vec![]), thing],
+            callables: vec![],
+        })
+        .unwrap();
+    let [describe] = &declarations.members[..] else {
+        panic!("one generated member: {declarations:?}");
+    };
+
+    let span = Span { start: 14, end: 25 };
+    let function = FunctionIr {
+        span: Span::SYNTHETIC,
+        name: "describe".into(),
+        visibility: ir::Visibility::Public,
+        modality: ir::Modality::Final,
+        is_operator: false,
+        is_infix: false,
+        generated_by: Some(describe.callable.generated_by.clone()),
+        parameters: vec![ParameterIr {
+            span: Span::SYNTHETIC,
+            name: "prefix".into(),
+            ty: kotlin("String"),
+            annotations: vec![],
+        }],
+        return_type: kotlin("String"),
+        annotations: vec![],
+        body: None,
+    };
+    let module = ModuleIr {
+        files: vec![FileIr {
+            path: "/demo/Thing.kt".into(),
+            package: "demo".into(),
+            text: "package demo\n\nclass Thing\n".into(),
+            functions: vec![],
+            properties: vec![],
+            classes: vec![ClassIr {
+                span,
+                name: "Thing".into(),
+                outer: None,
+                companion: false,
+                kind: ir::ClassKind::Class,
+                visibility: ir::Visibility::Public,
+                modality: ir::Modality::Final,
+                super_types: vec![kotlin("Any")],
+                annotations: vec![],
+                constructor: Some(ConstructorIr {
+                    span,
+                    visibility: ir::Visibility::Public,
+                    parameters: vec![],
+                    annotations: vec![],
+                }),
+                functions: vec![function.clone()],
+                properties: vec![],
+            }],
+        }],
+    };
+
+    let mut expected = module.clone();
+    expected.files[0].classes[0].functions[0].body = Some(BodyIr {
+        span: Span::SYNTHETIC,
+        statements: vec![StatementIr::Expression(ExpressionIr {
+            span: Span::SYNTHETIC,
+            kind: ExpressionKind::Return(Box::new(ExpressionIr {
+                span: Span::SYNTHETIC,
+                kind: ExpressionKind::Constant(Constant::String("described".into())),
+            })),
+        })],
+    });
+    assert_eq!(host.generate(&module).unwrap(), expected);
+}
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
 fn a_generated_parameter_modifier_krusty_cannot_take_is_refused_by_name() {
     let mut host = hosted_generator("refuses");
     let module = ModuleHeaders {
@@ -356,10 +437,11 @@ fn metro_generates_a_factory_for_an_injected_class_and_a_graph_implementation() 
         .classes
         .iter()
         .map(|class| {
-            let key = class
-                .generated_by
+            // The number after `#` says which instance, which the order of requests decides.
+            let (key, _) = class.generated_by.rsplit_once('#').expect("a key token");
+            let key = key
                 .strip_prefix("dev.zacsweers.metro.compiler.fir.Keys$")
-                .unwrap_or(&class.generated_by);
+                .unwrap_or(key);
             (
                 class.name.clone(),
                 class.kind,

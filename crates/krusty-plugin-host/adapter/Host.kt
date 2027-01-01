@@ -34,7 +34,7 @@ import kotlin.system.exitProcess
  * the real stdout for frames. The protocol is `crates/krusty-plugin-host/src/protocol.rs`; keep the
  * two in step and bump [PROTOCOL] on any change.
  */
-const val PROTOCOL = 15
+const val PROTOCOL = 36
 
 private const val HELLO = 0
 private const val LOAD = 1
@@ -291,6 +291,7 @@ private class PluginSet(private val loader: URLClassLoader, private val resource
     /** Disposes the registrars' resources the way kotlinc's `Disposer` does, then closes the jars. */
     fun close() {
         try {
+            DeclarationKeys.clear()
             Disposer.dispose(resources)
         } finally {
             loader.close()
@@ -317,7 +318,7 @@ private var current: PluginSet? = null
 private fun load(entries: List<String>, registrars: List<String>, options: List<String>): Reply {
     unload()
     for (entry in entries) checkEntry(File(entry))
-    val loader = URLClassLoader(
+    val loader = PluginClassLoader(
         entries.map { File(it).toURI().toURL() }.toTypedArray(),
         CompilerPluginRegistrar::class.java.classLoader,
     )

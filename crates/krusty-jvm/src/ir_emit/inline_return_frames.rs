@@ -218,7 +218,17 @@ impl Emitter<'_> {
         within: impl FnOnce(&mut Self) -> R,
     ) -> R {
         self.inline_returns.lambda_bodies.push(kind);
+        let saved_condition = (kind == LambdaBody::Method).then(|| {
+            (
+                std::mem::replace(&mut self.inside_condition, false),
+                std::mem::replace(&mut self.inside_folded_elvis_safe_call, false),
+            )
+        });
         let result = within(self);
+        if let Some((inside_condition, inside_folded_elvis_safe_call)) = saved_condition {
+            self.inside_condition = inside_condition;
+            self.inside_folded_elvis_safe_call = inside_folded_elvis_safe_call;
+        }
         self.inline_returns.lambda_bodies.pop();
         result
     }
