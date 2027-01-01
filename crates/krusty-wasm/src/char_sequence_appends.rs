@@ -1,5 +1,5 @@
-//! `StringBuilder.append(CharSequence?)` and `append(CharSequence?, Int, Int)` on the runtime's
-//! builder, as each target's stdlib declares them. The ranged append's range check is the
+//! `StringBuilder.append(CharSequence?)`, `append(CharSequence?, Int, Int)` and the copy behind
+//! `insert(Int, CharSequence?)` on the runtime's builder, as each target's stdlib declares them. The ranged append's range check is the
 //! caller's: it throws Kotlin exceptions, which need the body's exception classes.
 //!
 //! Kotlin/Wasm JS appends the sequence's `toString()`. Kotlin/Wasm WASI copies its units instead:
@@ -25,6 +25,9 @@ pub(super) struct CharSequenceAppends {
     append: Option<u32>,
     /// `(builder, value: CharSequence?, start, end) -> builder`, once something appends a range.
     append_range: Option<u32>,
+    /// `(builder, index, value: CharSequence, length)`, once something inserts a sequence by its
+    /// units.
+    insert: Option<u32>,
 }
 
 /// The checked `CharSequence.length` and `CharSequence.get(Int)` members.
@@ -41,6 +44,7 @@ impl CharSequenceAppends {
             reads: None,
             append: None,
             append_range: None,
+            insert: None,
         }
     }
 
@@ -253,6 +257,63 @@ impl Runtime {
         let function = module.declare();
         module.define(function, Function { ty, locals, code });
         self.char_sequence_appends.append_range = Some(function);
+        Ok(function)
+    }
+
+    /// `(builder, index, value: CharSequence, length)`: `StringBuilder.insert` of a sequence that
+    /// is no `String`, on a target that copies its units. The caller has checked `index` and
+    /// `length`. The units from `index` on move up first and are counted only after the last read,
+    /// so a getter sees the builder at its old length, and one that throws leaves it at that
+    /// length. Each unit goes to the storage the builder had before its getter ran.
+    pub(super) fn insert_char_sequence(&mut self, module: &mut Module) -> Result<u32, String> {
+        if let Some(insert) = self.char_sequence_appends.insert {
+            return Ok(insert);
+        }
+        let reads = self.char_sequence_appends.reads.ok_or(MISSING_READS)?;
+        let get = self.objects.interfaces.stub(module, reads.get);
+        let builders = &self.string_builders;
+        let (builder, offset, value, end) = (0, 1, 2, 3);
+        let (index, units) = (4, 5);
+        let locals = vec![ValType::I32, ValType::reference(self.chars)];
+        let mut code = Code::default();
+        code.local_get(builder)
+            .local_get(offset)
+            .local_get(end)
+            .call(builders.open_gap);
+        code.block(BlockType::Empty)
+            .loop_(BlockType::Empty)
+            .local_get(index)
+            .local_get(end)
+            .op(GE_S32)
+            .br_if(1)
+            .local_get(builder)
+            .call(builders.units)
+            .local_set(units)
+            .local_get(units)
+            .local_get(offset)
+            .local_get(index)
+            .op(ADD32)
+            .local_get(value)
+            .local_get(index)
+            .call(get)
+            .call(builders.set_unit)
+            .local_get(index)
+            .i32_const(1)
+            .op(ADD32)
+            .local_set(index)
+            .br(0)
+            .end()
+            .end()
+            .local_get(builder)
+            .local_get(end)
+            .call(builders.count_units);
+        let ty = module.func_type(
+            vec![REFERENCE, ValType::I32, REFERENCE, ValType::I32],
+            vec![],
+        );
+        let function = module.declare();
+        module.define(function, Function { ty, locals, code });
+        self.char_sequence_appends.insert = Some(function);
         Ok(function)
     }
 
