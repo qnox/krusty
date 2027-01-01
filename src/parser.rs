@@ -14,6 +14,7 @@ use crate::types::Visibility;
 
 mod annotation_classes;
 mod annotation_values;
+mod anonymous_classes;
 mod anonymous_functions;
 mod class_recovery;
 pub(crate) mod comment_binding;
@@ -26,6 +27,7 @@ mod declaration_modifiers;
 mod declaration_names;
 mod declaration_stream;
 mod destructuring;
+mod enum_declaration;
 mod enum_entries;
 mod expressions;
 mod file_features;
@@ -45,9 +47,11 @@ mod qualified_type_arguments;
 mod qualified_type_name;
 mod return_labels;
 mod scripts;
+mod statement_separators;
 mod statements;
 mod superclass_references;
 mod syntax_features;
+pub(crate) mod type_alias_expansion;
 mod type_aliases;
 mod type_annotations;
 mod type_parameters;
@@ -322,9 +326,7 @@ fn hoist_local_classes(file: &mut File) {
                         );
                     }
                 }
-                // An enum entry's anonymous subclass is a real lexical classifier scope even though
-                // it has no standalone `Decl`. Preserve both its naming path and its exact classifier
-                // owner so a hoisted local class can see entry-local nested declarations.
+                // An entry's arguments are evaluated on its body classifier's lexical scope.
                 for entry in &c.enum_entries {
                     let entry_scope = format!("{}.{}", c.name, entry.name);
                     for expression in entry.args.iter().copied() {
@@ -336,52 +338,6 @@ fn hoist_local_classes(file: &mut File) {
                             Some(declaration),
                             &mut owners,
                         );
-                    }
-                    for method in &entry.methods {
-                        for default in method
-                            .params
-                            .iter()
-                            .filter_map(|parameter| parameter.default)
-                        {
-                            record(
-                                file,
-                                &FunBody::Expr(default),
-                                format!("{entry_scope}.{}", method.name),
-                                Some(entry_scope.clone()),
-                                Some(declaration),
-                                &mut owners,
-                            );
-                        }
-                        record(
-                            file,
-                            &method.body,
-                            format!("{entry_scope}.{}", method.name),
-                            Some(entry_scope.clone()),
-                            Some(declaration),
-                            &mut owners,
-                        );
-                    }
-                    for property in &entry.props {
-                        record_property(
-                            file,
-                            property,
-                            entry_scope.clone(),
-                            Some(entry_scope.clone()),
-                            Some(declaration),
-                            &mut owners,
-                        );
-                    }
-                    for step in &entry.init_order {
-                        if let crate::ast::ClassInit::Block(body) = step {
-                            record(
-                                file,
-                                &FunBody::Block(*body),
-                                entry_scope.clone(),
-                                Some(entry_scope.clone()),
-                                Some(declaration),
-                                &mut owners,
-                            );
-                        }
                     }
                 }
             }
@@ -521,105 +477,6 @@ fn local_class_stmts(file: &File, root: ExprId) -> Vec<StmtId> {
     out
 }
 
-type TypeAliasShapes = crate::fx_hash::HashMap<String, (Vec<String>, TypeRef)>;
-
-/// Replace every leaf reference to one of `params` in `ty` with the corresponding use-site type
-/// argument. The occurrence's nullability, variance, and source span stay on the substituted node:
-/// `MutableMap<in Y, X?>` keeps `in` and `?` after `Y` and `X` are replaced.
-fn substitute_type_alias_parameters(ty: &mut TypeRef, params: &[String], args: &[TypeRef]) {
-    if ty.fun_params.is_empty() && ty.name != "<fun>" && ty.targs.is_empty() {
-        if let Some(index) = params.iter().position(|param| *param == ty.name) {
-            let nullable = ty.nullable();
-            let span = ty.span;
-            *ty = args[index].clone();
-            ty.set_nullable(ty.nullable() || nullable);
-            ty.span = span;
-            return;
-        }
-    }
-    if let Some(argument) = &mut ty.arg {
-        substitute_type_alias_parameters(argument, params, args);
-    }
-    for argument in &mut ty.targs {
-        substitute_type_alias_parameters(argument, params, args);
-    }
-    for parameter in &mut ty.fun_params {
-        substitute_type_alias_parameters(parameter, params, args);
-    }
-}
-
-fn expand_type_alias_ref(
-    ty: &mut TypeRef,
-    aliases: &TypeAliasShapes,
-    depth: u32,
-    spellings: &mut HashMap<Span, TypeRef>,
-) {
-    if depth > 8 {
-        return;
-    }
-    if ty.fun_params.is_empty() && ty.name != "<fun>" {
-        if let Some((params, target)) = aliases.get(&ty.name) {
-            if ty.targs.len() == params.len() {
-                for argument in &mut ty.targs {
-                    expand_type_alias_ref(argument, aliases, depth + 1, spellings);
-                }
-                let nullable = ty.nullable();
-                // A USE-SITE PROJECTION belongs to the reference, not to the alias's target:
-                // `List<out Cargo>` must stay `out` after `Cargo` expands to `Payload`. The
-                // wholesale `*ty = expanded` below replaces the flags word, so carry these across
-                // exactly as nullability is carried.
-                let in_projection = ty.in_projection();
-                let out_projection = ty.out_projection();
-                let span = ty.span;
-                // The spelling this rewrite is about to destroy — its name and AS-SPELLED type
-                // arguments — kept for `@Metadata`'s `Type.abbreviated_type` (`File::alias_spellings`).
-                let spelled = ty.clone();
-                let mut expanded = target.clone();
-                if !params.is_empty() {
-                    substitute_type_alias_parameters(&mut expanded, params, &ty.targs);
-                }
-                *ty = expanded;
-                ty.set_nullable(ty.nullable() || nullable);
-                ty.set_projection(
-                    ty.in_projection() || in_projection,
-                    ty.out_projection() || out_projection,
-                );
-                ty.span = span;
-                expand_type_alias_ref(ty, aliases, depth + 1, spellings);
-                // AFTER the recursive expansion, so an alias chain records the OUTERMOST spelling:
-                // `typealias Chain = Cargo` used as `Chain` writes `Chain`, as kotlinc does.
-                spellings.insert(span, spelled);
-                return;
-            }
-        }
-    }
-    if let Some(argument) = &mut ty.arg {
-        expand_type_alias_ref(argument, aliases, depth + 1, spellings);
-    }
-    for argument in &mut ty.targs {
-        expand_type_alias_ref(argument, aliases, depth + 1, spellings);
-    }
-    for parameter in &mut ty.fun_params {
-        expand_type_alias_ref(parameter, aliases, depth + 1, spellings);
-    }
-}
-
-/// Fully expand aliases declared in `file` inside one declaration target. Resolution later binds the
-/// remaining classifier spellings through that declaration file's imports and scope.
-pub(crate) fn expanded_type_alias_target(
-    declarations: &[(String, Vec<String>, TypeRef)],
-    target: &TypeRef,
-    spellings: &mut HashMap<Span, TypeRef>,
-) -> TypeRef {
-    let aliases: TypeAliasShapes = declarations
-        .iter()
-        .map(|(name, params, target)| (name.clone(), (params.clone(), target.clone())))
-        .collect();
-    let mut expanded = target.clone();
-    expand_type_alias_ref(&mut expanded, &aliases, 0, spellings);
-    expanded
-}
-
 struct Parser<'a> {
     src: &'a str,
     /// The tokens the grammar reads: the lexer's tokens without physical line breaks. An explicit
@@ -661,6 +518,9 @@ struct Parser<'a> {
     /// position: the statement it parses keeps an inc/dec as its value instead of re-routing it to
     /// the statement path. Taken when that statement starts, so nested statements never see it.
     bare_branch_value: bool,
+    /// Annotations parsed before a destructuring entry, by the start of the entry's name, until
+    /// the declaration statement they annotate exists.
+    held_destructure_annotations: HashMap<u32, Vec<UseSiteAnnotation>>,
     /// Span of a `value` modifier consumed by the most recent declaration prefix. Class registration
     /// takes it before the class body is parsed, so a nested `value class` cannot overwrite it.
     value_modifier_span: Option<Span>,
@@ -677,6 +537,9 @@ struct Parser<'a> {
     /// direct, ordinary-expression args are kept (array/nested-annotation args record an empty vec), which
     /// is all an extension reading a value annotation (`@SerialName("x")`) needs.
     pending_annotation_args: Vec<Vec<ExprId>>,
+    /// The token index where each annotation or following modifier ends, to the `@` that opened
+    /// the modifier list it belongs to.
+    annotation_list_ends: crate::fx_hash::HashMap<usize, u32>,
     /// Context parameters parsed at a declaration prefix (`context(a: A)`), consumed by the next
     /// `parse_fun` (mirrors `pending_annotations`). Cleared when taken.
     pending_context_params: Vec<Param>,
@@ -825,11 +688,13 @@ impl<'a> Parser<'a> {
             newlines_insignificant: false,
             block_trailing_is_value: false,
             bare_branch_value: false,
+            held_destructure_annotations: HashMap::default(),
             value_modifier_span: None,
             external_modifier_spans: Vec::new(),
             lexical_type_parameters: LexicalTypeParameters::default(),
             pending_annotations: Vec::new(),
             pending_annotation_args: Vec::new(),
+            annotation_list_ends: Default::default(),
             pending_context_params: Vec::new(),
             in_expect_classifier: false,
             pending_context_span: None,
@@ -955,31 +820,6 @@ impl<'a> Parser<'a> {
         } else {
             self.report_missing_token(what);
             false
-        }
-    }
-    /// True when the current token is an explicit `;`. Used to detect an EMPTY loop body
-    /// (`while (c);`), which must not swallow the following statement as the body.
-    fn at_semicolon(&self) -> bool {
-        self.at(TokenKind::Semicolon)
-    }
-    /// Parse a loop body after the header's closing `)`. An explicit `;` is an EMPTY body (`while (c);`,
-    /// `for (…);`) — consumed here so the following statement is NOT mistaken for the body; otherwise the
-    /// body is the next statement/expression (possibly on the next line, so plain line breaks are skipped
-    /// first). `parse_branch` handles a bare statement body (`while (c) i++`), not just an expression.
-    fn parse_loop_body(&mut self) -> ExprId {
-        if self.at_semicolon() {
-            let sp = self.tok().span;
-            self.bump();
-            self.file.add_expr(
-                Expr::Block {
-                    stmts: Vec::new(),
-                    trailing: None,
-                },
-                sp,
-            )
-        } else {
-            self.skip_semicolons();
-            self.parse_branch(false)
         }
     }
     // ---- file / decls ----
@@ -1680,7 +1520,9 @@ impl<'a> Parser<'a> {
     fn parse_accessor_body(&mut self) -> FunBody {
         if self.eat(TokenKind::Eq) {
             self.skip_semicolons();
-            FunBody::Expr(self.parse_expr())
+            let expression = self.parse_expr();
+            self.eat(TokenKind::Semicolon);
+            FunBody::Expr(expression)
         } else if self.at(TokenKind::LBrace) {
             FunBody::Block(self.parse_block_expr(false))
         } else {
@@ -1845,180 +1687,6 @@ impl<'a> Parser<'a> {
         id
     }
 
-    /// `enum class Name { A, B, C }` — v0: simple entries (no constructor args, no class body).
-    fn parse_enum_inner(&mut self) -> ClassDecl {
-        let annotations = self.take_pending_annotations();
-        let annotation_args = self.take_pending_annotation_args();
-        let (context_params, rejected_context) = self.take_class_context_params();
-        let start = self.tok().span;
-        self.bump(); // 'enum'
-        self.bump(); // 'class'
-        let name = self.ident_or_error("enum name");
-        let name_span = self.declaration_name_span;
-        // Optional explicit `constructor` keyword and primary constructor:
-        // `enum class C constructor(val rgb: Int, …)`.
-        // The constructor may carry annotations and modifiers, and start on a later line.
-        let primary_constructor_prefix = self.parse_primary_constructor_prefix();
-        let mut ctor_open_offset = primary_constructor_prefix.open_offset;
-        if self.at(TokenKind::Ident) && self.keyword_text("constructor") {
-            if ctor_open_offset == 0 {
-                ctor_open_offset = self.tok().span.lo;
-            }
-            self.bump();
-        }
-        // `NL* primaryConstructor`: the parameter list may start on a later line.
-        if ctor_open_offset == 0 && self.at(TokenKind::LParen) {
-            ctor_open_offset = self.tok().span.lo;
-        }
-        let has_primary_ctor = self.at(TokenKind::LParen);
-        let (props, ctor_close_lo, primary_constructor_parameters_span) = if has_primary_ctor {
-            let parsed = self.parse_primary_constructor_parameters(false);
-            (parsed.parameters, parsed.close_lo, parsed.span)
-        } else {
-            (Vec::new(), 0, None)
-        };
-        let primary_constructor_signature_span = primary_constructor_parameters_span
-            .map(|params| Span::new(ctor_open_offset.min(params.lo), params.hi));
-        // Optional supertype list (`enum class E : I1, I2`): an enum may implement interfaces; the
-        // abstract members are satisfied by the enum's own methods or per-entry overrides. (An enum can't
-        // extend a class, so only the interface supertypes are kept.)
-        // Always enter the shared optional parser. Besides avoiding a declaration-specific colon
-        // branch, this lets enum headers honor the same `NL* ':'` grammar as class, interface, object,
-        // companion-object, and anonymous-object headers.
-        let enum_supertypes = self.parse_supertypes().supertypes;
-        let mut entries: Vec<AstEnumEntry> = Vec::new();
-        let mut methods = Vec::new();
-        // Enum body member properties (`enum class C { A; val x = … }`) and their initializer order.
-        let mut body_props: Vec<PropDecl> = Vec::new();
-        let mut init_order: Vec<ClassInit> = Vec::new();
-        // `companion object { … }` and `companion { … }` in the enum body (`enum class E { A; … }`).
-        let mut companions = companion_declarations::ClassifierCompanions::default();
-        let mut secondary_ctors: Vec<SecondaryCtor> = Vec::new();
-        let mut type_aliases = Vec::new();
-        if self.eat_optional_declaration_body_open() {
-            // `enum class E {; ... }` has no entries: a leading `;` ends the empty entry list.
-            let members_only = self.at(TokenKind::Semicolon);
-            self.skip_semicolons();
-            if !members_only {
-                entries = self.parse_enum_entries(&name);
-            }
-            // Members follow a `;` separator (lexed as a newline): `enum class C { A, B; fun f() … }`.
-            loop {
-                self.skip_semicolons();
-                let emods = self.parse_member_decl_prefix();
-                if self.parse_and_register_nested_classifier(&name, &emods, true) {
-                    continue;
-                }
-                match self.kind() {
-                    TokenKind::KwFun => {
-                        let f = self.parse_fun(&emods);
-                        methods.push(f);
-                    }
-                    // A body member property (`enum class C { A; val x = … }`): a field + accessor on
-                    // the enum class, initialized in declaration order in the primary constructor.
-                    TokenKind::KwVal | TokenKind::KwVar => {
-                        let property = self.parse_member_property(
-                            &emods,
-                            true,
-                            emods.iter().any(|m| m == "abstract"),
-                        );
-                        init_order.push(ClassInit::PropInit(body_props.len()));
-                        body_props.push(property);
-                    }
-                    TokenKind::Ident
-                        if self.keyword_text("init")
-                            && self
-                                .t
-                                .get(self.i + 1)
-                                .is_some_and(|token| token.kind == TokenKind::LBrace) =>
-                    {
-                        init_order.push(ClassInit::Block(self.parse_init_block()));
-                    }
-                    TokenKind::Ident if self.keyword_text("constructor") => {
-                        secondary_ctors.push(self.parse_secondary_constructor(&emods));
-                    }
-                    TokenKind::Ident if self.at_companion_declaration() => {
-                        self.parse_classifier_companion(&name, &emods, &mut companions);
-                    }
-                    TokenKind::Ident if self.keyword_text("typealias") => {
-                        type_aliases.push(self.parse_type_alias_syntax(visibility_of(&emods)));
-                    }
-                    _ => break,
-                }
-            }
-            self.skip_semicolons();
-            if !self.at(TokenKind::RBrace) {
-                self.diags
-                    .syntax_error(self.tok().span, "expected an enum member declaration");
-                while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
-                    self.bump();
-                }
-            }
-            self.expect(TokenKind::RBrace, "'}'");
-        }
-        let end = self.t[self.i.saturating_sub(1)].span;
-        let has_primary_ctor = has_primary_ctor || secondary_ctors.is_empty();
-        ClassDecl {
-            primary_ctor_modifiers: primary_constructor_prefix.modifiers,
-            name,
-            name_span,
-            visibility: Visibility::Public,
-            annotations,
-            annotation_args,
-            type_parameters: crate::ast::ClassTypeParameters::new(
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            ),
-            context_params,
-            rejected_context,
-            lexical_type_parameter_captures: Vec::new(),
-            props,
-            methods,
-            companion: companions.object,
-            body_props,
-            init_order,
-            is_data: false,
-            is_value: false,
-            value_modifier_span: None,
-            primary_constructor_parameters_span,
-            primary_constructor_signature_span,
-            kind: ClassKind::Enum,
-            singleton: false,
-            enum_entries: entries,
-            is_fun_interface: false,
-            is_external: false,
-            modality: crate::ast::Modality::Final,
-            final_modifier: false,
-            inner_of: None,
-            supertypes: enum_supertypes,
-            interface_delegations: Vec::new(),
-            base_class: None,
-            base_class_span: None,
-            base_type_args: Vec::new(),
-            base_args: Vec::new(),
-            secondary_ctors,
-            type_aliases,
-            // As for an ordinary class, an enum with no explicit secondary constructor has an
-            // implicit no-arg primary constructor. An enum that declares only secondary
-            // constructors has no primary constructor; normalizing that distinction here keeps
-            // every later phase on the same constructor graph.
-            primary_ctor_annotations: has_primary_ctor
-                .then_some(primary_constructor_prefix.annotations),
-            primary_ctor_annotation_args: primary_constructor_prefix.annotation_args,
-            span: Span::new(start.lo, end.hi),
-            primary_ctor_lines: PrimaryCtorLines {
-                open_line: ctor_open_offset,
-                close_line: ctor_close_lo,
-                ..PrimaryCtorLines::default()
-            },
-            companion_block_members: companions.block_members,
-            decl_line: 0,
-            decl_start_line: 0,
-            decl_end_line: 0,
-        }
-    }
-
     fn parse_qualified_name(&mut self) -> String {
         self.parse_qualified_name_segments()
             .into_iter()
@@ -2082,7 +1750,7 @@ impl<'a> Parser<'a> {
             params = merged;
         }
         let ret = if self.eat(TokenKind::Colon) {
-            Some(self.parse_type())
+            Some(self.parse_declared_type())
         } else {
             None
         };
@@ -2098,7 +1766,10 @@ impl<'a> Parser<'a> {
         self.skip_semicolons();
         let body = if self.eat(TokenKind::Eq) {
             self.skip_semicolons();
-            FunBody::Expr(self.parse_expr())
+            let expression = self.parse_expr();
+            // kotlinc's function body takes the `;` that ends it.
+            self.eat(TokenKind::Semicolon);
+            FunBody::Expr(expression)
         } else if self.at(TokenKind::LBrace) {
             FunBody::Block(self.parse_block_expr(false))
         } else {
@@ -2134,6 +1805,7 @@ impl<'a> Parser<'a> {
             annotation_args,
             decl_line: 0,
             sig_line: 0,
+            param_lines: Vec::new(),
             body_lines: crate::ast::FunBodyLines::default(),
         }
     }
@@ -2403,7 +2075,7 @@ impl<'a> Parser<'a> {
         // one. Other classifier kinds ignore an inapplicable `inner` modifier rather than acquiring
         // class-only capture metadata.
         if is_inner && supports_inner && enclosing_instance_exists {
-            nested.inner_of = Some(outer.to_string());
+            self.attach_inner_class(&mut nested, outer);
         }
         self.register_hoisted_nested_classifier(outer, start, nested, modifiers);
         true
@@ -2678,7 +2350,7 @@ impl<'a> Parser<'a> {
         };
         let lexical_type_param_lens =
             self.push_lexical_type_params(&type_params, &type_param_bounds);
-        let supertypes = self.parse_supertypes().supertypes;
+        let supertypes = self.parse_supertypes().all_listed();
         // `interface I<T> where T : Bound` — generic constraints after the supertype list, before the
         // body. Same constraint as the inline form; one joined list.
         let mut type_param_bounds = type_param_bounds;
@@ -2709,10 +2381,10 @@ impl<'a> Parser<'a> {
                             // implicitly open when it has a default body. Publish that language
                             // modality in the declaration itself so every later phase—including
                             // dependency metadata—observes the same override semantics.
-                            f.flags = f
-                                .flags
-                                .with_is_open(true)
-                                .with_is_abstract(matches!(f.body, crate::ast::FunBody::None));
+                            f.flags = f.flags.with_is_open(true).with_is_abstract(
+                                matches!(f.body, crate::ast::FunBody::None)
+                                    && !self.is_expect_member_written_open(&imods),
+                            );
                         }
                         methods.push(f);
                     }
@@ -2728,7 +2400,7 @@ impl<'a> Parser<'a> {
                         );
                         Self::mark_inline_accessors(&mut p, &imods);
                         if p.init.is_none() && p.getter.is_none() {
-                            p.is_abstract = true;
+                            p.is_abstract = !self.is_expect_member_written_open(&imods);
                         }
                         p.visibility = visibility_of(&imods);
                         p.has_visibility_modifier = has_visibility_modifier(&imods);
@@ -2880,52 +2552,21 @@ impl<'a> Parser<'a> {
         let hoisted_from = self.file.decls.len();
         let (methods, body_props, init_order, type_aliases) = self.parse_object_body(&name);
         let end = self.t[self.i.saturating_sub(1)].span;
-        let synth = ClassDecl {
-            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
-            name: name.clone(),
-            name_span: span,
-            visibility: Visibility::Public,
-            annotations: Vec::new(),
-            annotation_args: Vec::new(),
-            type_parameters: crate::ast::ClassTypeParameters::default(),
-            context_params: Vec::new(),
-            rejected_context: None,
-            lexical_type_parameter_captures: self.current_lexical_type_params(),
-            props: Vec::new(),
-            methods,
-            companion: None,
-            body_props,
-            init_order,
-            is_data: false,
-            is_value: false,
-            value_modifier_span: None,
-            primary_constructor_parameters_span: None,
-            primary_constructor_signature_span: None,
-            kind: ClassKind::Class,
-            singleton: false,
-            enum_entries: Vec::new(),
-            is_fun_interface: false,
-            is_external: false,
-            modality: crate::ast::Modality::Final,
-            final_modifier: false,
-            inner_of: None,
-            supertypes,
-            interface_delegations,
-            base_class,
-            base_class_span,
-            base_type_args,
-            base_args,
-            secondary_ctors: Vec::new(),
-            type_aliases,
-            primary_ctor_annotations: Some(Vec::new()),
-            primary_ctor_annotation_args: Vec::new(),
-            span: Span::new(span.lo, end.hi),
-            primary_ctor_lines: PrimaryCtorLines::default(),
-            companion_block_members: Vec::new(),
-            decl_line: 0,
-            decl_start_line: 0,
-            decl_end_line: 0,
-        };
+        let synth = anonymous_classes::anonymous_class(
+            anonymous_classes::AnonymousClass {
+                name: name.clone(),
+                name_span: span,
+                span: Span::new(span.lo, end.hi),
+                supertypes,
+                interface_delegations,
+                base_class,
+                base_class_span,
+                base_type_args,
+                base_args,
+                lexical_type_parameter_captures: self.current_lexical_type_params(),
+            },
+            (methods, body_props, init_order, type_aliases),
+        );
         let did = self.file.add_decl(Decl::Class(synth));
         self.file.decls.push(did);
         let callee = self.file.add_expr(Expr::Name(name), span);
@@ -3773,7 +3414,7 @@ mod tests {
         );
         assert_eq!(
             anonymous_object_type_parameters(
-                "fun <T> build(): Any { class T; fun <T> nested(): Any = object {}; return nested<String>() }"
+                "fun <T> build(): Any { class T; fun <T> nested(): Any = object {}\n return nested<String>() }"
             ),
             vec!["T"]
         );

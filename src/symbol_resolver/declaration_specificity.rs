@@ -208,6 +208,14 @@ fn classifier_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
         .collect()
 }
 
+/// Whether two classifier shapes are at least as specific as each other, position by position.
+fn equally_specific(src: &dyn SymbolSource, left: &[Ty], right: &[Ty]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(&a, &b)| {
+            type_at_least_as_specific(src, a, b) && type_at_least_as_specific(src, b, a)
+        })
+}
+
 fn type_at_least_as_specific(src: &dyn SymbolSource, left: Ty, right: Ty) -> bool {
     left == right
         || super::resolution_subtype(src, left, right)
@@ -370,6 +378,93 @@ pub(crate) fn retain_most_specific_declarations<T>(
         let (_, parameters, _, owner) = shape(candidate);
         owner.map(|owner| (owner, parameters.to_vec()))
     });
+}
+
+/// The candidates kotlinc's overload resolution keeps after ranking by applicability: those of the
+/// best rank, and any of a lower rank that no higher-ranked candidate beats by declaration. A
+/// candidate with a better rank outranks another only where its declaration is also the more
+/// specific one, so incomparable declarations (`f(Any, Int)` beside `f(String, Number)`) stay
+/// together for the specificity and ambiguity steps. Returns indices into `candidates`.
+pub(crate) fn retain_not_outranked<T, R: Ord + Copy>(
+    src: &dyn SymbolSource,
+    candidates: &[T],
+    rank: impl Fn(&T) -> R,
+    shape: impl Fn(&T) -> (Option<Ty>, &[Ty], bool, Option<TypeName>),
+) -> Vec<usize> {
+    let Some(best) = candidates.iter().map(&rank).max() else {
+        return Vec::new();
+    };
+    (0..candidates.len())
+        .filter(|&index| {
+            let entry = &candidates[index];
+            rank(entry) == best
+                || !candidates.iter().enumerate().any(|(other_index, other)| {
+                    if other_index == index || rank(other) <= rank(entry) {
+                        return false;
+                    }
+                    let mut pair = vec![other, entry];
+                    // Only a strictly more specific declaration outranks: genericity is a tiebreaker
+                    // between equally specific declarations, never a reason to drop a candidate here.
+                    retain_most_specific_declarations(src, None, &mut pair, |candidate| {
+                        let (receiver, parameters, _, owner) = shape(candidate);
+                        (receiver, parameters, false, owner)
+                    });
+                    if pair.len() == 1 {
+                        return std::ptr::eq(pair[0], other);
+                    }
+                    // Declarations the classifier comparison cannot tell apart are decided by the
+                    // exact-fit rank, as the argument shapes (a spread `Array<out T>` against
+                    // `Array<out Any>`) are finer than the classifiers.
+                    let (receiver, parameters, ..) = shape(entry);
+                    let (other_receiver, other_parameters, ..) = shape(other);
+                    equally_specific(
+                        src,
+                        &classifier_shape(receiver, parameters),
+                        &classifier_shape(other_receiver, other_parameters),
+                    )
+                })
+        })
+        .collect()
+}
+
+/// Retain only the most specific callable declarations in `candidates` using declaration
+/// specificity and the non-genericity tiebreaker.
+pub(crate) fn retain_most_specific_functions(
+    src: &dyn SymbolSource,
+    candidates: Vec<FunctionInfo>,
+) -> Vec<FunctionInfo> {
+    if candidates.len() <= 1 {
+        return candidates;
+    }
+    let mut contenders = candidates
+        .into_iter()
+        .map(|candidate| {
+            let generic = candidate
+                .generic_sig
+                .as_ref()
+                .is_some_and(|signature| !signature.formals.is_empty());
+            let parameters = candidate.semantic_params().into_owned();
+            (candidate, parameters, generic)
+        })
+        .collect::<Vec<_>>();
+    retain_most_specific_declarations(
+        src,
+        None,
+        &mut contenders,
+        |(candidate, parameters, generic)| {
+            let receiver = candidate
+                .is_extension()
+                .then(|| candidate.semantic_receiver())
+                .flatten();
+            let member_owner = (candidate.kind == crate::libraries::FnKind::Member)
+                .then_some(candidate.callable.owner);
+            (receiver, parameters.as_slice(), *generic, member_owner)
+        },
+    );
+    contenders
+        .into_iter()
+        .map(|(candidate, _, _)| candidate)
+        .collect()
 }
 
 struct ApplicableExtension {

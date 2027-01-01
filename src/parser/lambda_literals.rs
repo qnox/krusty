@@ -234,14 +234,18 @@ impl Parser<'_> {
                             }
                             self.bump();
                         }
+                        let annotations = self.parse_destructuring_entry_annotations();
                         let ignored = self.at(TokenKind::Ident)
                             && self.text() == "_"
                             && !self.escaped_ident();
                         let n = self.ident_or_error("variable name");
                         let name_span = self.declaration_name_span;
+                        self.hold_destructuring_entry_annotations(name_span, annotations);
                         let entry_span = if had_kw { kw_span } else { name_span };
                         let mut property_span = name_span;
-                        let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
+                        let mut entry_type = self
+                            .eat(TokenKind::Colon)
+                            .then(|| self.parse_declared_type());
                         // By-name entry (`(a = prop) ->`) or short-form (`(a, b) ->` binds by own name).
                         let implicit = self.syntax.short_form_destructuring || had_kw;
                         let source = self.destructure_property(
@@ -276,7 +280,10 @@ impl Parser<'_> {
                     let synth = format!("$dstr{}", destructures.len());
                     ps.push(synth.clone());
                     param_spans.push(sp);
-                    param_types.push(self.eat(TokenKind::Colon).then(|| self.parse_type()));
+                    param_types.push(
+                        self.eat(TokenKind::Colon)
+                            .then(|| self.parse_declared_type()),
+                    );
                     roles.push(LambdaParameterRole::Destructured);
                     destructures.push((synth, entries, source_props, entry_types, sp));
                 } else if self.at(TokenKind::LBracket) {
@@ -296,13 +303,17 @@ impl Parser<'_> {
                         if had_kw {
                             self.bump();
                         }
+                        let annotations = self.parse_destructuring_entry_annotations();
                         let ignored = self.at(TokenKind::Ident)
                             && self.text() == "_"
                             && !self.escaped_ident();
                         let n = self.ident_or_error("variable name");
                         let name_span = self.declaration_name_span;
+                        self.hold_destructuring_entry_annotations(name_span, annotations);
                         let entry_span = if had_kw { kw_span } else { name_span };
-                        let entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
+                        let entry_type = self
+                            .eat(TokenKind::Colon)
+                            .then(|| self.parse_declared_type());
                         entries.push(DestructureEntry {
                             name: n,
                             name_span,
@@ -325,7 +336,10 @@ impl Parser<'_> {
                     let synth = format!("$dstr{}", destructures.len());
                     ps.push(synth.clone());
                     param_spans.push(sp);
-                    param_types.push(self.eat(TokenKind::Colon).then(|| self.parse_type()));
+                    param_types.push(
+                        self.eat(TokenKind::Colon)
+                            .then(|| self.parse_declared_type()),
+                    );
                     roles.push(LambdaParameterRole::Destructured);
                     // The `[a, b]` bracket form is positional (`componentN`), never by-name.
                     let source_props = vec![None; entries.len()];
@@ -342,7 +356,7 @@ impl Parser<'_> {
                     self.bump();
                     if self.at(TokenKind::Colon) {
                         self.bump();
-                        param_types.push(Some(self.parse_type()));
+                        param_types.push(Some(self.parse_declared_type()));
                     } else {
                         param_types.push(None);
                     }
@@ -367,6 +381,7 @@ impl Parser<'_> {
                 break;
             }
             stmts.push(self.parse_stmt());
+            self.require_statement_separator();
         }
         self.block_trailing_is_value = saved_block_value;
         // Prepend `val (a, b) = <synthetic-param>` for each destructured parameter (reversed so the
@@ -375,6 +390,7 @@ impl Parser<'_> {
             let init = self.file.add_expr(Expr::Name(synth), sp);
             let d = self.file.add_stmt(Stmt::Destructure { entries, init }, sp);
             self.file.destructuring.lambda_parameters.insert(d);
+            self.attach_destructuring_entry_annotations(d);
             if source_props.iter().any(|s| s.is_some()) {
                 self.file
                     .destructuring
@@ -389,6 +405,7 @@ impl Parser<'_> {
         let end = self.tok().span;
         self.expect(TokenKind::RBrace, "'}'");
         let body = self.block_with_trailing_value(stmts, Span::new(start.lo, end.hi));
+        self.mark_value_unused(body);
         let lam = self
             .file
             .add_expr(Expr::Lambda { params, body }, Span::new(start.lo, end.hi));

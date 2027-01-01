@@ -220,9 +220,9 @@ fn assume_not_null(slot: u16) -> Vec<Node> {
         insn(Insn::Var { op: ALOAD, slot }),
         insn(Insn::Method {
             op: INVOKESTATIC,
-            owner: PSEUDO_INSN_OWNER.to_string(),
-            name: "AS_NOT_NULL".to_string(),
-            desc: AS_NOT_NULL_DESC.to_string(),
+            owner: PSEUDO_INSN_OWNER.to_string().into(),
+            name: "AS_NOT_NULL".to_string().into(),
+            desc: AS_NOT_NULL_DESC.to_string().into(),
             interface: false,
         }),
         insn(Insn::Var { op: ASTORE, slot }),
@@ -243,7 +243,7 @@ fn goto(target: LabelId) -> Node {
 
 /// `injectNullabilityAssumptions`: a copy of `method` with every assumption written in.
 pub(super) fn inject(listing: &Listing, method: &MethodNode) -> Assumed {
-    let mut assumed = method.clone();
+    let mut assumed = method.with_nodes(Vec::new());
     let mut injection = Injection::default();
     let nodes = &method.nodes;
     for (slot, checks) in checks_by_local(listing, method) {

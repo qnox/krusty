@@ -109,6 +109,38 @@ fn results_must_match_the_vararg_overload() {
 }
 
 #[test]
+fn results_must_be_the_outer_classifier() {
+    assert_same(
+        "of_outer_classifier",
+        &[(
+            "Main.kt",
+            "class D { companion object {\n\
+             \x20   operator fun of(vararg s: String) = D\n\
+             } }\n\
+             class M { companion object {\n\
+             \x20   operator fun of(vararg s: String): String? = null\n\
+             } }\n\
+             open class Base { companion object {\n\
+             \x20   operator fun of(vararg s: String): Sub = Sub()\n\
+             } }\n\
+             class Sub : Base()\n\
+             class G<T> { companion object {\n\
+             \x20   operator fun <T> of(vararg s: T): G<String> = G()\n\
+             } }\n\
+             typealias A = Aliased\n\
+             class Aliased { companion object {\n\
+             \x20   operator fun of(vararg s: String): A = Aliased()\n\
+             } }\n\
+             class Both { companion object {\n\
+             \x20   operator fun of(vararg s: String): Both = Both()\n\
+             \x20   operator fun of(x: String): String = x\n\
+             } }\n",
+        )],
+        5,
+    );
+}
+
+#[test]
 fn platform_inferred_result_is_potentially_nullable() {
     assert_same(
         "of_platform",
@@ -293,5 +325,17 @@ fn a_typealias_must_not_expose_a_less_visible_expansion() {
             include_str!("fixtures/exposedExpandedType.kt"),
         )],
         20,
+    );
+}
+
+#[test]
+fn a_nested_class_of_the_same_name_is_not_the_outer_classifier() {
+    assert_same(
+        "of_nested_namesake",
+        &[(
+            "nestedNamesake.kt",
+            "class C {\n    class C\n\n    companion object {\n        operator fun of(): C = C()\n        operator fun of(vararg args: String) = C()\n    }\n}\n",
+        )],
+        2,
     );
 }

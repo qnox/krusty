@@ -282,6 +282,7 @@ fn context_parameters_come_first() {
 fn an_extension_property_with_a_type_parameter() {
     let kotlin_collections = package(&["kotlin", "collections"]);
     let last_index = KotlinProperty {
+        deprecated_hidden: false,
         name: "lastIndex".to_owned(),
         receiver: Some(class("kotlin/collections/List", vec![param(0, "T")])),
         context_params: Vec::new(),
@@ -342,6 +343,7 @@ fn class_members_see_the_class_type_parameters_as_the_next_container() {
     let constructor = constructor_signature(
         pair,
         &KotlinConstructor {
+            deprecated_hidden: false,
             is_primary: true,
             params: vec![param(0, "A"), param(1, "B")],
             param_names: vec![String::new(); 2],
@@ -382,6 +384,7 @@ fn a_member_function_references_its_class_type_parameter() {
 fn an_extension_property_without_type_parameters() {
     let kotlin_text = package(&["kotlin", "text"]);
     let last_index = KotlinProperty {
+        deprecated_hidden: false,
         name: "lastIndex".to_owned(),
         receiver: Some(class("kotlin/CharSequence", Vec::new())),
         context_params: Vec::new(),
@@ -421,6 +424,7 @@ fn an_extension_property_without_type_parameters() {
 fn a_getter_is_a_function_with_the_property_receiver_and_type_parameters() {
     let kotlin_collections = package(&["kotlin", "collections"]);
     let last_index = KotlinProperty {
+        deprecated_hidden: false,
         name: "lastIndex".to_owned(),
         receiver: Some(class("kotlin/collections/List", vec![param(0, "T")])),
         context_params: Vec::new(),

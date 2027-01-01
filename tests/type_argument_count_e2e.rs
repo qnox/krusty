@@ -149,3 +149,45 @@ fun broken() = undefined
         &["7:16: unresolved reference 'undefined'."],
     );
 }
+
+/// Each segment of a callable reference's left side takes its own parameters. One wrong chain is
+/// reported once, and none of its segments is applied.
+#[test]
+fn a_callable_reference_left_side_checks_every_segment() {
+    assert_errors_match_kotlinc(
+        "\
+class Outer<A> {
+    inner class Inner<B> {
+        inner class Innermost<C> { fun bar() {} }
+        fun foo() {}
+    }
+    fun members() {
+        Inner<String>.Innermost<Int>::bar
+        Inner.Innermost<Int, String>::bar
+        Inner<String, Int>::foo
+    }
+}
+fun outside() {
+    Outer<Int>.Inner<String>::foo
+    Outer<String, Int>.Inner::foo
+    Outer.Inner<String, Int>::foo
+    Outer.Inner<String>::foo
+}
+fun <T> generic() {
+    class Local<A> {
+        inner class Inner<B> { fun foo() {} }
+    }
+    Local<Int>.Inner<String>::foo
+    Local.Inner<String>::foo
+}
+",
+        &[
+            "8:9: one type argument expected for 'inner class Inner<B, Outer(A)> : Any'.",
+            "9:14: one type argument expected for 'inner class Inner<B, Outer(A)> : Any'.",
+            "14:10: one type argument expected for 'class Outer<A> : Any'.",
+            "15:5: one type argument expected for 'class Outer<A> : Any'.",
+            "16:5: one type argument expected for 'class Outer<A> : Any'.",
+            "23:5: one type argument expected for 'class Local<A, Outer(T)> : Any'.",
+        ],
+    );
+}

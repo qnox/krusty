@@ -57,6 +57,9 @@ fn finish_bridge(
         ) {
             cw.set_method_parameters(name, desc, &entry.reflected);
         }
+    } else if erased_copy && owner_is_interface {
+        // The erased half of an interface's special bridge stays overridable.
+        run.finish_code::<{ 0x0001 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
     } else if packs_arguments || erased_copy {
         run.finish_code::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
     } else if owner_is_interface && (bridge.special || bridge.barrier_plan.is_some()) {
@@ -481,9 +484,11 @@ fn emit_planned_bridge(
             }
         }
     }
-    let narrower_result = b.special
+    // A type-safe bridge publishes a special signature. An interface's cannot be final, so it is
+    // not marked special, but kotlinc writes its erased and narrower methods all the same.
+    let publishes_special = b.special || (class.class.is_interface && b.barrier_plan.is_some());
+    let narrower_result = publishes_special
         && !adapted
-        && !class.class.is_interface
         && jvm_declared_ty(&b.concrete_ret).is_reference()
         && jvm_declared_ty(&b.erased_ret).is_reference()
         && jvm_declared_ty(&b.concrete_ret) != jvm_declared_ty(&b.erased_ret)
@@ -509,7 +514,7 @@ fn emit_planned_bridge(
             None,
             BridgeRealization::Planned,
         );
-    } else if narrower_result && b.kind == krusty::ir::BridgeKind::PropertyGetter {
+    } else if narrower_result && b.special && b.kind == krusty::ir::BridgeKind::PropertyGetter {
         emit_bridge(
             class,
             cw,
@@ -614,25 +619,26 @@ fn emit_bridge(
     let erased_desc = method_descriptor(&ep, er);
     // A special bridge carries its result's generic signature (unless its JVM return is scalar,
     // such as `final int size()` or `final int remove(int)`).
-    let signature =
-        (realization != BridgeRealization::ErasedCopy && b.special && !er.is_jvm_scalar())
-            .then(|| {
-                let formatter = JvmSignatureFormatter::with_symbols(ir, signature_symbols, run);
-                if b.concrete_ret.mentions_ty_param()
-                    || b.erased_params.iter().any(|ty| ty.mentions_ty_param())
-                {
-                    formatter.method_positions(&b.erased_params, &b.concrete_ret)
-                } else {
-                    super::method_signatures::method_parameterized_sig(
-                        &formatter,
-                        &b.erased_params,
-                        &b.concrete_ret,
-                        None,
-                    )
-                }
-            })
-            .flatten()
-            .filter(|signature| signature != &erased_desc);
+    let signature = (realization != BridgeRealization::ErasedCopy
+        && (b.special || (class.class.is_interface && b.barrier_plan.is_some()))
+        && !er.is_jvm_scalar())
+    .then(|| {
+        let formatter = JvmSignatureFormatter::with_symbols(ir, signature_symbols, run);
+        if b.concrete_ret.mentions_ty_param()
+            || b.erased_params.iter().any(|ty| ty.mentions_ty_param())
+        {
+            formatter.method_positions(&b.erased_params, &b.concrete_ret)
+        } else {
+            super::method_signatures::method_parameterized_sig(
+                &formatter,
+                &b.erased_params,
+                &b.concrete_ret,
+                None,
+            )
+        }
+    })
+    .flatten()
+    .filter(|signature| signature != &erased_desc);
     // A bridge whose (name, descriptor) already names a REAL method on this class would be a
     // duplicate (`ClassFormatError`) — e.g. an interface getter `getX()T` overridden with the SAME
     // type differs from the impl only by a spurious nullability/representation detail. Skip it; the
@@ -1288,7 +1294,7 @@ fn emit_inherited_collection_bridge(
                     continue;
                 }
                 code.aload(slot);
-                if check.nullable {
+                if check.nullable && check.jumps_past_type_test {
                     // kotlinc's null shortcut: a null argument passes before the type test.
                     let tested = code.new_label();
                     code.dup();
@@ -1296,8 +1302,23 @@ fn emit_inherited_collection_bridge(
                     code.pop();
                     code.goto(pass);
                     code.bind(tested);
+                    code.instance_of(cw.class_ref(&check.class_name));
+                } else if check.nullable {
+                    // kotlinc's `null || is T` test: a null argument yields `true` where the type
+                    // test would, and both reach the one branch on that value.
+                    let tested = code.new_label();
+                    let joined = code.new_label();
+                    code.dup();
+                    code.ifnonnull(tested);
+                    code.pop();
+                    code.push_int(1, cw);
+                    code.goto(joined);
+                    code.bind(tested);
+                    code.instance_of(cw.class_ref(&check.class_name));
+                    code.bind(joined);
+                } else {
+                    code.instance_of(cw.class_ref(&check.class_name));
                 }
-                code.instance_of(cw.class_ref(&check.class_name));
                 code.ifne(pass);
                 emit_inherited_failure(
                     &mut code,
@@ -1376,6 +1397,10 @@ fn emit_inherited_collection_bridge(
             ..
         } => 0x1041,
     };
+    // The local table is visited after the body and before the frames' classes.
+    if let Some(locals) = inherited_bridge_locals(class, &params, &bridge.parameter_names) {
+        cw.reserve_local_table_names(&locals);
+    }
     finish_inherited(
         env.run,
         cw,
@@ -1466,14 +1491,27 @@ fn attach_inherited_bridge_debug(
     parameters: &[Ty],
     parameter_names: &[String],
 ) {
-    if class.decl_line == 0 {
+    let Some(locals) = inherited_bridge_locals(class, parameters, parameter_names) else {
         return;
-    }
+    };
     let line = if class.decl_start_line == 0 {
         class.decl_line
     } else {
         class.decl_start_line
     };
+    cw.set_method_debug(name, descriptor, Some((0, line)), &locals);
+}
+
+/// The `LocalVariableTable` rows of an inherited collection bridge: its receiver and every
+/// physical parameter. A class with no declaration behind it has none.
+fn inherited_bridge_locals(
+    class: &krusty::ir::IrClass,
+    parameters: &[Ty],
+    parameter_names: &[String],
+) -> Option<Vec<(String, String, u16)>> {
+    if class.decl_line == 0 {
+        return None;
+    }
     assert_eq!(
         parameters.len(),
         parameter_names.len(),
@@ -1489,7 +1527,7 @@ fn attach_inherited_bridge_debug(
         ));
         slot += slot_words(*parameter);
     }
-    cw.set_method_debug(name, descriptor, Some((0, line)), &locals);
+    Some(locals)
 }
 
 struct InheritedBridgeMethod<'a> {

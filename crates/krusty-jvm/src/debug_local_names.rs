@@ -506,7 +506,9 @@ mod tests {
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         if let Some(class_name) = class_name {
@@ -633,7 +635,9 @@ mod tests {
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         let declaration = ir.add_expr(IrExpr::Variable {

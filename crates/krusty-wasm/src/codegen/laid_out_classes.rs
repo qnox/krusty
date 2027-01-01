@@ -88,6 +88,14 @@ impl SignatureAdapters {
     }
 }
 
+/// What a class's table is called through, known once its unit declared it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PlannedLayout {
+    pub(super) table_type: u32,
+    pub(super) declaration_slots: HashMap<Vec<u8>, u32>,
+    pub(super) slot_types: Vec<Option<u32>>,
+}
+
 /// One class an earlier file of the source module laid out.
 #[derive(Clone, Debug)]
 pub(super) struct LaidOutClass {
@@ -165,8 +173,14 @@ enum PublishedConstructor {
 pub(super) struct LaidOutClasses {
     source_module: Option<String>,
     classes: HashMap<TypeName, LaidOutClass>,
+    /// The default bodies of the interfaces earlier files of the source module declare, each with
+    /// its function type, which a `super` call of a later file enters.
+    interface_defaults: HashMap<CallableId, (u32, u32)>,
     /// Canonical program-owned source layouts, independent of constructor selections.
     published_source: HashMap<KlibClassIdentity, LaidOutClass>,
+    /// The table layout of each exported class, by exact identity, as its unit planned it before
+    /// the units its bodies select were lowered. A second, different plan poisons the identity.
+    planned: HashMap<KlibClassIdentity, Option<PlannedLayout>>,
     /// Constructor linkage only indexes the canonical class layout and its producer ordinal.
     published_constructors: HashMap<KlibDependencyCallable, PublishedConstructor>,
     /// Published source layouts authenticated by this file's exact selected super constructors.
@@ -192,6 +206,7 @@ impl LaidOutClasses {
         if self.source_module.as_deref() != Some(module_name) {
             self.source_module = Some(module_name.to_owned());
             self.classes.clear();
+            self.interface_defaults.clear();
         }
         self.active_source.clear();
 
@@ -327,6 +342,18 @@ impl LaidOutClasses {
         }
     }
 
+    /// Record the default bodies a file of the source module defines for its interfaces.
+    pub(super) fn insert_interface_defaults(
+        &mut self,
+        defaults: impl IntoIterator<Item = (CallableId, (u32, u32))>,
+    ) {
+        self.interface_defaults.extend(defaults);
+    }
+
+    pub(super) fn interface_defaults(&self) -> &HashMap<CallableId, (u32, u32)> {
+        &self.interface_defaults
+    }
+
     /// Record the exported form under its exact provider identities, never by a rendered class
     /// name alone. CallableIds and Ty values are local to the producing analysis.
     fn publish_source(&mut self, mut laid_out: LaidOutClass) {
@@ -430,6 +457,28 @@ impl LaidOutClasses {
             .map(|layout| layout.structure))
     }
 
+    pub(super) fn publish_planned(&mut self, identity: KlibClassIdentity, layout: PlannedLayout) {
+        match self.planned.get_mut(&identity) {
+            None => {
+                self.planned.insert(identity, Some(layout));
+            }
+            Some(known) if known.as_ref() == Some(&layout) => {}
+            Some(known) => *known = None,
+        }
+    }
+
+    /// The table layout of the class `identity`, once any unit planned it.
+    pub(super) fn planned_layout(
+        &self,
+        identity: &KlibClassIdentity,
+    ) -> Result<Option<&PlannedLayout>, String> {
+        match self.planned.get(identity) {
+            None => Ok(None),
+            Some(Some(layout)) => Ok(Some(layout)),
+            Some(None) => Err("a KLIB class planned with conflicting Wasm layouts".into()),
+        }
+    }
+
     /// The producer's physical inventory, selected only by its frozen class identity.
     pub(super) fn published_layout(
         &self,
@@ -512,6 +561,32 @@ mod tests {
                 },
             ),
         }
+    }
+
+    #[test]
+    fn a_class_planned_before_its_object_exists_answers_its_table_and_a_second_plan_must_agree() {
+        let layout = |slot: u32| PlannedLayout {
+            table_type: 7,
+            declaration_slots: [(vec![1u8], slot)].into_iter().collect(),
+            slot_types: vec![Some(3)],
+        };
+        let mut classes = LaidOutClasses::default();
+        assert_eq!(classes.planned_layout(&class("m", "A")), Ok(None));
+        classes.publish_planned(class("m", "A"), layout(2));
+        classes.publish_planned(class("m", "A"), layout(2));
+        assert_eq!(
+            classes
+                .planned_layout(&class("m", "A"))
+                .unwrap()
+                .map(|known| known.declaration_slots[&vec![1u8]]),
+            Some(2)
+        );
+        classes.publish_planned(class("m", "A"), layout(3));
+        assert_eq!(
+            classes.planned_layout(&class("m", "A")),
+            Err("a KLIB class planned with conflicting Wasm layouts".to_owned())
+        );
+        assert_eq!(classes.planned_layout(&class("m", "B")), Ok(None));
     }
 
     #[test]

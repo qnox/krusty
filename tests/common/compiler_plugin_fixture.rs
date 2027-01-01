@@ -38,7 +38,7 @@ fn join_classpath(entries: &[PathBuf]) -> String {
 }
 
 /// The `.class` files under `dir`, keyed by their path relative to it, in path order.
-fn classes_in(dir: &Path) -> Vec<(String, Vec<u8>)> {
+pub fn classes_in(dir: &Path) -> Vec<(String, Vec<u8>)> {
     fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;

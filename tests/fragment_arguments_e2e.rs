@@ -495,6 +495,37 @@ actual typealias InvariantAlias<T> = Invariant<T>
     assert_eq!(compiled.krusty, compiled.kotlinc);
 }
 
+/// Each actual typealias sees the `expect` classes of the fragments it refines, so only the second
+/// one closes the loop. krusty followed such a pair forever.
+#[test]
+fn actual_typealiases_that_expand_into_each_other_are_reported_like_kotlinc() {
+    let third_source = "fun use() { A(); B() }\n";
+    let compiled = compile_sources_with_java(
+        "expect class A\nexpect class B\n",
+        "actual typealias A = B\n",
+        Some(("Third.kt", "actual typealias B = A\n")),
+        |common, first_actual| {
+            let second_actual = Path::new(common).with_file_name("Third.kt");
+            let platform = Path::new(common).with_file_name("Fourth.kt");
+            std::fs::write(&platform, third_source).expect("write the platform source");
+            vec![
+                platform.to_string_lossy().into_owned(),
+                "-Xmulti-platform".into(),
+                "-Xfragments=common,first,second,jvm".into(),
+                format!("-Xfragment-sources=common:{common}"),
+                format!("-Xfragment-sources=first:{first_actual}"),
+                format!("-Xfragment-sources=second:{}", second_actual.display()),
+                format!("-Xfragment-sources=jvm:{}", platform.display()),
+                "-Xfragment-refines=first:common".into(),
+                "-Xfragment-refines=second:first".into(),
+                "-Xfragment-refines=jvm:second".into(),
+            ]
+        },
+    );
+    assert_eq!(compiled.kotlinc.0, 1, "{}", compiled.kotlinc.1);
+    assert_eq!(compiled.krusty, compiled.kotlinc);
+}
+
 #[test]
 fn actual_typealias_substitution_forms_match_the_reference_compiler() {
     let common_source = r#"expect class Plain<T>
@@ -1917,6 +1948,16 @@ fun statement(token: Token) {
         is Common -> Unit
     }
 }
+
+fun <T : Token> bounded(token: T): String = when (token) {
+    is Common -> "OK"
+}
+
+fun <T : Token> boundedStatement(token: T) {
+    when (token) {
+        is Common -> Unit
+    }
+}
 "#
     );
     let platform = r#"actual typealias Token = PlatformToken
@@ -1936,11 +1977,22 @@ fun accepted(token: Token): String = when (token) {
         ]);
         args
     };
-    let expected = [(4, 40), (9, 5)].map(|(line, column)| common::CompilerError {
+    // A parameter bounded by the `expect sealed` class is not exhaustive either, but kotlinc does
+    // not name the expectation there.
+    let plain = "[NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch";
+    let on_expect = format!(
+        "{plain} ('when' with expect sealed subject cannot be exhaustive without else branch)."
+    );
+    let expected = [
+        (4, 40, on_expect.clone()),
+        (9, 5, on_expect),
+        (14, 45, format!("{plain}.")),
+    ]
+    .map(|(line, column, message)| common::CompilerError {
         file: "First.kt".to_string(),
         line,
         column,
-        message: "[NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch ('when' with expect sealed subject cannot be exhaustive without else branch).".to_string(),
+        message,
     });
     assert_classifier_diagnostics(compile_sources(&common, platform, arguments), &expected);
     assert_classifier_diagnostics(compile_sources(declarations, platform, arguments), &[]);

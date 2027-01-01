@@ -28,6 +28,16 @@ struct MemberOverloadKey {
 }
 
 impl Checker<'_> {
+    pub(super) fn check_conflicting_member_declarations(
+        &mut self,
+        class_decl: DeclId,
+        owner: Option<TypeName>,
+        cl: &ClassDecl,
+    ) {
+        let methods: Vec<&FunDecl> = cl.methods.iter().collect();
+        self.check_conflicting_member_overloads(class_decl, owner, &methods);
+    }
+
     pub(super) fn check_conflicting_member_overloads(
         &mut self,
         class_decl: DeclId,
@@ -92,6 +102,45 @@ impl Checker<'_> {
         for (span, report) in reported {
             self.diags.report_error(span, report);
         }
+    }
+
+    pub(super) fn member_property_declaration(
+        &self,
+        class_decl: DeclId,
+        owner: Option<TypeName>,
+        property_index: usize,
+        primary_parameter: bool,
+    ) -> Option<crate::fir::DeclarationId> {
+        let sibling = u32::try_from(property_index).ok()?;
+        if let Some(active) = self.active_declarations {
+            return if primary_parameter {
+                active.constructor_property_declaration(class_decl, sibling)
+            } else {
+                active.class_body_property_declaration(class_decl, sibling)
+            };
+        }
+        let index = self.resolved_index?;
+        let classifier = owner.and_then(|owner| index.classifier_declaration(owner))?;
+        index
+            .owned_declarations(classifier)
+            .iter()
+            .copied()
+            .find(|declaration| {
+                index
+                    .declaration_anchor(*declaration)
+                    .is_some_and(|anchor| {
+                        anchor.kind == crate::fir::DeclarationKind::Property
+                            && anchor.sibling == sibling
+                    })
+                    && index
+                        .declaration_header(*declaration)
+                        .is_some_and(|header| {
+                            header
+                                .flags
+                                .has(crate::fir::DeclarationFlags::PROPERTY_PARAMETER)
+                                == primary_parameter
+                        })
+            })
     }
 
     /// Join a class method to its stable declaration. The sibling ordinal is the same coordinate

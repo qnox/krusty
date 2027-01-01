@@ -19,11 +19,25 @@ impl Emitter<'_> {
         {
             return;
         }
+        // The temporary of a block's checked result is read under the line the check marked.
+        if let krusty::ir::IrExpr::GetValue(local) = self.ir.expr(expression) {
+            if self
+                .operand_lines
+                .discarded_values
+                .take_read_under_check(*local)
+            {
+                return;
+            }
+        }
         // The `Unit` a function returns right behind its inlined expansion's closing `nop` is
         // loaded under that expansion's line; the return marks its own after the load.
         if matches!(self.ir.expr(expression), krusty::ir::IrExpr::UnitInstance)
             && code.ends_on_discarded_unit_after_anchor_nop()
         {
+            return;
+        }
+        // An `if` dispatching through a type switch marks its line on the switch.
+        if self.if_type_switch_line(expression).is_some() {
             return;
         }
         if crate::line_numbers::marks_value_line_at_start(
@@ -141,16 +155,17 @@ impl Emitter<'_> {
                 let unsigned = self.is_unsigned_bitwise_result(expression);
                 if unsigned && !self.spills_operand_prefix(rhs) {
                     self.emit_unsigned_bitwise_operands(expression, lhs, rhs, code);
-                } else if let Some(line) =
-                    crate::line_numbers::inversion_mask_line(self.ir, expression)
-                {
-                    // kotlinc's `inv` intrinsic restates its line where it pushes the mask.
-                    self.emit_value(lhs, code);
-                    self.mark_expression_line(expression, line, code);
-                    self.emit_value(rhs, code);
-                    self.mark_expression_start(expression, code);
                 } else {
-                    self.emit_binary_operands_with_live_prefix(lhs, rhs, code);
+                    if let Some(line) =
+                        crate::line_numbers::inversion_mask_line(self.ir, expression)
+                    {
+                        // kotlinc's `inv` intrinsic restates its line where it pushes the mask.
+                        self.emit_value(lhs, code);
+                        self.mark_expression_line(expression, line, code);
+                        self.emit_value(rhs, code);
+                    } else {
+                        self.emit_binary_operands_with_live_prefix(lhs, rhs, code);
+                    }
                     self.mark_expression_start(expression, code);
                 }
                 // A checked unsigned operand can retain its semantic identity after value-class
@@ -241,7 +256,7 @@ impl Emitter<'_> {
         let pc = code.bytes.len().min(usize::from(u16::MAX)) as u16;
         self.emit_unsigned_operand(lhs, code);
         self.emit_unsigned_operand(rhs, code);
-        if let Some(line) = self.expression_start_line(expression, code) {
+        if let Some(line) = self.expression_start_line(expression) {
             code.mark_in_place_call_line(index, pc, line);
         }
     }
