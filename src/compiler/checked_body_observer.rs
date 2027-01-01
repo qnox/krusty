@@ -4,7 +4,8 @@
 
 use crate::ast::File;
 use crate::fir::{
-    ActiveSourceDeclarations, BodyOwnerId, FirBody, ResolvedModuleIndex, SourceFileId, SourceMap,
+    ActiveSourceDeclarations, BodyOwnerId, DeclarationId, FirBody, ResolvedModuleIndex,
+    SourceFileId, SourceMap,
 };
 use crate::resolve::PassTwoSymbols;
 
@@ -38,6 +39,43 @@ pub(crate) struct ObservedBody<'a> {
     pub source: SourceFileId,
     pub owner: BodyOwnerId,
     pub body: &'a FirBody,
+}
+
+impl ObservedDeclarationUnit<'_> {
+    /// Whether `declaration`, a function or a primary constructor, is one of this unit's.
+    fn declares(&self, declaration: DeclarationId) -> bool {
+        self.declarations.function(self.file, declaration).is_some()
+            || self
+                .declarations
+                .constructor(self.file, declaration)
+                .is_some()
+    }
+}
+
+/// Shows `observer` the checked parameter defaults of the declarations in `unit`. Pass 1 checks
+/// them as part of their signatures, so Pass 2 checks no body for them.
+pub(crate) fn observe_retained_defaults(
+    observer: &mut dyn CheckedBodyObserver,
+    unit: ObservedDeclarationUnit<'_>,
+    symbols: &PassTwoSymbols,
+    source_map: &SourceMap,
+    defaults: &[FirBody],
+) {
+    for body in defaults {
+        if !unit.declares(DeclarationId::from_raw(body.owner().raw())) {
+            continue;
+        }
+        observer.observe(ObservedBody {
+            index: unit.index,
+            symbols,
+            source_map,
+            file: unit.file,
+            declarations: unit.declarations,
+            source: unit.source,
+            owner: body.owner(),
+            body,
+        });
+    }
 }
 
 pub(crate) trait CheckedBodyObserver {
