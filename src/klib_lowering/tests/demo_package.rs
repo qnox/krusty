@@ -893,6 +893,18 @@ impl Body {
         )
     }
 
+    /// The declarations of a destructuring declaration: a composite serialized with the
+    /// `DESTRUCTURING_DECLARATION` origin, as older compilers wrote it.
+    pub(super) fn destructuring(&mut self, statements: Vec<KlibIrStatement>) -> KlibIrExprId {
+        self.expr(
+            T::Unit,
+            KlibIrExprKind::Composite {
+                statements,
+                origin: Some("DESTRUCTURING_DECLARATION".to_owned()),
+            },
+        )
+    }
+
     /// `value` coerced to `Unit`, as a KLIB states a discarded value of another type.
     pub(super) fn coerced(&mut self, value: KlibIrExprId) -> KlibIrExprId {
         self.type_operator(KlibIrTypeOperator::ImplicitCoercionToUnit, value, T::Unit)
@@ -1340,6 +1352,27 @@ impl Demo {
         callees: &[&str],
     ) -> Result<FunId, KlibBodyDecline> {
         let callees = self.callees(callees);
+        unit.lower_function(self.callable(name), &self.bodies, &callees)
+    }
+
+    /// [`Self::lower`], with the `demo` functions `references` frozen as the exact provider
+    /// declarations a callable reference may name, each under its own provider handle.
+    pub(super) fn lower_referencing(
+        &self,
+        unit: &mut DependencyBodyUnit,
+        name: &str,
+        callees: &[&str],
+        references: &[&str],
+    ) -> Result<FunId, KlibBodyDecline> {
+        let callees = KlibCalleeFacts::with_reference_declarations(
+            callees.iter().map(|callee| self.callable(callee)),
+            references.iter().zip(1..).map(|(reference, handle)| {
+                (
+                    crate::fir::ExternalCallableId::from_raw(handle),
+                    self.callable(reference),
+                )
+            }),
+        );
         unit.lower_function(self.callable(name), &self.bodies, &callees)
     }
 

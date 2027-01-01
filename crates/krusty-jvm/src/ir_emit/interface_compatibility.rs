@@ -67,13 +67,20 @@ pub(super) fn emit_inherited_default_surface(
             &name,
         );
         let mut semantic_ret = types.semantic_ret;
+        // The access bridge returns the member's Kotlin result, unboxed where an overridden
+        // declaration makes the member itself return the wrapper.
+        let mut bridge_ret = types.boxed_scalar_ret.unwrap_or(physical_ret);
         // The member as this interface sees it, with the interface's type parameters promoted
         // ahead of it and its receiver first, as an own member's holder declares itself.
         let member_signature = super::inherited_default_forwarders::forwarder_signature(
             &formatter,
             &interface_type_params,
             &default.type_parameters,
-            (&semantic_params, semantic_ret),
+            super::inherited_default_forwarders::SignedShape {
+                params: &semantic_params,
+                result: semantic_ret,
+                wildcards: super::signature_formatter::Wildcards::Declared,
+            },
             (&param_tys, physical_ret),
             default.suspend,
             default.vararg,
@@ -100,6 +107,7 @@ pub(super) fn emit_inherited_default_surface(
             target_params.push(Ty::obj("kotlin/coroutines/Continuation"));
             physical_ret = Ty::obj("java/lang/Object");
             target_ret = physical_ret;
+            bridge_ret = physical_ret;
             local_variable_names.push(Some("$completion".to_string()));
             method_parameter_names.push(Some("$completion".to_string()));
             assertion_names.push(Some("$completion".to_string()));
@@ -145,7 +153,7 @@ pub(super) fn emit_inherited_default_surface(
             _ => JdHolderTarget::AccessBridge {
                 params: &[],
                 boxed_int_param: None,
-                result: physical_ret,
+                result: bridge_ret,
             },
         };
         if matches!(target, JdHolderTarget::AccessBridge { .. })
@@ -200,7 +208,7 @@ pub(super) fn emit_inherited_default_surface(
                     name: &name,
                     param_tys: &param_tys,
                     parameter_names: &local_variable_names,
-                    ret: physical_ret,
+                    ret: bridge_ret,
                     varargs,
                     suspend: default.suspend,
                 },
@@ -231,7 +239,7 @@ pub(super) fn emit_inherited_default_surface(
         let parameter_annotations: Vec<Option<&'static str>> = semantic_params
             .iter()
             .zip(&param_tys)
-            .map(|(declared, physical)| declared_annotation(*declared, *physical))
+            .map(|(declared, physical)| declared_annotation(ir, *declared, *physical))
             .collect();
         let guards: Vec<Option<String>> = if opts.param_assertions {
             parameter_annotations
@@ -255,7 +263,7 @@ pub(super) fn emit_inherited_default_surface(
             Vec::new()
         };
         let nullability = super::declared_nullability::DeclaredNullability {
-            result: declared_annotation(semantic_ret, physical_ret),
+            result: declared_annotation(ir, semantic_ret, physical_ret),
             parameters: parameter_annotations,
         };
         let holder_signature = super::default_impls::holder_method_signature(
@@ -341,7 +349,14 @@ pub(super) fn emit_own_member_forward(
         signature_formatter,
         ir,
         c.fq_name,
-        declared_method_signature(signature_formatter, ir, env.override_results, fid).as_deref(),
+        super::override_result_emission::declared_types_signature(
+            signature_formatter,
+            ir,
+            env.override_results,
+            fid,
+            false,
+        )
+        .as_deref(),
         &member_desc,
     );
     let mut nullability = super::override_result_emission::declared_nullability(ir, env, fid);

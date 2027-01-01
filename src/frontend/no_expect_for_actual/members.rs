@@ -282,7 +282,7 @@ pub(super) fn report_members(
                 expect,
                 (
                     crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_TYPE_PARAMETER_NAMES,
-                    "the names of type parameters are different",
+                    "the names of type parameters are different".to_string(),
                 ),
                 &Owner {
                     counterparts,
@@ -333,7 +333,7 @@ struct Owner<'a> {
 fn report_incompatible(
     member: &Member,
     expect: crate::fir::DeclarationId,
-    (name, reason): (crate::diag::DiagnosticName, &str),
+    (name, reason): (crate::diag::DiagnosticName, String),
     owner: &Owner<'_>,
     diags: &mut DiagSink,
 ) {
@@ -364,7 +364,7 @@ fn report_incompatible(
         Ok((expect, actual)) => diags.error_named(
             member.name,
             name,
-            crate::diagnostic_wording::expect_actual_incompatible(&expect, &actual, reason),
+            crate::diagnostic_wording::expect_actual_incompatible(&expect, &actual, &reason),
         ),
         Err(unreachable) => diags.internal_error(
             member.name,

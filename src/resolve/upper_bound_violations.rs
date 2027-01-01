@@ -107,6 +107,7 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
                 &syntax.annotations,
                 &syntax.annotation_args,
             );
+            checker.check_type_alias_annotation_applications(&CheckerScope::root(), syntax);
             let directly_names_target = header.expansion_spelling.alias.is_none();
             let actual_alias = !header.expansion.get().mentions_error()
                 && index
@@ -168,6 +169,8 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
                 syntax.name_span,
                 header.expansion.get(),
             );
+            checker
+                .check_finalized_type_reference_deprecation(&syntax.target, header.expansion.get());
             checker.check_type_alias_declaration_bounds(
                 &syntax.target,
                 header.expansion.get(),
@@ -445,9 +448,12 @@ impl Checker<'_> {
                 return;
             };
             let components = shape.params.iter().zip(signature.params.iter().copied());
-            let ret = shape.ret.map(|ret| (ret, signature.ret));
-            for (index, (component, resolved)) in components.chain(ret).enumerate() {
+            for (index, (component, resolved)) in components.enumerate() {
                 self.check_finalized_type_bounds_inner(component, resolved, spelled.arg(index));
+            }
+            if let Some(ret) = shape.ret {
+                let spelled = spelled.function_result(signature.params.len(), signature.suspend);
+                self.check_finalized_type_bounds_inner(ret, signature.ret, spelled);
             }
             return;
         }
@@ -905,6 +911,7 @@ impl<'a> Checker<'a> {
                 syntax.name_span,
                 header.expansion.get(),
             );
+            self.check_finalized_type_reference_deprecation(&syntax.target, header.expansion.get());
             self.check_type_alias_declaration_bounds(
                 &syntax.target,
                 header.expansion.get(),

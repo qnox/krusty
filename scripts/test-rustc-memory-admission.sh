@@ -17,7 +17,7 @@ cleanup() {
   rm -rf "${fixture:?}"
 }
 trap cleanup EXIT
-unset CARGO_MAKEFLAGS CARGO_PKG_NAME KRUSTY_INNER_RUSTC_WRAPPER
+unset CARGO_MAKEFLAGS CARGO_PKG_NAME KRUSTY_INNER_RUSTC_WRAPPER KRUSTY_HARNESS_OPT_LEVEL
 
 # The stand-in notes that it started, then runs until its release file appears.
 cat >"$fixture/rustc" <<'STANDIN'
@@ -141,6 +141,41 @@ started second || fail "the waiter takes its token back from descriptors 7 and 8
 finish second
 next_case
 exec 7>&- 8>&-
+
+# The unit-test harness is compiled without incremental state; every other compile keeps it.
+printf '#!/usr/bin/env bash\nprintf "%%s " "$@"\n' >"$fixture/echo-rustc"
+chmod +x "$fixture/echo-rustc"
+passed() { # <rustc arguments...>: what reaches rustc
+  CARGO_PKG_NAME=krusty KRUSTY_RUSTC_LEDGER=$fixture/ledger KRUSTY_RUSTC_MEMORY_MIB=100000 \
+    "$wrapper" "$fixture/echo-rustc" --crate-name krusty "$@"
+}
+incremental=(-C opt-level=2 -C incremental=/t/inc "$link")
+[ "$(passed --test "${incremental[@]}")" = "--crate-name krusty --test -C opt-level=2 $link " ] ||
+  fail "the harness loses its incremental session"
+[ "$(passed "${incremental[@]}")" = "--crate-name krusty -C opt-level=2 -C incremental=/t/inc $link " ] ||
+  fail "the library keeps its incremental session"
+
+# A caller can lower the harness's optimization; nothing else changes.
+[ "$(passed --test "${incremental[@]}")" = "--crate-name krusty --test -C opt-level=2 $link " ] ||
+  fail "without the setting the harness keeps its optimization"
+[ "$(KRUSTY_HARNESS_OPT_LEVEL=0 passed --test "${incremental[@]}")" = "--crate-name krusty --test -C opt-level=0 $link " ] ||
+  fail "the harness takes the requested optimization"
+[ "$(KRUSTY_HARNESS_OPT_LEVEL=0 passed --test -Copt-level=2 "$link")" = "--crate-name krusty --test -Copt-level=0 $link " ] ||
+  fail "the joined spelling of the option is replaced too"
+[ "$(KRUSTY_HARNESS_OPT_LEVEL=0 passed "${incremental[@]}")" = "--crate-name krusty -C opt-level=2 -C incremental=/t/inc $link " ] ||
+  fail "the library keeps its optimization"
+
+# The overridden harness is removed from the list of a build's artifacts, complete or not.
+source "$repo/scripts/rustc-memory-budget.sh"
+printf 'krusty\tlib\t%s\nkrusty_jvm\tlib\t%s\n' "$fixture/harness-bin" "$fixture/other-bin" >"$fixture/artifacts"
+: >"$fixture/harness-bin"
+: >"$fixture/other-bin"
+KRUSTY_HARNESS_OPT_LEVEL= drop_overridden_harness "$fixture/artifacts"
+[ -e "$fixture/harness-bin" ] || fail "a harness built as the profile says is kept"
+KRUSTY_HARNESS_OPT_LEVEL=0 drop_overridden_harness "$fixture/artifacts"
+[ ! -e "$fixture/harness-bin" ] || fail "an overridden harness is removed"
+[ -e "$fixture/other-bin" ] || fail "no other binary is removed"
+KRUSTY_HARNESS_OPT_LEVEL=0 drop_overridden_harness "" || fail "a run that built nothing has nothing to remove"
 
 # Without a budget nothing is held back, and a displaced wrapper still runs rustc.
 finish plain

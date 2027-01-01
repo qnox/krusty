@@ -6,12 +6,23 @@
 
 use crate::fx_hash::{HashMap, HashSet};
 
+use crate::ast::ExprId;
 use crate::diag::Span;
 use crate::types::Ty;
 
 use super::lexical_bindings::BindingIdentity;
-use super::scope::PathRoot;
-use super::{Checker, CheckerScope};
+use super::scope::{Ns, PathRoot};
+use super::{Checker, CheckerScope, Local, ReceiverFnValueOrigin, ScopeBinding};
+
+pub(super) struct LocalAssignmentFlow<'a> {
+    pub(super) name: &'a str,
+    pub(super) storage_ty: Ty,
+    pub(super) value: ExprId,
+    pub(super) value_ty: Ty,
+    pub(super) target_span: Span,
+    pub(super) compound: bool,
+    pub(super) scoped: Option<Local>,
+}
 
 /// Exact outer bindings written by one checked control-flow region. Every write invalidates
 /// ordinary path/local flow at an exceptional successor. Saved Boolean implications distinguish
@@ -74,6 +85,9 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let flow = if actual == Ty::Null {
             Ty::nullable(Ty::Nothing)
+        } else if actual.is_platform_nullable() && !storage.admits_null() {
+            // The write already held the value to the variable's non-null type.
+            actual.non_null()
         } else {
             actual
         };
@@ -228,6 +242,75 @@ impl Checker<'_> {
             && !joined.mentions_pending()
             && self.receiver_is_assignable(joined, declared))
         .then_some(joined)
+    }
+
+    /// Record the smart-cast flow fact and any closure proof updates from writing a `var` local.
+    pub(super) fn record_local_assignment_flow(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        write: LocalAssignmentFlow<'_>,
+    ) {
+        if self.unreachable_statement_depth != 0 {
+            return;
+        }
+        if let Some(local) = write
+            .scoped
+            .filter(|binding| matches!(binding.origin, ReceiverFnValueOrigin::Local))
+        {
+            self.update_enhanced_local(&local);
+            self.record_flexible_local_assignment(&local);
+        }
+        let flow_ty = self.conditional_assignment_flow_type(write.value, write.value_ty);
+        let narrowing =
+            self.assignment_narrowing(write.name, write.storage_ty, flow_ty, write.target_span);
+        if write.compound {
+            self.set_local_narrow_preserving_implications(scope, write.name, narrowing);
+        } else {
+            self.set_local_narrow(scope, write.name, narrowing);
+        }
+        // A write under a live smart-cast shadow ends that proof only for the edge it runs on: a
+        // branch's write must not reach its sibling edge, so the proof binding stays as it was and
+        // the write's own read fact, recorded above, hides it from reads below the write. A closure
+        // body is no edge of the enclosing flow. Once it exists it may write at any later point, so
+        // its write moves the PROOF binding itself.
+        if let Some(cur) = write.scoped {
+            let declared = cur.write_ty.unwrap_or(cur.ty);
+            if matches!(cur.origin, ReceiverFnValueOrigin::Local)
+                && cur.is_var
+                && cur.ty != declared
+                && scope.binding_crosses_function_rung(write.name, Ns::Value)
+            {
+                // This assignment may be sequential for reads in its own lambda, but the closure
+                // still invalidates a proof owned by the enclosing scope once that closure exists,
+                // unless the value it stores is already of the proven type.
+                if self.closure_assignment_breaks_proof(
+                    write.name,
+                    write.target_span,
+                    flow_ty,
+                    cur.ty,
+                ) {
+                    scope.decline_cast_at_binding(write.name, cur.ty);
+                }
+                let flow = narrowing.unwrap_or(declared);
+                let context = crate::assignable::TyCtx::new();
+                // The join of the old proof and the new fact: the wider of the two when
+                // comparable, the declared type otherwise (kotlinc's LUB — `if (t != null) { run {
+                // t = null } }` rejoins to `String?`).
+                let joined = if crate::assignable::is_subtype(&context, self, flow, cur.ty) {
+                    cur.ty
+                } else if crate::assignable::is_subtype(&context, self, cur.ty, flow) {
+                    flow
+                } else {
+                    declared
+                };
+                scope.rebind_nearest(write.name, Ns::Value, |_, depth| {
+                    ScopeBinding::Value(Local {
+                        ty: if depth == 0 { flow } else { joined },
+                        ..cur
+                    })
+                });
+            }
+        }
     }
 
     /// The final read fact left by each binding a finalizer writes. Capture this before restoring

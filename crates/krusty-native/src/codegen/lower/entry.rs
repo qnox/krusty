@@ -32,6 +32,11 @@ impl<'a> FileLowering<'a> {
             .map_err(|error| format!("declaring `{PROGRAM_ENTRY}` ({error})"))?;
         let init = self.import("kt_runtime_init", &[Ty::obj("kotlin/Any")], Ty::Unit)?;
         let quirks = self.import("kt_runtime_library_quirks", &[Ty::Int], Ty::Unit)?;
+        let parallel = if self.parallel {
+            Some(self.import("kt_runtime_parallel", &[], Ty::Unit)?)
+        } else {
+            None
+        };
         let library_quirks = library_quirks(self.ir.reference);
         let exit = self.import("kt_exit", &[Ty::Int], Ty::Unit)?;
         let uncaught = self.import("kt_check_uncaught", &[], Ty::Unit)?;
@@ -92,6 +97,10 @@ impl<'a> FileLowering<'a> {
             let quirks_ref = self.module.declare_func_in_func(quirks, builder.func);
             let bits = builder.ins().iconst(types::I32, library_quirks);
             builder.ins().call(quirks_ref, &[bits]);
+            if let Some(parallel) = parallel {
+                let parallel_ref = self.module.declare_func_in_func(parallel, builder.func);
+                builder.ins().call(parallel_ref, &[]);
+            }
             // This file's top-level properties initialize before the entry, through the same
             // once-only function a cross-file call uses. A second call, from another file, is a
             // return.
@@ -195,8 +204,8 @@ mod tests {
     fn a_native_runtime_detail_is_passed_to_the_runtime_only_when_asked_for() {
         use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
         let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
-        assert_eq!(library_quirks(reproduced) & 32, 0);
+        assert_eq!(library_quirks(reproduced) & (32 | 64), 0);
         let asked = reproduced.with_fixes(QuirkFixes::all(QuirkKind::NativeRuntime));
-        assert_eq!(library_quirks(asked), 31 | 32);
+        assert_eq!(library_quirks(asked), 31 | 32 | 64);
     }
 }

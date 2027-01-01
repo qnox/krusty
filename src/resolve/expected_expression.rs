@@ -33,6 +33,18 @@ impl Checker<'_> {
         } else {
             match self.integer_constant_provenance(expression)? {
                 IntegerConstant::Signed(value) => {
+                    let narrows = expected.is_some_and(|expected| {
+                        matches!(
+                            self.integer_literal_semantic_type(expected.non_null()),
+                            Ty::Byte | Ty::Short
+                        )
+                    });
+                    let expected = expected.filter(|_| {
+                        !narrows
+                            || super::integer_constants::denotes_integer_literal(
+                                self.file, expression,
+                            )
+                    });
                     self.contextual_signed_integer_literal_type(i64::from(value), expected)
                 }
                 IntegerConstant::Unsigned(value) => {
@@ -192,8 +204,11 @@ impl Checker<'_> {
                 && self.integer_constant_provenance(expression).is_some()
             {
                 // A conditional of constants takes its type from its leaves: each constant is
-                // adapted where it is written, not converted after the conditional runs.
-                if !self.adapt_constant_conditional_leaves(scope, expression, contextual) {
+                // adapted where it is written, not converted after the conditional runs. A
+                // reference expectation (`Number`, `Int?`) boxes the conditional's value instead.
+                if !(expected.is_numeric()
+                    && self.adapt_constant_conditional_leaves(scope, expression, contextual))
+                {
                     self.selected_numeric_conversions
                         .insert(expression, expected);
                 }
