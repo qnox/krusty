@@ -225,7 +225,7 @@ impl FileLowering<'_> {
         base: &str,
         class: ClassId,
         tables: (&[FuncId], &[FuncId]),
-    ) -> Result<(), Unsupported> {
+    ) -> Result<Vec<(Vec<u8>, FuncId)>, Unsupported> {
         let (vtable, itable) = tables;
         let mut implemented: Vec<(Vec<u8>, FuncId)> = Vec::new();
         for (identity, implementation) in self.dependency_implementations(class)? {
@@ -260,7 +260,8 @@ impl FileLowering<'_> {
             })?;
             implemented.push((identity, function));
         }
-        self.write_dependency_implementations(descriptor, base, &implemented)
+        self.write_dependency_implementations(descriptor, base, &implemented)?;
+        Ok(implemented)
     }
 
     /// Write, for the link, the record naming the function `descriptor`'s type implements each
