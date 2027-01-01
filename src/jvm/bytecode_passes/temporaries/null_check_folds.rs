@@ -90,22 +90,31 @@ fn reload(body: &Body, from: Option<NodeId>, slot: u16) -> Option<(NodeId, Optio
 /// jumps reaches it: a switch, a protected range, or the fall-through of the instruction in front
 /// of it. Also that instruction. A return is followed by kotlinc's dead `nop`, which counts as the
 /// fall-through into the target, unless the constant-condition analysis already deleted it
-/// (`allow_return_termination`); a transformed coroutine's body has no such
-/// `nop` either, unlike kotlinc's pre-transform input.
+/// (`allow_return_termination`), or the inliner did (the return came out of an inlined body); a
+/// transformed coroutine's body has no such `nop` either, unlike kotlinc's pre-transform input.
 fn only_jumps_to(
     body: &Body,
     target: LabelId,
     allow_return_termination: bool,
+    transformed: bool,
 ) -> Option<(NodeId, Vec<NodeId>)> {
     let start = body.insn_at(target)?;
+    let returns_end_flow = allow_return_termination || body.follows_inlined_return(start);
     if !body.prev_insn(start).is_some_and(|prev| {
         ends_flow(body.insn(prev))
             || is_terminator(body.insn(prev))
-                && (allow_return_termination || body.flow_ended_before(target))
+                && (returns_end_flow || body.flow_ended_before(target))
     }) {
         return None;
     }
-    if body.protected_label(start) {
+    // The transformer rebuilds the ranges around its suspension points, so a range starting at the
+    // target does not keep kotlinc from folding in a body it produced.
+    let protected = if transformed {
+        body.protected_end_or_handler(start)
+    } else {
+        body.protected_label(start)
+    };
+    if protected {
         return None;
     }
     let standing = body.labels_before(start);
@@ -211,8 +220,12 @@ pub(super) fn fold(
         let Some((op, target)) = null_jump(body.insn(jump)) else {
             continue;
         };
-        let Some((start, jumps)) = only_jumps_to(body, target, post_coroutine || dead_code_removed)
-        else {
+        let Some((start, jumps)) = only_jumps_to(
+            body,
+            target,
+            post_coroutine || dead_code_removed,
+            post_coroutine,
+        ) else {
             continue;
         };
         if op == IFNONNULL {
@@ -241,7 +254,9 @@ pub(super) fn fold(
         let Some(own) = rank(&target) else {
             continue;
         };
-        if preserved_boundary_intervenes(body, start, target, preserved_unreachable_labels) {
+        if !post_coroutine
+            && preserved_boundary_intervenes(body, start, target, preserved_unreachable_labels)
+        {
             continue;
         }
         let merged = labels_merged_into(body, start, target);
@@ -379,8 +394,12 @@ fn kotlinc_could_rewrite(
     let Some((op, target)) = null_jump(body.insn(jump)) else {
         return false;
     };
-    let Some((start, jumps)) = only_jumps_to(body, target, post_coroutine || dead_code_removed)
-    else {
+    let Some((start, jumps)) = only_jumps_to(
+        body,
+        target,
+        post_coroutine || dead_code_removed,
+        post_coroutine,
+    ) else {
         // A protected range's bound at the target may be a rewrite kotlinc makes, but its matcher
         // still needs the reload to follow the check: an instruction in between (the `nop` that
         // opens a try body) ends the match.
@@ -393,6 +412,7 @@ fn kotlinc_could_rewrite(
             && reloaded.is_some_and(|at| reload(body, Some(at), slot).is_some());
     };
     if op == IFNULL
+        && !post_coroutine
         && preserved_boundary_intervenes(body, start, target, preserved_unreachable_labels)
     {
         return false;
@@ -436,7 +456,14 @@ pub(super) fn place_after_pops(
             .iter()
             .position(|&at| *body.list.node(at) == Node::Label(target.label))
             .expect("the folded jumps' label stands in front of its pop");
-        let held = held_at_pop(body, method, &run, own);
+        let mut held = held_at_pop(body, method, &run, own);
+        // A protected range that starts at the target starts after the `pop`, on the instruction
+        // kotlinc keeps a `nop` for; only the label the jumps reach stays in front of it.
+        for block in &method.try_catch_blocks {
+            if block.start != target.label {
+                held.remove(&block.start);
+            }
+        }
         // A line starting at a label the `pop` stands at still follows the `pop` in the list, as
         // kotlinc's line node follows the label it inserted the `pop` after.
         let mut late: Vec<Node> = Vec::new();
@@ -446,6 +473,9 @@ pub(super) fn place_after_pops(
         for (k, &at) in run.iter().enumerate() {
             match body.list.node(at).clone() {
                 Node::Label(label) if held.contains(&label) => {}
+                // A line of removed dead code starts nowhere: it stands in front of the jump's
+                // label in kotlinc's list, so the `pop` goes after it.
+                Node::Line { start, .. } if !body.places(start) => {}
                 line @ Node::Line { start, .. } if held.contains(&start) => {
                     late.push(line);
                     body.list.remove(at);
@@ -455,7 +485,12 @@ pub(super) fn place_after_pops(
                     if k >= own {
                         at_or_after_own.push(label);
                     }
-                    if k > own {
+                    let protected_start = label != target.label
+                        && method
+                            .try_catch_blocks
+                            .iter()
+                            .any(|block| block.start == label);
+                    if k > own || protected_start {
                         pinned.insert(label);
                         late.push(Node::Label(label));
                         body.list.remove(at);

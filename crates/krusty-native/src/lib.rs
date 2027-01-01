@@ -37,6 +37,8 @@ mod linker;
 mod platform_libraries;
 mod prebuilt;
 mod runtime;
+#[cfg(test)]
+mod runtime_entries;
 mod runtime_quirks;
 #[cfg(test)]
 mod runtime_state;
@@ -44,7 +46,7 @@ mod symbols;
 
 #[cfg(feature = "test-support")]
 pub use codegen::DriverEntry;
-pub use codegen::{CraneliftBackend, Entry, BOX_RESULT_FRAME};
+pub use codegen::{CraneliftBackend, DependencyOperations, Entry, BOX_RESULT_FRAME};
 pub use compiler_tool::{
     compile_native, NativeCompileError, NativeCompileOptions, NativeCompiled, NativeProduct,
     NativeSource,
