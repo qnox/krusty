@@ -170,6 +170,37 @@ impl Checker<'_> {
         }
     }
 
+    /// Record the parameters of a class's primary constructor, `val` and `var` ones included, as
+    /// one parameter list. A parameter the parser synthesized has no name span and declares nothing
+    /// a source conflicts with.
+    pub(super) fn record_primary_constructor_parameter_declarations(
+        &mut self,
+        scope: &super::CheckerScope<'_>,
+        class: &crate::ast::ClassDecl,
+    ) {
+        let list = ScopeFrame::next();
+        for parameter in class
+            .props
+            .iter()
+            .filter(|parameter| parameter.span.lo != parameter.span.hi)
+        {
+            let ty = self.type_ref_ty_silent(scope, &parameter.ty);
+            self.declaration_conflicts.record(
+                list,
+                ConflictSpace::ValueParameters,
+                &parameter.name,
+                RecordedDeclaration {
+                    name_span: parameter.span,
+                    shape: DeclarationShape::ValueParameter {
+                        ty,
+                        vararg: parameter.is_vararg,
+                        defaulted: parameter.default.is_some(),
+                    },
+                },
+            );
+        }
+    }
+
     /// Record the entries of the enum class `enum_class`.
     pub(super) fn record_enum_entry_declarations(
         &mut self,
