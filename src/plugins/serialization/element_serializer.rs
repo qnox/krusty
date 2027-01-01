@@ -1010,6 +1010,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 value: None,
                 type_argument: true,
             });
+            ir.set_logical_type(class, Ty::obj_args("kotlin/reflect/KClass", &[element]));
             let serializer = emit_narrowed_argument(ir, *serializer);
             let class_name = type_name(super::runtime_bindings::REFERENCE_ARRAY_SERIALIZER);
             let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
@@ -1161,6 +1162,7 @@ mod tests {
     fn external_object_serial_info_remains_an_exact_residual() {
         let object = type_name("fixtures/Singleton");
         let mut ir = IrFile::default();
+        super::super::runtime_bindings::record_for_test(&mut ir);
         let expression = emit_element_serializer(
             &mut ir,
             ElementSerializerPlan::Object {

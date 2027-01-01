@@ -1361,9 +1361,9 @@ impl Checker<'_> {
                 // slot `libraries::extension_receiver_index` names.
                 let mut physical = params.clone();
                 physical.insert(candidate.context_count.min(physical.len()), receiver);
-                candidate.callable.params = physical;
+                candidate.callable.params = physical.into();
             } else {
-                candidate.callable.params = params.clone();
+                candidate.callable.params = params.clone().into();
             }
             candidate.callable.ret = ret;
             if let Some(vararg) = packed_vararg {

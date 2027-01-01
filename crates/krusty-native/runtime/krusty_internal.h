@@ -95,6 +95,14 @@ typedef uint64_t KThreadId;
 
 /* A thread that runs Kotlin (`krusty_threads.c`). The first two fields are stored by assembly, at
    the offsets that file asserts. */
+/* One initializer a thread is inside, kept in a stack slot of the function that runs it: the
+   address of the slot or flag its state lives in, and the record of the initializer around it. */
+typedef struct KInitRecord KInitRecord;
+struct KInitRecord {
+    uintptr_t key;
+    KInitRecord *outer;
+};
+
 struct KThread {
     /* While released: the callee-saved registers as the code that released it left them. */
     uintptr_t registers[KT_SAVED_REGISTERS];
@@ -120,9 +128,15 @@ struct KThread {
     struct KThreadObjectSlot *object_slots;
     /* Singleton initializers this thread is inside: it does not hand over the lock at a poll. */
     uint32_t initializer_depth;
+    /* The innermost initializer the thread is inside; each record links to the one around it. */
+    KInitRecord *init_top;
+    /* Foreign calls the thread is in that it made inside an initializer, with the lock released. */
+    uint32_t init_blocked;
     /* The chunk this thread allocates each size class from once more than one thread exists: no
        other thread takes from it until a collection or this thread's end returns it. */
     struct KChunk *alloc_lease[KT_ALLOC_CLASSES];
+    /* Bytes allocated inside an unlocked window, added to the heap's count when the window closes. */
+    uint64_t window_bytes;
 };
 
 /* The roots a collection finds outside its own stack, which `krusty_threads.c` knows and
@@ -139,11 +153,29 @@ extern KThread *kt_running;
 /* Whether a second thread has ever been attached; once set it stays, and allocation goes through
    per-thread chunk leases. */
 extern bool kt_multi;
+
+/* Fills the boxed small-value caches; `kt_runtime_init` calls it once, before any thread but the first. */
+void kt_box_caches_fill(void);
 extern bool kt_parallel;
+/* This thread's exception slot in a program that runs its threads in parallel: a field of the block
+   `%fs` (`tpidr_el0`, `tp`) points to. Defined by the POSIX layer. */
+KRef *kt_thread_pending(void);
+/* The exception in flight on the running thread. Without `-Xnative-parallel` it is the one global
+   compiled code reads after every call; with it, a field of the thread's own block. Runtime code
+   reaches it only through this, so the two cannot disagree. */
+static inline KRef *kt_pending_slot(void) { return kt_parallel ? kt_thread_pending() : &kt_pending; }
+#define KT_PENDING (*kt_pending_slot())
+/* Add bytes a window allocated to the count that decides when the next collection comes. */
+void kt_gc_count_allocated(uint64_t bytes);
+void kt_world_stop(void);
+void kt_world_resume(void);
 /* The collector returns every lease, with every thread stopped; a thread's end returns its own. */
 void kt_threads_forget_leases(void);
 void kt_gc_release_leases(KThread *thread);
-void kt_initializer_enter(void);
+void kt_initializer_enter(uintptr_t key, KInitRecord *record);
+/* Waits while another thread is inside the initializer `key` names; whether it had to wait. */
+int32_t kt_initializer_wait(uintptr_t key);
+extern uint32_t kt_blocked_inits;
 void kt_initializer_leave(void);
 
 /* `kotlin.native.processUnhandledException`: run the program's hook on `thrown`, and end the process
@@ -217,6 +249,18 @@ const KType *kt_unsigned_array_carrier(const KType *type);
 
 /* `kotlin.Any`'s three members, the table of every runtime type that overrides none of them. */
 extern const kt_fn kt_any_vtable[3];
+
+/* A library class the runtime's own classes extend, which a program sees only as a superclass. A
+   program that extends the class too has a descriptor of its own for it, so this one is found by
+   the name both publish. */
+#define KT_ABSTRACT(identifier, package, simple, parent)                                           \
+    const KType identifier = {KT_NAMED(package, simple),                                           \
+                              .instance_size = sizeof(KObjectHeader),                              \
+                              .super = parent,                                                     \
+                              .vtable = kt_any_vtable,                                             \
+                              .vtable_length = 3,                                                  \
+                              .nominal = 1};
+extern const KType kt_type_abstract_mutable_collection;
 
 /* A UTF-16 walk over UTF-8 storage, which is what every question Kotlin asks about a string's
    CONTENT needs: the unit is the unit Kotlin counts, and a character above U+FFFF is two of them.

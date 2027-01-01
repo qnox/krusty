@@ -6,6 +6,74 @@ use crate::types::{Ty, TyKind};
 
 use super::TParams;
 
+/// Declared bounds resolved while every parameter of their declaration was still unbounded, with
+/// each parameter reference then carrying that parameter's own first bound. A recursive bound such
+/// as `T : Comparable<T>` is so unfolded exactly once, the same wherever the declaration is bound.
+pub(super) fn unfold_declared_bounds(identities: &[&str], bounds: &[Vec<Ty>]) -> Vec<Vec<Ty>> {
+    let implicit = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+    let primary = identities
+        .iter()
+        .zip(bounds)
+        .map(|(&identity, bounds)| {
+            (
+                crate::types::TyParamName::from(identity),
+                bounds.first().copied().unwrap_or(implicit),
+            )
+        })
+        .collect::<crate::types::TyParamBindings>();
+    bounds
+        .iter()
+        .map(|bounds| {
+            bounds
+                .iter()
+                .map(|&bound| crate::types::ty_with_transitive_param_bounds(bound, &primary))
+                .collect()
+        })
+        .collect()
+}
+
+/// `provisional`'s parameters with no bound of their own, the view written bounds resolve in.
+pub(super) fn unbounded_parameters(declared_names: &[String], provisional: &TParams) -> TParams {
+    let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+    let mut unbounded = provisional.clone();
+    for name in declared_names {
+        if let Some(identity) = provisional.bound(name).ty_param_name() {
+            unbounded.insert_binding(name, Ty::ty_param(identity, any), Vec::new());
+        }
+    }
+    unbounded
+}
+
+/// `resolved_bounds`, each written for the parameter it names, unfolded once. A `cyclic` bound
+/// stands for no bound.
+pub(super) fn unfold_resolved_bounds(
+    declared_names: &[String],
+    identities: &[&str],
+    resolved_bounds: Vec<(String, Ty)>,
+    cyclic: impl IntoIterator<Item = bool>,
+) -> Vec<(String, Ty)> {
+    let implicit = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+    let mut declared = vec![Vec::new(); identities.len()];
+    let mut ordinals = Vec::with_capacity(resolved_bounds.len());
+    let mut kept = Vec::with_capacity(resolved_bounds.len());
+    for ((owner, bound), cyclic) in resolved_bounds.into_iter().zip(cyclic) {
+        let bound = if cyclic { implicit } else { bound };
+        let parameter = declared_names.iter().position(|name| *name == owner);
+        ordinals.push(parameter.map(|parameter| (parameter, declared[parameter].len())));
+        if let Some(parameter) = parameter {
+            declared[parameter].push(bound);
+        }
+        kept.push((owner, bound));
+    }
+    let unfolded = unfold_declared_bounds(identities, &declared);
+    for ((_, bound), ordinal) in kept.iter_mut().zip(ordinals) {
+        if let Some((parameter, ordinal)) = ordinal {
+            *bound = unfolded[parameter][ordinal];
+        }
+    }
+    kept
+}
+
 pub(super) fn symbolic_from_resolved_bounds(
     declared_names: &[String],
     provisional: &TParams,

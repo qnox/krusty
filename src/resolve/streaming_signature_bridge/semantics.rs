@@ -4,7 +4,7 @@ use super::super::callable_reference_selection as reference_selection;
 use super::super::receiver_capture::projection_capture as projected;
 use super::callable_references::AppliedSourceAlias;
 use super::classifier_associated::ClassifierCallee;
-use super::constructor_results::selected_sam_constructor_result;
+use super::constructor_results::SamConstructorCall;
 use super::postponed_argument_mapping::CallExpectationMatch as Expectation;
 use super::top_level_call::SelectedTopLevelCall;
 use super::*;
@@ -248,59 +248,6 @@ impl ProductionSignatureSemantics<'_> {
             })
         });
         Ok(())
-    }
-
-    /// Reconstruct the semantic generic signature of a compact callable that has no transitional
-    /// symbol-table member. The declaration's alpha-renamed type-parameter identities come from the
-    /// same lexical header scope used to resolve its written parameter/result types.
-    fn header_only_callable_generic_signature(
-        &self,
-        declaration: crate::fir::DeclarationId,
-        signature: &crate::fir::ResolvedSignature,
-    ) -> Result<crate::libraries::GenericSig, crate::fir::DiagnosticId> {
-        let anchor = self
-            .headers
-            .declarations
-            .anchor(declaration)
-            .ok_or_else(Self::failure)?;
-        let scope = crate::fir::SignatureScope {
-            owner: declaration,
-            source: anchor.source,
-        };
-        self.with_signature_type_scope(scope, |lexical| {
-            let visible = lexical.visible_tparams();
-            let mut formals = Vec::new();
-            let mut formal_bounds = Vec::new();
-            for parameter in self.header_type_parameters(declaration) {
-                let source_name = self
-                    .headers
-                    .lookup_names
-                    .get(parameter.name)
-                    .ok_or_else(Self::failure)?;
-                let semantic = visible.bound(source_name);
-                let formal = crate::types::TyParamName::new(
-                    semantic.ty_param_name().ok_or_else(Self::failure)?,
-                );
-                let mut bounds = vec![semantic
-                    .ty_param_bound()
-                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))];
-                bounds.extend(visible.extra_bounds_of(source_name));
-                formals.push(formal);
-                formal_bounds.push(bounds);
-            }
-            Ok(crate::libraries::GenericSig {
-                formals,
-                formal_bounds,
-                receiver: None,
-                params: signature
-                    .parameters
-                    .iter()
-                    .map(|parameter| parameter.get())
-                    .collect(),
-                ret: signature.result.get(),
-                return_policy: crate::libraries::GenericReturnPolicy::Exact,
-            })
-        })?
     }
 
     pub(in crate::resolve) fn with_signature_type_scope<T>(
@@ -731,40 +678,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         );
         self.selected_calls.forget_abbreviation(origin);
         self.forget_selected_result_publication(origin);
-        let entry_candidates = enum_entries::entry_callables(self.headers, scope, spelling);
-        if !entry_candidates.is_empty() {
-            let argument_types = arguments
-                .iter()
-                .map(|argument| argument.ty.get())
-                .collect::<Vec<_>>();
-            let resolved_type_arguments = type_arguments
-                .iter()
-                .map(|argument| argument.get())
-                .collect::<Vec<_>>();
-            let module =
-                crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-            let source = self.source_over(&module);
-            let mut applicable = Vec::new();
-            for declaration in entry_candidates {
-                let signature = demand(declaration)?;
-                let generic =
-                    self.header_only_callable_generic_signature(declaration, &signature)?;
-                if let Some((_, result)) = crate::symbol_resolver::specialize_typed_call_signature(
-                    &source,
-                    &generic,
-                    &argument_types,
-                    &resolved_type_arguments,
-                    expected.map(crate::fir::ResolvedTy::get),
-                ) {
-                    applicable
-                        .push(crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure())?);
-                }
-            }
-            return match applicable.as_slice() {
-                [result] => Ok(*result),
-                [] | [_, _, ..] => Err(Self::failure()),
-            };
-        }
         if let Some(parameter) =
             self.demanded_enclosing_constructor_parameter(scope, spelling, demand)?
         {
@@ -844,21 +757,17 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             if let Some(selected) = self.bound_or_scoped_classifier(scope, spelling, None) {
                 let (internal, alias) = (selected.classifier, selected.alias);
                 if let [argument] = argument_types.as_slice() {
-                    if let Some(result) = selected_sam_constructor_result(
-                        self,
+                    let sam = SamConstructorCall {
                         scope,
+                        origin,
                         internal,
-                        *argument,
-                        &resolved_type_arguments,
-                    ) {
-                        return self.named_construction_result(
-                            scope,
-                            origin,
-                            AppliedSourceAlias::selected(alias.as_ref(), &resolved_type_arguments),
-                            result,
-                            Some(*argument),
-                            expected,
-                        );
+                        actual: *argument,
+                        type_arguments: &resolved_type_arguments,
+                        alias: alias.as_ref(),
+                        expected,
+                    };
+                    if let Some(result) = self.sam_construction_result(sam) {
+                        return result;
                     }
                 }
                 if let Ok((declaration, selected_argument_types)) =
@@ -1630,22 +1539,16 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     .first()
                     .copied()
                     .ok_or_else(Self::failure)?;
-                let result = selected_sam_constructor_result(
-                    self,
-                    scope,
-                    internal,
-                    actual,
-                    &resolved_type_arguments,
-                )
-                .ok_or_else(Self::failure)?;
-                self.named_construction_result(
+                self.sam_construction_result(SamConstructorCall {
                     scope,
                     origin,
-                    AppliedSourceAlias::selected(alias.as_deref(), &resolved_type_arguments),
-                    result,
-                    Some(actual),
+                    internal,
+                    actual,
+                    type_arguments: &resolved_type_arguments,
+                    alias: alias.as_deref(),
                     expected,
-                )
+                })
+                .ok_or_else(Self::failure)?
             }
             SelectedTopLevelCall::Constructor {
                 declaration: member,
@@ -1936,7 +1839,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 if let Some(internal) = constructor {
                     if let Ok(expectations) = self.constructor_call_argument_expectations(
                         scope,
-                        internal,
+                        (internal, spelling),
                         arguments,
                         &resolved_type_arguments,
                         trailing_lambda,
@@ -2684,7 +2587,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         }
         if self.enclosing_constructor_parameter(scope, root).is_some()
             || self.enclosing_capture_type(scope, root).is_some()
-            || enum_entries::entry_property(self, scope, root).is_some()
         {
             return Ok(true);
         }
@@ -2728,7 +2630,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         if root == "this"
             || self.enclosing_constructor_parameter(scope, root).is_some()
             || self.enclosing_capture_type(scope, root).is_some()
-            || enum_entries::entry_property(self, scope, root).is_some()
         {
             return Ok(true);
         }
