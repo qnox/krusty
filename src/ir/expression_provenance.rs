@@ -58,8 +58,10 @@ pub enum IrWhenOrigin {
     /// A source `when`.
     When,
     /// A null-guarded selector (`receiver?.selector`) that proves `guarded_local` non-null along
-    /// its selector branch.
-    SafeCallGuard { guarded_local: u32 },
+    /// its selector branch. `chain_line` is the line an elvis chain starts on when the guard is the
+    /// chain's last link, a safe call selecting a value that is never null that the chain's elvis
+    /// folded into it (`0` otherwise).
+    SafeCallGuard { guarded_local: u32, chain_line: u32 },
     /// A branch the compiler builds for another construct, which names no source form.
     Synthesized,
 }

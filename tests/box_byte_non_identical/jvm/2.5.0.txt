@@ -241,7 +241,6 @@ directInvokeOptimization/kt53202_returns.kt
 directInvokeOptimization/simpleAnonymousFun.kt
 directInvokeOptimization/unboundMemberRef.kt
 elvis/genericElvisWithNullLHS.kt
-elvis/kt87816.kt
 elvis/withNothingConstraintAndExpectedType.kt
 evaluate/intrinsicConst/companions.kt
 evaluate/serialization/annotationOnFakeOverride.kt
