@@ -31040,30 +31040,7 @@ impl<'a> Checker<'a> {
                 }
             }
             if body_local_class {
-                for (method_index, method) in cl.methods.iter().enumerate() {
-                    let source_member = crate::libraries::SourceMember::Class {
-                        file: self.file_index,
-                        owner: d.0,
-                        method: method_index as u32,
-                    };
-                    let selected = if self.signature_defaults_only {
-                        true
-                    } else {
-                        self.selected_body_declarations
-                            .as_ref()
-                            .is_none_or(|selected| selected.contains(&method.span))
-                    };
-                    if selected {
-                        self.register_local_method_dependency(
-                            scope,
-                            d,
-                            method_index,
-                            method,
-                            &props,
-                            source_member,
-                        );
-                    }
-                }
+                self.register_local_class_method_dependencies(scope, d, cl, &props);
             }
             // Parser-hoisted classifiers nested inside a local class are separate arena
             // declarations, but semantically they are entered on this class's lexical rung. Check
