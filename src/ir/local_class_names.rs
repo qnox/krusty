@@ -1,5 +1,6 @@
 //! Backend-neutral local-class naming contracts retained by common IR.
 
+mod delegate_reference;
 mod reachable;
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -130,6 +131,11 @@ pub fn push_declaration_tail(
     parents: &[EnclosingDeclaration],
 ) {
     for parent in parents {
+        // Property initializers and `init` blocks are not named declarations: kotlinc lifts a
+        // class written there to the class itself.
+        if *parent == EnclosingDeclaration::MemberInitializer {
+            continue;
+        }
         path.push('.');
         push_declaration_name(path, parent);
     }
@@ -184,9 +190,9 @@ pub fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclarati
             path.push('>');
         }
         EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
-        EnclosingDeclaration::InstanceInitializer | EnclosingDeclaration::MemberInitializer => {
-            path.push_str("<init>")
-        }
+        EnclosingDeclaration::InstanceInitializer
+        | EnclosingDeclaration::MemberInitializer
+        | EnclosingDeclaration::SecondaryConstructor => path.push_str("<init>"),
         EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
     }
 }
@@ -570,6 +576,27 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             checked_arguments(arguments, names);
             substitutions
         }
+        IrCheckedOperation::StaticCStructEntry {
+            parameters,
+            result,
+            function_result,
+            ..
+        } => {
+            tys(parameters, names);
+            *result = ty(*result, names);
+            *function_result = ty(*function_result, names);
+            return;
+        }
+        IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        }
+        | IrCheckedOperation::IndirectCCall {
+            parameters, result, ..
+        } => {
+            tys(parameters, names);
+            *result = ty(*result, names);
+            return;
+        }
         IrCheckedOperation::ExternalPropertyRead {
             dispatch,
             parameters,
@@ -708,7 +735,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                 } => *classifier = ty(*classifier, names),
                 super::IrIntrinsic::Assert { .. }
                 | super::IrIntrinsic::ArrayGet { .. }
-                | super::IrIntrinsic::ArraySet
+                | super::IrIntrinsic::ArraySet { .. }
                 | super::IrIntrinsic::ArraySize
                 | super::IrIntrinsic::StringGet
                 | super::IrIntrinsic::StringLength
@@ -2807,6 +2834,7 @@ mod tests {
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
                 deep_copy: false,
             },
@@ -2881,6 +2909,7 @@ mod tests {
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
                 deep_copy: false,
             },

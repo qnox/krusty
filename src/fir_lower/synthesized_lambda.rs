@@ -76,6 +76,7 @@ pub(crate) fn declare_synthesized_lambda(
             form: IrLambdaForm::Literal,
             explicit_suspend: false,
             restricted_receiver: false,
+            result_spelling: Default::default(),
         },
     );
     // A lambda written in a lambda is numbered within that lambda's class.

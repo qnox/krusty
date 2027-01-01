@@ -14,6 +14,7 @@
 use super::declaration_validation::BODYLESS_PROPERTY_DECLARATION;
 use super::*;
 use crate::fir::DeclarationFlags;
+use crate::parser::type_alias_expansion::VisibleTypeAlias;
 use crate::resolve::class_signature::stored_in;
 use crate::resolve::local_class_scope::inner_class_enclosing_type_parameters;
 
@@ -1051,8 +1052,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         .enumerate()
                         .map(|(rank, owner)| (owner, rank))
                         .collect::<HashMap<_, _>>();
+                    let parser_identities = compact_local_contexts
+                        .and_then(|contexts| contexts.get(i))
+                        .map(|context| context.parser_classifier_identities());
                     extend_header_lexical_nested_classifier_names(
                         file,
+                        parser_identities,
                         (&header_lexical_owner_ranks, internal),
                         &mut header_class_names,
                     );
@@ -1134,6 +1139,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         let mut ext = header_class_names.clone();
                         extend_lexical_nested_classifier_names(
                             file,
+                            parser_identities,
                             &lexical_owner_ranks,
                             &mut ext,
                         );
@@ -1157,6 +1163,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         // owners in one declaration scan; a nearer owner wins when names shadow.
                         extend_lexical_nested_classifier_names(
                             file,
+                            parser_identities,
                             &lexical_owner_ranks,
                             &mut ext,
                         );
@@ -1560,8 +1567,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                     .iter()
                                     .find(|entry| entry.name == entry_name)
                             }) {
-                                for property in entry
-                                    .props
+                                for property in file.enum_entry_properties(entry)
                                     .iter()
                                     .filter(|property| property.span.lo < c.span.lo)
                                 {
@@ -2803,11 +2809,9 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             }
                         }
                     };
-                    let mut interfaces: Vec<String> = written
-                        .interfaces
-                        .iter()
-                        .map(|t| resolve_super(&t.name))
-                        .collect();
+                    let is_fun = |t: &_| ty_of_ref_silent(t, &class_names, &symbolic_ctp).is_fun();
+                    let written = written.without_function_shaped(is_fun);
+                    let mut interfaces = written.interface_names(&mut resolve_super);
                     interfaces.extend(implicit_source_supertypes(c).map(TypeName::render));
                     let super_internal = written
                         .superclass
@@ -2858,33 +2862,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         type_parameters: &class_type_parameters,
                         declared_functions: &frontend_declared_functions(&methods),
                     };
-                    let mut contributed_members = Vec::new();
-                    frontend_plugins.generate_frontend_declarations(
+                    let (implemented, contributed_companion) = contributed_members(
+                        frontend_plugins,
                         &frontend_plugin_context,
-                        &mut contributed_members,
+                        &mut methods,
+                        &mut declared_callable_order,
                     );
-                    let mut contributed_companion_methods = MethodMap::default();
-                    let mut contributed_companion_order = Vec::new();
-                    for member in contributed_members {
-                        let (name, owner, signature) = frontend_plugin_member_signature(member);
-                        match owner {
-                            crate::plugins::FrontendCallableOwner::Classifier => {
-                                if !declared_callable_order.contains(&name) {
-                                    declared_callable_order.push(name.clone());
-                                }
-                                methods.entry(name).or_default().push(signature)
-                            }
-                            crate::plugins::FrontendCallableOwner::Companion => {
-                                if !contributed_companion_order.contains(&name) {
-                                    contributed_companion_order.push(name.clone());
-                                }
-                                contributed_companion_methods
-                                    .entry(name)
-                                    .or_default()
-                                    .push(signature)
-                            }
-                        }
-                    }
                     let constants = c
                         .body_props
                         .iter()
@@ -3196,10 +3179,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     let internal_ref = internal;
                     let explicit_companion = c.companion.and_then(projected_parser_classifier);
                     let companion_internal_ref = explicit_companion.or_else(|| {
-                        (!contributed_companion_methods.is_empty())
+                        (!contributed_companion.methods.is_empty())
                             .then(|| type_name_nested_child(internal_ref, "Companion"))
                     });
-                    let interfaces_ref: crate::types::TypeNameList = interfaces.into();
+                    let mut interfaces_ref: crate::types::TypeNameList = interfaces.into();
+                    table
+                        .plugin_supertypes
+                        .add(internal_ref, implemented, &mut interfaces_ref);
                     let callable_signatures = classifier_header
                         .supertypes
                         .iter()
@@ -3332,14 +3318,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         },
                     );
                     if let Some(internal) =
-                        companion_internal_ref.filter(|_| !contributed_companion_methods.is_empty())
+                        companion_internal_ref.filter(|_| !contributed_companion.methods.is_empty())
                     {
                         contributed_companions.push(ContributedCompanion {
                             owner: internal_ref,
                             internal,
                             source_file: i as u32,
-                            order: contributed_companion_order,
-                            methods: contributed_companion_methods,
+                            members: contributed_companion,
                         });
                     }
                 }
@@ -4059,13 +4044,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
             .filter(|(_, class)| !class.type_aliases.is_empty())
         {
             let mut nested_visible = visible_aliases.clone();
-            nested_visible.extend(class.type_aliases.iter().map(|alias| {
-                (
-                    alias.name.clone(),
-                    alias.type_params.clone(),
-                    alias.target.clone(),
-                )
-            }));
+            let owner = class
+                .name
+                .split('.')
+                .fold(package, crate::types::type_name_child);
+            let nested = class.type_aliases.iter();
+            nested_visible.extend(nested.map(|alias| VisibleTypeAlias::nested(owner, alias)));
             let mut nested_names = file_class_names[file_index].clone();
             let alias_owner = type_name(&class_internal(file, &class.name));
             for alias in &class.type_aliases {
@@ -4108,10 +4092,6 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                 }
             }
             for alias in &class.type_aliases {
-                let owner = class
-                    .name
-                    .split('.')
-                    .fold(package, crate::types::type_name_child);
                 let source_alias = SourceAlias {
                     identity: crate::types::type_name_child(owner, &alias.name),
                     declaration_name: crate::types::ClassifierDeclarationName::Nested {

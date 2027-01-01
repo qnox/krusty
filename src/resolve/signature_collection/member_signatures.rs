@@ -28,60 +28,6 @@ pub(in crate::resolve) fn source_member_extension(
     }
 }
 
-/// Build the lexical signature of a method declared on an enum-entry subclass. The parser has no
-/// standalone class declaration for that subclass, so these methods do not pass through ordinary
-/// class-member collection. They nevertheless own the same generic callable shape and stable type-
-/// parameter identities as every other source method.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::resolve) fn enum_entry_member_signature(
-    file: &File,
-    method: &FunDecl,
-    ret: Ty,
-    classes: &ClassNames,
-    enclosing_tparams: &TParams,
-    compilation_id: u64,
-    source_file: u32,
-    source_member: crate::libraries::SourceMember,
-    libraries: &dyn SymbolSource,
-    diags: &mut DiagSink,
-) -> Signature {
-    let header = legacy_callable_header(method);
-    let method_tparams = enclosing_tparams
-        .symbolic_extended_with(&header.type_parameters, &header.bounds, &|name| {
-            classes.get(name)
-        })
-        .alpha_renamed_declaration(
-            &header.type_parameters,
-            compilation_id,
-            source_file,
-            method.signature_span.lo,
-        );
-    let mut signature = legacy_member_signature_from_header(
-        file,
-        method,
-        &header,
-        ret,
-        classes,
-        &method_tparams,
-        source_file,
-        source_member,
-        libraries,
-        true,
-        diags,
-    );
-    if !header.type_parameters.is_empty() {
-        signature.generic_sig = Some(source_generic_signature_from_header(
-            &header,
-            classes,
-            &method_tparams,
-            ret,
-            None,
-            diags,
-        ));
-    }
-    signature
-}
-
 /// The declaration facts a member signature needs that its compact header does not carry: the
 /// identities annotation resolution already bound, the source the member was declared in, and the
 /// default values its parameters were written with.

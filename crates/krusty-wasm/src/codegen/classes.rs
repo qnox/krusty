@@ -45,6 +45,7 @@
 //! bridged the same way (`Slot::AccessorBridge`): `override val value: String` stands in for
 //! `Holder<String?>.value: T & Any`, whose getter answers a reference.
 
+use super::laid_out_classes::PlannedLayout;
 use krusty::fx_hash::HashMap;
 
 use krusty::backend::class_names::source_class_names;
@@ -310,6 +311,8 @@ pub(super) struct FileClasses {
     bases: Vec<OwnedBase>,
     /// The record of every superclass an earlier file laid out that a class here extends.
     laid_out: HashMap<TypeName, LaidOutClass>,
+    /// The default bodies of the interfaces earlier files declare.
+    interface_defaults: HashMap<CallableId, (u32, u32)>,
     /// The function each slot of each class's table holds; empty for an interface.
     entries: Vec<Vec<Option<u32>>>,
     /// Each class's struct, then every struct it is declared a subtype of, nearest first; empty
@@ -329,6 +332,31 @@ pub(super) struct FileClasses {
     pub(super) refusals: Vec<Option<Unsupported>>,
     /// Which of `kotlin.Any`'s members each class's table has a body for, by class and slot.
     realized: Vec<[bool; ANY_SLOTS as usize]>,
+}
+
+/// The default bodies a file defines for its interfaces, by identity: an interface has no layout,
+/// so a later file's `super` call finds its member here. `functions` and `signatures` are the
+/// file's function indices and types, by `FunId`.
+pub(super) fn interface_defaults(
+    ir: &IrFile,
+    functions: &[Option<u32>],
+    signatures: &[Option<u32>],
+) -> Vec<(CallableId, (u32, u32))> {
+    ir.checked_callable_functions
+        .iter()
+        .filter_map(|(&callable, &method)| {
+            let declaration = &ir.functions[method as usize];
+            declaration.body?;
+            let owner = ir.class_id_by_name(declaration.dispatch_receiver?)?;
+            let class = &ir.classes[owner as usize];
+            if !class.is_interface || class.ownership == krusty::ir::ClassOwnership::EarlierUnit {
+                return None;
+            }
+            let function = (*functions.get(method as usize)?)?;
+            let ty = (*signatures.get(method as usize)?)?;
+            Some((callable, (function, ty)))
+        })
+        .collect()
 }
 
 /// The functions of a file a laid-out record names: each function's index and type by `FunId`,
@@ -404,11 +432,49 @@ impl FileClasses {
     }
 
     /// The function and type of `callable`, a method with a body of a superclass an earlier file
-    /// laid out.
+    /// laid out, or of an interface it declares.
     pub(super) fn laid_out_method(&self, callable: CallableId) -> Option<(u32, u32)> {
         self.laid_out
             .values()
             .find_map(|superclass| superclass.methods.get(&callable).copied())
+            .or_else(|| self.interface_defaults.get(&callable).copied())
+    }
+
+    /// What a unit lowered before this file's object exists calls its classes through: the table
+    /// type and the slots, by the identity each class is published under.
+    pub(super) fn planned_layouts(
+        &self,
+        ir: &IrFile,
+        exports: &krusty::backend::DependencyExportSignatures,
+        frozen: &krusty::backend::CheckedBackendCallables,
+    ) -> Result<Vec<(krusty::backend::KlibClassIdentity, PlannedLayout)>, Unsupported> {
+        let mut planned = Vec::new();
+        for &id in &self.tables.order {
+            if ir.classes[id as usize].ownership == krusty::ir::ClassOwnership::EarlierUnit {
+                continue;
+            }
+            let (Some(_), Some(table_type), Some(identity)) = (
+                self.forms[id as usize].structure,
+                self.forms[id as usize].table_type,
+                exports.classifier(id),
+            ) else {
+                continue;
+            };
+            planned.push((
+                identity.clone(),
+                PlannedLayout {
+                    table_type,
+                    declaration_slots: published_slots::record(
+                        self.tables.table(id),
+                        self.laid_out_superclass(id),
+                        exports,
+                        frozen,
+                    )?,
+                    slot_types: self.slot_types[id as usize].clone(),
+                },
+            ));
+        }
+        Ok(planned)
     }
 
     /// What a later file extending each class of this file reads of it. `functions` and
@@ -1226,6 +1292,7 @@ pub(super) fn declare(
         bases,
         realized,
         laid_out: superclasses,
+        interface_defaults: laid_out.interface_defaults().clone(),
         entries,
         ancestors: ancestry,
         interface_bodies: vec![HashMap::default(); classes],

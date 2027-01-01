@@ -88,7 +88,7 @@ fn validate_intrinsic(operation: &IrIntrinsic) -> Result<(), UndeterminedIrType>
         | IrIntrinsic::GeneratedPropertyArrayToString { ty } => reject("intrinsic property", *ty),
         IrIntrinsic::Assert { .. }
         | IrIntrinsic::ArrayGet { .. }
-        | IrIntrinsic::ArraySet
+        | IrIntrinsic::ArraySet { .. }
         | IrIntrinsic::ArraySize
         | IrIntrinsic::StringGet
         | IrIntrinsic::StringLength
@@ -226,6 +226,34 @@ fn validate_checked_operation(operation: &IrCheckedOperation) -> Result<(), Unde
             for substitution in substitutions {
                 validate_substitution(substitution)?;
             }
+            Ok(())
+        }
+        IrCheckedOperation::StaticCStructEntry {
+            parameters,
+            result,
+            function_result,
+            ..
+        } => {
+            reject_all(
+                "static C struct entry parameter",
+                parameters.iter().copied(),
+            )?;
+            reject("static C struct entry result", *result)?;
+            reject("static C struct entry function result", *function_result)?;
+            Ok(())
+        }
+        IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        } => {
+            reject_all("foreign struct call parameter", parameters.iter().copied())?;
+            reject("foreign struct call result", *result)?;
+            Ok(())
+        }
+        IrCheckedOperation::IndirectCCall {
+            parameters, result, ..
+        } => {
+            reject_all("indirect C call parameter", parameters.iter().copied())?;
+            reject("indirect C call result", *result)?;
             Ok(())
         }
         IrCheckedOperation::ExternalPropertyRead {

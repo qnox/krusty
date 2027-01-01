@@ -80,7 +80,7 @@ impl Checker<'_> {
         argument_names: &[Option<String>],
     ) -> Result<Vec<usize>, CallArgMappingFailure> {
         let signature = CallSig {
-            param_names: parameters.names.clone(),
+            param_names: parameters.names.clone().into(),
             param_defaults: parameters.defaults,
             required: required_arity(parameters.names.len(), &parameters.defaults),
             vararg: parameters.vararg.is_some(),
@@ -348,6 +348,7 @@ impl Checker<'_> {
         self.annotation_argument_depth += 1;
         let actual = self.check_annotation_value_expression(scope, argument, expected);
         self.annotation_argument_depth -= 1;
+        let actual = self.recorded_expression_type_for_expected(scope, argument, actual, expected);
         self.expect_assignable(expected, actual, self.span(argument), "annotation argument");
     }
 
