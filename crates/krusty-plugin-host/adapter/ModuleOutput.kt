@@ -24,6 +24,9 @@ import org.jetbrains.kotlin.ir.declarations.IrVariable
 import org.jetbrains.kotlin.ir.expressions.IrBlock
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrCall
+import org.jetbrains.kotlin.ir.expressions.IrVararg
+import org.jetbrains.kotlin.ir.expressions.IrGetEnumValue
+import org.jetbrains.kotlin.ir.expressions.IrClassReference
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrConstKind
 import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
@@ -52,6 +55,7 @@ import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.IrTypeArgument
 import org.jetbrains.kotlin.ir.types.IrTypeProjection
 import org.jetbrains.kotlin.ir.types.SimpleTypeNullability
+import org.jetbrains.kotlin.ir.types.classFqName
 import org.jetbrains.kotlin.ir.types.isMarkedNullable
 import org.jetbrains.kotlin.ir.types.isUnit
 import org.jetbrains.kotlin.ir.util.classId
@@ -393,6 +397,12 @@ internal class ModuleWriter(
         writeModality(function, function.modality)
         writeBoolean(function.isOperator)
         writeBoolean(function.isInfix)
+        val generated = function.origin as? IrDeclarationOrigin.GeneratedByPlugin
+        writeBoolean(generated != null)
+        if (generated != null) {
+            val key = generated.pluginKey ?: throw uncovered(function, "a generated function without a key")
+            writeString(DeclarationKeys.token(key))
+        }
         if (function.typeParameters.isNotEmpty()) throw uncovered(function, "a function with type parameters")
         // What a member overrides follows from its class's supertypes and is not sent.
         if (ownerClass == null && function.overriddenSymbols.isNotEmpty()) {
@@ -688,6 +698,8 @@ internal class ModuleWriter(
         IrStatementOrigin.PERC -> 14
         IrStatementOrigin.IN -> 15
         IrStatementOrigin.NOT_IN -> 16
+        IrStatementOrigin.RANGE -> 17
+        IrStatementOrigin.RANGE_UNTIL -> 18
         else -> 0
     }
 
@@ -698,6 +710,24 @@ internal class ModuleWriter(
     }
 
     private fun DataOutputStream.writeConstant(constant: IrConst, function: IrSimpleFunction?) {
+        // An unsigned constant is its signed carrier's kind with the unsigned type.
+        val unsigned = when (constant.type.classFqName?.asString()) {
+            "kotlin.UByte" -> 10
+            "kotlin.UShort" -> 11
+            "kotlin.UInt" -> 12
+            "kotlin.ULong" -> 13
+            else -> null
+        }
+        if (unsigned != null && constant.kind != IrConstKind.Null) {
+            writeByte(unsigned)
+            when (unsigned) {
+                10 -> writeByte((constant.value as Byte).toInt())
+                11 -> writeShort((constant.value as Short).toInt())
+                12 -> writeInt(constant.value as Int)
+                else -> writeLong(constant.value as Long)
+            }
+            return
+        }
         when (constant.kind) {
             IrConstKind.Boolean -> {
                 writeByte(0)
@@ -814,23 +844,59 @@ internal class ModuleWriter(
     /** Each annotation as its class and the arguments it has; only constant ones are covered. */
     private fun DataOutputStream.writeAnnotations(annotations: List<IrConstructorCall>) {
         writeInt(annotations.size)
-        for (call in annotations) {
-            if (call.typeArguments.isNotEmpty()) throw uncovered(call, "a generic annotation")
-            val declaring = call.symbol.owner.parentClassOrNull ?: throw uncovered(call, "an annotation of no class")
-            val (packageName, classes) = owner(declaring, call)
-            writeString(packageName)
-            writeInt(classes.size)
-            for (name in classes) writeString(name)
-            val written = call.symbol.owner.parameters.zip(call.arguments).filter { it.second != null }
-            writeInt(written.size)
-            for ((parameter, argument) in written) {
-                if (argument !is IrConst) throw uncovered(call, "an annotation argument that is not a constant")
-                writeString(parameter.name.asString())
-                writeOffsets(argument)
-                writeByte(0)
-                writeConstant(argument, null)
-            }
+        for (call in annotations) writeAnnotation(call)
+    }
+
+    private fun DataOutputStream.writeAnnotation(call: IrConstructorCall) {
+        if (call.typeArguments.isNotEmpty()) throw uncovered(call, "a generic annotation")
+        val declaring = call.symbol.owner.parentClassOrNull ?: throw uncovered(call, "an annotation of no class")
+        writeOwner(declaring, call)
+        val written = call.symbol.owner.parameters.zip(call.arguments).filter { it.second != null }
+        writeInt(written.size)
+        for ((parameter, argument) in written) {
+            writeString(parameter.name.asString())
+            writeAnnotationValue(argument!!)
         }
+    }
+
+    private fun DataOutputStream.writeAnnotationValue(value: IrExpression) {
+        writeOffsets(value)
+        when (value) {
+            is IrConst -> {
+                writeByte(0)
+                writeConstant(value, null)
+            }
+            is IrClassReference -> {
+                writeByte(1)
+                writeType(value.classType, null)
+            }
+            is IrGetEnumValue -> {
+                writeByte(2)
+                val entry = value.symbol.owner
+                val declaring = entry.parentClassOrNull ?: throw uncovered(value, "an enum entry of no class")
+                writeOwner(declaring, value)
+                writeString(entry.name.asString())
+            }
+            is IrConstructorCall -> {
+                writeByte(3)
+                writeAnnotation(value)
+            }
+            is IrVararg -> {
+                writeByte(4)
+                writeInt(value.elements.size)
+                for (element in value.elements) {
+                    writeAnnotationValue(element as? IrExpression ?: throw uncovered(value, "a spread in an annotation argument"))
+                }
+            }
+            else -> throw uncovered(value, "an annotation argument of this kind")
+        }
+    }
+
+    private fun DataOutputStream.writeOwner(declaring: IrClass, at: IrElement) {
+        val (packageName, classes) = owner(declaring, at)
+        writeString(packageName)
+        writeInt(classes.size)
+        for (name in classes) writeString(name)
     }
 
     /** A call of one of the module's primary constructors, or of a dependency's constructor. */
