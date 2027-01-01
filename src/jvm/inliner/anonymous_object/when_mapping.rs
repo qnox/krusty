@@ -110,7 +110,7 @@ fn read_table(code: &MethodNode, owner: &str, field: &str) -> Option<Table> {
                 ..
             } if name == "values" => {
                 table = Some(Table {
-                    classifier: classifier.clone(),
+                    classifier: classifier.to_string(),
                     entries: Vec::new(),
                 });
                 entry = None;
@@ -122,7 +122,7 @@ fn read_table(code: &MethodNode, owner: &str, field: &str) -> Option<Table> {
                 name,
                 ..
             } if table.as_ref().is_some_and(|t| &t.classifier == classifier) => {
-                entry = Some(name.clone());
+                entry = Some(name.to_string());
                 key = None;
             }
             Insn::Op(op) if (ICONST_M1..=ICONST_5).contains(op) => {
@@ -163,9 +163,9 @@ fn fill_table(table: &Table, new_class: &str, field: &str) -> MethodNode {
     let mut insns = vec![
         Insn::Method {
             op: INVOKESTATIC,
-            owner: table.classifier.clone(),
-            name: "values".to_string(),
-            desc: format!("()[L{};", table.classifier),
+            owner: table.classifier.clone().into(),
+            name: "values".to_string().into(),
+            desc: format!("()[L{};", table.classifier).into(),
             interface: false,
         },
         Insn::Op(ARRAYLENGTH),
@@ -182,15 +182,15 @@ fn fill_table(table: &Table, new_class: &str, field: &str) -> MethodNode {
         insns.push(Insn::Var { op: ALOAD, slot: 0 });
         insns.push(Insn::Field {
             op: GETSTATIC,
-            owner: table.classifier.clone(),
-            name: entry.clone(),
-            desc: format!("L{};", table.classifier),
+            owner: table.classifier.clone().into(),
+            name: entry.clone().into(),
+            desc: format!("L{};", table.classifier).into(),
         });
         insns.push(Insn::Method {
             op: INVOKEVIRTUAL,
-            owner: table.classifier.clone(),
-            name: "ordinal".to_string(),
-            desc: "()I".to_string(),
+            owner: table.classifier.clone().into(),
+            name: "ordinal".to_string().into(),
+            desc: "()I".to_string().into(),
             interface: false,
         });
         insns.push(push_int(*key));
@@ -199,9 +199,9 @@ fn fill_table(table: &Table, new_class: &str, field: &str) -> MethodNode {
     insns.push(Insn::Var { op: ALOAD, slot: 0 });
     insns.push(Insn::Field {
         op: PUTSTATIC,
-        owner: new_class.to_string(),
-        name: field.to_string(),
-        desc: TABLE_DESCRIPTOR.to_string(),
+        owner: new_class.to_string().into(),
+        name: field.to_string().into(),
+        desc: TABLE_DESCRIPTOR.to_string().into(),
     });
     insns.push(Insn::Op(RETURN));
     code.nodes = insns.into_iter().map(Node::Insn).collect();

@@ -14,7 +14,7 @@ use super::insn_list::{EditableMethod, NodeId};
 use super::opcodes::*;
 use crate::jvm::bytecode::TryStackPairs;
 use crate::jvm::bytecode_passes::coroutines::markers::{
-    has_reserved_inline_locals, is_after_inline_marker, is_before_inline_marker, is_inline_marker,
+    is_after_inline_marker, is_before_inline_marker, is_inline_marker,
     is_restore_stack_in_try_catch_marker, is_save_stack_before_try_marker,
 };
 use crate::jvm::method_node::{Insn, Node};
@@ -233,9 +233,6 @@ pub enum FixStackError {
     ResultShape(usize),
     /// An uninitialized value on the stack an opening marker saves.
     UninitializedValue(usize),
-    /// A reserved opening marker is not followed by the inline-frame local whose slot bounds the
-    /// reservation, or that reservation overlaps another saved stack.
-    ReservedLocalLayout(usize),
 }
 
 /// A saved stack: its values bottom-first and the first local they are stored from
@@ -260,30 +257,18 @@ impl SavedStack {
 /// A change to the body, made once the analysis that decided it is no longer read.
 type DeferredAction = Box<dyn FnOnce(&mut EditableMethod)>;
 
-/// The first word reserved for a stack spill. A reserved opening marker is emitted immediately
-/// before the inline-frame marker's `iconst_0; istore`: the frame map placed that local after one
-/// word per word on the operand stack, so subtracting the spill width recovers the reservation.
-fn reserved_first_local(method: &EditableMethod, opening: NodeId, words: u16) -> Option<u16> {
-    let mut cursor = method.insns.next(opening);
-    let mut saw_zero = false;
-    while let Some(id) = cursor {
-        match method.insns.node(id) {
-            Node::Insn(Insn::Op(ICONST_0)) if !saw_zero => saw_zero = true,
-            Node::Insn(Insn::Var { op: ISTORE, slot }) if saw_zero => {
-                return slot.checked_sub(words);
-            }
-            Node::Insn(_) => return None,
-            Node::Label(_) | Node::Line { .. } => {}
-        }
-        cursor = method.insns.next(id);
-    }
-    None
-}
-
 /// `FixStackMethodTransformer.transform`, for the inline-call markers.
 pub(crate) fn fix_stack(method: &mut EditableMethod, owner: &str) -> Result<(), FixStackError> {
     let existing: std::collections::HashSet<NodeId> = method.insns.ids().into_iter().collect();
-    normalize_inline_stacks(method, owner)?;
+    // kotlinc's inliner has already saved the stacks inside an inlined body when the caller's
+    // FixStack runs, so the stacks the caller saves itself sit above all of them. A trial run
+    // over a copy finds where the bodies' own stacks end.
+    let mut inner_high = 0;
+    {
+        let mut trial = EditableMethod::new(method.snapshot());
+        normalize_inline_stacks(&mut trial, owner, 0, &mut inner_high)?;
+    }
+    normalize_inline_stacks(method, owner, inner_high, &mut 0)?;
     let saved: std::collections::HashSet<NodeId> = method
         .insns
         .ids()
@@ -294,7 +279,12 @@ pub(crate) fn fix_stack(method: &mut EditableMethod, owner: &str) -> Result<(), 
     Ok(())
 }
 
-fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(), FixStackError> {
+fn normalize_inline_stacks(
+    method: &mut EditableMethod,
+    owner: &str,
+    top_floor: u16,
+    inner_high: &mut u16,
+) -> Result<(), FixStackError> {
     let ids = method.insns.ids();
     // FixStackContext: pair each closing inline marker with its opening one, and check for try-stack
     // markers.
@@ -391,7 +381,13 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
     // brackets keep a LIFO range while live; `try`/`catch` saves monotonically advance a
     // high-water mark matching kotlinc's `LocalVariablesManager`.
     let initial_max_locals = method.method.max_locals;
+    let in_splice = super::spliced_locals::nodes_in_splices(method);
+    let splice_ends = super::spliced_locals::splice_local_ends(method);
+    let mut top_level: std::collections::HashSet<NodeId> = std::collections::HashSet::new();
     let mut try_high_water = initial_max_locals;
+    // Stacks saved inside inlined bodies keep their own mark: the caller's spills sit above them,
+    // and a body's spill must never be numbered onto a caller's live one.
+    let mut inner_high_water = initial_max_locals;
     let mut try_saved: Vec<Option<SavedStack>> = vec![None; snapshot.nodes.len()];
     let mut live: Vec<(NodeId, SavedStack)> = Vec::new();
     let live_first_unused = |live: &[(NodeId, SavedStack)]| {
@@ -437,33 +433,27 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
                 }));
                 continue;
             }
-            let words = values.iter().map(|value| value.size() as u16).sum::<u16>();
-            let first_local = if has_reserved_inline_locals(&node) {
-                let Some(reserved) = reserved_first_local(method, id, words) else {
-                    return Err(FixStackError::ReservedLocalLayout(index));
-                };
-                // An enclosing stack saved in the method's own body lies above `maxLocals`, one
-                // saved inside an inline lambda below this reservation; neither may share a word.
-                let Some(end) = reserved.checked_add(words) else {
-                    return Err(FixStackError::ReservedLocalLayout(index));
-                };
-                if end > initial_max_locals
-                    || live.iter().any(|(_, saved)| {
-                        !saved.values.is_empty()
-                            && saved.first_local < end
-                            && reserved < saved.first_unused_local()
-                    })
-                {
-                    return Err(FixStackError::ReservedLocalLayout(index));
-                }
-                reserved
+            let is_top_level = !in_splice[index];
+            let first_local = if is_top_level {
+                first_unused(&live, try_high_water).max(top_floor)
             } else {
-                first_unused(&live, try_high_water)
+                // A body's own stacks do not see the caller's, which are numbered after them.
+                let visible: Vec<_> = live
+                    .iter()
+                    .filter(|(opening, _)| !top_level.contains(opening))
+                    .cloned()
+                    .collect();
+                first_unused(&visible, inner_high_water).max(splice_ends[index])
             };
             let saved = SavedStack {
                 values,
                 first_local,
             };
+            if is_top_level {
+                top_level.insert(id);
+            } else {
+                *inner_high = (*inner_high).max(saved.first_unused_local());
+            }
             method.method.max_locals = method.method.max_locals.max(saved.first_unused_local());
             live.push((id, saved.clone()));
             actions.push(Box::new(move |method| {
@@ -487,7 +477,18 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
                 Some(stack) if !saved.values.is_empty() => match stack {
                     [result] => {
                         let result = *result;
-                        let result_local = first_unused(&live, try_high_water);
+                        let result_local = if top_level.contains(before) {
+                            first_unused(&live, try_high_water).max(top_floor)
+                        } else {
+                            let visible: Vec<_> = live
+                                .iter()
+                                .filter(|(opening, _)| !top_level.contains(opening))
+                                .cloned()
+                                .collect();
+                            let local = first_unused(&visible, inner_high_water);
+                            *inner_high = (*inner_high).max(local + result.size() as u16);
+                            local
+                        };
                         method.method.max_locals = method
                             .method
                             .max_locals
@@ -525,7 +526,12 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
                     .is_some_and(|start| opening_index < start && start < index)
             });
             if holds_try && !live[position].1.values.is_empty() {
-                try_high_water = try_high_water.max(live[position].1.first_unused_local());
+                let end = live[position].1.first_unused_local();
+                if top_level.contains(before) {
+                    try_high_water = try_high_water.max(end);
+                } else {
+                    inner_high_water = inner_high_water.max(end);
+                }
             }
             live.remove(position);
         } else if is_save_stack_before_try_marker(&node) {
@@ -535,13 +541,28 @@ fn normalize_inline_stacks(method: &mut EditableMethod, owner: &str) -> Result<(
                 return Err(FixStackError::UninitializedValue(index));
             }
             if live_marker && !values.is_empty() {
-                let first_local = first_unused(&live, try_high_water);
+                let inner = in_splice[index];
+                let first_local = if inner {
+                    let visible: Vec<_> = live
+                        .iter()
+                        .filter(|(opening, _)| !top_level.contains(opening))
+                        .cloned()
+                        .collect();
+                    first_unused(&visible, inner_high_water)
+                } else {
+                    first_unused(&live, try_high_water).max(top_floor)
+                };
                 let saved = SavedStack {
                     values,
                     first_local,
                 };
-                try_high_water = saved.first_unused_local();
-                method.method.max_locals = method.method.max_locals.max(try_high_water);
+                if inner {
+                    inner_high_water = saved.first_unused_local();
+                    *inner_high = (*inner_high).max(inner_high_water);
+                } else {
+                    try_high_water = saved.first_unused_local();
+                }
+                method.method.max_locals = method.method.max_locals.max(saved.first_unused_local());
                 try_saved[index] = Some(saved.clone());
                 actions.push(Box::new(move |method| {
                     method.insns.insert_before(id, stores(&saved));
@@ -615,163 +636,11 @@ mod tests {
     fn marker(name: &str) -> Node {
         Node::Insn(Insn::Method {
             op: INVOKESTATIC,
-            owner: "kotlin/jvm/internal/InlineMarker".to_string(),
-            name: name.to_string(),
-            desc: "()V".to_string(),
+            owner: "kotlin/jvm/internal/InlineMarker".to_string().into(),
+            name: name.to_string().into(),
+            desc: "()V".to_string().into(),
             interface: false,
         })
-    }
-
-    #[test]
-    fn a_reserved_spill_precedes_the_inline_frame_local() {
-        let mut method = MethodNode::new(0x0008, "f", "()I");
-        method.max_locals = 2;
-        method.nodes = vec![
-            Node::Insn(Insn::Op(ICONST_1)),
-            marker("beforeInlineCallWithReservedLocals"),
-            Node::Insn(Insn::Op(ICONST_0)),
-            Node::Insn(Insn::Var {
-                op: ISTORE,
-                slot: 1,
-            }),
-            marker("afterInlineCall"),
-            Node::Insn(Insn::Op(IRETURN)),
-        ];
-        let mut editable = EditableMethod::new(method);
-
-        fix_stack(&mut editable, "T").expect("the reserved bracket is valid");
-        let finished = editable.finish();
-
-        assert_eq!(finished.max_locals, 2);
-        assert_eq!(
-            finished.nodes,
-            vec![
-                Node::Insn(Insn::Op(ICONST_1)),
-                Node::Insn(Insn::Var {
-                    op: ISTORE,
-                    slot: 0,
-                }),
-                Node::Insn(Insn::Op(ICONST_0)),
-                Node::Insn(Insn::Var {
-                    op: ISTORE,
-                    slot: 1,
-                }),
-                Node::Insn(Insn::Var { op: ILOAD, slot: 0 }),
-                Node::Insn(Insn::Op(IRETURN)),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_reserved_spill_nests_below_a_stack_saved_above_max_locals() {
-        let mut method = MethodNode::new(0x0008, "f", "()I");
-        method.max_locals = 3;
-        method.nodes = vec![
-            Node::Insn(Insn::Op(ICONST_1)),
-            marker("beforeInlineCall"),
-            Node::Insn(Insn::Op(ICONST_0)),
-            Node::Insn(Insn::Var {
-                op: ISTORE,
-                slot: 0,
-            }),
-            Node::Insn(Insn::Op(ICONST_5)),
-            marker("beforeInlineCallWithReservedLocals"),
-            Node::Insn(Insn::Op(ICONST_0)),
-            Node::Insn(Insn::Var {
-                op: ISTORE,
-                slot: 2,
-            }),
-            marker("afterInlineCall"),
-            marker("afterInlineCall"),
-            Node::Insn(Insn::Op(IADD)),
-            Node::Insn(Insn::Op(IRETURN)),
-        ];
-        let mut editable = EditableMethod::new(method);
-
-        fix_stack(&mut editable, "T")
-            .expect("the outer save above maxLocals does not overlap the inner reservation");
-        let finished = editable.finish();
-
-        assert_eq!(finished.max_locals, 5);
-        assert_eq!(
-            finished.nodes,
-            vec![
-                Node::Insn(Insn::Op(ICONST_1)),
-                Node::Insn(Insn::Var {
-                    op: ISTORE,
-                    slot: 3,
-                }),
-                Node::Insn(Insn::Op(ICONST_0)),
-                Node::Insn(Insn::Var {
-                    op: ISTORE,
-                    slot: 0,
-                }),
-                Node::Insn(Insn::Op(ICONST_5)),
-                Node::Insn(Insn::Var {
-                    op: ISTORE,
-                    slot: 1,
-                }),
-                Node::Insn(Insn::Op(ICONST_0)),
-                Node::Insn(Insn::Var {
-                    op: ISTORE,
-                    slot: 2,
-                }),
-                Node::Insn(Insn::Var { op: ILOAD, slot: 1 }),
-                Node::Insn(Insn::Var {
-                    op: ISTORE,
-                    slot: 4,
-                }),
-                Node::Insn(Insn::Var { op: ILOAD, slot: 3 }),
-                Node::Insn(Insn::Var { op: ILOAD, slot: 4 }),
-                Node::Insn(Insn::Op(IADD)),
-                Node::Insn(Insn::Op(IRETURN)),
-            ]
-        );
-    }
-
-    #[test]
-    fn an_empty_enclosing_bracket_does_not_occupy_the_reserved_local_range() {
-        let mut method = MethodNode::new(0x0008, "f", "()V");
-        method.max_locals = 2;
-        method.nodes = vec![
-            marker("beforeInlineCall"),
-            Node::Insn(Insn::Op(ICONST_1)),
-            marker("beforeInlineCallWithReservedLocals"),
-            Node::Insn(Insn::Op(ICONST_0)),
-            Node::Insn(Insn::Var {
-                op: ISTORE,
-                slot: 1,
-            }),
-            marker("afterInlineCall"),
-            Node::Insn(Insn::Op(POP)),
-            marker("afterInlineCall"),
-            Node::Insn(Insn::Op(RETURN)),
-        ];
-        let mut editable = EditableMethod::new(method);
-
-        fix_stack(&mut editable, "T")
-            .expect("an empty outer save does not overlap the inner reserved spill");
-        let finished = editable.finish();
-
-        assert_eq!(finished.max_locals, 2);
-        assert_eq!(
-            finished.nodes,
-            vec![
-                Node::Insn(Insn::Op(ICONST_1)),
-                Node::Insn(Insn::Var {
-                    op: ISTORE,
-                    slot: 0,
-                }),
-                Node::Insn(Insn::Op(ICONST_0)),
-                Node::Insn(Insn::Var {
-                    op: ISTORE,
-                    slot: 1,
-                }),
-                Node::Insn(Insn::Var { op: ILOAD, slot: 0 }),
-                Node::Insn(Insn::Op(POP)),
-                Node::Insn(Insn::Op(RETURN)),
-            ]
-        );
     }
 
     const ICONST_2: u8 = 0x05;
@@ -791,7 +660,7 @@ mod tests {
             start,
             end,
             handler,
-            catch_type: Some("java/lang/Exception".to_string()),
+            catch_type: Some("java/lang/Exception".to_string().into()),
         });
         method.nodes = vec![
             Node::Insn(Insn::Op(ICONST_1)),
@@ -893,13 +762,13 @@ mod tests {
             start: s2,
             end: e2,
             handler: h2,
-            catch_type: Some("java/lang/Exception".to_string()),
+            catch_type: Some("java/lang/Exception".to_string().into()),
         });
         method.try_catch_blocks.push(TryCatchBlock {
             start: s1,
             end: e1,
             handler: h1,
-            catch_type: Some("java/lang/Exception".to_string()),
+            catch_type: Some("java/lang/Exception".to_string().into()),
         });
         method.try_catch_blocks.push(TryCatchBlock {
             start: s3,

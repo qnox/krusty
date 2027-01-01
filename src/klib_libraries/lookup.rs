@@ -119,7 +119,15 @@ pub(super) fn declared_symbols(
                 Some(language_function_record(identities, function)),
                 Some(ClassifierDeclaration::Ordinary(function.identity())),
             ),
-            None => (None, None, None),
+            None => match declared_identity {
+                // A C struct a library forward-declares has a class no KLIB serializes.
+                Some(identity) if inventory.is_forward_declared_struct(identity) => (
+                    Some(identity),
+                    Some(crate::libraries::forward_declarations::struct_class(name)),
+                    Some(ClassifierDeclaration::Ordinary(identity)),
+                ),
+                _ => (None, None, None),
+            },
         },
     };
     let (overloads, properties) = match namespace {
@@ -271,6 +279,9 @@ pub(super) fn published_function(
         identities,
         &loaded.defaults,
     );
+    function.flags.deprecated_hidden = crate::metadata::semantic::declares_hidden_deprecation(
+        &loaded.declaration.annotation_applications,
+    );
     // Over every logical parameter, context parameters first, as the callee's parameter index
     // counts them.
     let composable = crate::types::type_name(crate::libraries::COMPOSABLE_ANNOTATION);
@@ -376,7 +387,7 @@ pub(super) fn published_property(
         );
     }
     property.deprecated_hidden = identities.api_version().withholds_declaration(
-        false,
+        loaded.declaration.deprecated_hidden,
         loaded.declaration.hidden_since,
         loaded.declaration.since_kotlin,
     );

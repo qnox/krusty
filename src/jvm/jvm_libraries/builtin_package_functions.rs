@@ -2,7 +2,6 @@
 
 use super::provider_normalization::normalize_tail;
 use crate::jvm::classpath::Classpath;
-use crate::jvm::common_metadata::CommonExpectationIndex;
 use crate::libraries::{CallSig, FnFlags, FnKind, FunctionInfo, InlineKind, LibraryCallable};
 use crate::symbol_source::SymbolNamespace;
 use crate::types::{SemanticCallableOwner, TypeName};
@@ -11,7 +10,6 @@ use crate::types::{SemanticCallableOwner, TypeName};
 /// bytecode-backed declarations in `overloads`.
 pub(super) fn append(
     cp: &Classpath,
-    common: &CommonExpectationIndex,
     pkg: TypeName,
     namespace: SymbolNamespace,
     name: &str,
@@ -40,7 +38,7 @@ pub(super) fn append(
         callable.inline = inline;
         callable.suspend = builtin.is_suspend;
         callable.source_receiver = builtin.generic_sig.receiver;
-        callable.generic_sig = Some(Box::new(builtin.generic_sig.clone()));
+        callable.generic_sig = Some(crate::shared::Shared::from(builtin.generic_sig.clone()));
         callable.declared_params = Some(
             builtin
                 .generic_sig
@@ -95,9 +93,9 @@ pub(super) fn append(
             hidden_renamed: false,
             realizes_kotlin_property: false,
         };
-        function.callable.annotations = builtin.annotations;
+        function.callable.annotations = builtin.annotations.into();
         let authority = builtin.compiler_builtin_owner;
         overloads.push(function);
-        normalize_tail(cp, common, namespace, name, authority, overloads);
+        normalize_tail(cp, namespace, name, authority, overloads);
     }
 }

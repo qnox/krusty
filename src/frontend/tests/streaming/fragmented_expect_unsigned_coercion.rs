@@ -39,7 +39,7 @@ fn a_platform_fragment_coerces_a_signed_literal_to_an_actualized_expect_unsigned
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }

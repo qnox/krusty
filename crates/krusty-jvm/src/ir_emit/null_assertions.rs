@@ -27,6 +27,31 @@ impl Emitter<'_> {
     }
 
     /// Check the reference on top of the stack against null, leaving it in place.
+    /// Read the temporary of an unnamed check, at the line kotlinc gives the check of a block's
+    /// result: the last value the block dropped, ahead of the temporary's read. Returns whether the
+    /// read was emitted.
+    pub(super) fn emit_check_read_at_dropped_value_line(
+        &mut self,
+        operand: ExprId,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        let krusty::ir::IrExpr::GetValue(local) = self.ir.expr(operand) else {
+            return false;
+        };
+        let Some(line) = self.operand_lines.discarded_values.take_for_check(*local) else {
+            return false;
+        };
+        let Some(&(slot, jt)) = self.slots.get(local) else {
+            return false;
+        };
+        code.mark_line(line);
+        self.operand_lines
+            .discarded_values
+            .checked_at_a_line(*local);
+        self.load_constructor_value(*local, jt, slot, code);
+        true
+    }
+
     pub(super) fn emit_null_assertion_check(
         &mut self,
         expression: ExprId,
@@ -37,8 +62,18 @@ impl Emitter<'_> {
         // kotlinc lowers the implicit check to a temporary of the checked value
         // (`TypeOperatorLowering`), whose declaration marks the check's line once the
         // value is on the stack: after an inlined operand the mapper wrote nothing yet.
-        if matches!(check, NullCheck::Named { .. }) {
+        if matches!(check, NullCheck::Named { .. })
+            || (matches!(check, NullCheck::Source) && self.declared_assertion == Some(expression))
+        {
             self.mark_expression_start(expression, code);
+            // The check of a platform value is a statement of its block as well: its line is the
+            // one kotlinc gives the check of the block's result, as for a dropped value.
+            let line = self
+                .ir
+                .source_line(expression)
+                .filter(|&line| line != 0)
+                .map(|line| self.mapped_expression_line(expression, line));
+            self.operand_lines.discarded_values.dropped(line);
         }
         code.dup();
         // A platform value narrowed to a declared non-null type names the checked expression

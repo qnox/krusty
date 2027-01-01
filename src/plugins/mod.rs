@@ -22,6 +22,7 @@ pub mod command_line;
 pub mod compose;
 mod convention;
 pub mod deps;
+pub mod module_functions;
 pub mod parcelize;
 pub mod plugin_order;
 pub mod powerassert;
@@ -221,6 +222,10 @@ pub struct FrontendCallable {
     /// The declaration overrides a member of a supertype, as one written with `override` does:
     /// Parcelize's `writeToParcel` implements `Parcelable.writeToParcel`.
     pub is_override: bool,
+    /// The `vararg` parameter, whose type in `params` is its runtime array.
+    pub vararg_index: Option<usize>,
+    /// A supertype the owner gets so that this member implements the interface's.
+    pub implements: Option<TypeName>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,6 +241,8 @@ pub enum FrontendCallableOwner {
 pub struct FrontendClassifierHeader<'a> {
     pub classifier: TypeName,
     pub companion: Option<TypeName>,
+    /// The annotations of the class's declared companion object, bound like [`Self::annotations`].
+    pub companion_annotations: &'a [TypeName],
     pub kind: crate::libraries::TypeKind,
     pub is_sealed: bool,
     pub is_abstract: bool,
@@ -303,6 +310,9 @@ pub struct FrontendDeclaredClass<'a> {
     pub is_value: bool,
     /// The checked applications of the class's annotations, with their folded named arguments.
     pub applied_annotations: &'a [crate::types::ResolvedAnnotation],
+    /// The identities the class's own type parameters have in its property and superclass types,
+    /// in declaration order.
+    pub type_parameters: &'a [Box<str>],
     /// The superclass as the class declares it, type arguments included; `None` for `Any`.
     pub superclass: Option<Ty>,
     /// The class's own properties in declaration order: primary-constructor properties first, then
@@ -1049,6 +1059,12 @@ pub trait CheckedSourceFacts {
         &self,
         operation: &crate::ir::IrCheckedOperation,
     ) -> Option<DependencyGetter>;
+    /// The module function the call at `expression` selected, when it selected one.
+    fn module_callee(
+        &self,
+        ir: &IrFile,
+        expression: crate::ir::ExprId,
+    ) -> Option<module_functions::ModuleCallee<'_>>;
     /// The declaration shape of the dependency function a call selected by `callable`.
     fn dependency_shape(
         &self,
@@ -1203,6 +1219,22 @@ fn complete_in(
     ctx: PluginContext,
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
+    generate_in(ir, plugins, module_name, ctx, classifiers);
+    // The plugins have now added every consumer they synthesize, so the capture storage their
+    // files still leave unread can go. A plugin-less file retired it at the handoff.
+    if !plugins.is_empty() {
+        let captures = std::mem::take(&mut ir.deferred_capture_storage);
+        ir.retire_unread_capture_storage(&captures);
+    }
+}
+
+fn generate_in(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    ctx: PluginContext,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
     if !triggered(ir, plugins, &ctx) {
         return;
     }
@@ -1244,6 +1276,9 @@ fn triggered(ir: &IrFile, plugins: &registry::NativePlugins, ctx: &PluginContext
         || !ctx
             .classes_with(crate::types::type_name(serialization::SERIALIZABLE_FQ))
             .is_empty()
+        || serialization::serial_info_markers()
+            .into_iter()
+            .any(|marker| !ctx.classes_with(marker).is_empty())
 }
 
 /// The provider-confirmed kind of every serializer class a property's `@Serializable(with = …)`

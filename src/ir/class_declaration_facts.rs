@@ -39,6 +39,41 @@ impl IrFile {
             .push(class);
     }
 
+    /// Insert into or reorder a class's method list, keeping every `IrExpr::MethodCall` on the class
+    /// bound to the function it selected. A call names its method by position, so a pass that moves
+    /// methods after calls exist goes through here; removal is [`Self::detach_class_method`].
+    pub fn rearrange_class_methods(
+        &mut self,
+        class: ClassId,
+        rearrange: impl FnOnce(&mut Vec<super::FunId>),
+    ) {
+        let methods = &mut self.classes[class as usize].methods;
+        let before = methods.clone();
+        rearrange(methods);
+        if methods.starts_with(&before) {
+            return;
+        }
+        let positions: Vec<u32> = before
+            .iter()
+            .map(|function| {
+                let position = methods.iter().position(|method| method == function);
+                position.expect("a rearranged class keeps every method") as u32
+            })
+            .collect();
+        for expr in &mut self.exprs {
+            if let IrExpr::MethodCall {
+                class: called,
+                index,
+                ..
+            } = expr
+            {
+                if *called == class {
+                    *index = positions[*index as usize];
+                }
+            }
+        }
+    }
+
     /// Detach `function` from every class method list that owns it and shift later
     /// `IrExpr::MethodCall` indices on each affected class so existing calls stay bound.
     pub fn detach_class_method(&mut self, function: super::FunId) {
@@ -506,6 +541,57 @@ mod tests {
         assert!(matches!(
             ir.expr(call_other),
             IrExpr::MethodCall { class, index: 0, .. } if *class == other_id
+        ));
+    }
+
+    #[test]
+    fn rearrange_class_methods_keeps_method_calls_on_their_functions() {
+        let mut ir = IrFile::default();
+        let owner_name = type_name("Owner");
+        let add = |ir: &mut IrFile, name: &str| {
+            ir.add_fun(IrFunction {
+                name: name.to_string(),
+                params: Vec::new(),
+                ret: Ty::Unit,
+                body: None,
+                is_static: false,
+                dispatch_receiver: Some(owner_name),
+                param_checks: Vec::new(),
+            })
+        };
+        let first = add(&mut ir, "first");
+        let second = add(&mut ir, "second");
+        let inserted = add(&mut ir, "inserted");
+
+        let mut owner = IrClass::synthetic(owner_name);
+        owner.methods = vec![first, second];
+        let owner_id = ir.add_class(owner);
+
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        let calls = [0, 1].map(|index| {
+            ir.add_expr(IrExpr::MethodCall {
+                class: owner_id,
+                index,
+                receiver,
+                args: Vec::new(),
+                type_arguments: Box::default(),
+            })
+        });
+
+        ir.rearrange_class_methods(owner_id, |methods| methods.insert(1, inserted));
+        ir.rearrange_class_methods(owner_id, |methods| methods.rotate_left(1));
+
+        assert_eq!(
+            ir.classes[owner_id as usize].methods,
+            vec![inserted, second, first]
+        );
+        assert!(matches!(
+            ir.expr(calls[0]),
+            IrExpr::MethodCall { index: 2, .. }
+        ));
+        assert!(matches!(
+            ir.expr(calls[1]),
+            IrExpr::MethodCall { index: 1, .. }
         ));
     }
 }

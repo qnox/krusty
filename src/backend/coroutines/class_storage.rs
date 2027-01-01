@@ -385,6 +385,14 @@ impl MachineStorage for ContinuationFields {
                         params.push(continuation_ty);
                         *ret = any;
                     }
+                    // The entry's masks number the declaration's own parameters, so the
+                    // continuation follows them instead of joining the frame.
+                    Callee::ModuleDefaultEntry {
+                        continuation, ret, ..
+                    } => {
+                        *continuation = Some(continuation_ty);
+                        *ret = any;
+                    }
                     Callee::Module { params, ret, .. } | Callee::CrossFile { params, ret, .. } => {
                         params.push(continuation_ty);
                         *ret = any;

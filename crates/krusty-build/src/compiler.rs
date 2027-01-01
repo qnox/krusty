@@ -217,7 +217,7 @@ impl BuildEnvironment for KrustyCli {
     fn base_inputs(
         &self,
         module: &Module,
-        dependency_outputs: &[PathBuf],
+        _dependency_outputs: &[PathBuf],
     ) -> Result<CacheKeyInputs, String> {
         if let Some(argument) = unsupported_opaque_argument(&self.common_args) {
             return Err(format!(
@@ -237,13 +237,8 @@ impl BuildEnvironment for KrustyCli {
         // compilation even when the bytes do not. A directory has no single content hash, so its
         // digest covers the files beneath it.
         let keyed_classpath = self.keyed_classpath(module);
-        let compiler_classpath = self.compile_classpath(module, dependency_outputs);
-        let implicit = JvmCompilationInputInventory::from_effective_classpath(&compiler_classpath);
         let mut classpath = Vec::new();
         for entry in &keyed_classpath {
-            classpath.push(digest_path(entry)?);
-        }
-        if let Some(entry) = implicit.common_expectation_klib() {
             classpath.push(digest_path(entry)?);
         }
         let mut friend_paths = Vec::new();
@@ -747,85 +742,6 @@ mod tests {
                 .is_some_and(|reason| reason.contains("one artifact tree")),
             "multi-output mirroring must be refused rather than silently copying one tree"
         );
-    }
-
-    #[test]
-    fn the_implicit_common_klib_is_a_keyed_classpath_input() {
-        let root = std::env::temp_dir().join(format!(
-            "krusty-build-implicit-cp-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).expect("mkdir");
-        let stdlib = root.join("kotlin-stdlib.jar");
-        let common = root.join("kotlin-stdlib-wasm-js.klib");
-        std::fs::write(&stdlib, b"stdlib").expect("stdlib");
-        std::fs::write(&common, b"common metadata").expect("common klib");
-
-        let cli = KrustyCli {
-            binary: PathBuf::from("/compiler"),
-            compiler_identity: Ok("compiler".into()),
-            jdk_identity: Ok("jdk".into()),
-            jdk_modules: None,
-            common_args: Vec::new(),
-            scratch: root.join("scratch"),
-        };
-        let mut module = Module::new(ModuleId::new("demo"), &root);
-        module.classpath.push(stdlib.clone());
-        let inputs = cli.base_inputs(&module, &[]).expect("inputs");
-        assert_eq!(
-            inputs
-                .classpath
-                .iter()
-                .map(|entry| entry.path.as_path())
-                .collect::<Vec<_>>(),
-            vec![stdlib.as_path(), common.as_path()]
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn a_dependency_classpath_companion_is_inventoried_before_lookup() {
-        let root = std::env::temp_dir().join(format!(
-            "krusty-build-dependency-companion-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).expect("mkdir");
-        let dependency = root.join("kotlin-stdlib.jar");
-        let common = root.join("kotlin-stdlib-wasm-js.klib");
-        std::fs::write(&dependency, b"dependency archive").expect("dependency");
-        std::fs::write(&common, b"common metadata").expect("common");
-
-        let cli = KrustyCli {
-            binary: PathBuf::from("/compiler"),
-            compiler_identity: Ok("compiler".into()),
-            jdk_identity: Ok("jdk".into()),
-            jdk_modules: None,
-            common_args: Vec::new(),
-            scratch: root.join("scratch"),
-        };
-        let module = Module::new(ModuleId::new("consumer"), &root);
-        let inputs = cli
-            .base_inputs(&module, std::slice::from_ref(&dependency))
-            .expect("inputs");
-        assert_eq!(
-            inputs
-                .classpath
-                .iter()
-                .map(|entry| entry.path.as_path())
-                .collect::<Vec<_>>(),
-            vec![common.as_path()],
-            "the sidecar selected by the actual full compiler classpath is keyed even when its \
-             anchor is a dependency output"
-        );
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

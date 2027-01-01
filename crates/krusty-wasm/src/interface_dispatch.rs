@@ -137,6 +137,31 @@ impl InterfaceDispatch {
         Ok(member)
     }
 
+    /// The member numbered `number` by `module_name` that `identity` names. A file that calls
+    /// the member through the library's view before its module publishes it met the same
+    /// declaration: the number joins the member that view made, as the view joins a published one.
+    pub(super) fn numbered_as(
+        &mut self,
+        module: &mut Module,
+        module_name: &str,
+        number: u32,
+        identity: &[u8],
+        signature: (Vec<ValType>, Vec<ValType>),
+    ) -> Result<MemberRef, String> {
+        let key = (module_name.to_owned(), number);
+        if !self.numbered.contains_key(&key) {
+            if let Some(&(member, _)) = self.library.get(identity) {
+                let known = &self.members[member.0 as usize];
+                if known.params != signature.0 || known.results != signature.1 {
+                    return Err("an interface member carried two ways".to_string());
+                }
+                self.numbered.insert(key, member);
+                return Ok(member);
+            }
+        }
+        self.numbered(module, module_name, number, signature)
+    }
+
     /// A member no interface numbers, carried as `params` (the receiver first) and `results`.
     fn unnumbered(
         &mut self,

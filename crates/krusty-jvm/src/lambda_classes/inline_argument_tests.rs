@@ -136,6 +136,7 @@ fn external_inline_call_arguments_distinguish_inline_noinline_generic_and_receiv
             synthetic_parameters: Default::default(),
             klib_compiled_function_parameters: None,
             target_scheme: None,
+            companion_extension: false,
         }
     };
 

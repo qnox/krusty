@@ -11,6 +11,7 @@ use crate::libraries::TypeEnhancement;
 use crate::symbol_source::SymbolSource;
 use crate::types::{wk, Ty};
 
+use super::platform_value_narrowing::PlatformNarrowing;
 use super::{
     operator_calls::{range_operator, OperatorCall, SelectedBuiltinOperatorAccess},
     scope::ScopeKind,
@@ -435,6 +436,14 @@ impl Checker<'_> {
                 Err(()) => Ty::Error,
             }
         };
+        // kotlinc checks an unchecked Java source where the loop stores it: an indexed array or
+        // `String`, or the receiver of an extension `iterator()` that rejects `null`. A member
+        // `iterator()` is a plain dispatch and is not checked.
+        if iteration_ty.array_read_elem().is_some() || iteration_ty == Ty::String {
+            self.guard_platform_value(iteration_ty, iterable, PlatformNarrowing::Argument);
+        } else if let Some(call) = self.iterator_call(iterable) {
+            self.narrow_operator_receiver(iterable, &call);
+        }
         let variable_ty = self.resolve_loop_variable_type(scope, statement, elem);
         let body_scope = scope.child(ScopeKind::Block);
         let scope = &body_scope;
@@ -611,6 +620,13 @@ impl Checker<'_> {
         iterable_ty: Ty,
     ) -> Result<Option<Ty>, ()> {
         let diagnose = statement.is_some();
+        // `iterator()` is a member call on the iterable: a smart-cast value dispatches it through
+        // the constituent of its intersection that a call `iterable.iterator()` would.
+        let iterable_ty = match self.flow_intersection_member_receiver(scope, iterable, "iterator")
+        {
+            Some(projected) => self.project_receiver_view(iterable, projected),
+            None => iterable_ty,
+        };
         let Some(mut target) = self.iterator_protocol_target(
             scope,
             statement,
@@ -642,6 +658,12 @@ impl Checker<'_> {
         let elem = target.elem_ty;
         self.iterator_protocols.insert(iterable, target);
         Ok(Some(elem))
+    }
+
+    fn iterator_call(&self, iterable: ExprId) -> Option<super::ResolvedCall> {
+        self.iterator_protocols
+            .get(&iterable)
+            .map(|target| target.iterator.call.as_ref().clone())
     }
 
     /// What a `for (… in iterable)` loop may iterate through besides the iterable's own iterator:
@@ -897,7 +919,7 @@ impl Checker<'_> {
                 actualized_expect_member: false,
                 receiver,
                 declaring_receiver: None,
-                physical_params: selected.callable.physical_params.clone(),
+                physical_params: selected.callable.physical_params.to_vec(),
                 context_args: Vec::new(),
                 ret,
                 member,
@@ -1044,7 +1066,7 @@ impl Checker<'_> {
         // not the platform erasure (`Void`) the provider's raw candidate record keeps.
         Some(RuntimeFunction {
             function: callable.external_identity?,
-            parameters: callable.params.into_boxed_slice(),
+            parameters: callable.params.to_vec().into_boxed_slice(),
             result: callable.ret,
         })
     }

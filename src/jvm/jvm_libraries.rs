@@ -10,11 +10,12 @@ mod callable_availability;
 mod catalog_presence;
 mod class_application_headers;
 mod classfile_member_facts;
-mod collection_barrier_role;
-use collection_barrier_role::collection_barrier_role;
 mod classifier_facet;
 mod classifier_facts;
+mod collection_barrier_role;
 pub(crate) use classfile_member_facts::inherited_by_delegation;
+#[cfg(test)]
+use collection_barrier_role::declared_collection_barrier_role;
 mod classpath_annotation_classes;
 mod collection_canonicalization;
 mod declaration_headers;
@@ -52,7 +53,7 @@ mod java_nullability;
 mod java_nullness_scope;
 mod java_operator_convention;
 mod java_type_qualifiers;
-mod mapped_builtin_member_status;
+pub(super) mod mapped_builtin_member_status;
 mod member_function_declarations;
 mod object_methods;
 mod override_slots;
@@ -75,6 +76,7 @@ mod static_properties;
 mod synthetic_properties;
 mod type_safe_builtin_overrides;
 pub mod unsigned_intrinsics;
+pub(super) use static_properties::JvmStaticField;
 use static_properties::StaticAccessor;
 use synthetic_properties::{accessor_property_name, paired_setter_name, AccessorInventory};
 
@@ -125,7 +127,6 @@ use java_operator_convention::{
 pub struct JvmLibraries {
     cp: std::sync::Arc<Classpath>,
     source_headers: SharedCell<source_module_headers::SourceModuleHeaders>,
-    common_expectations: std::sync::Arc<super::common_metadata::CommonExpectationIndex>,
     optional_annotations: super::optional_annotations::OptionalAnnotationIndex,
     builtins_customizer: JvmBuiltInsCustomizer,
     /// `-api-version` for this compilation. It withholds `@SinceKotlin` callables newer than this
@@ -149,22 +150,6 @@ pub struct JvmLibraries {
     java_package_nullness: java_nullness_scope::JavaPackageNullness,
     jsr305: crate::jvm::jsr305::Jsr305Settings,
     qualified_java_classes: java_type_qualifiers::QualifiedJavaClasses,
-}
-
-/// JVM-only description of a classfile field used to realize an already-normalized Kotlin
-/// property or compile-time constant. This physical record never crosses `SemanticPlatform`.
-#[derive(Clone, Debug)]
-pub(super) struct JvmStaticField {
-    pub(super) external_identity: Option<crate::fir::ExternalCallableId>,
-    pub(super) owner: TypeName,
-    pub(super) name: String,
-    pub(super) descriptor: String,
-    pub(super) ty: Ty,
-    pub(super) constant: Option<crate::libraries::LibraryConst>,
-    pub(super) visibility: Visibility,
-    pub(super) is_final: bool,
-    /// API-normalized availability from the exact metadata field declaration, when one exists.
-    pub(super) deprecated_hidden: bool,
 }
 
 impl JvmLibraries {
@@ -331,7 +316,6 @@ impl JvmLibraries {
     /// classify every candidate before the caller filters by [`FnKind`].
     fn top_level_overloads(&self, name: &str, pkg: TypeName) -> Vec<FunctionInfo> {
         let mut overloads = Vec::new();
-        let cm = &self.common_expectations;
         let namespace = SymbolNamespace::Package(pkg);
         for c in self.cp.functions_in_scope(name, &[pkg]) {
             // Accessors and functions share the bytecode static-method index.
@@ -468,15 +452,15 @@ impl JvmLibraries {
                 .filter(|_| !ret_metadata.nullable);
             let mut callable = LibraryCallable {
                 declaration_owner: Some(SemanticCallableOwner::Package(pkg)),
-                annotations: meta.annotations.clone(),
+                annotations: meta.annotations.clone().into(),
                 return_value_status: meta.return_value_status,
                 inline: inline_kind,
                 suspend,
                 default_call: is_default,
-                signature: c.signature.clone(),
+                signature: c.signature.clone().map(Into::into),
                 context_count,
                 contract,
-                generic_sig: generic_sig_for_callable.clone().map(Box::new),
+                generic_sig: generic_sig_for_callable.clone().map(Into::into),
                 declared_params,
                 declared_ret,
                 result_alias: meta.ret_alias,
@@ -485,8 +469,8 @@ impl JvmLibraries {
                     .clone()
                     .into_boxed_slice(),
                 // Selected by its Kotlin name, which reflection names (see the extension path).
-                reflection_name: Some(source_name.clone()),
-                physical_name: (c.name != source_name).then(|| c.name.clone()),
+                reflection_name: Some(source_name.clone().into()),
+                physical_name: (c.name != source_name).then(|| c.name.clone().into()),
                 multifile_facade: c.facade,
                 ..LibraryCallable::library(
                     c.owner,
@@ -497,7 +481,7 @@ impl JvmLibraries {
                     descriptor,
                 )
             };
-            callable.physical_params = physical_params;
+            callable.physical_params = physical_params.into();
             parameter_plans::source_only(&mut callable);
             if !is_default && call_sig.param_defaults.iter().any(|default| *default) {
                 self.realize_top_level_defaults(&mut callable);
@@ -538,16 +522,9 @@ impl JvmLibraries {
             };
             self.publish_function_deprecation(Some(&mut function), meta.deprecation.as_deref());
             overloads.push(function);
-            normalize_tail(
-                &self.cp,
-                cm,
-                namespace,
-                name,
-                c.paired_common,
-                &mut overloads,
-            );
+            normalize_tail(&self.cp, namespace, name, c.compiler_stdlib, &mut overloads);
         }
-        builtin_package_functions::append(&self.cp, cm, pkg, namespace, name, &mut overloads);
+        builtin_package_functions::append(&self.cp, pkg, namespace, name, &mut overloads);
         overloads
     }
 
@@ -689,16 +666,16 @@ impl JvmLibraries {
                 .apply(physical_ret);
             let callable = LibraryCallable {
                 return_value_status: Some(function.return_value_status),
-                annotations: function.annotations.clone(),
+                annotations: function.annotations.clone().into(),
                 suspend: function.is_suspend(),
                 inline: function_inline,
                 context_count: function.context_count(),
-                generic_sig: generic_sig.clone().map(Box::new),
+                generic_sig: generic_sig.clone().map(Into::into),
                 reified_type_parameter_ordinals: function.reified_type_parameter_ordinals().into(),
                 singleton_dispatch: Some(Box::new(singleton)),
                 physical_name: (function.jvm_name != function.kotlin_name)
-                    .then(|| function.jvm_name.clone()),
-                reflection_name: Some(function.kotlin_name.clone()),
+                    .then(|| function.jvm_name.clone().into()),
+                reflection_name: Some(function.kotlin_name.clone().into()),
                 ..LibraryCallable::library(
                     owner,
                     function.kotlin_name.clone(),
@@ -787,7 +764,7 @@ impl JvmLibraries {
                 LibraryCallable {
                     inline,
                     singleton_dispatch: Some(Box::new(singleton)),
-                    physical_name: (source_name != jvm_name).then(|| jvm_name.to_string()),
+                    physical_name: (source_name != jvm_name).then(|| jvm_name.to_string().into()),
                     ..LibraryCallable::library(owner, source_name, params, ret, physical, desc)
                 }
             };
@@ -880,16 +857,10 @@ impl JvmLibraries {
                 message: format!("cannot load Kotlin builtins dependency: {error}"),
             })?;
         cp.validate_catalog()?;
-        let common_expectations =
-            super::common_metadata::CommonExpectationIndex::load(cp.common_expectation_klib())
-                .map_err(|error| crate::libraries::PlatformInitializationError {
-                    message: format!("cannot load Kotlin common-expectation dependency: {error}"),
-                })?;
         let optional_annotations = super::optional_annotations::OptionalAnnotationIndex::load(&cp)?;
         Ok(JvmLibraries {
             cp,
             source_headers: Default::default(),
-            common_expectations,
             optional_annotations,
             builtins_customizer: JvmBuiltInsCustomizer,
             api_version: LanguageVersion::default(),
@@ -1067,9 +1038,6 @@ impl JvmLibraries {
                             .map(|method| (method, Some(declaration), None))
                     })
                     .chain(meta_constructors.iter().filter_map(|declaration| {
-                        if self.constructor_hidden_at_api(declaration) {
-                            return None;
-                        }
                         let descriptor = declaration.jvm_desc?;
                         ci.methods
                             .iter()
@@ -1291,7 +1259,9 @@ impl JvmLibraries {
                         &member.params,
                     );
                     member.visibility = declaration.params.visibility;
+                    member.annotations = m.annotations.to_vec();
                     member.set_is_primary_constructor(declaration.primary);
+                    member.set_deprecated_hidden(self.constructor_hidden_at_api(declaration));
                     member.call_sig = CallSig::metadata_member(
                         member.params.len(),
                         declaration.params.names.clone(),
@@ -1429,6 +1399,7 @@ impl JvmLibraries {
                                 name: &m.name,
                                 descriptor: &m.descriptor,
                                 parameter_nullability: &m.parameter_nullability,
+                                return_nullability: m.return_nullability,
                             },
                             &mut member,
                         )
@@ -1639,8 +1610,8 @@ impl JvmLibraries {
             if is_mapped_builtin {
                 super::mapped_builtin_declarations::overlay_constructor_semantics(
                     &mut constructors,
+                    (internal_name, ci.this_class),
                     self.cp.builtin_constructors_name(internal_name),
-                    super::jvm_class_map::mapped_builtin_is_one_way(internal_name),
                 );
             }
             // Members and supertypes must switch provenance together. Presence of the decoded
@@ -1773,48 +1744,12 @@ impl JvmLibraries {
             let value_underlying = value_class
                 .as_ref()
                 .map(|declaration| declaration.underlying);
-            // Metadata constructors are semantic callables even when no public `<init>` has their
-            // source shape. That happens for a value class itself and for an ordinary class whose
-            // parameter is a value class: JVM storage replaces/hides the primary constructor and only
-            // marker overloads remain public. Publish every missing declaration here. Its empty opaque
-            // emit token says only "the provider has no direct physical method for this declaration";
-            // the selected application is paired with the matching physical marker below resolution.
-            for declaration in meta_constructors.iter() {
-                // A HIDDEN-deprecated declaration was dropped above; never resurrect it here.
-                // Iterating the declarations directly (rather than the filtered param-list
-                // projection) keeps this loop and the hidden filter from ever disagreeing.
-                let signature = &declaration.params;
-                if self.constructor_hidden_at_api(declaration)
-                    || signature.types.len() != signature.names.len()
-                    || signature.types.contains(&Ty::Error)
-                    || constructors.iter().any(|constructor| {
-                        constructor.params.len() == signature.types.len()
-                            && constructor.call_sig.param_names == signature.names
-                    })
-                {
-                    continue;
-                }
-                let mut constructor = LibraryMember::new(
-                    "<init>".to_string(),
-                    signature.types.clone(),
-                    Ty::obj_name(internal_name),
-                    String::new(),
-                );
-                constructor.owner = Some(internal_name);
-                constructor.generic_sig = classifier_facts::classifier_constructor_generic_sig(
-                    &ci.meta.class_type_parameters,
-                    internal_name,
-                    &constructor.params,
-                );
-                constructor.visibility = signature.visibility;
-                constructor.call_sig = CallSig::metadata_member(
-                    constructor.params.len(),
-                    signature.names.clone(),
-                    signature.defaults.to_vec(),
-                    signature.vararg,
-                );
-                constructors.insert(0, constructor);
-            }
+            self.publish_metadata_only_constructors(
+                meta_constructors,
+                &ci.meta.class_type_parameters,
+                internal_name,
+                &mut constructors,
+            );
             // Metadata owns the constructor declarations. Marker/default methods are JVM realization
             // details and never enter `constructors`; couple their opaque descriptor to the matching
             // metadata declaration here, while both the source signature and classfile are available.
@@ -1936,6 +1871,8 @@ impl JvmLibraries {
                     ))
                     .collect::<Vec<_>>(),
             );
+            let (hidden_constructors, mut constructors) =
+                callable_availability::split_hidden_constructors(constructors);
             // The class's own formal type parameters (`Pair` → `[A, B]`), for constructor type-argument
             // inference; empty for a non-generic type.
             let type_params = semantic_class_signature
@@ -2166,6 +2103,7 @@ impl JvmLibraries {
                 supertypes,
                 supertype_templates,
                 constructors,
+                hidden_constructors,
                 hidden_member_properties,
                 hidden_deprecated_callables,
                 declared_callables: Default::default(),
@@ -2195,11 +2133,11 @@ impl JvmLibraries {
                 enum_entries_accessor,
                 named_parameter_lists,
                 annotations: ci.annotations.clone(),
-                // JLS default: an annotation declaration without `@Retention` has CLASS retention.
-                // Normalize that provider fact here so common checking never branches on declaration
-                // origin or tries to interpret an absent classfile attribute.
+                // Only a Java `@interface` can omit `@Retention`, and kotlinc treats that one as
+                // RUNTIME, unlike Java. Normalize the provider fact here so common checking never
+                // branches on declaration origin or interprets an absent classfile attribute.
                 retention: ci.retention.clone().or_else(|| {
-                    (kind == crate::libraries::TypeKind::Annotation).then(|| "CLASS".to_string())
+                    (kind == crate::libraries::TypeKind::Annotation).then(|| "RUNTIME".to_string())
                 }),
                 // The declared `@Target`, normalized to the three sites a PROPERTY application can
                 // take. A KOTLIN annotation states its own set (`kotlin.annotation.Target`, the only
@@ -2277,7 +2215,11 @@ impl JvmLibraries {
         owner: TypeName,
         classifier: &mut LibraryType,
     ) {
-        for constructor in &mut classifier.constructors {
+        for constructor in classifier
+            .constructors
+            .iter_mut()
+            .chain(&mut classifier.hidden_constructors)
+        {
             self.register_external_constructor(owner, constructor);
         }
         let declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
@@ -2443,7 +2385,7 @@ impl JvmLibraries {
                         getter.desc,
                     );
                     getter.physical_name = (getter_physical_name != getter_source_name)
-                        .then_some(getter_physical_name);
+                        .then_some(getter_physical_name.into());
                     let semantic_context = property_signature
                         .map(|signature| signature.params.clone())
                         .unwrap_or_else(|| getter_params[..context_count].to_vec());
@@ -2452,10 +2394,10 @@ impl JvmLibraries {
                         .copied()
                         .chain(std::iter::once(receiver))
                         .collect();
-                    getter.declared_params = Some(getter.params.clone().into_boxed_slice());
+                    getter.declared_params = Some(getter.params.boxed());
                     getter.source_receiver = Some(receiver);
                     getter.context_count = context_count;
-                    getter.generic_sig = property_signature.cloned().map(Box::new);
+                    getter.generic_sig = property_signature.cloned().map(Into::into);
                     getter.owner_is_interface = ci.is_interface();
                     getter.is_abstract = mp.is_abstract;
                     getter.inline = property_getter_inline(mp.getter_inline, getter_public);
@@ -2497,13 +2439,13 @@ impl JvmLibraries {
                             setter.desc,
                         );
                         callable.physical_name =
-                            (setter.name != setter_source_name).then(|| setter.name.clone());
+                            (setter.name != setter_source_name).then(|| (&setter.name).into());
                         callable.params = semantic_context
                             .iter()
                             .copied()
                             .chain([receiver, ty])
                             .collect();
-                        callable.declared_params = Some(callable.params.clone().into_boxed_slice());
+                        callable.declared_params = Some(callable.params.boxed());
                         callable.source_receiver = Some(receiver);
                         callable.context_count = context_count;
                         callable.owner_is_interface = ci.is_interface();
@@ -2598,15 +2540,15 @@ impl JvmLibraries {
                     getter_ret,
                     getter.desc,
                 );
-                getter.physical_name =
-                    (getter_physical_name != getter_source_name).then_some(getter_physical_name);
-                getter.params = semantic_context.clone();
-                getter.declared_params = Some(getter.params.clone().into_boxed_slice());
+                getter.physical_name = (getter_physical_name != getter_source_name)
+                    .then_some(getter_physical_name.into());
+                getter.params = semantic_context.clone().into();
+                getter.declared_params = Some(getter.params.boxed());
                 // The property declaration's generic signature owns classifier parameters too
                 // (`Base<T>.value: T?`). `specialize_property` reads that relation from the getter,
                 // just as it does for member-extension properties; omitting it here turned an
                 // applied `Base<String>.value` into the unbound upper bound `Any?`.
-                getter.generic_sig = property_signature.cloned().map(Box::new);
+                getter.generic_sig = property_signature.cloned().map(Into::into);
                 getter.context_count = context_count;
                 getter.owner_is_interface = ci.is_interface();
                 getter.is_abstract = mp.is_abstract;
@@ -2661,13 +2603,13 @@ impl JvmLibraries {
                         physical_ret,
                         s.desc,
                     );
-                    setter.physical_name = (s.name != setter_source_name).then(|| s.name.clone());
+                    setter.physical_name = (s.name != setter_source_name).then(|| (&s.name).into());
                     setter.params = semantic_context
                         .iter()
                         .copied()
                         .chain(std::iter::once(ty))
                         .collect();
-                    setter.declared_params = Some(setter.params.clone().into_boxed_slice());
+                    setter.declared_params = Some(setter.params.boxed());
                     setter.context_count = context_count;
                     setter.owner_is_interface = ci.is_interface();
                     setter.is_abstract = mp.is_abstract;
@@ -2727,7 +2669,7 @@ impl JvmLibraries {
                 };
                 crate::libraries::realize_class_name_property(
                     cn,
-                    self.cp.common_metadata_owns(cn),
+                    self.cp.compiler_stdlib_owns(cn),
                     &mut property,
                 );
                 overloads.push(property);
@@ -2777,7 +2719,8 @@ impl JvmLibraries {
                     erased_ty,
                     field.descriptor.clone(),
                 );
-                getter.physical_name = getter_physical_name;
+                getter.physical_name = getter_physical_name.map(Into::into);
+                self.mark_instance_field_read(&mut getter, field, &ci);
                 getter.external_identity = Some(self.cp.intern_external_callable(
                     &getter,
                     super::classpath::ExternalCallableKind::InstanceFieldRead,
@@ -2795,9 +2738,9 @@ impl JvmLibraries {
                         Ty::Unit,
                         field.descriptor.clone(),
                     );
-                    setter.physical_name = setter_physical_name;
-                    setter.params = vec![field_ty];
-                    setter.declared_params = Some(setter.params.clone().into_boxed_slice());
+                    setter.physical_name = setter_physical_name.map(Into::into);
+                    setter.params = vec![field_ty].into();
+                    setter.declared_params = Some(setter.params.boxed());
                     setter.external_identity = Some(self.cp.intern_external_callable(
                         &setter,
                         super::classpath::ExternalCallableKind::InstanceFieldWrite,
@@ -2863,6 +2806,7 @@ impl JvmLibraries {
                 }
             }
         }
+        self.record_kotlin_property_realizations(cn, name, &mut functions);
         if !overloads
             .iter()
             .any(|property| property.producer != PropertyProducer::Field)
@@ -2959,15 +2903,8 @@ impl JvmLibraries {
             use classpath_annotation_classes::java_annotation_element_properties as elements;
             overloads.extend(elements(class, cn, recv, name, &mut functions));
         }
-        self.record_kotlin_property_realizations(cn, name, &mut functions);
         if let Some(mapping) = mapped_property {
-            // A mapped builtin property and its JVM getter are one property declaration, not a
-            // second source function. Keep the exact realization above, but do not publish the
-            // accessor again in the function namespace (or interface delegation would forward both).
-            functions.overloads.retain(|function| {
-                function.callable.physical_name() != mapping.physical_name
-                    || function.callable.descriptor != mapping.descriptor
-            });
+            self.drop_mapped_property_accessor(cn, mapping, &mut functions);
         }
         self.register_external_callables(
             crate::libraries::Callables::from_parts(functions, PropertySet { overloads }),

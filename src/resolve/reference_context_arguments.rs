@@ -307,7 +307,7 @@ impl Checker<'_> {
                 ty
             }
             Err(missing) => {
-                self.no_context_argument(self.reference_context_span(e), missing.display(&[]));
+                self.no_context_arguments(self.reference_context_span(e), &missing, &[]);
                 self.set(e, Ty::Error);
                 Ty::Error
             }
@@ -342,9 +342,9 @@ impl Checker<'_> {
                 ..
             } => {
                 let parameters = match target {
-                    CallableReferenceTarget::Member { member, .. } => &member.params,
-                    CallableReferenceTarget::Classifier(member) => &member.params,
-                    CallableReferenceTarget::Extension { callable, .. } => &callable.params,
+                    CallableReferenceTarget::Member { member, .. } => &member.params[..],
+                    CallableReferenceTarget::Classifier(member) => &member.params[..],
+                    CallableReferenceTarget::Extension { callable, .. } => &callable.params[..],
                     CallableReferenceTarget::ClassifierProperty { .. }
                     | CallableReferenceTarget::Property(_)
                     | CallableReferenceTarget::TopLevelProperty(_) => return None,

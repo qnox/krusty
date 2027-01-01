@@ -270,27 +270,6 @@ fn materialize_delegation(
             }
             parameter_stores.push(store);
         }
-        ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(parameter) => {
-            let parameter_index = parameter as usize;
-            if parameter_index >= ir.classes[class as usize].constructor_prefix_count as usize
-                || parameter_index >= ir.classes[class as usize].ctor_args.len()
-            {
-                return Err(FirFileLoweringFailure::MissingClassifier(declaration));
-            }
-            let argument = &ir.classes[class as usize].ctor_args[parameter_index];
-            if argument.provenance != crate::ir::IrCtorParameterProvenance::Value
-                || argument.capture.is_some()
-                || argument.capture_identity.is_some()
-                || argument.anonymous_super_forward.is_some()
-                || argument.is_field
-                || argument.field_index.is_some()
-            {
-                return Err(FirFileLoweringFailure::MissingClassifier(declaration));
-            }
-            ir.classes[class as usize].fields[field as usize].ty =
-                ir.classes[class as usize].ctor_args[parameter_index].ty;
-            parameter_stores.push(parameter_initializer(ir, class, field, parameter_index)?);
-        }
         ResolvedInterfaceDelegateSource::ConstructorBodyInitializer => {
             if !ir
                 .checked_interface_delegation_initializers
@@ -571,17 +550,6 @@ fn materialize_delegation(
             }
         }
     }
-    // Only the checked synthetic operand gets this role, after its storage and complete selected
-    // member forwarding contract have materialized. A target does not recover it from an init body.
-    if let ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(parameter) =
-        delegation.source
-    {
-        ir.classes[class as usize].ctor_args[parameter as usize].provenance =
-            crate::ir::IrCtorParameterProvenance::InterfaceDelegate {
-                interface: delegation.interface.get(),
-                field,
-            };
-    }
     stamp_generated(ir, first_generated);
     Ok(())
 }
@@ -666,15 +634,15 @@ pub(super) fn add_function_forwarder(
         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
     let annotations = overridden_annotations(index, overridden)
         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+    let mut hidden = member.hidden;
     if !annotations.is_empty() {
-        ir.function_annotations.insert(
-            function,
-            crate::ir::DeclarationAnnotations::from_resolved(
-                annotations
-                    .iter()
-                    .map(|(application, retention)| (*application, *retention)),
-            ),
+        let forwarded = crate::ir::DeclarationAnnotations::from_resolved(
+            annotations
+                .iter()
+                .map(|(application, retention)| (*application, *retention)),
         );
+        hidden |= forwarded.deprecated_hidden();
+        ir.function_annotations.insert(function, forwarded);
     }
     // The forwarder's status is the shared override rule over the declarations it
     // overrides, read from the published index.
@@ -726,6 +694,9 @@ pub(super) fn add_function_forwarder(
         ));
     if member.call.suspend {
         ir.suspend_funs.push(function);
+    }
+    if hidden {
+        ir.synthetic_methods.insert(function);
     }
     Ok(())
 }
@@ -798,7 +769,7 @@ pub(super) fn delegated_call(
                 .zip(&semantic_parameters)
                 .enumerate()
                 .map(|(ordinal, (declared, semantic))| {
-                    let value = ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1));
+                    let value = forwarded_parameter(ir, ordinal, *semantic);
                     if *semantic != declared.get() {
                         ir.add_expr(IrExpr::type_op(
                             IrTypeOp::ImplicitCoercion,
@@ -859,8 +830,10 @@ pub(super) fn delegated_call(
                 extension_receiver_parameter: None,
                 operator: None,
             },
-            (0..semantic_parameters.len())
-                .map(|ordinal| ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1)))
+            semantic_parameters
+                .iter()
+                .enumerate()
+                .map(|(ordinal, semantic)| forwarded_parameter(ir, ordinal, *semantic))
                 .collect(),
             call.result.get(),
         ),
@@ -914,6 +887,15 @@ pub(super) fn delegated_call(
     } else {
         expression
     })
+}
+
+/// The forwarder's own parameter, read at the type the forwarder declares it with, as a source
+/// call's argument is: a backend boxing it for a generic parameter needs that type, which the
+/// carrier of an unsigned number does not tell.
+fn forwarded_parameter(ir: &mut IrFile, ordinal: usize, semantic: crate::types::Ty) -> u32 {
+    let value = ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1));
+    ir.set_logical_type(value, semantic);
+    value
 }
 
 fn prepend_initializers(ir: &mut IrFile, class: crate::ir::ClassId, stores: Vec<u32>) {

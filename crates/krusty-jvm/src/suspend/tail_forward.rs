@@ -120,14 +120,17 @@ pub(super) fn record_return_adaptations(
     declared_return: Ty,
     returns: &mut super::SuspendedResultReturns,
 ) {
-    if declared_return == Ty::Unit {
+    let delegation_forwarder = ir.interface_delegation_forwarders.contains(&function);
+    // A forwarder an interface delegation generates hands the delegate's result back as it is,
+    // where a written body coerces a `Unit` call's result after the suspension check.
+    if declared_return == Ty::Unit && !delegation_forwarder {
         returns.extend(
             returned
                 .into_iter()
                 .map(|expression| (expression, super::SuspendedResultReturn::Unit)),
         );
     }
-    if !ir.interface_delegation_forwarders.contains(&function) {
+    if !delegation_forwarder {
         return;
     }
     let Some((expression, adaptation)) =
@@ -202,20 +205,22 @@ fn tail_forward_call(
     // function's own result, the physical value can be forwarded verbatim. Value-class and unsigned
     // results keep the coercion because their carrier, not their declared type, crosses the ABI,
     // unless both this function and the call hand over the same value class's box.
-    let tail = match ir.exprs[tail as usize] {
-        IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg,
-            type_operand,
-            ..
-        } if type_operand == declared_return
-            && (!uses_carrier(ir, type_operand)
-                || crosses_as_same_box(ir, function, arg, suspend_functions)) =>
+    let mut tail = tail;
+    while let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        type_operand,
+        ..
+    } = ir.exprs[tail as usize]
+    {
+        if type_operand != declared_return
+            || (uses_carrier(ir, type_operand)
+                && !crosses_as_same_box(ir, function, arg, suspend_functions))
         {
-            arg
+            break;
         }
-        _ => tail,
-    };
+        tail = arg;
+    }
     // A generic suspend call can carry a redundant reference cast around its erased result.
     let tail = unwrap_suspend_cast(ir, tail, suspend_functions, true).point;
     is_suspension_point(ir, tail, suspend_functions).then_some(tail)
