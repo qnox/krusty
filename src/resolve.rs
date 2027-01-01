@@ -31882,32 +31882,6 @@ impl<'a> Checker<'a> {
             .truncate(class_suppression_depth);
     }
 
-    /// A generic class-typed constructor parameter admits an argument whose owner is a subtype of
-    /// the parameter owner. A Java collection is published as the mutable face under platform
-    /// nullability (`MutableCollection<E>!`); the argument may be the read-only face (`List`
-    /// reaches `Collection`, the platform upper bound). A Kotlin `MutableCollection<T>` parameter
-    /// has no platform mark and does not accept that read-only face.
-    fn generic_constructed_argument_reaches(
-        &self,
-        parameter: Ty,
-        actual_owner: TypeName,
-        expected_owner: TypeName,
-    ) -> bool {
-        if self.obj_name_is_subtype(actual_owner, expected_owner) {
-            return true;
-        }
-        if !parameter.is_platform_nullable() {
-            return false;
-        }
-        let upper = <Self as crate::assignable::TypeOracle>::platform_flexible_upper_bound(
-            self,
-            parameter.non_null(),
-        );
-        upper.obj_internal().is_some_and(|upper_owner| {
-            upper_owner != expected_owner && self.obj_name_is_subtype(actual_owner, upper_owner)
-        })
-    }
-
     fn obj_name_is_subtype(&self, sub: TypeName, sup: TypeName) -> bool {
         crate::assignable::is_subtype(
             &crate::assignable::TyCtx::new(),
