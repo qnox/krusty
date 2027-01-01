@@ -614,7 +614,14 @@ pub(crate) fn lower_value_classes(
                 let mut reach = HashSet::default();
                 collect_reachable_scoped(&ir.exprs, root, &mut reach);
                 for id in reach {
-                    if let IrExpr::Variable { index, ty, .. } = &ir.exprs[id as usize] {
+                    if let IrExpr::Variable {
+                        index, ty, init, ..
+                    } = &ir.exprs[id as usize]
+                    {
+                        // A captured local's slot holds its cell, never a value of its type.
+                        if init.is_some_and(|init| ir.shared_cell_element(init).is_some()) {
+                            continue;
+                        }
                         let slot_ty =
                             inline_body_slots::erased_type_parameter_slot_ty(ir, id, *ty, &under);
                         m.insert(*index, slot_ty);
@@ -1305,6 +1312,7 @@ pub(crate) fn lower_value_classes(
         })
         .collect::<Vec<_>>();
     let mut erased_variable_defaults = Vec::new();
+    let mut carrier_cell_reads = Vec::new();
     // Generated serialization calls retain their boxed semantic parameter types, but the exact
     // selected constructor may still be private behind its marker accessor. Its recorded generated
     // declaration identity decides that ABI; no owner-wide parameter scan is involved.
@@ -1313,6 +1321,7 @@ pub(crate) fn lower_value_classes(
         hidden_constructors::PrimaryConstructorSelection::record(ir);
     let inline_boxed_vars = inline_body_slots::erased_type_parameter_boxes(ir, &under);
     let supertype_property_writes = value_boundaries::supertype_property_writes(ir, &under);
+    inline_body_slots::erase_deferred_declarations(ir, &under);
     for (i, e) in ir.exprs.iter_mut().enumerate() {
         match e {
             IrExpr::Variable { ty, init, .. } => {
@@ -1409,9 +1418,17 @@ pub(crate) fn lower_value_classes(
                     }
                 }
             }
-            IrExpr::RefNew { elem, .. }
-            | IrExpr::RefGet { elem, .. }
-            | IrExpr::RefSet { elem, .. } => *elem = erase(elem, &under),
+            // A read of a cell that holds a value class's carrier is that class, unboxed. The erased
+            // element type no longer says so.
+            IrExpr::RefGet { elem, .. } => {
+                if let Repr::Unboxed(value_class) = repr_of_ty(elem, &under) {
+                    carrier_cell_reads.push((i as ExprId, value_class));
+                }
+                *elem = erase(elem, &under);
+            }
+            IrExpr::RefNew { elem, .. } | IrExpr::RefSet { elem, .. } => {
+                *elem = erase(elem, &under)
+            }
             IrExpr::Try { result, .. } => *result = erase(result, &under),
             _ => {}
         }
@@ -1564,6 +1581,7 @@ pub(crate) fn lower_value_classes(
     // argument as its carrier; collect those edges with the pre-erasure target types. `carrier_unboxes`
     // records sole-property reads and later `BoxOp::Unbox` results for the tail rewrites.
     let mut carrier_unboxes = CarrierUnboxes::default();
+    carrier_unboxes.extend(carrier_cell_reads);
     let mut value_member_constructor_ops: Vec<(ExprId, BoxOp)> = Vec::new();
     let declared = per_branch_boxing::declared_values(&ir.exprs);
     let override_statics = override_calls::OverrideStatics::plan(
@@ -2477,7 +2495,7 @@ pub(crate) fn lower_value_classes(
             bodies.push((init, slots.clone()));
         }
     }
-    append_inline_body_scopes(ir, &mut bodies, &slot_types, &inline_declared_slots);
+    let inlined = append_inline_body_scopes(ir, &mut bodies, &slot_types, &inline_declared_slots);
     sole_property_concat::keep_erased_parts(ir, callables, &sole_property_coercions, &under);
     for (root, slots) in &bodies {
         let root = *root;
@@ -2493,6 +2511,9 @@ pub(crate) fn lower_value_classes(
             field_getters: &field_getters,
             carrier_unboxes: &carrier_unboxes,
         };
+        if inlined.contains(&root) {
+            value_boundaries::record_inlined_result(&mut ops, &ir.exprs, &repr_ctx, root, &under);
+        }
         let mut reach = HashSet::default();
         collect_reachable_scoped(&ir.exprs, root, &mut reach);
         for id in reach {
@@ -3013,7 +3034,7 @@ pub(crate) fn lower_value_classes(
                     );
                     if let Some((value, element)) = args.get(1).copied().zip(element) {
                         record_reference_array_element_boundary(
-                            &mut ops, &ir.exprs, &repr_ctx, value, element,
+                            &mut ops, &ir.exprs, &repr_ctx, value, element, &under,
                         );
                     }
                     continue;
@@ -3455,7 +3476,8 @@ pub(crate) fn lower_value_classes(
             // body is never boxed here: it keeps the representation its own type gives it, and the
             // consumer of its value adapts it (the byte splice coerces it to `invoke`'s `Object`
             // after the lambda's locals end, as kotlinc does).
-            if sam_declares_vc_return(ir, &orig_rets, *impl_fn, &callable_under) {
+            if result_tail_boxing::sam_declares_vc_return(ir, &orig_rets, *impl_fn, &callable_under)
+            {
                 continue;
             }
             if let Some(body) = ir.functions.get(*impl_fn as usize).and_then(|f| f.body) {
@@ -3968,27 +3990,6 @@ fn prop_access(
         erase(&result, under)
     };
     IrExpr::type_op(krusty::ir::IrTypeOp::ImplicitCoercion, inner, target)
-}
-
-/// Whether the lambda `impl_fn` was SAM-converted to a method whose DECLARED return is the very value
-/// class the lambda declares — in which case the JVM return is that class's erased underlying and the
-/// body's tail already produces it.
-fn sam_declares_vc_return(
-    ir: &krusty::ir::IrFile,
-    orig_rets: &[Ty],
-    impl_fn: u32,
-    under: &Under,
-) -> bool {
-    let Some(x) = orig_rets
-        .get(impl_fn as usize)
-        .and_then(|t| t.non_null().obj_internal())
-        .filter(|fq| under.contains_key(fq))
-    else {
-        return false;
-    };
-    ir.lambda_sam_signature
-        .get(&impl_fn)
-        .is_some_and(|(_, ret)| ret.non_null().obj_internal() == Some(x))
 }
 
 fn desc(t: &Ty) -> String {
