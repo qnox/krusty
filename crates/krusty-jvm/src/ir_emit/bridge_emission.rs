@@ -57,6 +57,9 @@ fn finish_bridge(
         ) {
             cw.set_method_parameters(name, desc, &entry.reflected);
         }
+    } else if erased_copy && owner_is_interface {
+        // The erased half of an interface's special bridge stays overridable.
+        run.finish_code::<{ 0x0001 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
     } else if packs_arguments || erased_copy {
         run.finish_code::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
     } else if owner_is_interface && (bridge.special || bridge.barrier_plan.is_some()) {
@@ -481,9 +484,11 @@ fn emit_planned_bridge(
             }
         }
     }
-    let narrower_result = b.special
+    // A type-safe bridge publishes a special signature. An interface's cannot be final, so it is
+    // not marked special, but kotlinc writes its erased and narrower methods all the same.
+    let publishes_special = b.special || (class.class.is_interface && b.barrier_plan.is_some());
+    let narrower_result = publishes_special
         && !adapted
-        && !class.class.is_interface
         && jvm_declared_ty(&b.concrete_ret).is_reference()
         && jvm_declared_ty(&b.erased_ret).is_reference()
         && jvm_declared_ty(&b.concrete_ret) != jvm_declared_ty(&b.erased_ret)
@@ -509,7 +514,7 @@ fn emit_planned_bridge(
             None,
             BridgeRealization::Planned,
         );
-    } else if narrower_result && b.kind == krusty::ir::BridgeKind::PropertyGetter {
+    } else if narrower_result && b.special && b.kind == krusty::ir::BridgeKind::PropertyGetter {
         emit_bridge(
             class,
             cw,
@@ -614,25 +619,26 @@ fn emit_bridge(
     let erased_desc = method_descriptor(&ep, er);
     // A special bridge carries its result's generic signature (unless its JVM return is scalar,
     // such as `final int size()` or `final int remove(int)`).
-    let signature =
-        (realization != BridgeRealization::ErasedCopy && b.special && !er.is_jvm_scalar())
-            .then(|| {
-                let formatter = JvmSignatureFormatter::with_symbols(ir, signature_symbols, run);
-                if b.concrete_ret.mentions_ty_param()
-                    || b.erased_params.iter().any(|ty| ty.mentions_ty_param())
-                {
-                    formatter.method_positions(&b.erased_params, &b.concrete_ret)
-                } else {
-                    super::method_signatures::method_parameterized_sig(
-                        &formatter,
-                        &b.erased_params,
-                        &b.concrete_ret,
-                        None,
-                    )
-                }
-            })
-            .flatten()
-            .filter(|signature| signature != &erased_desc);
+    let signature = (realization != BridgeRealization::ErasedCopy
+        && (b.special || (class.class.is_interface && b.barrier_plan.is_some()))
+        && !er.is_jvm_scalar())
+    .then(|| {
+        let formatter = JvmSignatureFormatter::with_symbols(ir, signature_symbols, run);
+        if b.concrete_ret.mentions_ty_param()
+            || b.erased_params.iter().any(|ty| ty.mentions_ty_param())
+        {
+            formatter.method_positions(&b.erased_params, &b.concrete_ret)
+        } else {
+            super::method_signatures::method_parameterized_sig(
+                &formatter,
+                &b.erased_params,
+                &b.concrete_ret,
+                None,
+            )
+        }
+    })
+    .flatten()
+    .filter(|signature| signature != &erased_desc);
     // A bridge whose (name, descriptor) already names a REAL method on this class would be a
     // duplicate (`ClassFormatError`) — e.g. an interface getter `getX()T` overridden with the SAME
     // type differs from the impl only by a spurious nullability/representation detail. Skip it; the

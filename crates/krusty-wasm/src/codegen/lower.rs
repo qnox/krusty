@@ -23,6 +23,7 @@ mod accessor_property_entries;
 pub(super) mod any_members;
 pub(super) mod array_storage;
 mod arrays;
+pub(super) mod associated_objects;
 mod binary_operations;
 use binary_operations::{opcode, Opcode};
 mod boxing;
@@ -99,7 +100,9 @@ use krusty::backend::class_tables::module_interfaces::ModuleInterfaces;
 use krusty::backend::class_tables::module_slots::ModuleSlotPlan;
 use krusty::backend::class_tables::AnyMember;
 use krusty::backend::{CheckedBackendCallables, DependencyExportSignatures};
-use krusty::ir::{Callee, ClassId, FunId, IrBinOp, IrConst, IrExpr, IrFile, IrIntrinsic, IrTypeOp};
+use krusty::ir::{
+    Callee, ClassId, FunId, IrBinOp, IrConst, IrExpr, IrFile, IrIndexCheck, IrIntrinsic, IrTypeOp,
+};
 use krusty::types::{EqualityMode, Ty, TyKind, TypeName};
 
 use super::super::encode::{BlockType, Code, Function, HeapType, Module, ValType};
@@ -555,6 +558,7 @@ pub(super) fn lower_file(
     }
     if let Some(classes) = &classes {
         objects::define_class_functions(&context, classes, module, runtime)?;
+        associated_objects::register(&context, module, runtime)?;
         objects::define_module_property_functions(
             &context,
             classes,
@@ -583,6 +587,11 @@ pub(super) fn lower_file(
             laid_out_classes.insert(name, record);
         }
     }
+    laid_out_classes.insert_interface_defaults(super::classes::interface_defaults(
+        ir,
+        &indices,
+        &signatures,
+    ));
     let mut reach = reach.into_inner();
     if let Some(classes) = &classes {
         for class in 0..ir.classes.len() {
@@ -1531,6 +1540,9 @@ impl<'a> Body<'a> {
         if let Some(result) = self.class_is_instance_expression(&node) {
             return result;
         }
+        if let Some(result) = self.associated_object_expression(&node) {
+            return result;
+        }
         if let Some(result) = self.library_member_expression(id, &node) {
             return result;
         }
@@ -1941,7 +1953,7 @@ impl<'a> Body<'a> {
                 };
                 let array = self.type_of(receiver)?.ok_or("an array read without its type")?;
                 let checked = self.ir.array_read_null_check(array).wasm;
-                self.array_get(receiver, *index, checked)?;
+                self.array_get(receiver, *index, checked, IrIndexCheck::Required)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
@@ -1962,7 +1974,7 @@ impl<'a> Body<'a> {
                 let (Some(receiver), [index, value]) = (dispatch_receiver, args.as_slice()) else {
                     return Err("an authenticated array store with malformed operands".into());
                 };
-                self.array_set(receiver, *index, *value)?;
+                self.array_set(receiver, *index, *value, IrIndexCheck::Required)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,

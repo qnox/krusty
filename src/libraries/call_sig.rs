@@ -18,12 +18,13 @@ impl CallSig {
         CallSig {
             only_input_type_formals: self.only_input_type_formals.clone(),
             reified_type_parameter_ordinals: self.reified_type_parameter_ordinals.clone(),
-            param_names: self.param_names[start..].to_vec(),
+            param_names: self.param_names[start..].to_vec().into(),
             parameter_identities: self
                 .parameter_identities
                 .get(start..)
                 .unwrap_or_default()
-                .to_vec(),
+                .to_vec()
+                .into(),
             param_defaults: self.param_defaults.get(start..).unwrap_or_default().into(),
             exact_params: self.exact_params.get(start..).unwrap_or_default().into(),
             no_infer_params: self.no_infer_params.get(start..).unwrap_or_default().into(),
@@ -41,12 +42,14 @@ impl CallSig {
                 .lambda_param_types
                 .get(start..)
                 .unwrap_or_default()
-                .to_vec(),
+                .to_vec()
+                .into(),
             lambda_receivers: self
                 .lambda_receivers
                 .get(start..)
                 .unwrap_or_default()
-                .to_vec(),
+                .to_vec()
+                .into(),
             lambda_receiver_params: self
                 .lambda_receiver_params
                 .get(start..)
@@ -56,7 +59,8 @@ impl CallSig {
                 .lambda_context_counts
                 .get(start..)
                 .unwrap_or_default()
-                .to_vec(),
+                .to_vec()
+                .into(),
             inline_modifiers: self
                 .inline_modifiers
                 .get(start..)
@@ -70,6 +74,11 @@ impl CallSig {
             enhanced_params: self.enhanced_params.get(start..).unwrap_or_default().into(),
             java_declared_nonnull_params: self
                 .java_declared_nonnull_params
+                .get(start..)
+                .unwrap_or_default()
+                .into(),
+            java_marked_type_variable_params: self
+                .java_marked_type_variable_params
                 .get(start..)
                 .unwrap_or_default()
                 .into(),
@@ -110,21 +119,26 @@ impl CallSig {
         Self {
             only_input_type_formals: self.only_input_type_formals.clone(),
             reified_type_parameter_ordinals: self.reified_type_parameter_ordinals.clone(),
-            param_names: selected(&self.param_names, parameters),
-            parameter_identities: selected(&self.parameter_identities, parameters),
+            param_names: selected(&self.param_names, parameters).into(),
+            parameter_identities: selected(&self.parameter_identities, parameters).into(),
             exact_params: selected(&self.exact_params, parameters).into(),
             no_infer_params: selected(&self.no_infer_params, parameters).into(),
             composable_params: selected(&self.composable_params, parameters).into(),
             implicit_integer_coercion: selected(&self.implicit_integer_coercion, parameters).into(),
-            lambda_param_types: selected(&self.lambda_param_types, parameters),
-            lambda_receivers: selected(&self.lambda_receivers, parameters),
+            lambda_param_types: selected(&self.lambda_param_types, parameters).into(),
+            lambda_receivers: selected(&self.lambda_receivers, parameters).into(),
             lambda_receiver_params: selected(&self.lambda_receiver_params, parameters).into(),
-            lambda_context_counts: selected(&self.lambda_context_counts, parameters),
+            lambda_context_counts: selected(&self.lambda_context_counts, parameters).into(),
             inline_modifiers: selected(&self.inline_modifiers, parameters),
             platform_nullable_params: selected(&self.platform_nullable_params, parameters).into(),
             enhanced_params: selected(&self.enhanced_params, parameters).into(),
             java_declared_nonnull_params: selected(&self.java_declared_nonnull_params, parameters)
                 .into(),
+            java_marked_type_variable_params: selected(
+                &self.java_marked_type_variable_params,
+                parameters,
+            )
+            .into(),
             java_warning_nonnull_params: selected(&self.java_warning_nonnull_params, parameters)
                 .into(),
             result_enhancement: self.result_enhancement,
@@ -212,12 +226,12 @@ impl CallSig {
                     }
                 })
                 .collect(),
-            param_names,
+            param_names: param_names.into(),
             param_defaults: param_defaults.into(),
-            lambda_param_types,
+            lambda_param_types: lambda_param_types.into(),
             lambda_receivers,
             lambda_receiver_params: lambda_recv,
-            lambda_context_counts,
+            lambda_context_counts: lambda_context_counts.into(),
             required,
             vararg: vararg_index.is_some(),
             vararg_index,
@@ -267,7 +281,7 @@ impl CallSig {
         lambda_receivers: Vec<Option<Ty>>,
         lambda_receiver_params: Vec<bool>,
     ) {
-        self.lambda_receivers = vec_for_arity(lambda_receivers, param_count);
+        self.lambda_receivers = vec_for_arity(lambda_receivers, param_count).into();
         self.lambda_receiver_params = vec_for_arity(lambda_receiver_params, param_count).into();
     }
 
@@ -301,7 +315,7 @@ impl CallSig {
                     },
                 )
                 .collect(),
-            param_names: names,
+            param_names: names.into(),
             param_defaults: defaults.into(),
             vararg: vararg_index.is_some(),
             vararg_index,
@@ -340,12 +354,14 @@ impl CallSig {
             if position > identities.len() {
                 return None;
             }
-            identities.insert(
-                position,
-                crate::fir::ResolvedParameterIdentity::ExtensionReceiver,
-            );
+            identities.edit(|values| {
+                values.insert(
+                    position,
+                    crate::fir::ResolvedParameterIdentity::ExtensionReceiver,
+                )
+            });
         }
-        Some(identities.into_boxed_slice())
+        Some(identities.to_vec().into_boxed_slice())
     }
 }
 

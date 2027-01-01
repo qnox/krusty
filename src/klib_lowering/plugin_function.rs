@@ -407,6 +407,23 @@ impl Builder<'_> {
                 self.simple("kotlin/String"),
                 KlibIrConstant::String(value.clone()),
             ),
+            // As kotlinc writes them: the signed carrier's constant with the unsigned type.
+            Constant::UByte(value) => (
+                self.simple("kotlin/UByte"),
+                KlibIrConstant::Byte(*value as i8),
+            ),
+            Constant::UShort(value) => (
+                self.simple("kotlin/UShort"),
+                KlibIrConstant::Short(*value as i16),
+            ),
+            Constant::UInt(value) => (
+                self.simple("kotlin/UInt"),
+                KlibIrConstant::Int(*value as i32),
+            ),
+            Constant::ULong(value) => (
+                self.simple("kotlin/ULong"),
+                KlibIrConstant::Long(*value as i64),
+            ),
             Constant::Null(ty) => (self.ty(ty)?, KlibIrConstant::Null),
         })
     }
@@ -490,6 +507,7 @@ mod tests {
             modality: Modality::Final,
             is_operator: false,
             is_infix: false,
+            generated_by: None,
             parameters: vec![ParameterIr {
                 span,
                 name: "a".to_string(),
@@ -596,6 +614,7 @@ mod tests {
             modality: Modality::Final,
             is_operator: false,
             is_infix: false,
+            generated_by: None,
             parameters: Vec::new(),
             return_type: kotlin("Int"),
             annotations: Vec::new(),
