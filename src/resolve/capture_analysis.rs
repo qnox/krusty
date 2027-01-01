@@ -383,6 +383,33 @@ pub(super) fn used_names(file: &File, expression: ExprId, outer: &HashSet<String
         .collect()
 }
 
+/// Every name from `outer` the members and constructors of `class` read, in stable spelling
+/// order. A parameter or local of the class's own hides the enclosing value of that spelling.
+pub(super) fn class_used_names(
+    file: &File,
+    class: &ClassDecl,
+    outer: &HashSet<String>,
+) -> Vec<String> {
+    let mut names = outer.iter().collect::<Vec<_>>();
+    names.sort();
+    names
+        .into_iter()
+        .filter(|name| {
+            lexical_uses_any(
+                file,
+                CaptureUseRoot::Class {
+                    class,
+                    base_arguments: &class.base_args,
+                },
+                &std::iter::once((*name).clone()).collect(),
+                false,
+                None,
+            )
+        })
+        .cloned()
+        .collect()
+}
+
 /// Whether a property initializer or delegate reads an enclosing value with the property's own
 /// spelling. Kotlin keeps the declaration being initialized out of that value lookup: in
 /// `fun f(x: Int) = object { val x: Int = x }`, the right-hand `x` is the lexical parameter.
@@ -515,16 +542,30 @@ fn lexical_uses_any(
         {
             return true;
         }
+        // Initializers and `init` blocks also see every primary-constructor parameter, whether or
+        // not it declares a property.
+        let mut initialization_active = class_active.clone();
+        for parameter in class.context_params.iter() {
+            initialization_active.names.remove(&parameter.name);
+        }
+        for parameter in &class.props {
+            initialization_active.names.remove(&parameter.name);
+        }
         for step in &class.init_order {
             if let ClassInit::Block(body) = step {
-                if expression_uses(file, *body, &class_active) {
+                if expression_uses(file, *body, &initialization_active) {
                     return true;
                 }
             }
         }
         for property in &class.body_props {
-            let mut initializer_active = class_active.clone();
-            if active.names.contains(&property.name) {
+            let mut initializer_active = initialization_active.clone();
+            if active.names.contains(&property.name)
+                && !class
+                    .props
+                    .iter()
+                    .any(|parameter| parameter.name == property.name)
+            {
                 initializer_active.names.insert(property.name.clone());
             }
             if property
@@ -535,16 +576,27 @@ fn lexical_uses_any(
             {
                 return true;
             }
-            for body in property.getter.iter().chain(
-                property
-                    .setter
-                    .iter()
-                    .filter_map(|setter| setter.body.as_ref()),
-            ) {
-                let (FunBody::Expr(body) | FunBody::Block(body)) = body else {
-                    continue;
-                };
-                if expression_uses(file, *body, &class_active) {
+            // An accessor's body sees the property's context values, and a setter's also its
+            // parameter, so none of those names reads an enclosing value.
+            let mut accessor_active = class_active.clone();
+            for parameter in &property.context_params {
+                if parameter.name != "_" {
+                    accessor_active.names.remove(&parameter.name);
+                }
+            }
+            if let Some(FunBody::Expr(body) | FunBody::Block(body)) = &property.getter {
+                if expression_uses(file, *body, &accessor_active) {
+                    return true;
+                }
+            }
+            let Some(setter) = &property.setter else {
+                continue;
+            };
+            if let Some(FunBody::Expr(body) | FunBody::Block(body)) = &setter.body {
+                accessor_active
+                    .names
+                    .remove(&crate::ast::setter_param_or_value(setter.param.as_ref()));
+                if expression_uses(file, *body, &accessor_active) {
                     return true;
                 }
             }

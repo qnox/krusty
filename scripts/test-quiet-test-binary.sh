@@ -96,6 +96,22 @@ test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; 
 [ "$(sed 's/ [0-9]*s$/ 0s/' "$fixture/failing.err")" = "$expected" ] \
     || fail "failing run printed:"$'\n'"$(cat "$fixture/failing.err")"
 
+# A case's output can hold a NUL or a byte no encoding accepts. The replay is the only record of
+# what failed, so none of it may be dropped.
+cat >"$fixture/bytes" <<'EOF'
+#!/usr/bin/env bash
+echo
+echo "running 1 test"
+printf 'source with \0 and \377 in it\n'
+echo "test a::bytes ... FAILED"
+exit 101
+EOF
+chmod +x "$fixture/bytes"
+LC_ALL=C.UTF-8 run bytes 101 10 "$fixture/bytes"
+grep -a -q -x 'test a::bytes ... FAILED' "$fixture/bytes.err" \
+    && LC_ALL=C grep -a -q '^source with .* in it$' "$fixture/bytes.err" \
+    || fail "a log holding non-text bytes lost its failure:"$'\n'"$(cat -v "$fixture/bytes.err")"
+
 KRUSTY_TEST_PROGRESS_SECONDS=1 run slow 124 3 "$fixture/slow"
 grep -q -x 'probe: slow 1/2 tests in [0-9]*s' "$fixture/slow.err" \
     || fail "slow run printed no progress line:"$'\n'"$(cat "$fixture/slow.err")"
@@ -201,6 +217,17 @@ cp "$fixture/reports/json.xml" "$fixture/first.xml"
 PATH="$fixture/bin:$PATH" KRUSTY_TEST_REPORTS="$fixture/reports" run json 101 10 "$fixture/json"
 cmp "$fixture/first.xml" "$fixture/reports/json.xml" && cmp "$fixture/first.xml" "$fixture/reports/json-2.xml" \
     || fail "a second phase of one name did not get a report of its own"
+
+# A converter that dies leaves no part of a report behind, and the missing report is named.
+cp "$fixture/bin/cargo2junit" "$fixture/cargo2junit"
+for death in 'exit 101' 'echo part; exit 101' 'exit 1'; do
+    printf '#!/usr/bin/env bash\ncat >/dev/null\n%s\n' "$death" >"$fixture/bin/cargo2junit"
+    PATH="$fixture/bin:$PATH" KRUSTY_TEST_REPORTS="$fixture/reports" run json-dead 101 10 "$fixture/json"
+    [ -z "$(find "$fixture/reports" -name 'json-dead*')" ] || fail "a converter that dies ($death) left a file"
+    grep -q -x 'probe: no JUnit report of json-dead: cargo2junit failed' "$fixture/json-dead.err" \
+        || fail "a converter that dies ($death) is not named:"$'\n'"$(cat "$fixture/json-dead.err")"
+done
+mv "$fixture/cargo2junit" "$fixture/bin/cargo2junit"
 
 # Without the converter the run and its log are the same, and the missing report is named.
 rm "$fixture/reports/json.xml"
