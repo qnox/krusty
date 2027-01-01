@@ -4,9 +4,10 @@
 use super::*;
 
 impl Body<'_> {
-    /// `super.p` and `super.p = v`: the qualifier's own realization of the property. Nothing here
-    /// dispatches, since the override that asks is what the slot reaches: a source accessor of the
-    /// qualifier runs directly, and a default one is the field the qualifier contributes.
+    /// `super.p` and `super.p = v`: the selected declaration's own realization of the property, the
+    /// nearest one above the access. Nothing here dispatches, since the override that asks is what
+    /// the slot reaches: a source accessor of that declaration runs directly, and a default one is
+    /// the field its class contributes.
     pub(super) fn super_property(
         &mut self,
         owner: TypeName,
@@ -30,9 +31,6 @@ impl Body<'_> {
             if let Some(method) = self.file_classes()?.tables.table(named).method(&key) {
                 return self.direct_member_call(method, receiver, args);
             }
-        }
-        if self.ir.class_id_by_name(owner) != Some(class) {
-            return Err("a `super` property target owned by another class".to_string());
         }
         let property = self.ir.classes[class as usize].properties[index].clone();
         let missing = || {
