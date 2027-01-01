@@ -148,10 +148,6 @@ pub(crate) enum ConstructorCaptureSource {
     /// A selected value or receiver beyond a class boundary crosses its exact checked capture.
     Captured,
     ClassStorage(super::ClassStorageSource),
-    EnumEntryProperty {
-        owner: TypeName,
-        ordinal: u32,
-    },
     /// The resolver selected this exact same-named binding in its lexical namespace.
     Lexical {
         name: String,
