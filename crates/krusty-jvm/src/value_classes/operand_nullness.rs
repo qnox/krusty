@@ -10,6 +10,22 @@ impl super::ReprCtx<'_> {
     /// A selected call, or a read of a static, is non-null when its declaration is non-null, or
     /// when the lowering recorded the call as a value-class construction.
     pub(super) fn operand_nonnull(&self, id: ExprId) -> bool {
+        // A coercion to a non-null type does not check a Java value (`V!`): that value may still
+        // be null, so kotlinc boxes it null-guarded.
+        if let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = &self.exprs[id as usize]
+        {
+            let declared = match &self.exprs[*arg as usize] {
+                IrExpr::GetValue(slot) => self.slots.get(slot).copied(),
+                _ => self.types.get(arg),
+            };
+            if declared.is_some_and(|ty| matches!(ty.kind(), TyKind::PlatformNullable(_))) {
+                return false;
+            }
+        }
         operand_nonnull(
             self.exprs,
             self.rets,
