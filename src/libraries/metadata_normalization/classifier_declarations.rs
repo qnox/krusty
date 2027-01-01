@@ -252,6 +252,7 @@ pub(crate) fn classifier_shape(
         supertype_templates,
         constructors: Vec::new(),
         hidden_member_properties: Default::default(),
+        hidden_constructors: Vec::new(),
         hidden_deprecated_callables: Default::default(),
         declared_callables: Default::default(),
         declared_callable_order: Vec::new(),

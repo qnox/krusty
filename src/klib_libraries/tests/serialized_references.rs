@@ -380,10 +380,18 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
             .1
             .constructor
     );
+    // Only the prepared-inline library serializes the caller.
+    assert_eq!(libraries.references.bound_tree_count(), 1);
     let fresh = libraries.for_compilation();
     assert!(
         std::sync::Arc::ptr_eq(&libraries.references, &fresh.references),
         "normalization is not repeated per compilation"
+    );
+    fresh.bind_klib_body_references(&caller);
+    assert_eq!(
+        fresh.references.bound_tree_count(),
+        1,
+        "a tree already bound is not walked again, by any compilation"
     );
     assert_eq!(
         fresh
@@ -398,12 +406,12 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
 #[test]
 // Platform-specific serialized archive shapes; Native and Wasm consume the same binding contract.
 fn native_stdlib_fake_override_references_preserve_applied_parent_arguments() {
-    let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE") else {
+    let Some(root) = crate::toolchain::environment_kotlin_native_distribution() else {
         assert!(std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none());
         return;
     };
     let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
-        std::path::PathBuf::from(root).join("klib/common/stdlib"),
+        root.join("klib/common/stdlib"),
         KlibStdlibSemantics::Native,
     )])
     .unwrap();
@@ -467,12 +475,12 @@ fn native_stdlib_fake_override_references_preserve_applied_parent_arguments() {
 #[test]
 // Platform-specific: Native's stdlib declares its atomic field accesses as typed intrinsics.
 fn native_stdlib_authenticates_its_atomic_field_accesses() {
-    let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE") else {
+    let Some(root) = crate::toolchain::environment_kotlin_native_distribution() else {
         assert!(std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none());
         return;
     };
     let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
-        std::path::PathBuf::from(root).join("klib/common/stdlib"),
+        root.join("klib/common/stdlib"),
         KlibStdlibSemantics::Native,
     )])
     .unwrap();
@@ -513,12 +521,12 @@ fn native_stdlib_authenticates_its_atomic_field_accesses() {
 // Platform-specific: Native's stdlib declares its atomic array element accesses as typed
 // intrinsics.
 fn native_stdlib_authenticates_its_atomic_array_element_accesses() {
-    let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE") else {
+    let Some(root) = crate::toolchain::environment_kotlin_native_distribution() else {
         assert!(std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none());
         return;
     };
     let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
-        std::path::PathBuf::from(root).join("klib/common/stdlib"),
+        root.join("klib/common/stdlib"),
         KlibStdlibSemantics::Native,
     )])
     .unwrap();

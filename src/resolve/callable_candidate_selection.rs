@@ -23,23 +23,12 @@ pub(super) fn shaped_declared_parameters(
         .collect()
 }
 
-/// An instance member of the receiver's scope. A classifier's static namespace is ranked by the
-/// class that declares it: a subclass's statics come before an inherited one's.
+/// An instance member of the receiver's scope.
 fn is_instance_member(candidate: &crate::libraries::FunctionInfo) -> bool {
     candidate.kind == crate::libraries::FnKind::Member && !candidate.classifier_static
 }
 
-/// The receiver distance that orders candidates of one tower rung. An extension is nearer when its
-/// receiver is nearer. Members of every supertype share one scope in Kotlin: overrides are already
-/// collapsed by the hierarchy, so a member inherited from a farther supertype competes on equal
-/// terms with a nearer one (`AbstractDecoder.f(s, previous)` does not hide `Decoder.f(s)`).
-fn tower_receiver_rank(candidate: &SelectedCallable) -> u32 {
-    if is_instance_member(candidate) {
-        0
-    } else {
-        candidate.receiver_rank
-    }
-}
+use crate::symbol_resolver::tower_receiver_rank;
 
 /// Bind a callable's generic formals from the types of its selected context arguments: each
 /// context argument's type is unified with the declared type of the context parameter it fills.
@@ -135,6 +124,7 @@ impl Checker<'_> {
         let mut mapped_declarations = HashMap::<usize, crate::libraries::GenericSig>::default();
         let mut unreachable_results = crate::fx_hash::HashSet::default();
         let mut discarded_reference_results = crate::fx_hash::HashSet::default();
+        let mut unresolved_context_names = crate::fx_hash::HashSet::default();
         let mut empty_intersection_diagnostics = HashMap::default();
         for (index, mut candidate) in overloads.iter().cloned().enumerate() {
             // Inference inputs belong to this call, not to the declaration selection publishes.
@@ -1256,6 +1246,24 @@ impl Checker<'_> {
             // inference can make `<T> f(T)` and `<T> f(() -> T)` both specialize to the same lambda
             // type, but Kotlin still chooses the structurally functional declaration. Named/vararg
             // calls need this exact mapping; positional reconstruction would depend on spelling.
+            // An argument adapted through SAM conversion is compared as the function type its
+            // parameter converts to: kotlinc ranks `Fn<Any, Any>` over `Fn<String, Any>` there
+            // because `(Any) -> Any` is the more specific function type.
+            let converted_function = |argument: usize| {
+                score
+                    .sam_signatures
+                    .get(argument)
+                    .and_then(Option::as_ref)
+                    .map(|sam| {
+                        Ty::fun_with_shape(
+                            sam.params.clone(),
+                            sam.ret,
+                            sam.context_count,
+                            sam.has_receiver,
+                            sam.suspend,
+                        )
+                    })
+            };
             let declaration_specificity_params = argument_parameters
                 .iter()
                 .copied()
@@ -1263,6 +1271,9 @@ impl Checker<'_> {
                 .enumerate()
                 .map(|(argument, (visible_parameter, whole_array))| {
                     let parameter = *shape.parameter_indices.get(visible_parameter)?;
+                    if let Some(function) = converted_function(argument) {
+                        return Some(function);
+                    }
                     let mut declared = *signature.params.get(parameter)?;
                     if shape.call_sig.vararg_index == Some(visible_parameter)
                         && !whole_array
@@ -1286,6 +1297,9 @@ impl Checker<'_> {
                 .enumerate()
                 .map(|(argument, (visible_parameter, whole_array))| {
                     let parameter = *shape.parameter_indices.get(visible_parameter)?;
+                    if let Some(function) = converted_function(argument) {
+                        return Some(function);
+                    }
                     let declared = *declared_signature.params.get(parameter)?;
                     Some(
                         if shape.call_sig.vararg_index == Some(visible_parameter)
@@ -1452,6 +1466,9 @@ impl Checker<'_> {
             if score.unreachable_result {
                 unreachable_results.insert(index);
             }
+            if score.context_name_unresolved {
+                unresolved_context_names.insert(index);
+            }
             if score.discards_reference_result {
                 discarded_reference_results.insert(index);
             }
@@ -1499,6 +1516,11 @@ impl Checker<'_> {
             |candidate| unreachable_results.contains(&candidate.2),
             |candidate| discarded_reference_results.contains(&candidate.2),
         );
+        // A postponed context-sensitive name no candidate resolves still reports its own
+        // unresolved reference; where one candidate's parameter supplies it, the others drop.
+        call_applicability::retain_preferred(&mut applicable, |candidate| {
+            !unresolved_context_names.contains(&candidate.2)
+        });
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as
@@ -1551,11 +1573,7 @@ impl Checker<'_> {
                     .contains(&low_priority_annotation),
                 empty_intersection_diagnostics.contains_key(&index),
                 crate::symbol_resolver::site_tower_rank(
-                    {
-                        let mut rank = crate::symbol_resolver::callable_tower_rank(candidate);
-                        rank.2 = tower_receiver_rank(candidate);
-                        rank
-                    },
+                    crate::symbol_resolver::callable_tower_rank(candidate),
                     self.candidate_visible(candidate, extension_receiver),
                 ),
             )
@@ -1608,13 +1626,39 @@ impl Checker<'_> {
         let selecting_extension = applicable
             .iter()
             .all(|(_, _, _, _, _, candidate, _, _)| candidate.is_extension());
-        let mut maximal = applicable
+        // A candidate with more exact argument fits ranks above another only where its declaration
+        // is also the more specific one. kotlinc compares declarations, never counts exact fits, so
+        // candidates whose declarations are incomparable (`f(Any, Int)` beside `f(String, Number)`)
+        // stay together for the specificity and ambiguity steps below.
+        let source = self.fed_source();
+        let in_scope = applicable
             .into_iter()
-            .filter(|(rank, _, _, missing_context, _, candidate, _, _)| {
-                rank.0 == best
-                    && (!has_context || !missing_context)
+            .filter(|(_, _, _, missing_context, _, candidate, _, _)| {
+                (!has_context || !missing_context)
                     && tower_receiver_rank(candidate) == nearest_receiver
             })
+            .collect::<Vec<_>>();
+        let retained = crate::symbol_resolver::declaration_specificity::retain_not_outranked(
+            &source,
+            &in_scope,
+            |(rank, ..)| rank.0,
+            |(_, generic, _, _, _, candidate, _, parameters)| {
+                let receiver = candidate
+                    .is_extension()
+                    .then(|| candidate.semantic_receiver())
+                    .flatten()
+                    .map(|receiver| {
+                        crate::types::ty_subst(receiver, &crate::types::TyParamBindings::default())
+                    });
+                let member_owner = (candidate.kind == crate::libraries::FnKind::Member)
+                    .then_some(candidate.callable.owner);
+                (receiver, parameters, *generic, member_owner)
+            },
+        );
+        let mut maximal = in_scope
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, entry)| retained.contains(&index).then_some(entry))
             .collect::<Vec<_>>();
         let declared_receiver = |candidate: &SelectedCallable| {
             candidate

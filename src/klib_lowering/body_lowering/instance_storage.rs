@@ -4,7 +4,8 @@
 use super::*;
 use crate::ir::{ClassId, IrBinOp, IrCheckedOperation};
 use crate::libraries::AtomicOperation;
-use crate::metadata::klib_ir::tree::KlibIrMemberAccess;
+use crate::metadata::klib_ir::tree::{KlibIrArguments, KlibIrMemberAccess};
+use crate::metadata::klib_ir::KlibIrSignature;
 
 /// The receivers a property reference's access binds. A slot the producer left empty binds none:
 /// a `PROPERTY_REFERENCE_FOR_DELEGATE` reference serializes its receiver slot as absent.
@@ -303,6 +304,23 @@ impl<'a> InstanceStorageFrame<'a> {
         frame
     }
 
+    /// The initializer of an object literal: its `init` blocks and property initializers store
+    /// the object's own fields, final ones included, as a class's initializer does. It holds the
+    /// same fields as [`Self::object_member`].
+    pub(super) fn object_initializer(
+        class: ClassId,
+        declaring: &'a KlibIrSymbol,
+        first_index: u32,
+        fields: impl IntoIterator<Item = (&'a KlibIrSymbol, Ty, bool)>,
+        properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
+        receiver: Ty,
+    ) -> Self {
+        Self {
+            access: Access::Initializer,
+            ..Self::object_member(class, declaring, first_index, fields, properties, receiver)
+        }
+    }
+
     fn field(&self, symbol: &KlibIrSymbol) -> Lowered<Field<'a>> {
         let mut matches = self.fields.iter().filter(|field| field.symbol == symbol);
         let Some(field) = matches.next().copied() else {
@@ -375,6 +393,21 @@ impl<'a> BodyLowering<'a> {
             }
         }
         let Some(frame) = self.instance_storage.as_ref() else {
+            // A read of a class this unit does not materialize goes through the property's
+            // getter, as a source read of the property does.
+            if let (None, Some(receiver)) = (value, receiver) {
+                if let Some(getter) = self.linker.field_getter(self.function.symbol, symbol) {
+                    if let KlibIrSignature::Accessor(accessor) = &getter.signature {
+                        let access = KlibIrMemberAccess {
+                            symbol: getter.clone(),
+                            arguments: KlibIrArguments::Flat(vec![Some(receiver)]),
+                            type_arguments: Vec::new(),
+                            origin: None,
+                        };
+                        return self.accessor_call(accessor, &access, ty);
+                    }
+                }
+            }
             return unsupported(if value.is_some() {
                 "a field write"
             } else {
@@ -521,33 +554,7 @@ impl<'a> BodyLowering<'a> {
         initializer: KlibIrExprId,
     ) -> Lowered<ExprId> {
         let value = self.operand(initializer, field.ty)?;
-        let store = match field.storage {
-            super::StaticStorage::Local(index) => {
-                self.ir.add_expr(IrExpr::SetStatic { index, value })
-            }
-            super::StaticStorage::External { module, file, slot } => {
-                self.ir.add_expr(IrExpr::Call {
-                    callee: Box::new(crate::ir::Callee::DependencySupportEntry {
-                        entry: crate::ir::DependencySupportEntry::StaticWrite {
-                            module,
-                            file,
-                            slot,
-                        },
-                        params: vec![field.ty],
-                        ret: Ty::Unit,
-                    }),
-                    dispatch_receiver: None,
-                    args: vec![value],
-                })
-            }
-        };
-        self.ir.set_logical_type(store, Ty::Unit);
-        let body = self.ir.add_expr(IrExpr::Block {
-            stmts: vec![store],
-            value: None,
-        });
-        self.ir.callable_scopes.insert(body);
-        Ok(body)
+        Ok(super::static_store_body(&mut *self.ir, field, value))
     }
 
     /// The target stdlib's atomic access `operation` through a reference to a property of this

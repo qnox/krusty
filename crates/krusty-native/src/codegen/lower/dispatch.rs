@@ -80,6 +80,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         let classifier = self.file.classifiers.classifier(owner)?;
         let identity = classifier.klib_identity.as_ref()?;
+        // A class this unit declares dispatches through its own table; only a class published by
+        // another unit enters the published one.
+        if self.file.ir.class_id_by_name(owner).is_some_and(|class| {
+            self.file.ir.classes[class as usize].ownership
+                != krusty::ir::ClassOwnership::EarlierUnit
+        }) {
+            return None;
+        }
         if fact
             .klib_body_class_contract
             .as_ref()
@@ -88,17 +96,13 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // A final class has no consumer-side override. Keep its existing direct realization.
             return None;
         }
-        let Some(record) = self.file.laid_out.get(owner) else {
+        let planned = match self.file.laid_out.planned_slots(identity) {
+            Ok(Some(planned)) => planned,
             // Runtime/Kotlin library classes also carry exact KLIB identities, but no Native
             // source-object layout. They retain their existing runtime or direct realization.
-            return None;
+            Ok(None) => return None,
+            Err(reason) => return Some(Err(Unsupported::from(reason))),
         };
-        if record.class_identity.as_ref() != Some(identity) {
-            return Some(Err(declined!(
-                "a published class layout of `{}` with a different identity",
-                owner.render()
-            )));
-        }
         let callee = match callee {
             Ok(callee) => callee,
             Err(reason) => return Some(Err(Unsupported::from(reason))),
@@ -142,19 +146,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // the layout its producer published numbers the member, and the declaration states the
             // frame the slot is called with.
             None => {
-                let layout = match self.file.laid_out.published_layout(identity) {
-                    Ok(Some(layout)) => layout,
-                    Ok(None) => {
-                        return Some(Err(declined!(
-                            "a published dispatch table for `{}`",
-                            owner.render()
-                        )))
-                    }
-                    Err(reason) => return Some(Err(Unsupported::from(reason))),
-                };
                 let Some(&slot) = fact
                     .member_slot_identity()
-                    .and_then(|member| layout.slots.declarations.get(&member))
+                    .and_then(|member| planned.declarations.get(&member))
                 else {
                     return Some(Err(declined!(
                         "the selected overridable member slot of `{}`",
@@ -237,6 +231,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             let runtime = self.runtime_member_entry(owner, Ty::obj_name(owner), signature);
             let produced = match runtime {
                 Some((symbol, carried, answer)) if carried.len() == arguments.len() + 1 => {
+                    let record = self.file.laid_out.get(owner).ok_or_else(|| {
+                        declined!(
+                            "the descriptor of `{}`, whose object is not laid out yet",
+                            owner.render()
+                        )
+                    })?;
                     let descriptor = self.file.import_data(&record.descriptor)?;
                     let operands: Vec<(Value, Option<Ty>)> = arguments
                         .iter()
@@ -297,7 +297,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: u32,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
-        if let Some(class) = self.file.ir.class_id_by_name(owner) {
+        // Every member of a value class is final: a call on its static type reaches the member
+        // itself, and its receiver may be a runtime view, which carries no table of this class to
+        // dispatch through.
+        let class = self.file.ir.class_id_by_name(owner);
+        if class.is_some_and(|class| self.file.ir.classes[class as usize].is_value) {
+            return self.direct_method_call(function, receiver, args);
+        }
+        if let Some(class) = class {
             if let Some(realized) =
                 self.class_or_runtime_member(class, class, function, receiver, args)
             {
@@ -307,7 +314,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.file.model.is_direct(function) {
             return self.direct_method_call(function, receiver, args);
         }
-        let Some(class) = self.file.ir.class_id_by_name(owner) else {
+        let Some(class) = class else {
             // No class of this file realizes the owner, so no table numbers the member: it is an
             // interface default the unit emitted for the `super` calls that name it, which run it
             // without dispatch.
@@ -320,11 +327,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             ));
         };
         // A member the class's table does not dispatch is a direct call, as in a call through the
-        // class itself. So is every member of a value class, which is final: a call on its static
-        // type reaches the member itself, and its receiver may be a runtime view, which carries no
-        // table of this class to dispatch through.
+        // class itself.
         if self.file.model.is_direct(function)
-            || self.file.ir.classes[class as usize].is_value
             || !self.file.ir.classes[class as usize]
                 .methods
                 .contains(&function)
@@ -862,10 +866,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         };
         match kind {
             krusty::ir::IrSuperCallKind::PropertyGetter(property) => {
-                return self.direct_property(class, property, false, receiver, args);
+                return match self.inherited_accessor(
+                    owner,
+                    property,
+                    model::AccessorRole::Getter,
+                )? {
+                    Some(method) => self.enter_method(method, receiver, args),
+                    None => self.direct_property(class, property, false, receiver, args),
+                };
             }
             krusty::ir::IrSuperCallKind::PropertySetter(property) => {
-                return self.direct_property(class, property, true, receiver, args);
+                return match self.inherited_accessor(
+                    owner,
+                    property,
+                    model::AccessorRole::Setter,
+                )? {
+                    Some(method) => self.enter_method(method, receiver, args),
+                    None => self.direct_property(class, property, true, receiver, args),
+                };
             }
             krusty::ir::IrSuperCallKind::Function => {}
         }
@@ -884,11 +902,59 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 ))
             }
         };
-        let Some(&fid) = method else {
+        let Some(&selected) = method else {
             return Err(declined!("a `super` call to an unknown method (`{name}`)"));
         };
+        // A class the call names may implement the selected interface member by delegation: the
+        // call enters the method that class runs for it, not the interface's own body.
+        let fid = self.inherited_function(owner, selected).unwrap_or(selected);
+        self.enter_method(fid, receiver, args)
+    }
+
+    /// The method class `owner` runs for `function`, an interface's member it does not declare.
+    fn inherited_function(&self, owner: TypeName, function: FunId) -> Option<FunId> {
+        let ir = self.file.ir;
+        let declaring = ir.class_id_by_name(ir.functions[function as usize].dispatch_receiver?)?;
+        let class = krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)?;
+        let key = model::function_key(ir, declaring, function);
+        self.file.model.method(class, &key)
+    }
+
+    /// The method `owner` runs for an accessor of an interface's `property`, if it has one.
+    fn inherited_accessor(
+        &self,
+        owner: TypeName,
+        property: krusty::fir::PropertyId,
+        role: model::AccessorRole,
+    ) -> Result<Option<FunId>, Unsupported> {
+        let CheckedProperty::Member(declaring, _) = self.checked_property(&property)? else {
+            return Ok(None);
+        };
+        let ir = self.file.ir;
+        let Some(class) =
+            krusty::backend::class_tables::delegating_super_class(ir, owner, declaring)
+        else {
+            return Ok(None);
+        };
+        let key = role.key(krusty::fir::ResolvedPropertyOverrideTarget::Module(
+            property,
+        ));
+        Ok(self.file.model.method(class, &key))
+    }
+
+    /// A direct call of method `fid` of this file on `receiver`.
+    fn enter_method(
+        &mut self,
+        fid: FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let ir = self.file.ir;
         let Some(id) = self.file.functions[fid as usize] else {
-            return Err(declined!("a `super` call to the abstract method `{name}`"));
+            return Err(declined!(
+                "a `super` call to the abstract method `{}`",
+                ir.functions[fid as usize].name
+            ));
         };
         let params = super::super::super::captures::carried_parameters(ir, fid);
         let Some(object) = self.receiver(receiver)? else {

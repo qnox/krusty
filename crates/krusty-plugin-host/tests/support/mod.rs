@@ -53,10 +53,26 @@ pub fn kotlinc(
     sources: &[&Path],
     arguments: &[&std::ffi::OsStr],
 ) {
+    let output = kotlinc_output(runtime, classpath, out, sources, arguments);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// [`kotlinc`] for a compile that may be rejected.
+pub fn kotlinc_output(
+    runtime: &HostRuntime,
+    classpath: &[PathBuf],
+    out: &Path,
+    sources: &[&Path],
+    arguments: &[&std::ffi::OsStr],
+) -> std::process::Output {
     let compiler = std::env::join_paths(&runtime.compiler_classpath).unwrap();
     // One short-lived compile per JVM: the C1 compiler and the serial collector cost far less CPU
     // than the defaults here, which is what limits how many of these tests run side by side.
-    let output = std::process::Command::new(&runtime.java)
+    std::process::Command::new(&runtime.java)
         .args(["-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC"])
         .arg("-cp")
         .arg(&compiler)
@@ -74,10 +90,5 @@ pub fn kotlinc(
         .args(arguments)
         .args(sources)
         .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+        .unwrap()
 }

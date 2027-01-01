@@ -2,7 +2,7 @@
 //! members: the `.kotlin_builtins` declaration joined with its JVM realization.
 
 use super::*;
-use super::{builtin_declared_return, builtin_descriptor, builtin_erased};
+use super::{builtin_declared_return, builtin_erased};
 
 impl From<crate::metadata::semantic::KotlinFunction> for BuiltinFunction {
     fn from(function: crate::metadata::semantic::KotlinFunction) -> Self {
@@ -90,7 +90,7 @@ impl Classpath {
                     let descriptor = if Ty::obj_name(internal_id).is_array() {
                         String::new()
                     } else {
-                        builtin_descriptor(&m.generic_sig)
+                        m.descriptor.clone()
                     };
                     let params: Vec<Ty> = m
                         .generic_sig
