@@ -1050,12 +1050,11 @@ fn a_local_superclass_closure_keeps_its_selected_outer_class_role() {
         capture.receiver,
         Some(crate::fir::FirCapturedReceiver::Enclosing {
             classifier: outer,
-            owner: Some(crate::fir::EnclosingInstanceOwner {
-                declaration: index
+            owner: Some(
+                index
                     .classifier_declaration(outer)
-                    .expect("selected outer declaration"),
-                kind: crate::fir::EnclosingInstanceKind::Classifier,
-            }),
+                    .expect("selected outer declaration")
+            ),
         })
     );
 }

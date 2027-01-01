@@ -286,6 +286,16 @@ impl Emitter<'_> {
     /// Keep a discarded nullable scalar through the safe call's join. The JVM optimizer
     /// distinguishes a box merged with null from a box discarded inside the selector.
     fn discarded_safe_call_scalar_wrapper(&self, selector: u32) -> Option<Ty> {
+        // A value class the safe call's nullable result keeps boxed (`Result<T>?`, an `Int`-backed
+        // class): the selector's `box-impl` joins with the null path, so kotlinc's optimizer keeps
+        // it and the join discards the box.
+        if let IrExpr::Call { callee, .. } = self.ir.expr(selector) {
+            if let super::Callee::Static { owner, name, .. } = &**callee {
+                if name == "box-impl" {
+                    return Some(Ty::nullable(Ty::obj_name(*owner)));
+                }
+            }
+        }
         let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
             arg,
@@ -403,13 +413,12 @@ impl Emitter<'_> {
             return;
         }
         // The folded chain types the receiver temporary by the inner selector, as kotlinc's
-        // `JvmSafeCallChainFoldingLowering` does; a non-null value class there is never `null`.
+        // `JvmSafeCallChainFoldingLowering` does; a non-null value class or primitive there is
+        // never `null`.
         let selector_boundary = safe_call_selector_boundary(self.ir, *selector);
-        if self
-            .ir
-            .logical_type(selector_boundary)
-            .is_some_and(|ty| !ty.is_nullable() && self.is_value_class_ty(&ty))
-        {
+        if self.ir.logical_type(selector_boundary).is_some_and(|ty| {
+            !ty.is_nullable() && (self.is_value_class_ty(&ty) || is_primitive_scalar(&ty))
+        }) {
             self.safe_call_chains.mark_never_null_guard(outer);
         }
         let label = match self.safe_call_null_exits.get(&outer) {
@@ -427,6 +436,14 @@ impl Emitter<'_> {
         self.safe_call_chains
             .record_exit_temporary(label, temporary);
     }
+}
+
+/// A type the JVM holds as a primitive when it is not nullable.
+fn is_primitive_scalar(ty: &Ty) -> bool {
+    matches!(
+        *ty,
+        Ty::Int | Ty::Byte | Ty::Short | Ty::Long | Ty::Float | Ty::Double | Ty::Boolean | Ty::Char
+    )
 }
 
 impl Emitter<'_> {
@@ -459,7 +476,7 @@ impl Emitter<'_> {
         } else {
             innermost
         };
-        if let Some(line) = start.and_then(|start| self.expression_start_line(start, code)) {
+        if let Some(line) = start.and_then(|start| self.expression_start_line(start)) {
             code.mark_line(line);
         }
     }

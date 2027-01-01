@@ -352,6 +352,29 @@ impl Spelled {
         self.args.get(index).unwrap_or(Spelled::NONE)
     }
 
+    /// The spelling of the result of a function type of `parameters` parameters spelled here. A
+    /// suspend function's is the argument of the continuation in the result's place.
+    pub fn function_result(&self, parameters: usize, suspend: bool) -> &Spelled {
+        let result = self.arg(parameters);
+        if suspend {
+            result.arg(0)
+        } else {
+            result
+        }
+    }
+
+    /// The spelling in the result's place of a function type whose result is spelled `result`. A
+    /// suspend function's metadata has a continuation there, so its result is that argument.
+    pub fn in_result_place(result: Spelled, suspend: bool) -> Spelled {
+        if !suspend || result.is_none() {
+            return result;
+        }
+        Spelled {
+            args: vec![result],
+            ..Spelled::default()
+        }
+    }
+
     /// This spelling lifted to describe an `Array<Self>`: the array itself spells no alias, its
     /// sole ELEMENT does.
     ///

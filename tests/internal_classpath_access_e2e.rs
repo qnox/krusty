@@ -520,6 +520,43 @@ fn classifier_access_diagnostics_cover_type_positions() {
 }
 
 #[test]
+fn invisible_reference_suppression_reaches_an_enum_entry_member() {
+    let fixture = Fixture::new();
+    let sources = [(
+        "EnumEntryMemberSuppressed.kt",
+        "package enumentrycase\n\
+             enum class E {\n\
+             A {\n\
+             @Suppress(\"INVISIBLE_REFERENCE\")\n\
+             private fun hidden(value: lib.Hidden): Int = value.value\n\
+             override fun read(): Int = 1\n\
+             };\n\
+             abstract fun read(): Int\n\
+             }\n",
+    )];
+    let result = common::compiler_diagnostics(&sources, &fixture.classpath);
+    assert_eq!(
+        (
+            result.krusty_code,
+            result.krusty_stderr.as_str(),
+            result.reference_code,
+        ),
+        (0, "", 0),
+        "{}",
+        result.reference_stderr,
+    );
+    assert_eq!(
+        reference_diagnostics(&result.reference_stderr, "warning"),
+        [ObservedDiagnostic {
+            file: "EnumEntryMemberSuppressed.kt".to_string(),
+            line: 4,
+            column: 11,
+            message: "suppression of error 'INVISIBLE_REFERENCE' might compile and work, but the compiler behavior is UNSPECIFIED and WILL NOT BE PRESERVED. Please report your use case to the Kotlin issue tracker instead: https://kotl.in/issue".to_string(),
+        }]
+    );
+}
+
+#[test]
 fn invisible_reference_suppression_matches_kotlinc_exactly() {
     let fixture = Fixture::new();
 
