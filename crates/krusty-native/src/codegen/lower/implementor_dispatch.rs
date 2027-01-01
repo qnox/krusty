@@ -1513,4 +1513,15 @@ mod tests {
             ),
         ]);
     }
+
+    #[test]
+    fn cross_file_suspend_delegated_forwarder_subclass_overrides_compile_for_native() {
+        let source = include_str!(
+            "../../../../../tests/box_regressions/aSuspendMemberDelegatedInAnotherFile.kt"
+        );
+        let (parents, main) = source
+            .split_once("// FILE: main.kt\n")
+            .expect("fixture defines parents.kt and main.kt");
+        assert_sources_compile_for_native(&[("parents", parents), ("main", main)]);
+    }
 }
