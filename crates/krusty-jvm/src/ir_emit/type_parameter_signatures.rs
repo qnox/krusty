@@ -4,7 +4,7 @@
 
 use super::signature_formatter::{JvmSignatureFormatter, Wildcards};
 use krusty::jvm::names::type_descriptor;
-use krusty::types::Ty;
+use krusty::types::{Ty, TyKind};
 
 /// Format a class's generic shape into a JVM class `Signature` (`<T:Ljava/lang/Object;>Ljava/lang/Object;`).
 pub(super) fn jvm_class_signature(
@@ -64,7 +64,7 @@ pub(super) fn jvm_type_parameter_declarations<'p>(
         // metadata keeps the written order itself.
         let class_bound = declared_bounds
             .iter()
-            .position(|(bound, is_interface)| !*is_interface && !bound.non_null().is_ty_param());
+            .position(|(bound, is_interface)| !*is_interface && !is_type_variable(*bound));
         let bounds = class_bound
             .into_iter()
             .chain((0..declared_bounds.len()).filter(|&index| Some(index) != class_bound))
@@ -79,6 +79,14 @@ pub(super) fn jvm_type_parameter_declarations<'p>(
     }
     s.push('>');
     Some(s)
+}
+
+/// Whether a bound is written as a type variable, which `T`, `T?` and `T & Any` all are.
+fn is_type_variable(bound: Ty) -> bool {
+    match bound.non_null().kind() {
+        TyKind::DefinitelyNotNull(inner) => inner.is_ty_param(),
+        _ => bound.non_null().is_ty_param(),
+    }
 }
 
 /// A type-parameter upper bound as a JVM signature element: `kotlin/Any` → `Ljava/lang/Object;`, a

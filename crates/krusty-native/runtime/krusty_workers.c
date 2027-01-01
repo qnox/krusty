@@ -298,8 +298,8 @@ static bool kt_worker_process_one(KWorker *worker) {
     Kotlin_native_internal_ref_releaseExternalRCRef(operation);
     Kotlin_native_internal_ref_disposeExternalRCRef(operation);
     kt_itf__1_function_0(function);
-    if (kt_pending != NULL) {
-        KRef thrown = kt_pending;
+    if (KT_PENDING != NULL) {
+        KRef thrown = KT_PENDING;
         kt_clear_pending();
         if (worker->error_reporting) {
             /* `Worker.start`'s default: an exception nothing caught goes through the program's

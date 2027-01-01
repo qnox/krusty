@@ -24,8 +24,8 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{
-    ClassDecl, ClassInit, CtorDelegation, Decl, Expr, ExprId, File, FunBody, FunDecl, LiftingSite,
-    LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
+    ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, File, FunBody, FunDecl,
+    LiftingSite, LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
 };
 use crate::lifting_provenance::LiftingCallableKind;
 
@@ -76,6 +76,7 @@ struct Walker<'a> {
     counters: &'a mut LiftingCounters,
     sites: LiftingSites,
     visited_exprs: HashSet<ExprId>,
+    visited_nested_classifiers: HashSet<DeclId>,
     /// Each local delegated property walked, with its lexical owner.
     local_delegate_owners: Vec<(StmtId, String)>,
 }
@@ -87,6 +88,7 @@ pub(super) fn record(file: &File, counters: &mut LiftingCounters) -> LiftingSite
         counters,
         sites: LiftingSites::default(),
         visited_exprs: HashSet::default(),
+        visited_nested_classifiers: HashSet::default(),
         local_delegate_owners: Vec::new(),
     };
     let anonymous = file
@@ -228,9 +230,9 @@ impl Walker<'_> {
             );
         }
         for entry in &class.enum_entries {
-            let has_body = !entry.methods.is_empty()
-                || !entry.props.is_empty()
-                || !entry.init_order.is_empty();
+            let has_body = !self.file.enum_entry_methods(entry).is_empty()
+                || !self.file.enum_entry_properties(entry).is_empty()
+                || !self.file.enum_entry_init_order(entry).is_empty();
             // An entry with a body is its own class, whose constructor evaluates the entry's
             // arguments, so kotlinc numbers them there, ahead of the entry's initializers.
             if has_body {
@@ -239,8 +241,12 @@ impl Walker<'_> {
                 for argument in &entry.args {
                     self.expr(*argument, &entry_initializer);
                 }
-                self.initializers(&entry.init_order, &entry.props, &entry_owner);
-                for method in &entry.methods {
+                self.initializers(
+                    self.file.enum_entry_init_order(entry),
+                    self.file.enum_entry_properties(entry),
+                    &entry_owner,
+                );
+                for method in self.file.enum_entry_methods(entry) {
                     self.function(method, &entry_owner);
                 }
             } else {
@@ -345,7 +351,10 @@ impl Walker<'_> {
                 for argument in &class.base_args {
                     self.expr(*argument, scope);
                 }
-                let owner = Self::local_owner("anonymous", file.expr_spans[expression.0 as usize]);
+                let owner = Self::local_owner(
+                    crate::lifting_provenance::ANONYMOUS_OBJECT_OWNER_PREFIX,
+                    file.expr_spans[expression.0 as usize],
+                );
                 self.class_body(class, &owner, true);
             }
             _ => {
@@ -374,8 +383,37 @@ impl Walker<'_> {
     /// The sequence owner of a local class or anonymous object, keyed by where the file writes it.
     /// A declaration id is only unique within its declaration unit, while the sequences span the
     /// whole file: two units' anonymous objects would otherwise share one owner and number on.
-    fn local_owner(kind: &str, written: crate::diag::Span) -> String {
-        format!("{kind}@{}", written.lo)
+    fn local_owner(prefix: &str, written: crate::diag::Span) -> String {
+        format!("{prefix}{}", written.lo)
+    }
+
+    /// Walk the classifiers nested in the local class `statement` declares. They are hoisted out
+    /// of its body, and the file walk skips every declaration of a local class, so nothing else
+    /// reaches their members. A hoisted anonymous object is walked where it is constructed.
+    fn local_class_members(&mut self, statement: StmtId) {
+        let file = self.file;
+        let Some(nested) = file.local_class_nested.get(&statement) else {
+            return;
+        };
+        for &declaration in nested {
+            // A local class declared inside a member lists its own nested classifiers too, so
+            // the outer class's list repeats them.
+            if file
+                .anonymous_object_classes
+                .values()
+                .any(|&object| object == declaration)
+                || !self.visited_nested_classifiers.insert(declaration)
+            {
+                continue;
+            }
+            if let Decl::Class(class) = file.decl(declaration) {
+                let owner = Self::local_owner(
+                    crate::lifting_provenance::LOCAL_CLASS_OWNER_PREFIX,
+                    class.name_span,
+                );
+                self.class_body(class, &owner, false);
+            }
+        }
     }
 
     fn stmt(&mut self, statement: StmtId, scope: &Scope) {
@@ -419,11 +457,14 @@ impl Walker<'_> {
             Stmt::LocalClass(_) => {
                 if let Some(&declaration) = file.local_class_decls.get(&statement) {
                     if let Decl::Class(hoisted) = file.decl(declaration) {
-                        let owner =
-                            Self::local_owner("local", file.stmt_spans[statement.0 as usize]);
+                        let owner = Self::local_owner(
+                            crate::lifting_provenance::LOCAL_CLASS_OWNER_PREFIX,
+                            file.stmt_spans[statement.0 as usize],
+                        );
                         self.class_body(hoisted, &owner, false);
                     }
                 }
+                self.local_class_members(statement);
             }
             _ => {
                 let mut children = Vec::new();
