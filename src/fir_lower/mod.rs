@@ -47,6 +47,7 @@ mod erased_parameters;
 mod error;
 mod expect_realization;
 mod expression;
+mod expression_settlement;
 mod external_delegate_calls;
 mod external_references;
 #[cfg(test)]
