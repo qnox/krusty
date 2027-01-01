@@ -543,7 +543,7 @@ impl Emitter<'_> {
             if terminal_target.is_none() {
                 land_joined_value(is_stmt, &entry_stack, result_ty, code);
             }
-            discard_joined_value(keeps_value, result_ty, code);
+            self.drop_joined_value(branches, keeps_value, result_ty, code);
             return;
         }
         // kotlinc's `visitWhen` marks a source `when`'s own line and writes a `nop` on it before
@@ -653,6 +653,32 @@ impl Emitter<'_> {
         }
         self.bind(end, code);
         land_joined_value(is_stmt, &entry_stack, result_ty, code);
+        self.drop_joined_value(branches, keeps_value, result_ty, code);
+    }
+
+    /// Pop a discarded `when`'s joined value. It is the last branch's value that reaches the join,
+    /// whose line is the one kotlinc gives a later block-result check.
+    fn drop_joined_value(
+        &mut self,
+        branches: &[(Option<u32>, u32)],
+        keeps_value: bool,
+        result_ty: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        if keeps_value && !code.is_dead() {
+            let last = branches
+                .iter()
+                .rev()
+                .find(|(_, body)| !self.diverges(*body));
+            if let Some((_, last)) = last {
+                let line = self
+                    .ir
+                    .source_line(*last)
+                    .filter(|&line| line != 0)
+                    .map(|line| self.mapped_expression_line(*last, line));
+                self.operand_lines.discarded_values.dropped(line);
+            }
+        }
         discard_joined_value(keeps_value, result_ty, code);
     }
 
