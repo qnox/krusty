@@ -144,17 +144,7 @@ impl Spelled {
         expects: &crate::fx_hash::HashMap<TypeName, TypeName>,
     ) {
         // Qualifiers and projections stack on one spelled node (`MutableList<out Lock?>`).
-        let mut ty = ty;
-        while let TyKind::Nullable(inner)
-        | TyKind::PlatformNullable(inner)
-        | TyKind::MutabilityFlexible(inner)
-        | TyKind::DefinitelyNotNull(inner)
-        | TyKind::InProjection(inner)
-        | TyKind::OutProjection(inner)
-        | TyKind::StarProjection(inner) = ty.kind()
-        {
-            ty = inner;
-        }
+        let ty = peel_type_qualifiers_and_projections(ty);
         let (classifier, arguments) = match ty.kind() {
             TyKind::Obj(classifier, arguments) => (classifier, arguments),
             // A function type spells its parameters, then its result, as its arguments. A suspend
@@ -255,18 +245,57 @@ impl Spelled {
     /// Remove provider intervals at positions Java enhancement already made rigid.
     pub fn clear_enhanced_flexible_upper_bounds(
         &mut self,
+        ty: Ty,
         enhancement: &crate::enhanced_nullability::TypeEnhancement,
     ) {
         if enhancement.head() {
             self.flexible_upper_bound = None;
         }
-        for (spelling, argument) in self.args.iter_mut().zip(enhancement.arguments()) {
-            spelling.clear_enhanced_flexible_upper_bounds(argument);
+        if enhancement.arguments().is_empty() {
+            return;
+        }
+        match peel_type_qualifiers_and_projections(ty).kind() {
+            TyKind::Fun(signature) => {
+                for (spelling, (&parameter, argument)) in self
+                    .args
+                    .iter_mut()
+                    .zip(signature.params.iter().zip(enhancement.arguments()))
+                {
+                    spelling.clear_enhanced_flexible_upper_bounds(parameter, argument);
+                }
+                if let (Some(slot), Some(result_arg)) = (
+                    self.args.get_mut(signature.params.len()),
+                    enhancement.arguments().get(signature.params.len()),
+                ) {
+                    if signature.suspend {
+                        if let Some(inner) = slot.args.first_mut() {
+                            inner.clear_enhanced_flexible_upper_bounds(signature.ret, result_arg);
+                        }
+                    } else {
+                        slot.clear_enhanced_flexible_upper_bounds(signature.ret, result_arg);
+                    }
+                }
+            }
+            TyKind::Obj(_, type_args) => {
+                for ((spelling, &type_arg), argument) in self
+                    .args
+                    .iter_mut()
+                    .zip(type_args.iter())
+                    .zip(enhancement.arguments())
+                {
+                    spelling.clear_enhanced_flexible_upper_bounds(type_arg, argument);
+                }
+            }
+            _ => {}
         }
     }
 
     /// Mark the positions `enhancement` lays out as `EnhancedNullability` occurrences.
-    pub fn mark_enhanced(&mut self, enhancement: &crate::enhanced_nullability::TypeEnhancement) {
+    pub fn mark_enhanced(
+        &mut self,
+        ty: Ty,
+        enhancement: &crate::enhanced_nullability::TypeEnhancement,
+    ) {
         if enhancement.head() {
             // Java enhancement fixes this occurrence to its non-null face. A previously recorded
             // unqualified Java interval describes the same provider occurrence before enhancement;
@@ -275,11 +304,46 @@ impl Spelled {
             self.flexible_upper_bound = None;
         }
         let arguments = enhancement.arguments();
-        if self.args.len() < arguments.len() {
-            self.args.resize_with(arguments.len(), Spelled::default);
+        if arguments.is_empty() {
+            return;
         }
-        for (spelling, argument) in self.args.iter_mut().zip(arguments) {
-            spelling.mark_enhanced(argument);
+        match peel_type_qualifiers_and_projections(ty).kind() {
+            TyKind::Fun(signature) => {
+                let needed = arguments.len().min(signature.params.len() + 1);
+                if self.args.len() < needed {
+                    self.args.resize_with(needed, Spelled::default);
+                }
+                for (index, (&parameter, argument)) in
+                    signature.params.iter().zip(arguments).enumerate()
+                {
+                    self.args[index].mark_enhanced(parameter, argument);
+                }
+                if let Some(result_arg) = arguments.get(signature.params.len()) {
+                    if !result_arg.is_none() {
+                        let slot = &mut self.args[signature.params.len()];
+                        if signature.suspend {
+                            if slot.args.is_empty() {
+                                slot.args.push(Spelled::default());
+                            }
+                            slot.args[0].mark_enhanced(signature.ret, result_arg);
+                        } else {
+                            slot.mark_enhanced(signature.ret, result_arg);
+                        }
+                    }
+                }
+            }
+            TyKind::Obj(_, type_args) => {
+                let needed = arguments.len().min(type_args.len());
+                if self.args.len() < needed {
+                    self.args.resize_with(needed, Spelled::default);
+                }
+                for ((spelling, &type_arg), argument) in
+                    self.args.iter_mut().zip(type_args.iter()).zip(arguments)
+                {
+                    spelling.mark_enhanced(type_arg, argument);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -879,6 +943,20 @@ impl DeclaredSpellings {
     }
 }
 
+fn peel_type_qualifiers_and_projections(mut ty: Ty) -> Ty {
+    while let TyKind::Nullable(inner)
+    | TyKind::PlatformNullable(inner)
+    | TyKind::MutabilityFlexible(inner)
+    | TyKind::DefinitelyNotNull(inner)
+    | TyKind::InProjection(inner)
+    | TyKind::OutProjection(inner)
+    | TyKind::StarProjection(inner) = ty.kind()
+    {
+        ty = inner;
+    }
+    ty
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1028,5 +1106,23 @@ mod tests {
         assert!(spelled.unsafe_variance);
         assert!(unchecked.is_empty());
         assert!(!spelled.is_none());
+    }
+
+    #[test]
+    fn suspend_function_result_enhancement_marks_continuation_argument() {
+        let ty = Ty::fun_with_shape(Vec::new(), Ty::String, 0, false, true);
+        let enhancement = crate::enhanced_nullability::TypeEnhancement::new(
+            false,
+            vec![crate::enhanced_nullability::TypeEnhancement::new(
+                true,
+                Vec::new(),
+            )],
+        );
+        let mut spelled = Spelled::default();
+        spelled.mark_enhanced(ty, &enhancement);
+
+        assert!(!spelled.enhanced_nullability);
+        assert!(!spelled.arg(0).enhanced_nullability);
+        assert!(spelled.arg(0).arg(0).enhanced_nullability);
     }
 }

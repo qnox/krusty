@@ -361,12 +361,13 @@ impl ResolvedDelegatedFunction {
                     .params
                     .resize_with(self.parameter_enhancements.len(), Default::default);
             }
-            for (spelling, enhancement) in spellings
+            for ((spelling, parameter), enhancement) in spellings
                 .params
                 .iter_mut()
+                .zip(self.call.parameters.iter())
                 .zip(self.parameter_enhancements.iter())
             {
-                spelling.mark_enhanced(enhancement);
+                spelling.mark_enhanced(parameter.get(), enhancement);
             }
         }
         (spellings != crate::spelling::DeclaredSpellings::default()).then_some(spellings)

@@ -1501,8 +1501,8 @@ impl Checker<'_> {
         // Enhancement has already selected a rigid semantic face. The inferred declaration drops
         // the value head's attribute, but it must not resurrect that position's pre-enhancement
         // Java interval; nested marks remain declaration attributes.
-        result.clear_enhanced_flexible_upper_bounds(&enhancement);
-        result.mark_enhanced(&enhancement.declared());
+        result.clear_enhanced_flexible_upper_bounds(ty, &enhancement);
+        result.mark_enhanced(ty, &enhancement.declared());
         if result.is_none() {
             return;
         }

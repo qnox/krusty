@@ -301,14 +301,18 @@ impl Checker<'_> {
         }
     }
 
-    /// The marks of a block, `if`, `when` or `try`, `None` for any other expression. Its type is
-    /// the common supertype of what its branches produce, so it may be `null` according to Java
-    /// only where every branch may, a branch that only jumps included. It carries no enhancement
-    /// to guard: each branch value is committed to the expected type on its own. An elvis keeps no
-    /// mark, as in kotlinc.
+    /// The marks of a block, `if`, `when` or `try`, `None` for any other expression. A block keeps
+    /// its trailing expression's marks. A conditional or `try` preserves `EnhancedNullability` at its
+    /// head when its common supertype matches its first non-`Nothing` branch and that branch is
+    /// marked, while its value warns on use only when every branch does. An elvis keeps no mark,
+    /// as in kotlinc.
     fn branch_value_enhancement(&self, e: ExprId) -> Option<TypeEnhancement> {
         let branches = match self.file.expr(e) {
-            Expr::Block { trailing, .. } => trailing.iter().copied().collect(),
+            Expr::Block { trailing, .. } => {
+                return Some(
+                    trailing.map_or(TypeEnhancement::NONE, |tail| self.value_enhancement(tail)),
+                );
+            }
             Expr::If {
                 then_branch,
                 else_branch: Some(else_branch),
@@ -322,9 +326,24 @@ impl Checker<'_> {
         };
         let warns = !branches.is_empty()
             && branches
-                .into_iter()
-                .all(|branch| self.value_enhancement(branch).warns_on_use());
-        Some(TypeEnhancement::NONE.with_use_warning(warns))
+                .iter()
+                .all(|&branch| self.value_enhancement(branch).warns_on_use());
+        let joined = self.expr_types[e.0 as usize];
+        let head = !joined.admits_null()
+            && !matches!(joined, Ty::Unit | Ty::Nothing | Ty::Error)
+            && branches
+                .iter()
+                .copied()
+                .find(|&branch| self.expr_types[branch.0 as usize] != Ty::Nothing)
+                .is_some_and(|first| {
+                    self.expr_types[first.0 as usize] == joined
+                        && self.value_enhancement(first).head()
+                });
+        Some(
+            TypeEnhancement::NONE
+                .with_head(head)
+                .with_use_warning(warns),
+        )
     }
 
     /// Whether the value passed to `parameter` of the member call `call` is expected at a type

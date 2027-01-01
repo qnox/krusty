@@ -696,7 +696,17 @@ impl Checker<'_> {
         coerce_return_to_unit: bool,
     ) -> Ty {
         self.report_valueless_exits_in_tail_literal(lambda, body, tail);
-        self.lambda_ret_ty(scope, lambda, body, tail, coerce_return_to_unit)
+        let inferred = self.lambda_ret_ty(scope, lambda, body, tail, coerce_return_to_unit);
+        self.lambda_body_facts.insert(
+            lambda,
+            LambdaBodyFacts {
+                inferred_result: inferred,
+                restricted_receiver: false,
+                enhanced_result: self.lambda_result_is_enhanced(lambda, inferred),
+                result_spelling: Default::default(),
+            },
+        );
+        inferred
     }
 
     fn record_labelled_lambda_exit(
