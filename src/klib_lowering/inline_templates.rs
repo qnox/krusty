@@ -931,7 +931,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
         symbol: &crate::metadata::klib_ir::KlibIrSymbol,
         supertypes: &[crate::types::Ty],
         declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
-        property: bool,
+        accessor: Option<crate::libraries::KlibAccessorRole>,
     ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         use crate::metadata::id_signature::KlibDeclarationSignature;
         use crate::metadata::klib_ir::KlibIrSignature;
@@ -976,7 +976,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
                 self.callees.source,
                 self.bodies,
                 supertypes,
-                property,
+                accessor,
                 &|sub, owner| self.applied_supertype(sub, owner),
             )? {
                 overrides.push(record);
@@ -1427,7 +1427,7 @@ fn generic_call(
             delegated_forwarder: None,
             target,
             default_provider: None,
-            params: params.clone(),
+            params: params.to_vec(),
             ret,
             substitutions: Vec::new(),
             defaults: Vec::new(),
@@ -1435,7 +1435,7 @@ fn generic_call(
             operator: None,
         },
         receiver: None,
-        params,
+        params: params.to_vec(),
         ret,
         context_count,
         singleton_dispatch: None,
@@ -1520,7 +1520,7 @@ fn member_call(
             delegated_forwarder: None,
             target,
             default_provider: None,
-            params: params.clone(),
+            params: params.to_vec(),
             ret,
             substitutions: Vec::new(),
             defaults: Vec::new(),
@@ -1528,7 +1528,7 @@ fn member_call(
             operator: None,
         },
         receiver: Some(receiver),
-        params,
+        params: params.to_vec(),
         ret,
         context_count: realization.callable.context_count,
         singleton_dispatch: None,
