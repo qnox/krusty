@@ -29,6 +29,7 @@ mod quirks;
 use quirks::Quirks;
 pub use quirks::{
     KotlincPlatform, Quirk, QuirkFixes, QuirkKind, FIX_KOTLINC_DEFECTS, JVM_PLATFORM_BEHAVIOR,
+    KOTLINC_COMPATIBLE,
 };
 
 /// Where a release sits before its stable `major.minor.patch`.

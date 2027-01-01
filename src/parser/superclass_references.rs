@@ -63,6 +63,18 @@ pub(super) struct ParsedSupertypes {
     pub(super) interface_delegations: Vec<InterfaceDelegation>,
 }
 
+impl ParsedSupertypes {
+    /// The supertypes of a declaration that has no superclass call of its own, such as an
+    /// interface: a class it calls stays a listed supertype for the checker to reject.
+    pub(super) fn all_listed(mut self) -> Vec<TypeRef> {
+        if let (Some(name), Some(span)) = (self.base_class, self.base_class_span) {
+            self.supertypes
+                .push(written_supertype(name, self.base_type_args, span));
+        }
+        self.supertypes
+    }
+}
+
 impl Parser<'_> {
     /// Parse an optional list of supertypes and the arguments of its superclass constructor call.
     pub(super) fn parse_supertypes(&mut self) -> ParsedSupertypes {
@@ -85,6 +97,11 @@ impl Parser<'_> {
                     let (annotation, arguments) = self.parse_annotation();
                     if let Some(annotation) = annotation {
                         self.record_type_annotation_arguments(annotation.span, arguments);
+                        // A supertype is not a declared type.
+                        self.file.type_annotation_repeat_sites.insert(
+                            annotation.span.lo,
+                            crate::ast::TypeAnnotationRepeatSite::Unchecked,
+                        );
                         supertype_annotations.push(annotation);
                     }
                 }
@@ -143,8 +160,33 @@ impl Parser<'_> {
                     }
                     continue;
                 }
+                // A nominal supertype may be written in grouping parentheses (`: (Base)`).
+                let mut groups = 0;
+                let mut inner_annotations = Vec::new();
+                while self.eat(TokenKind::LParen) {
+                    groups += 1;
+                    if self.at(TokenKind::At) {
+                        inner_annotations.push(self.parse_leading_type_annotations().lo);
+                    }
+                }
+                // Inside parentheses the entry is anchored at its name, and written from them.
+                let written_start = sup_span.lo;
+                let sup_span = if groups > 0 {
+                    let name = self.tok().span;
+                    // Innermost first, so the outer annotations end up ahead of the inner ones.
+                    for &annotated in inner_annotations.iter().rev() {
+                        self.move_leading_type_annotations(annotated, name.lo);
+                    }
+                    self.move_leading_type_annotations(written_start, name.lo);
+                    name
+                } else {
+                    sup_span
+                };
                 let segments = self.parse_qualified_name_segments();
                 let callee_span = segments.last().map(|(_, span)| *span);
+                self.file
+                    .type_segment_spans
+                    .record(sup_span, segments.iter().map(|(_, span)| *span).collect());
                 let name = segments
                     .into_iter()
                     .map(|(segment, _)| segment)
@@ -170,7 +212,10 @@ impl Parser<'_> {
                 } else {
                     Vec::new()
                 };
-                self.record_written_type_span(sup_span, sup_span.lo);
+                for _ in 0..groups {
+                    self.expect(TokenKind::RParen, "')'");
+                }
+                self.record_written_type_span(sup_span, written_start);
                 let has_primitive_targ = targs.iter().any(|ta| {
                     !ta.nullable()
                         && matches!(
@@ -186,11 +231,16 @@ impl Parser<'_> {
                         )
                 });
                 let mut delegation_supertype = None;
+                let opening = self.tok().span;
                 if self.eat(TokenKind::LParen) {
                     // constructor call → base class. Arguments may be NAMED (`Base(name = …, addr = …)`);
                     // the per-arg name is recorded so the checker/lowerer reorder to the base ctor order.
                     let (args, arg_names, _) = self.parse_call_argument_list();
                     self.expect(TokenKind::RParen, "')'");
+                    let closing = self.t[self.i - 1].span;
+                    self.file
+                        .supertype_call_spans
+                        .insert(sup_span.lo, Span::new(opening.lo, closing.hi));
                     let mut reference = simple_type_ref(&name, sup_span);
                     reference.targs = targs.clone();
                     reference.flags = reference.flags.with_superclass(true);
@@ -200,28 +250,23 @@ impl Parser<'_> {
                             .base_class_callee_spans
                             .insert(sup_span.lo, callee);
                     }
-                    base = Some(effective.clone());
-                    base_span = Some(sup_span);
-                    base_type_args = targs;
-                    if arg_names.iter().any(|n| n.is_some()) {
-                        if let Some(first) = args.first() {
-                            self.file.base_arg_names.insert(first.0, arg_names);
+                    if base.is_some() {
+                        // A class has one superclass; a further call stays a listed supertype,
+                        // which the checker rejects.
+                        ifaces.push(written_supertype(effective.clone(), targs, sup_span));
+                    } else {
+                        base = Some(effective.clone());
+                        base_span = Some(sup_span);
+                        base_type_args = targs;
+                        if arg_names.iter().any(|n| n.is_some()) {
+                            if let Some(first) = args.first() {
+                                self.file.base_arg_names.insert(first.0, arg_names);
+                            }
                         }
+                        base_args = args;
                     }
-                    base_args = args;
                 } else if !effective.is_empty() {
-                    ifaces.push(TypeRef {
-                        name: effective.clone(),
-                        flags: TrFlags::default()
-                            .with_nullable(false)
-                            .with_definitely_non_null(false),
-                        arg: None,
-                        targs,
-                        span: sup_span,
-                        fun_params: Box::new([]),
-                        fun_context_count: 0,
-                        qualifier_arguments: Default::default(),
-                    });
+                    ifaces.push(written_supertype(effective.clone(), targs, sup_span));
                     delegation_supertype = u32::try_from(ifaces.len() - 1).ok();
                 }
                 if let Some(delegation) = self.parse_interface_delegation(
@@ -258,5 +303,21 @@ impl Parser<'_> {
             base_args,
             interface_delegations,
         }
+    }
+}
+
+/// A nominal supertype as the class header lists it.
+fn written_supertype(name: String, targs: Vec<TypeRef>, span: Span) -> TypeRef {
+    TypeRef {
+        name,
+        flags: TrFlags::default()
+            .with_nullable(false)
+            .with_definitely_non_null(false),
+        arg: None,
+        targs,
+        span,
+        fun_params: Box::new([]),
+        fun_context_count: 0,
+        qualifier_arguments: Default::default(),
     }
 }

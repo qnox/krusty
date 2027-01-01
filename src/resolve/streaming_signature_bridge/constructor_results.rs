@@ -1,32 +1,50 @@
 //! Constructor signature results from selected declaration evidence.
 
+use super::callable_references::AppliedSourceAlias;
 use super::*;
+use crate::resolve::sam_constructors::{sam_construction_type, SamAliasApplication};
 
-/// Select the language-defined SAM construction for a classifier call. Qualified and unqualified
-/// classifier spellings share this path; the qualifier affects only how the classifier was found,
-/// never whether its abstract method is applicable.
-pub(super) fn selected_sam_constructor_result(
-    semantics: &ProductionSignatureSemantics<'_>,
-    scope: crate::fir::SignatureScope,
-    internal: crate::types::TypeName,
-    actual: Ty,
-    type_arguments: &[Ty],
-) -> Option<Ty> {
-    let module =
-        crate::module_symbols::ModuleSymbols::for_file(semantics.table, scope.source.raw());
-    let source = semantics.source_over(&module);
-    let classifier = crate::symbol_source::SymbolSource::classifier(&source, internal)?;
-    if !type_arguments.is_empty() && type_arguments.len() != classifier.type_params.len() {
-        return None;
-    }
-    let target = Ty::obj_args_name(internal, type_arguments);
-    let signature = crate::symbol_resolver::semantic_sam_signature(&source, target)?;
-    let fixed = super::super::explicit_sam_application(!type_arguments.is_empty(), target);
-    let signature = signature.for_constructor_application(fixed.is_some());
-    super::super::select_sam_constructor(&source, signature, fixed, actual).map(|s| s.result)
+/// One SAM constructor call: its classifier, its operand, and what the call spells around them.
+pub(super) struct SamConstructorCall<'a> {
+    pub scope: crate::fir::SignatureScope,
+    pub origin: crate::fir::OriginId,
+    pub internal: crate::types::TypeName,
+    pub actual: Ty,
+    pub type_arguments: &'a [Ty],
+    pub alias: Option<&'a crate::libraries::AliasExpansion>,
+    pub expected: Option<crate::fir::ResolvedTy>,
 }
 
 impl ProductionSignatureSemantics<'_> {
+    /// The result of a SAM constructor call, or `None` when the operand does not fit. Qualified and
+    /// unqualified classifier spellings share this path.
+    pub(super) fn sam_construction_result(
+        &self,
+        call: SamConstructorCall<'_>,
+    ) -> Option<Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId>> {
+        let alias = AppliedSourceAlias::selected(call.alias, call.type_arguments);
+        let module =
+            crate::module_symbols::ModuleSymbols::for_file(self.table, call.scope.source.raw());
+        let result = sam_construction_type(
+            &self.source_over(&module),
+            call.internal,
+            call.actual,
+            call.type_arguments,
+            alias.as_ref().map(|alias| {
+                let formals = crate::types::TyParamName::all(&alias.formals);
+                SamAliasApplication::new(alias.expansion, &formals, &self.table.reference())
+            }),
+        )?;
+        Some(self.named_construction_result(
+            call.scope,
+            call.origin,
+            alias,
+            result,
+            Some(call.actual),
+            call.expected,
+        ))
+    }
+
     pub(super) fn constructor_result(
         &self,
         scope: crate::fir::SignatureScope,
@@ -39,13 +57,18 @@ impl ProductionSignatureSemantics<'_> {
         use crate::symbol_resolver::selected_constructor::unlisted_constructor_type;
         let member = &selected.declaration;
         let owner = member.owner.ok_or_else(Self::failure)?;
-        let Some(class) = self.table.class_by_type_name(owner) else {
-            let result =
-                unlisted_constructor_type(selected, owner, explicit_type_arguments, expected);
-            return crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure());
-        };
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
+        let Some(class) = self.table.class_by_type_name(owner) else {
+            let result = unlisted_constructor_type(
+                &source,
+                selected,
+                owner,
+                explicit_type_arguments,
+                expected,
+            );
+            return crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure());
+        };
         // A projected argument (a lambda returning `Box<*>`) relates through its capture.
         let captures =
             crate::resolve::receiver_capture::projection_capture::CallCaptures::new(&source);
@@ -144,21 +167,15 @@ impl ProductionSignatureSemantics<'_> {
             expected,
             &mut bindings,
         );
-        let mut result_arguments = class
-            .type_params
-            .iter()
-            .enumerate()
-            .map(|(index, formal)| {
-                bindings.get(formal.as_str()).copied().unwrap_or_else(|| {
-                    class
-                        .type_param_bounds
-                        .get(index)
-                        .copied()
-                        .filter(|bound| *bound != Ty::Error)
-                        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
-                })
-            })
-            .collect::<Vec<_>>();
+        let mut result_arguments =
+            crate::symbol_resolver::selected_constructor::constructor_result_arguments(
+                selected,
+                owner,
+                &class.type_params,
+                &class.type_param_bounds,
+                &bindings,
+                explicit_type_arguments.is_empty() && expected.is_none(),
+            );
         if !class.captured_type_parameters.type_params.is_empty() {
             let receivers = bound_outer
                 .into_iter()

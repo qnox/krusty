@@ -233,7 +233,7 @@ pub(super) fn bind_member_return_from_call_args_tracking(
 /// Receiver substitution must preserve a caller's still-symbolic type parameter. General call
 /// inference intentionally ignores `T = T`, but a selected member on `Owner<T>` returning that same
 /// `T` must not erase it to its upper bound while the enclosing generic declaration is being checked.
-pub(super) fn preserve_receiver_identity_bindings(
+pub(crate) fn preserve_receiver_identity_bindings(
     declared: Ty,
     actual: Ty,
     bindings: &mut GSigBinds,
@@ -305,7 +305,12 @@ fn specialize_member_type_with_unbound(
             let narrows_projection = matches!(policy.occurrences, Occurrences::Written)
                 && !bound.upper_bound_admits_null();
             let adjusted = |binding: Ty| {
-                if bound.upper_bound_admits_null() {
+                // A flexible binding satisfies a declared non-null bound and keeps its mark; an
+                // occurrence only tightened to `T & Any` (a Java `@NotNull T`) reads non-null.
+                if crate::types::binding_satisfies_bound(binding, bound)
+                    && (bound.upper_bound_admits_null()
+                        || bindings.is_declared_non_null(name.as_str()))
+                {
                     binding
                 } else {
                     // `S & Any` takes the argument's own `& Any` (`T` becomes `T & Any`).
@@ -502,8 +507,8 @@ fn specialize_member_type_with_unbound(
 /// What a Java type variable that a slot binds to a type parameter becomes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoundTypeParameters {
-    /// An override slot: the overriding declaration states its own type parameters, which stay
-    /// rigid, so a Kotlin override that drops the flexibility does not match.
+    /// An override slot: a variable bound to a reference type, a type parameter included, is that
+    /// type flexibly (`Consumer<in T!>`), so an override states either face of it.
     Rigid,
     /// A result slot: substituting the caller's `T` for the flexible variable gives `T!`
     /// (`Arrays.asList(t)` is a `List<T!>`), as any other substituted type.
@@ -594,9 +599,8 @@ fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypePa
                         if specialized_bound.is_platform_nullable()
                 )
                 && match type_parameters {
-                    BoundTypeParameters::Rigid => {
-                        specialized.is_reference() && !specialized.is_ty_param()
-                    }
+                    // `J<T>` implemented by `K<T>` spans `(T & Any)..T?` as any other binding.
+                    BoundTypeParameters::Rigid => specialized.is_reference(),
                     // A Java type variable is a reference. An explicit primitive argument is
                     // that variable's boxed platform type (`Box.create<Int>()` is `Box<Int!>!`),
                     // not the rigid scalar `Int`.
@@ -1233,6 +1237,53 @@ fn specialized_params(
         }
     }
     specialized
+}
+
+/// Whether two override input types are subtype-equivalent and agree on every type parameter's
+/// face, reading which of a classifier's parameters are declared flexible, and the read-only face
+/// of a flexible collection, from `source`.
+pub(super) fn override_types_equivalent(
+    source: &dyn SymbolSource,
+    inherited: Ty,
+    implementation: Ty,
+) -> bool {
+    super::resolution_subtype(source, inherited, implementation)
+        && super::resolution_subtype(source, implementation, inherited)
+        && crate::assignable::parameter_faces_agree(inherited, implementation, &|owner, index| {
+            classifier_parameter_is_flexible(source, owner, index)
+        })
+}
+
+/// Whether the `index`th type parameter of `owner` is declared flexible, as a Java classifier's
+/// parameters are (`Any!`), so that an `out` projection of its argument admits either face.
+fn classifier_parameter_is_flexible(
+    source: &dyn SymbolSource,
+    owner: crate::types::TypeName,
+    index: usize,
+) -> bool {
+    source
+        .classifier(owner)
+        .and_then(|class| class.type_parameters.type_param_bounds.get(index).cloned())
+        .is_some_and(|bounds| bounds.iter().any(|bound| bound.is_platform_nullable()))
+}
+
+/// The declared result of a member specialized for `receiver`, recorded on the member. A
+/// declaration that returns a bare type parameter hands the call an erased reference the call site
+/// reads at the receiver's argument. Metadata members already publish that declaration; one read
+/// from a class file alone does not, and the receiver's binding is about to replace it.
+pub(super) fn specialize_declared_result(function: &mut FunctionInfo, receiver: Ty) -> Ty {
+    let declared_result = function
+        .generic_sig
+        .as_ref()
+        .map_or(function.callable.ret, |signature| signature.ret);
+    if function.callable.declared_ret.is_none() && declared_result.is_ty_param() {
+        function.callable.declared_ret = Some(declared_result);
+    }
+    function
+        .callable
+        .enhanced_result
+        .specialize(receiver.kotlin_class_internal(), declared_result);
+    declared_result
 }
 
 #[cfg(test)]

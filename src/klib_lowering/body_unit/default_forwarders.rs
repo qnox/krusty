@@ -98,6 +98,11 @@ impl<'s> Linker<'_, 's> {
             args: operands,
         });
         ir.set_logical_type(call, ret);
+        // A suspend member's forwarder suspends at the call, whose source result is the member's.
+        if matches!(&linked.callee, Callee::External { target, .. } if self.is_suspend_callable(*target))
+        {
+            ir.suspend_calls.insert(call, ret);
+        }
         // A body returns its result explicitly; a `Unit` one ends after the call.
         let last = match ret {
             Ty::Unit => call,
@@ -124,5 +129,41 @@ impl<'s> Linker<'_, 's> {
         });
         self.default_forwarders.insert(identity, function);
         Ok(Some(function))
+    }
+}
+
+impl DependencyBodyUnit {
+    /// Declare the forwarder of the bodyless member `identity`, which fills the defaults a call of
+    /// the member leaves out and dispatches to it, with the member's receiver as its first
+    /// parameter. `None` when the member declares no default a call may leave out.
+    pub(crate) fn lower_default_forwarder<'a>(
+        &mut self,
+        identity: &KlibDependencyCallable,
+        bodies: &'a KlibDeclarationBodies,
+        callees: &'a KlibCalleeFacts<'a>,
+        intrinsics: &'a KlibIntrinsicFacts,
+        externals: &'a HashMap<KlibDependencyCallable, EmittedDependencyCallable>,
+        declarations: &'a dyn crate::symbol_source::SymbolSource,
+    ) -> Result<Option<FunId>, KlibBodyDecline> {
+        let KlibDeclarationSignature::Public(signature) = &identity.declaration else {
+            return Ok(None);
+        };
+        let checkpoint = UnitCheckpoint::of(self);
+        let lowered = self.lower_seeded(
+            None,
+            identity,
+            Sources {
+                bodies,
+                callees,
+                intrinsics,
+                externals,
+                declarations,
+            },
+            |linker, ir| {
+                let linked = linker.link(ir, signature)?;
+                linker.default_forwarder_of(ir, signature, &linked)
+            },
+        );
+        lowered.inspect_err(|_| checkpoint.restore(self))
     }
 }

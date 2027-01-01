@@ -4,7 +4,7 @@
 //! substituted type. Common lowering keeps that read as an explicit coercion, with the facts the
 //! checker selected for it, and leaves what it costs to the target.
 
-use super::BodyLowering;
+use super::{BodyLowering, FirLoweringFailure};
 use crate::ir::{ExprId, IrExpr, IrTypeOp};
 use crate::types::{Ty, TyKind};
 
@@ -79,6 +79,57 @@ impl BodyLowering<'_> {
         coercion
     }
 
+    /// The value a written cast takes from `lowered`: a property read without the coercion its
+    /// smart cast gave it, when the checker planned the cast against the `declared` type.
+    pub(super) fn declared_cast_operand(&self, lowered: ExprId, declared: Option<Ty>) -> ExprId {
+        match self.ir.expr(lowered) {
+            IrExpr::TypeOp { arg, .. }
+                if declared.is_some()
+                    && self.ir.declaration_result_coercions.contains(&lowered) =>
+            {
+                *arg
+            }
+            _ => lowered,
+        }
+    }
+
+    /// A capture field keeps the type of the value it was constructed from, as kotlinc stores it;
+    /// a read the checker typed at the narrower class its smart cast proved is cast to it.
+    pub(super) fn capture_read_at_narrowed_type(&mut self, read: ExprId, narrowed: Ty) -> ExprId {
+        let IrExpr::GetField { class, index, .. } = *self.ir.expr(read) else {
+            return read;
+        };
+        let stored = self.ir.classes[class as usize].fields[index as usize].ty;
+        self.narrow_stored_capture(read, stored, narrowed)
+    }
+
+    /// The same cast for a capture read through its constructor parameter, which a property
+    /// initializer or an `init` block uses while the object is still being constructed.
+    pub(super) fn constructor_capture_read_at_narrowed_type(
+        &mut self,
+        read: ExprId,
+        owner: crate::fir::DeclarationId,
+        field: u32,
+        narrowed: Ty,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let class = self.storage_class(owner)?;
+        let stored = self.ir.classes[class as usize]
+            .ctor_args
+            .get(field as usize)
+            .map(|argument| argument.ty)
+            .ok_or(FirLoweringFailure::InvalidConstructorCapture { owner, field })?;
+        Ok(self.narrow_stored_capture(read, stored, narrowed))
+    }
+
+    fn narrow_stored_capture(&mut self, read: ExprId, stored: Ty, narrowed: Ty) -> ExprId {
+        if !narrows_stored_capture(stored, narrowed) {
+            return read;
+        }
+        self.ir.add_expr(
+            IrExpr::type_op(IrTypeOp::smart_cast(narrowed), read, narrowed).with_flow_proven(true),
+        )
+    }
+
     /// A property read has no call to carry the declaration's result type, so the read carries
     /// it: the conversion beneath it depends on whether the declaration returns a type parameter,
     /// which the storage type a target gives the read cannot say.
@@ -111,5 +162,18 @@ impl BodyLowering<'_> {
         ) {
             self.ir.set_logical_type_if_absent(read, declared);
         }
+    }
+}
+
+/// Whether `narrowed` is a class narrower than the type a capture field stores.
+fn narrows_stored_capture(stored: Ty, narrowed: Ty) -> bool {
+    match (stored.non_null().kind(), narrowed.kind()) {
+        // A class with type arguments stores its erased class, so only another class narrows it.
+        (TyKind::Obj(stored_class, _), TyKind::Obj(narrowed_class, _)) => {
+            !crate::types::same(stored_class, narrowed_class)
+                && !matches!(stored.kind(), TyKind::PlatformNullable(_))
+                && !narrowed.is_nullable()
+        }
+        _ => false,
     }
 }

@@ -11,6 +11,10 @@ mod classifier_type_parameters;
 mod declaration_pairs;
 mod dependency_members;
 mod expect_classifier_header;
+mod type_shapes;
+
+pub(crate) use type_shapes::PlainAlias;
+use type_shapes::{type_shape_matches, ActualizedAlias, MatchScope, TypeParameterScope};
 
 pub use dependency_members::{
     AnnotationConstructorDefaults, IncompatibilityReason, IncompatibleCandidate,
@@ -165,9 +169,44 @@ pub struct ExpectActualMismatches {
     pub expect_classifier_headers: crate::fx_hash::HashMap<DeclarationId, RenderedClassifierHeader>,
     /// `expect` members several `actual` members implement equally well.
     pub ambiguous_expects: Vec<AmbiguousExpect>,
-    /// Each `actual` callable or property whose written result type is not its `expect`'s, with
-    /// the `expect` it was paired with. The pair stands; the implementation is what is wrong.
-    pub incompatible_results: crate::fx_hash::HashMap<DeclarationId, DeclarationId>,
+    /// Each `actual` callable or property that differs from the `expect` it was paired with in a
+    /// way the reference compiler checks only after pairing. The pair stands; the implementation
+    /// is what is wrong.
+    pub weak_incompatibilities: crate::fx_hash::HashMap<DeclarationId, WeakIncompatibilities>,
+}
+
+/// What an `actual` writes differently from its `expect` once the two are paired.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WeakIncompatibility {
+    /// The implementation is open, abstract or final where the `expect` allows another.
+    Modality {
+        expect: CallableModality,
+        actual: CallableModality,
+    },
+    /// A value parameter is named otherwise.
+    ParameterNames,
+    /// One is a `val` and the other a `var`.
+    PropertyKind,
+    /// The written result type is another type.
+    ReturnType,
+    /// The implementation is visible otherwise than the `expect` allows.
+    Visibility,
+}
+
+/// Whether a callable or property can be overridden, and whether it must be.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CallableModality {
+    Final,
+    Open,
+    Abstract,
+}
+
+/// Every way one paired `actual` differs from its `expect`, in the order the reference compiler
+/// checks and reports them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WeakIncompatibilities {
+    pub expect: DeclarationId,
+    pub reasons: Vec<WeakIncompatibility>,
 }
 
 /// An `expect` member that several compatible `actual` declarations implement, so none can be
@@ -241,6 +280,7 @@ pub struct OwedMember {
 /// ambiguous and therefore cannot participate in a declaration match.
 #[derive(Default)]
 pub struct ActualizationTypeBindings {
+    plain_aliases: crate::fx_hash::HashMap<crate::types::TypeName, PlainAlias>,
     by_type: crate::fx_hash::HashMap<(SourceFileId, HeaderTypeId), crate::types::TypeName>,
     by_declaration: crate::fx_hash::HashMap<DeclarationId, crate::types::TypeName>,
     flexible_upper_classifiers:
@@ -276,6 +316,18 @@ impl ActualizationTypeBindings {
         classifier: crate::types::TypeName,
     ) {
         self.by_type.insert((source, syntax), classifier);
+    }
+
+    pub(crate) fn bind_plain_alias(
+        &mut self,
+        alias: crate::types::TypeName,
+        stands_for: PlainAlias,
+    ) {
+        self.plain_aliases.insert(alias, stands_for);
+    }
+
+    fn plain_alias(&self, alias: crate::types::TypeName) -> Option<&PlainAlias> {
+        self.plain_aliases.get(&alias)
     }
 
     pub(crate) fn bind_declaration(
@@ -527,214 +579,6 @@ pub fn actualization(
     bindings: &ActualizationTypeBindings,
 ) -> Actualization {
     type Key = (String, u8, String, bool, usize);
-    /// One `expect` classifier actualized by a `typealias`: the classifier's QUALIFIED identity,
-    /// the alias's target type, and the file the target is written in — which is the scope that
-    /// target's own spelling resolves in.
-    type ActualizedAlias = (crate::types::TypeName, HeaderTypeId, SourceFileId);
-
-    /// The two files one comparison reads its spellings in, and the module scope both resolve
-    /// against.
-    #[derive(Clone, Copy)]
-    struct MatchScope<'a> {
-        bindings: &'a ActualizationTypeBindings,
-        expect: SourceFileId,
-        candidate: SourceFileId,
-        /// How a single-segment path naming a type parameter is resolved against the positional
-        /// map. See [`TypeParameterScope`].
-        type_parameters: TypeParameterScope,
-    }
-
-    impl MatchScope<'_> {
-        fn swapped(self, expect: SourceFileId) -> Self {
-            Self { expect, ..self }
-        }
-    }
-
-    fn type_flags_match(left: HeaderTypeFlags, right: HeaderTypeFlags) -> bool {
-        left.nullable() == right.nullable()
-            && left.definitely_non_null() == right.definitely_non_null()
-            && left.function_receiver() == right.function_receiver()
-            && left.suspend_function() == right.suspend_function()
-            && left.in_projection() == right.in_projection()
-            && left.out_projection() == right.out_projection()
-            && left.star_projection() == right.star_projection()
-    }
-
-    fn type_shape_matches(
-        headers: &StreamedHeaderModule,
-        expect: HeaderTypeId,
-        candidate: HeaderTypeId,
-        type_parameters: &[(LookupNameId, LookupNameId)],
-        actualized_aliases: &[ActualizedAlias],
-        scope: MatchScope<'_>,
-    ) -> bool {
-        let expect_id = expect;
-        let candidate_id = candidate;
-        let (Some(expect), Some(candidate)) =
-            (headers.syntax.ty(expect), headers.syntax.ty(candidate_id))
-        else {
-            return false;
-        };
-        let direct = type_flags_match(expect.flags, candidate.flags)
-            && match (expect.kind, candidate.kind) {
-                (
-                    HeaderTypeKind::Classifier {
-                        detail: expect_detail,
-                        abbreviated_argument: expect_abbreviated,
-                    },
-                    HeaderTypeKind::Classifier {
-                        detail: candidate_detail,
-                        abbreviated_argument: candidate_abbreviated,
-                    },
-                ) => {
-                    let (Some(expect_detail), Some(candidate_detail)) = (
-                        headers.syntax.classifier_type(expect_detail),
-                        headers.syntax.classifier_type(candidate_detail),
-                    ) else {
-                        return false;
-                    };
-                    let expect_path = headers.syntax.type_path(expect_detail.path);
-                    let candidate_path = headers.syntax.type_path(candidate_detail.path);
-                    // A TYPE PARAMETER is matched positionally — the two declarations may name
-                    // theirs differently — and everything else by the classifier it identifies,
-                    // which is what each file's package and imports say and not what it spelled.
-                    let path_matches = match (expect_path, candidate_path) {
-                        ([expect], [candidate])
-                            if type_parameters
-                                .iter()
-                                .any(|(parameter, _)| parameter == expect) =>
-                        {
-                            let mut entries = type_parameters.iter();
-                            let found = match scope.type_parameters {
-                                TypeParameterScope::Declared => {
-                                    entries.find(|(parameter, _)| parameter == expect)
-                                }
-                                TypeParameterScope::Positional => {
-                                    entries.rfind(|(parameter, _)| parameter == expect)
-                                }
-                            };
-                            found.is_some_and(|(_, parameter)| parameter == candidate)
-                        }
-                        _ => {
-                            // Resolution bound each syntax node once through the ordinary scope
-                            // tower. An unresolved or ambiguous node has no identity and cannot
-                            // match, even when the other side has the same spelling.
-                            match (
-                                scope.bindings.type_classifier(scope.expect, expect_id),
-                                scope
-                                    .bindings
-                                    .type_classifier(scope.candidate, candidate_id),
-                            ) {
-                                (Some(expect), Some(candidate)) => expect == candidate,
-                                _ => false,
-                            }
-                        }
-                    };
-                    path_matches
-                        && headers
-                            .syntax
-                            .type_operands(expect_detail.arguments)
-                            .iter()
-                            .zip(headers.syntax.type_operands(candidate_detail.arguments))
-                            .all(|(&expect, &candidate)| {
-                                type_shape_matches(
-                                    headers,
-                                    expect,
-                                    candidate,
-                                    type_parameters,
-                                    actualized_aliases,
-                                    scope,
-                                )
-                            })
-                        && headers.syntax.type_operands(expect_detail.arguments).len()
-                            == headers
-                                .syntax
-                                .type_operands(candidate_detail.arguments)
-                                .len()
-                        && match (expect_abbreviated, candidate_abbreviated) {
-                            (Some(expect), Some(candidate)) => type_shape_matches(
-                                headers,
-                                expect,
-                                candidate,
-                                type_parameters,
-                                actualized_aliases,
-                                scope,
-                            ),
-                            (None, None) => true,
-                            (Some(_), None) | (None, Some(_)) => false,
-                        }
-                }
-                (
-                    HeaderTypeKind::Function {
-                        parameters: expect_parameters,
-                        result: expect_result,
-                        context_count: expect_context_count,
-                    },
-                    HeaderTypeKind::Function {
-                        parameters: candidate_parameters,
-                        result: candidate_result,
-                        context_count: candidate_context_count,
-                    },
-                ) => {
-                    let expect_parameters = headers.syntax.type_operands(expect_parameters);
-                    let candidate_parameters = headers.syntax.type_operands(candidate_parameters);
-                    expect_context_count == candidate_context_count
-                        && expect_parameters.len() == candidate_parameters.len()
-                        && expect_parameters.iter().zip(candidate_parameters).all(
-                            |(&expect, &candidate)| {
-                                type_shape_matches(
-                                    headers,
-                                    expect,
-                                    candidate,
-                                    type_parameters,
-                                    actualized_aliases,
-                                    scope,
-                                )
-                            },
-                        )
-                        && match (expect_result, candidate_result) {
-                            (Some(expect), Some(candidate)) => type_shape_matches(
-                                headers,
-                                expect,
-                                candidate,
-                                type_parameters,
-                                actualized_aliases,
-                                scope,
-                            ),
-                            (None, None) => true,
-                            (Some(_), None) | (None, Some(_)) => false,
-                        }
-                }
-                (HeaderTypeKind::Classifier { .. }, HeaderTypeKind::Function { .. })
-                | (HeaderTypeKind::Function { .. }, HeaderTypeKind::Classifier { .. }) => false,
-            };
-        if direct {
-            return true;
-        }
-        // An `expect class` actualized by a `typealias` is the alias's TARGET on the platform
-        // side. Which classifier the expect side named is its resolved identity, not its simple
-        // name: two `Carried`s in different packages are two classifiers, and only one of them
-        // may have been actualized.
-        if matches!(expect.kind, HeaderTypeKind::Classifier { .. }) {
-            if let Some(identity) = scope.bindings.type_classifier(scope.expect, expect_id) {
-                let mut aliases = actualized_aliases
-                    .iter()
-                    .filter(|(name, _, _)| *name == identity);
-                if let (Some((_, target, source)), None) = (aliases.next(), aliases.next()) {
-                    return type_shape_matches(
-                        headers,
-                        *target,
-                        candidate_id,
-                        type_parameters,
-                        actualized_aliases,
-                        scope.swapped(*source),
-                    );
-                }
-            }
-        }
-        false
-    }
-
     /// Records, for each same-keyed implementation that `expect` was compared with and rejected, the
     /// measured reason. The reference compiler lists these beneath the implementation's own error.
     fn record_incompatible_actuals(
@@ -916,6 +760,158 @@ pub fn actualization(
         ShapeMismatch::of(bounds_match, inputs_match)
     }
 
+    /// `Some(true)` when both sides are properties and one is a `var` where the other is a `val`.
+    fn property_kinds_differ(
+        headers: &StreamedHeaderModule,
+        pair: ActualizedDeclarationPair,
+    ) -> Option<bool> {
+        let (
+            HeaderDeclarationKind::Property {
+                mutable: expect, ..
+            },
+            HeaderDeclarationKind::Property {
+                mutable: actual, ..
+            },
+        ) = (
+            headers.syntax.declaration(pair.expect)?.kind,
+            headers.syntax.declaration(pair.actual)?.kind,
+        )
+        else {
+            return None;
+        };
+        Some(expect != actual)
+    }
+
+    /// `Some(true)` when both sides are callables with as many value parameters and one of them is
+    /// named otherwise. Context parameters are not value parameters and are not compared.
+    fn parameter_names_differ(
+        headers: &StreamedHeaderModule,
+        pair: ActualizedDeclarationPair,
+    ) -> Option<bool> {
+        let (
+            HeaderDeclarationKind::Callable {
+                parameters: expect_parameters,
+                ..
+            },
+            HeaderDeclarationKind::Callable {
+                parameters: actual_parameters,
+                ..
+            },
+        ) = (
+            headers.syntax.declaration(pair.expect)?.kind,
+            headers.syntax.declaration(pair.actual)?.kind,
+        )
+        else {
+            return None;
+        };
+        let value_names = |parameters| {
+            headers
+                .syntax
+                .parameters(parameters)
+                .iter()
+                .filter(|parameter| {
+                    parameter.context_kind == crate::types::ContextParameterKind::default()
+                })
+                .map(|parameter| parameter.name)
+                .collect::<Vec<_>>()
+        };
+        let (expect, actual) = (
+            value_names(expect_parameters),
+            value_names(actual_parameters),
+        );
+        (expect.len() == actual.len()).then(|| expect != actual)
+    }
+
+    /// Whether the class a callable or property is declared in cannot be subclassed. A
+    /// declaration outside any class counts as final.
+    fn owner_is_final(headers: &StreamedHeaderModule, declaration: DeclarationId) -> Option<bool> {
+        Some(
+            headers
+                .declarations
+                .anchor(declaration)?
+                .owner
+                .and_then(|owner| headers.stub(owner))
+                .is_none_or(|owner| {
+                    !(owner.flags.has(DeclarationFlags::OPEN)
+                        || owner.flags.has(DeclarationFlags::ABSTRACT)
+                        || owner.flags.has(DeclarationFlags::SEALED)
+                        || owner.flags.has(DeclarationFlags::INTERFACE))
+                }),
+        )
+    }
+
+    /// `Some(true)` when the `actual` callable or property is visible otherwise than its `expect`
+    /// allows. Beside an `expect` class that is not final the two must be the same; elsewhere the
+    /// `actual` may be more visible, never less and never sideways (`protected` and `internal` are
+    /// not comparable).
+    fn visibility_differs(
+        headers: &StreamedHeaderModule,
+        pair: ActualizedDeclarationPair,
+    ) -> Option<bool> {
+        use crate::types::Visibility::{Internal, PackagePrivate, Private, Protected, Public};
+        let expect = headers.stub(pair.expect)?;
+        let actual = headers.stub(pair.actual)?;
+        if !matches!(
+            expect.kind,
+            DeclarationKind::Function | DeclarationKind::Property
+        ) {
+            return None;
+        }
+        // An `override` that writes no visibility has the visibility of what it overrides, which
+        // the header does not know yet; only a written one is compared.
+        let inherits = |stub: &DeclarationStub| {
+            stub.flags.has(DeclarationFlags::OVERRIDE)
+                && !stub.flags.has(DeclarationFlags::HAS_VISIBILITY_MODIFIER)
+        };
+        if inherits(expect) || inherits(actual) {
+            return None;
+        }
+        let owner_is_final = owner_is_final(headers, pair.expect)?;
+        let compatible = match (expect.visibility, actual.visibility) {
+            (PackagePrivate, _) | (_, PackagePrivate) => return None,
+            (expect, actual) if expect == actual => true,
+            (_, Public) | (Private, _) => owner_is_final,
+            (Internal | Protected | Public, _) => false,
+        };
+        Some(!compatible)
+    }
+
+    /// The two modalities of a paired `expect` and `actual` callable or property when its `expect`
+    /// does not allow the `actual`'s: it allows the same one, or an open `actual` of a final
+    /// `expect`. An `override` is open unless it is written `final` or its class cannot be
+    /// subclassed.
+    fn modality_differs(
+        headers: &StreamedHeaderModule,
+        pair: ActualizedDeclarationPair,
+    ) -> Option<(CallableModality, CallableModality)> {
+        let modality = |declaration: DeclarationId| {
+            let stub = headers.stub(declaration)?;
+            if !matches!(
+                stub.kind,
+                DeclarationKind::Function | DeclarationKind::Property
+            ) {
+                return None;
+            }
+            let flags = stub.flags;
+            let written_final =
+                flags.has(DeclarationFlags::FINAL_MODIFIER) || flags.has(DeclarationFlags::FINAL);
+            // A member of a class that cannot be subclassed is final, whatever it writes.
+            Some(if flags.has(DeclarationFlags::ABSTRACT) {
+                CallableModality::Abstract
+            } else if written_final || owner_is_final(headers, declaration)? {
+                CallableModality::Final
+            } else if flags.has(DeclarationFlags::OVERRIDE) || flags.has(DeclarationFlags::OPEN) {
+                CallableModality::Open
+            } else {
+                CallableModality::Final
+            })
+        };
+        let (expect, actual) = (modality(pair.expect)?, modality(pair.actual)?);
+        (expect != actual
+            && !(expect == CallableModality::Final && actual == CallableModality::Open))
+            .then_some((expect, actual))
+    }
+
     /// Whether an `actual` callable or property declares the result type its `expect` does.
     ///
     /// The reference compiler pairs two declarations by their inputs and only then checks the rest
@@ -1071,7 +1067,17 @@ pub fn actualization(
         else {
             return Err(ShapeMismatch::Unmeasured);
         };
-        if expect_mutable && !candidate_mutable {
+        // A property the actual class declares itself that is a `val` or `var` otherwise is still
+        // paired and reported on itself. An inherited `val` cannot answer an `expect` `var`; its
+        // wording on the actual class is not measured yet.
+        let owner_identity = |declaration: DeclarationId| {
+            let owner = headers.declarations.anchor(declaration)?.owner;
+            Some(owner.and_then(|owner| bindings.declaration_classifier(owner)))
+        };
+        let declared_by_actual_class = owner_identity(candidate)
+            .zip(owner_identity(expect))
+            .is_some_and(|(candidate, expect)| candidate == expect);
+        if expect_mutable && !candidate_mutable && !declared_by_actual_class {
             return Err(ShapeMismatch::Unmeasured);
         }
         let expect_type_parameters = headers.syntax.type_parameters(expect_type_parameters);
@@ -1192,26 +1198,6 @@ pub fn actualization(
                     .collect::<Vec<_>>()
             })
             .collect()
-    }
-
-    /// The positional type-parameter map for one pair: the owners' parameters, then the
-    /// declaration's own.
-    /// Which of two same-named type parameters a single-segment path resolves to.
-    ///
-    /// Lookup names are interned by spelling, so a declaration's own `<S>` and its owner's `S` are
-    /// one key and only the map's order tells them apart. Kotlin's own scoping resolves the inner
-    /// one, but an `expect`/`actual` pair is NOT matched that way: the reference compiler requires
-    /// the two declarations to spell their type parameters identically and reports a rename as an
-    /// incompatibility rather than as a different declaration. Reading the map from the front
-    /// therefore answers "are these the same declaration", and reading it from the back answers
-    /// "would they be, if the names did not have to agree" — which is what tells a rename from a
-    /// declaration that simply does not match.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum TypeParameterScope {
-        /// The names must agree, as the reference compiler requires of a pair.
-        Declared,
-        /// Positional only: an own parameter answers for an enclosing one of the same spelling.
-        Positional,
     }
 
     fn positional_type_parameters(
@@ -1789,8 +1775,6 @@ pub fn actualization(
         // generates for a class of its kind (`equals`/`hashCode`/`toString` of a data or value
         // class) are members every such class has. Neither is evidence that the class lacks the
         // member, so neither is owed, and an alias whose scope was not published owes nothing.
-        // kotlinc does not match an enum class's constructors at all: an enum's constructors are
-        // private to it.
         let alias_owners = actual_member_owners(headers, bindings, pair.actual)
             .into_iter()
             .filter(|owner| {
@@ -1805,11 +1789,14 @@ pub fn actualization(
             .any(|alias| !bindings.dependency_scopes.contains(alias));
         // The record states functions, properties and constructors; an enum entry or a nested
         // classifier of a dependency target is not in it, so its absence proves nothing.
-        let expect_is_enum = headers
-            .stub(pair.expect)
-            .is_some_and(|stub| stub.flags.has(DeclarationFlags::ENUM));
+        // An enum class's and an object's constructors are private to it, so kotlinc does not
+        // match them: an implementation owes neither.
+        let constructs_itself = headers.stub(pair.expect).is_some_and(|stub| {
+            stub.flags.has(DeclarationFlags::ENUM) || stub.flags.has(DeclarationFlags::SINGLETON)
+        });
         let owes = |child: &DeclarationStub| {
             !(unpublished_scope
+                || child.kind == DeclarationKind::Constructor && constructs_itself
                 || dependency_alias_target
                     && (child
                         .flags
@@ -1817,7 +1804,6 @@ pub fn actualization(
                         || child
                             .flags
                             .has(crate::fir::DeclarationFlags::COMPILER_GENERATED)
-                        || child.kind == DeclarationKind::Constructor && expect_is_enum
                         || child.visibility == crate::types::Visibility::Internal
                         || !matches!(
                             child.kind,
@@ -1888,7 +1874,28 @@ pub fn actualization(
                         .any(|alias| bindings.unprojected_member(*alias, child.kind, &key.1)),
                 ),
             };
-            let Some(candidates) = actual_children.get(&key) else {
+            // A member of an alias's dependency target that overrides a source member inherited
+            // through its supertypes hides it: the target's own declaration is the one in scope.
+            let visible_candidates = actual_children.get(&key).map(|candidates| {
+                candidates
+                    .iter()
+                    .copied()
+                    .filter(|candidate| {
+                        !(dependency_alias_target
+                            && headers.stub(*candidate).is_some_and(|stub| {
+                                dependency_members::hides(
+                                    headers,
+                                    bindings,
+                                    &actualized_aliases,
+                                    stub,
+                                    &key.1,
+                                    dependency_scope(),
+                                )
+                            }))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let Some(candidates) = visible_candidates.as_ref().filter(|c| !c.is_empty()) else {
                 if !discharged_by_dependency() && owes(child) {
                     owed.push(owed_member());
                 }
@@ -2051,10 +2058,33 @@ pub fn actualization(
             .expect("a classifier pair has an expect root")
         })
     });
-    let incompatible_results = pairs
+    let weak_incompatibilities = pairs
         .iter()
-        .filter(|pair| results_differ(headers, bindings, &actualized_aliases, **pair) == Some(true))
-        .map(|pair| (pair.actual, pair.expect))
+        .filter_map(|&pair| {
+            let mut reasons = Vec::new();
+            if let Some((expect, actual)) = modality_differs(headers, pair) {
+                reasons.push(WeakIncompatibility::Modality { expect, actual });
+            }
+            if parameter_names_differ(headers, pair) == Some(true) {
+                reasons.push(WeakIncompatibility::ParameterNames);
+            }
+            if property_kinds_differ(headers, pair) == Some(true) {
+                reasons.push(WeakIncompatibility::PropertyKind);
+            }
+            if results_differ(headers, bindings, &actualized_aliases, pair) == Some(true) {
+                reasons.push(WeakIncompatibility::ReturnType);
+            }
+            if visibility_differs(headers, pair) == Some(true) {
+                reasons.push(WeakIncompatibility::Visibility);
+            }
+            (!reasons.is_empty()).then_some((
+                pair.actual,
+                WeakIncompatibilities {
+                    expect: pair.expect,
+                    reasons,
+                },
+            ))
+        })
         .collect();
     let mut lexical_classifiers = declaration_pairs::with_nominal_aliases(
         headers,
@@ -2079,7 +2109,7 @@ pub fn actualization(
             incompatible_actuals,
             expect_classifier_headers,
             ambiguous_expects,
-            incompatible_results,
+            weak_incompatibilities,
         },
     }
 }

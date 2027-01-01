@@ -19,6 +19,8 @@ pub(super) struct InlineAccessState {
     /// How many non-private inline functions or accessors are active (bodies whose call sites may
     /// inline outside the declaring class).
     non_private_inline_depth: u32,
+    /// How many `inline` functions or accessors of any visibility are being checked.
+    inline_body_depth: u32,
     /// `this_labels.len()` at the entry of each effectively public-API inline body. A `super`
     /// whose receiver rung lies below the innermost entry belongs to a class that encloses the
     /// inline function, so the published body would reach that class's super member from outside.
@@ -29,6 +31,14 @@ pub(super) struct InlineAccessState {
     reported_public_api_calls: HashSet<ExprId>,
     /// Inline-parameter reads already reported as illegal usages.
     reported_parameter_usages: HashSet<ExprId>,
+    reported_context_parameters: HashSet<u32>,
+    /// Enclosing inline body depths set aside while checking a nested or anonymous class body.
+    saved_class_body_depths: Vec<SavedClassBodyDepths>,
+}
+
+struct SavedClassBodyDepths {
+    non_private_inline_depth: u32,
+    suspended_inline_body_depth: Option<u32>,
 }
 
 /// Depth flags pushed when checking an `inline` function or accessor body.
@@ -37,6 +47,7 @@ pub(super) struct InlineBodyFrame {
     public_api_access: bool,
     effective_public_api: bool,
     non_private_inline: bool,
+    inline_body: bool,
 }
 
 impl InlineAccessState {
@@ -45,17 +56,36 @@ impl InlineAccessState {
         self.reported_parameter_usages.insert(read)
     }
 
+    /// Whether the inlined context parameter written at `start` is reported for the first time.
+    pub(super) fn first_context_parameter_report(&mut self, start: u32) -> bool {
+        self.reported_context_parameters.insert(start)
+    }
+
     /// Save and reset `non_private_inline_depth` when entering a nested/anonymous class body.
     /// That class's own non-inline constructors and methods are compiled into the class itself
     /// (so direct field loads of its own properties are valid), while `public_api_depth` and
     /// `effective_public_api_depth` intentionally remain active because `kotlinc` still hides
-    /// explicit backing-field types and rejects non-public-API calls inside them.
-    pub(super) fn take_non_private_inline_depth(&mut self) -> u32 {
-        std::mem::replace(&mut self.non_private_inline_depth, 0)
+    /// explicit backing-field types and rejects non-public-API calls inside them. When entering
+    /// an anonymous object's body, also set aside `inline_body_depth`, because kotlinc does not
+    /// treat an anonymous object's body as part of the enclosing `inline` body.
+    pub(super) fn suspend_for_class_body(&mut self, anonymous_object: bool) {
+        let saved = SavedClassBodyDepths {
+            non_private_inline_depth: std::mem::replace(&mut self.non_private_inline_depth, 0),
+            suspended_inline_body_depth: anonymous_object
+                .then(|| std::mem::take(&mut self.inline_body_depth)),
+        };
+        self.saved_class_body_depths.push(saved);
     }
 
-    pub(super) fn restore_non_private_inline_depth(&mut self, depth: u32) {
-        self.non_private_inline_depth = depth;
+    pub(super) fn restore_class_body(&mut self) {
+        let saved = self
+            .saved_class_body_depths
+            .pop()
+            .expect("balanced class body inline-depth save/restore");
+        self.non_private_inline_depth = saved.non_private_inline_depth;
+        if let Some(depth) = saved.suspended_inline_body_depth {
+            self.inline_body_depth = depth;
+        }
     }
 }
 
@@ -78,6 +108,9 @@ impl Checker<'_> {
             let Some(class) = self.resolver().classifier(enclosing) else {
                 return false;
             };
+            if self.is_enum_entry_class(class.stable_declaration) {
+                return false;
+            }
             match class.access {
                 crate::libraries::ClassifierAccess::Public
                 | crate::libraries::ClassifierAccess::Protected => true,
@@ -94,14 +127,6 @@ impl Checker<'_> {
     /// Whether the class whose body is being checked is public API: not anonymous, not an enum
     /// entry body, and not private or package-private.
     fn innermost_class_is_public_api(&self) -> bool {
-        // An enum entry body is an anonymous subclass; its label sits above the enum's own.
-        if self
-            .this_labels
-            .last()
-            .is_some_and(|(_, ty, _, _)| self.enum_entry_supertype(*ty).is_some())
-        {
-            return false;
-        }
         let Some(internal) = self
             .this_labels
             .iter()
@@ -117,6 +142,9 @@ impl Checker<'_> {
         let Some(class) = self.resolver().classifier(internal) else {
             return false;
         };
+        if self.is_enum_entry_class(class.stable_declaration) {
+            return false;
+        }
         match class.access {
             crate::libraries::ClassifierAccess::Public
             | crate::libraries::ClassifierAccess::Protected => true,
@@ -127,6 +155,17 @@ impl Checker<'_> {
             crate::libraries::ClassifierAccess::Private
             | crate::libraries::ClassifierAccess::PackagePrivate => false,
         }
+    }
+
+    /// An enum entry body is an anonymous class, though it is declared under the entry's name.
+    fn is_enum_entry_class(&self, declaration: Option<crate::fir::DeclarationId>) -> bool {
+        declaration
+            .and_then(|declaration| self.resolved_index?.declaration_header(declaration))
+            .is_some_and(|header| {
+                header
+                    .flags
+                    .has(crate::fir::DeclarationFlags::ENUM_ENTRY_CLASS)
+            })
     }
 
     fn enter_inline_body_with(
@@ -141,6 +180,7 @@ impl Checker<'_> {
         let public_api_access = Self::is_public_api_for_inline_access(visibility, annotations);
         let effective_public_api = public_api_access && self.enclosing_classes_are_public_api();
         let non_private_inline = visibility != Visibility::Private;
+        self.inline_access.inline_body_depth += 1;
         if public_api_access {
             self.inline_access.public_api_depth += 1;
         }
@@ -165,6 +205,7 @@ impl Checker<'_> {
             public_api_access,
             effective_public_api,
             non_private_inline,
+            inline_body: true,
         }
     }
 
@@ -226,6 +267,9 @@ impl Checker<'_> {
     }
 
     pub(super) fn leave_inline_body(&mut self, frame: InlineBodyFrame) {
+        if frame.inline_body {
+            self.inline_access.inline_body_depth -= 1;
+        }
         if frame.public_api_access {
             self.inline_access.public_api_depth -= 1;
         }
@@ -235,6 +279,55 @@ impl Checker<'_> {
         }
         if frame.non_private_inline {
             self.inline_access.non_private_inline_depth -= 1;
+        }
+    }
+
+    /// Whether the body being checked is inside an `inline` function or accessor of any visibility.
+    pub(super) fn in_inline_body(&self) -> bool {
+        self.inline_access.inline_body_depth != 0
+    }
+
+    /// kotlinc does not yet support a function declared inside an `inline` body. The report spans
+    /// the `fun` keyword, which starts the declaration's span.
+    pub(super) fn reject_local_function_in_inline_body(&mut self, function: &FunDecl) {
+        if !self.in_inline_body()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
+            return;
+        }
+        let keyword = Span {
+            lo: function.span.lo,
+            hi: function.span.lo + "fun".len() as u32,
+        };
+        self.diags.report_error(
+            keyword,
+            crate::diagnostic_wording::local_function_in_inline(),
+        );
+    }
+
+    /// kotlinc does not yet support a class declared inside an `inline` body, nor the member
+    /// functions of that class. Like kotlinc's `CLASS_KEYWORD` locator, a `class` spans its
+    /// `class` keyword while an `interface` (no `class` keyword) spans the whole declaration; each
+    /// member function is reported like a local function.
+    pub(super) fn reject_local_class_in_inline_body(&mut self, class: &ClassDecl) {
+        if !self.in_inline_body()
+            || class.is_singleton()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
+            return;
+        }
+        let span = match class.kind {
+            ClassKind::Class => Span {
+                lo: class.span.lo,
+                hi: class.span.lo + "class".len() as u32,
+            },
+            ClassKind::Interface => class.span,
+            ClassKind::Enum | ClassKind::Annotation => return,
+        };
+        self.diags
+            .report_error(span, crate::diagnostic_wording::local_class_in_inline());
+        for method in &class.methods {
+            self.reject_local_function_in_inline_body(method);
         }
     }
 

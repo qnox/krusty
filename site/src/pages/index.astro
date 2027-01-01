@@ -120,6 +120,11 @@ const plugins: { name: string; level: Level; html: string }[] = [
   { name: "no-arg (plugin.noarg, plugin.jpa)", level: "partial", html: "Including the <code>jpa</code> preset; <code>invokeInitializers=true</code> is not implemented." },
   { name: "sam-with-receiver", level: "yes", html: "" },
   {
+    name: "Power-Assert",
+    level: "partial",
+    html: "On the JVM the command line runs the plugin's own jar in krusty's plugin host. The built-in version, used where no host runs (<code>krusty kotlinc-native</code>), covers a configured top-level library function (<code>kotlin.assert</code>, <code>kotlin.require</code>, <code>kotlin.check</code>) with a condition made of reads, calls, property reads, <code>==</code>/<code>!=</code>, comparisons, arithmetic, <code>!</code>, templates, <code>!!</code>, and <code>&amp;&amp;</code>/<code>||</code> at the top of the condition. Anything else fails with an error that names it.",
+  },
+  {
     name: "KSP (KSP2)",
     level: "partial",
     html: "Through a build system. Under Gradle, KSP's own <code>kspKotlin</code> task runs the processors and krusty compiles what they generate (Gradle 8 or newer). Under the Kotlin Toolchain, krusty compiles the generated Kotlin sources and picks up generated classes and resources; generated Java sources are not compiled yet. The plain command line rejects KSP.",
@@ -351,9 +356,9 @@ plugins {'{'}
 
       <h3 class="table-title">Compiler plugins</h3>
       <p class="table-intro">
-        krusty cannot run kotlinc's FIR/IR plugin jars. It reimplements the plugins below natively and selects them from
-        the same jar and options kotlinc receives, so a build switches compilers without changing its plugin
-        configuration.
+        krusty reimplements the plugins below natively and selects them from the same jar and options kotlinc receives,
+        so a build switches compilers without changing its plugin configuration. Where a row says so, the plugin's own
+        jar runs in krusty's plugin host instead.
       </p>
       <div class="table-scroll">
         <table class="support">

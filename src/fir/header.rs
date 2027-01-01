@@ -24,6 +24,7 @@ mod multiplatform_declarations;
 mod nested_classifiers;
 pub(crate) mod property_flags;
 mod source_classifiers;
+mod type_occurrence_spans;
 mod type_use_annotations;
 mod visibility_suppressions;
 mod written_type_projection;
@@ -44,10 +45,11 @@ use visibility_suppressions::HeaderVisibilitySuppressionArena;
 pub(crate) mod actualization;
 
 pub(crate) use actualization::AnnotationConstructorDefaults;
+pub(crate) use actualization::PlainAlias;
 pub use actualization::{
     actualization, actualized_declaration_pairs, matched_expect_declarations, Actualization,
-    ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, ExpectActualMismatches,
-    UnactualizedMembers,
+    ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, CallableModality,
+    ExpectActualMismatches, UnactualizedMembers, WeakIncompatibilities, WeakIncompatibility,
 };
 
 pub use super::declaration_stub::*;
@@ -197,9 +199,7 @@ pub struct HeaderSyntaxArena {
     /// The `<…>` lists a qualified classifier type wrote on its segments before the last one
     /// (`TypeRef::qualifier_arguments`), by compact type.
     qualifier_arguments: crate::fx_hash::HashMap<HeaderTypeId, crate::ast::QualifierArgumentLists>,
-    /// The `<…>` list each classifier occurrence wrote on its own (last) segment, keyed by source
-    /// and the occurrence's span (`File::type_argument_list_spans`).
-    type_argument_lists: crate::fx_hash::HashMap<(SourceFileId, Span), Span>,
+    type_occurrences: type_occurrence_spans::TypeOccurrenceSpans,
     classifier_types: Vec<HeaderClassifierType>,
     type_operands: Vec<HeaderTypeId>,
     path_segments: Vec<LookupNameId>,
@@ -351,22 +351,14 @@ impl HeaderSyntaxArena {
         id
     }
 
-    /// Retain the parser's own-segment type-argument list spans of one source file.
-    pub(super) fn capture_type_argument_lists(
-        &mut self,
-        source: SourceFileId,
-        lists: &crate::fx_hash::HashMap<Span, Span>,
-    ) {
-        self.type_argument_lists.extend(
-            lists
-                .iter()
-                .map(|(reference, list)| ((source, *reference), *list)),
-        );
-    }
-
     /// The `<…>` list written on the own segment of the classifier occurrence at `reference`.
     pub(crate) fn type_argument_list(&self, source: SourceFileId, reference: Span) -> Option<Span> {
-        self.type_argument_lists.get(&(source, reference)).copied()
+        self.type_occurrences.argument_list(source, reference)
+    }
+
+    /// The span of segment `index` of the type written at `anchor`.
+    pub(crate) fn type_segment_span(&self, source: SourceFileId, anchor: Span, index: u32) -> Span {
+        self.type_occurrences.segment(source, anchor, index)
     }
 
     /// Consume the parser's temporary alias-rewrite sidecar for the compact types added since
@@ -1027,7 +1019,7 @@ fn extract_file_stub_inventory(
                 initialization_order: None,
                 kind: DeclarationKind::Accessor,
                 visibility: setter.visibility.unwrap_or(property.visibility),
-                flags: DeclarationFlags::default().with(DeclarationFlags::INLINE, setter.is_inline),
+                flags: flags::setter_flags(setter.is_inline, setter.visibility.is_some()),
             });
         }
     }
@@ -1151,16 +1143,7 @@ fn extract_file_stub_inventory(
                 initialization_order: None,
                 kind: DeclarationKind::Property,
                 visibility: property.visibility,
-                flags: DeclarationFlags::default()
-                    .with(DeclarationFlags::PROPERTY_PARAMETER, true)
-                    .with(DeclarationFlags::MUTABLE, property.is_var)
-                    .with(DeclarationFlags::OPEN, property.is_open)
-                    .with(DeclarationFlags::FINAL_MODIFIER, property.is_final)
-                    .with(DeclarationFlags::OVERRIDE, property.is_override)
-                    .with(
-                        DeclarationFlags::HAS_VISIBILITY_MODIFIER,
-                        property.has_visibility_modifier,
-                    ),
+                flags: property_flags::from_constructor_property(property),
             });
         }
         // Data-class component/copy callables participate in ordinary overload selection during
@@ -1362,66 +1345,6 @@ fn extract_file_stub_inventory(
                 visibility: Visibility::Public,
                 flags: DeclarationFlags::default(),
             });
-            for (method_index, method) in entry.methods.iter().enumerate() {
-                out.push(function_stub(
-                    file,
-                    source,
-                    ids,
-                    names,
-                    method,
-                    Some(entry_id),
-                    u32::try_from(method_index).expect("too many enum-entry methods"),
-                ));
-            }
-            for (property_index, property) in entry.props.iter().enumerate() {
-                property_stubs(
-                    file,
-                    &mut stub_build(source, ids, names),
-                    property,
-                    Some(entry_id),
-                    u32::try_from(property_index).expect("too many enum-entry properties"),
-                    entry
-                        .init_order
-                        .iter()
-                        .position(|step| {
-                            matches!(step, ClassInit::PropInit(property) if *property == property_index)
-                        })
-                        .map(|order| {
-                            u32::try_from(order).expect("too many enum-entry initializers")
-                        }),
-                    out,
-                );
-            }
-            for (initializer_index, initializer) in entry.init_order.iter().enumerate() {
-                let ClassInit::Block(expression) = initializer else {
-                    continue;
-                };
-                let range = file
-                    .expr_span(*expression)
-                    .expect("an enum-entry init body must have a source span");
-                let id = ids.intern(DeclarationAnchor {
-                    source,
-                    range,
-                    owner: Some(entry_id),
-                    kind: DeclarationKind::Initializer,
-                    sibling: u32::try_from(initializer_index)
-                        .expect("too many enum-entry initializers"),
-                });
-                out.push(DeclarationStub {
-                    id,
-                    source,
-                    range,
-                    lookup_name: None,
-                    body: Some(BodyKind::Initializer),
-                    signature_inference: None,
-                    initialization_order: Some(
-                        u32::try_from(initializer_index).expect("too many enum-entry initializers"),
-                    ),
-                    kind: DeclarationKind::Initializer,
-                    visibility: Visibility::Private,
-                    flags: DeclarationFlags::default(),
-                });
-            }
         }
     }
 
@@ -1465,7 +1388,9 @@ fn extract_file_stub_inventory(
                     .local_class_decls
                     .values()
                     .any(|candidate| candidate == declaration);
+                let entry_body = file.enum_entry_classes.contains(declaration);
                 let classifier_member = !executable_root
+                    && !entry_body
                     && !file.is_anonymous_object_class(*declaration)
                     && (file
                         .hoisted_classifier_source_names
@@ -1484,6 +1409,10 @@ fn extract_file_stub_inventory(
                     u32::try_from(index).expect("too many file declarations"),
                     &mut stubs,
                 );
+                if entry_body {
+                    let flags = &mut stubs[class_stub].flags;
+                    *flags = flags.with(DeclarationFlags::ENUM_ENTRY_CLASS, true);
+                }
                 if file.script_class == Some(*declaration) {
                     let flags = &mut stubs[class_stub].flags;
                     *flags = flags.with(DeclarationFlags::SCRIPT, true);
@@ -2403,36 +2332,6 @@ pub fn extract_file_header_syntax(
                 headers,
             );
         }
-        for (entry_index, entry) in class.enum_entries.iter().enumerate() {
-            let entry_id = id_for(
-                ids,
-                source,
-                entry.span,
-                Some(declaration),
-                DeclarationKind::EnumEntry,
-                u32::try_from(entry_index).expect("too many enum entries"),
-            );
-            for (index, method) in entry.methods.iter().enumerate() {
-                function(
-                    file,
-                    source,
-                    Some(entry_id),
-                    u32::try_from(index).expect("too many enum-entry methods"),
-                    method,
-                    &mut header_arenas(ids, names, headers),
-                );
-            }
-            for (index, value) in entry.props.iter().enumerate() {
-                property(
-                    file,
-                    source,
-                    Some(entry_id),
-                    u32::try_from(index).expect("too many enum-entry properties"),
-                    value,
-                    &mut header_arenas(ids, names, headers),
-                );
-            }
-        }
     }
 
     let nested_owners = nested_classifier_owners(file, source, ids);
@@ -2966,8 +2865,7 @@ impl HeaderInventoryBuilder {
             &mut self.lookup_names,
             &mut self.syntax,
         );
-        self.syntax
-            .capture_type_argument_lists(source, &file.type_argument_list_spans);
+        self.syntax.type_occurrences.capture(source, file);
         self.syntax.capture_source_spellings(
             first_source_type,
             &file.alias_spellings,

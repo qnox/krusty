@@ -151,6 +151,9 @@ impl BodyLowering<'_> {
         target: crate::types::Ty,
     ) -> ExprId {
         let read = self.ir.add_expr(IrExpr::GetValue(slot));
+        // Like any checked read, the parameter has its semantic type: a function value is one
+        // the backend reads where it lives instead of copying it.
+        self.ir.set_logical_type(read, source);
         if source != target {
             self.ir.add_expr(IrExpr::type_op(
                 crate::ir::IrTypeOp::ImplicitCoercion,
@@ -784,7 +787,7 @@ impl BodyLowering<'_> {
         let dispatch_class = self.dispatch_class(call.dispatch_receiver);
         let dispatch_receiver = self.receiver(call.dispatch_receiver)?;
         let extension_receiver = self.receiver(call.extension_receiver)?;
-        if let Some(forwarder_id) = call.delegated_forwarder {
+        if let Some(forwarder_id) = call.dispatched_forwarder() {
             return self.checked_delegated_function_call(
                 forwarder_id,
                 call,
@@ -942,6 +945,35 @@ impl BodyLowering<'_> {
                     }
                     external => external,
                 });
+                // A class that supplies the selected interface member by delegation declares it as
+                // its own forwarder does, which can be narrower than the interface's declaration.
+                let delegated = call
+                    .delegated_forwarder
+                    .map(|forwarder| self.delegated_super_member(forwarder, *kind))
+                    .transpose()?;
+                let (params, ret, delegated_results, interface, descriptor) = match delegated {
+                    Some(member) => (
+                        member.parameters,
+                        member.result,
+                        Some(member.results),
+                        false,
+                        String::new(),
+                    ),
+                    None => (
+                        parameters.iter().map(|parameter| parameter.get()).collect(),
+                        physical_result.get(),
+                        None,
+                        *interface,
+                        descriptor.clone(),
+                    ),
+                };
+                let declared_parameters: Option<Box<[crate::types::Ty]>> = match &delegated_results
+                {
+                    Some(_) => Some(params.clone().into_boxed_slice()),
+                    None => declared_parameters
+                        .as_ref()
+                        .map(|declared| declared.iter().map(|parameter| parameter.get()).collect()),
+                };
                 // The semantic super target stays explicit through common lowering. A provider may
                 // already have fixed its physical descriptor; source declarations leave it empty.
                 let callee = crate::ir::Callee::Super {
@@ -961,12 +993,13 @@ impl BodyLowering<'_> {
                         }
                     },
                     name: name.clone(),
-                    params: parameters.iter().map(|parameter| parameter.get()).collect(),
-                    ret: physical_result.get(),
-                    interface: *interface,
+                    params,
+                    ret,
+                    interface,
                     realization: *realization,
-                    descriptor: descriptor.clone(),
+                    descriptor,
                     declaration: realized_declaration,
+                    delegated_results,
                     defaults,
                     source_member: *source_member,
                 };
@@ -979,7 +1012,6 @@ impl BodyLowering<'_> {
                 // are the representation boundary of every argument: a generic `T` slot takes a
                 // box even where the call applies it to a value class.
                 if let Some(declared) = declared_parameters {
-                    let declared = declared.iter().map(|parameter| parameter.get()).collect();
                     self.ir.call_declared_params.insert(call, declared);
                 }
                 // A suspend super call keeps its checked suspension on the concrete expression, as
@@ -999,9 +1031,7 @@ impl BodyLowering<'_> {
                 // A generic super declaration leaves its physical result on the call; the logical
                 // result is the coercion the caller wraps around it, as at any selected call.
                 if physical_result.get() != result.get() {
-                    self.ir
-                        .call_declared_ret
-                        .insert(call, physical_result.get());
+                    self.ir.call_declared_ret.insert(call, ret);
                 }
                 Ok(self.wrap_call_statements(statements, call))
             }
@@ -1427,7 +1457,7 @@ impl BodyLowering<'_> {
             } => {
                 let target = &super::expect_realization::realized_property(self.index, *target);
                 let (dispatch_receiver, dispatch_class) =
-                    self.module_property_receiver(*target, dispatch_receiver)?;
+                    self.module_property_receiver(dispatch_receiver)?;
                 let operation = IrCheckedOperation::PropertyRead {
                     target: *target,
                     dispatch_receiver,
@@ -1521,7 +1551,7 @@ impl BodyLowering<'_> {
             } => {
                 let target = &super::expect_realization::realized_property(self.index, *target);
                 let (dispatch_receiver, dispatch_class) =
-                    self.module_property_receiver(*target, dispatch_receiver)?;
+                    self.module_property_receiver(dispatch_receiver)?;
                 let operation = IrCheckedOperation::PropertyWrite {
                     target: *target,
                     dispatch_receiver,
@@ -1699,8 +1729,15 @@ impl BodyLowering<'_> {
                             ))
                         })
                         .collect::<Result<Vec<_>, FirLoweringFailure>>()?,
+                    // kotlinc's `IrVararg` begins where its first element's text begins, not at the
+                    // line of that element's selector.
                     source_line: elements.first().map_or(0, |element| {
-                        self.body.expression_debug_lines(element.value).source
+                        let lines = self.body.expression_debug_lines(element.value);
+                        if lines.start != 0 {
+                            lines.start
+                        } else {
+                            lines.source
+                        }
                     }),
                 }),
             })
@@ -1742,7 +1779,7 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
     match operation {
         crate::fir::FirIntrinsic::Assert { mode } => crate::ir::IrIntrinsic::Assert { mode: *mode },
         crate::fir::FirIntrinsic::ArrayGet => crate::ir::IrIntrinsic::array_get(),
-        crate::fir::FirIntrinsic::ArraySet => crate::ir::IrIntrinsic::ArraySet,
+        crate::fir::FirIntrinsic::ArraySet => crate::ir::IrIntrinsic::array_set(),
         crate::fir::FirIntrinsic::StringGet => crate::ir::IrIntrinsic::StringGet,
         crate::fir::FirIntrinsic::StringPlus { .. } => {
             unreachable!("a String.plus call is a concatenation, lowered with its flattened parts")
@@ -1770,6 +1807,11 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
         crate::fir::FirIntrinsic::PrimitiveArrayNew { element } => {
             crate::ir::IrIntrinsic::PrimitiveArrayNew {
                 element: element.get(),
+            }
+        }
+        crate::fir::FirIntrinsic::EnumValueOf { classifier } => {
+            crate::ir::IrIntrinsic::EnumValueOf {
+                classifier: classifier.get(),
             }
         }
         crate::fir::FirIntrinsic::EnumValues { classifier } => crate::ir::IrIntrinsic::EnumValues {

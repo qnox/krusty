@@ -64,6 +64,14 @@ pub(crate) fn semantic_common_supertype_inner(
             a
         });
     }
+    // A Java value `T!` beside the same `T` joins to the flexible `T!`: kotlinc's common supertype
+    // keeps the flexibility, so the value is still asserted where a declared `T` receives it.
+    if a.is_platform_nullable() && !b.is_nullable() && a.non_null() == b.non_null() {
+        return Some(a);
+    }
+    if b.is_platform_nullable() && !a.is_nullable() && a.non_null() == b.non_null() {
+        return Some(b);
+    }
     if let (TyKind::TyParam(left, _), TyKind::TyParam(right, _))
     | (TyKind::Var(left, _), TyKind::Var(right, _)) = (a.kind(), b.kind())
     {
@@ -285,6 +293,9 @@ pub(crate) fn applied_common_supertype_unguarded(
         .filter(|(candidate, _, _)| !dominated.contains(candidate))
         .collect::<Vec<_>>();
     let joined = intersection::join_most_specific(source, oracle, &most_specific, visiting)?;
+    // A join that lands on an applied `FunctionN` classifier is the function type of that shape,
+    // the way kotlinc writes it (`(String) -> String`, not `Function1<String, String>`).
+    let joined = crate::symbol_resolver::declared_function_type(source, joined).unwrap_or(joined);
     Some(common_result_nullability(left, right, joined))
 }
 

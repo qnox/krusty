@@ -695,30 +695,67 @@ impl Checker<'_> {
         arguments: &[ExprId],
         solution: Ty,
     ) -> bool {
+        self.lambda_result_open_producer(arguments, solution)
+            .is_some()
+    }
+
+    /// Whether a lambda among `arguments` returns an unconstrained producer, as its trailing value
+    /// or through a `return@`.
+    pub(super) fn lambda_values_include_open_producer(&self, arguments: &[ExprId]) -> bool {
+        arguments.iter().any(|&argument| {
+            let Expr::Lambda { body, .. } = self.file.expr(argument) else {
+                return false;
+            };
+            let mut values = Vec::new();
+            self.lambda_return_values(argument, *body, &mut values);
+            values
+                .into_iter()
+                .any(|value| self.is_result_only_producer(value))
+        })
+    }
+
+    /// Whether `value` is a call to a generic callable whose result variable no argument
+    /// constrains and no written type argument fixes (`make(): T`). Whether a later recheck has
+    /// recorded a solution for that variable does not change what the callable declares.
+    fn is_result_only_producer(&self, value: ExprId) -> bool {
+        let written = self
+            .file
+            .call_type_args
+            .get(&value.0)
+            .is_some_and(|arguments| !arguments.is_empty());
+        !written
+            && self
+                .selected_generic_call_signature(value)
+                .is_some_and(crate::symbol_resolver::has_result_only_formal)
+    }
+
+    /// The unconstrained producer returned from one of `arguments`' lambdas whose completion is
+    /// `solution` (see [`Self::lambda_result_completes_unconstrained_producer`]), as its declared
+    /// signature.
+    pub(super) fn lambda_result_open_producer(
+        &self,
+        arguments: &[ExprId],
+        solution: Ty,
+    ) -> Option<GenericSig> {
         self.lambda_terminal_values(arguments)
             .into_iter()
-            .any(|call| {
-                self.unbound_call_result_signature(call)
-                    .is_some_and(|signature| {
-                        solution
-                            == crate::symbol_resolver::instantiate_unconstrained_result(
-                                &signature,
-                                self.expr_types[call.0 as usize],
-                            )
-                    })
+            .find_map(|call| {
+                let signature = self.unbound_call_result_signature(call)?;
+                (solution
+                    == crate::symbol_resolver::instantiate_unconstrained_result(
+                        &signature,
+                        self.expr_types[call.0 as usize],
+                    ))
+                .then(|| signature.into_owned())
             })
     }
 
+    /// The values a call's lambda arguments produce: each trailing value and each returned one.
     fn lambda_terminal_values(&self, arguments: &[ExprId]) -> Vec<ExprId> {
         let mut values = Vec::new();
         for argument in arguments {
             if let Expr::Lambda { body, .. } = self.file.expr(*argument) {
-                super::conditional_branch::terminal_value_expressions(
-                    self.file,
-                    *body,
-                    &|_| false,
-                    &mut values,
-                );
+                self.lambda_return_values(*argument, *body, &mut values);
             }
         }
         values
@@ -839,44 +876,8 @@ impl Checker<'_> {
                 if !is_lambda && !is_callable_reference {
                     continue;
                 }
-                let selected_parameter = site.selected_shape.and_then(|shape| {
-                    let declared = *shape.argument_parameters.get(argument_index)?;
-                    let has_receiver = shape
-                        .receivers
-                        .as_ref()
-                        .and_then(|receivers| receivers.get(argument_index))
-                        .copied()
-                        .flatten()
-                        .is_some();
-                    let inline = shape.inlines_argument(argument_index).unwrap_or(false);
-                    Some((
-                        declared,
-                        has_receiver,
-                        inline,
-                        shape.generic_formals.as_slice(),
-                    ))
-                });
-                let known_parameter = || {
-                    let signature = site.known_signature?;
-                    let generic = signature.generic_sig.as_ref()?;
-                    let parameter = site
-                        .parameter_by_argument
-                        .and_then(|parameters| parameters.get(argument_index))
-                        .copied()
-                        .unwrap_or(argument_index);
-                    Some((
-                        *generic.params.get(parameter)?,
-                        signature
-                            .lambda_recv
-                            .get(parameter)
-                            .copied()
-                            .unwrap_or(false),
-                        signature.inlines_lambda_for(parameter),
-                        generic.formals.as_slice(),
-                    ))
-                };
                 let Some((declared, has_receiver, inline, result_formals)) =
-                    selected_parameter.or_else(known_parameter)
+                    site.function_parameter(argument_index)
                 else {
                     continue;
                 };
@@ -969,6 +970,7 @@ impl Checker<'_> {
                 }
             }
         }
+        self.recheck_lambdas_with_open_results(&site, argument_types, known_bindings, constraints);
         prior_solutions
     }
 

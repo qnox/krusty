@@ -8,6 +8,7 @@
 //! `Position::Exact`.
 
 mod accidental_override;
+mod accidental_override_clash_by_jvm_signature;
 mod conflicting_inherited_jvm_declarations;
 mod conflicting_jvm_declarations;
 
@@ -26,6 +27,7 @@ type JvmCheck = fn(&ClashSubject<'_>, &mut Reporter<'_>);
 
 /// The JVM's checks, in kotlinc's order.
 const JVM_CHECKS: &[JvmCheck] = &[
+    accidental_override_clash_by_jvm_signature::check,
     accidental_override::check,
     conflicting_inherited_jvm_declarations::check,
 ];

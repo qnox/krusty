@@ -66,6 +66,7 @@ impl Checker<'_> {
         let mut calls = std::mem::take(&mut self.resolved_calls);
         let mut operator_calls = std::mem::take(&mut self.resolved_operator_calls);
         let mut stmt_operator_calls = std::mem::take(&mut self.resolved_stmt_operator_calls);
+        let mut generic_calls = std::mem::take(&mut self.selected_generic_calls);
         let approximate = |ty: Ty| {
             ty.approximate_result_captures_with(&|classifier, index| {
                 crate::assignable::TypeOracle::type_param_variance(&*self, classifier, index)
@@ -86,9 +87,13 @@ impl Checker<'_> {
         {
             call.approximate_captures(&approximate);
         }
+        for call in generic_calls.values_mut() {
+            call.approximate_captures(&approximate);
+        }
         self.resolved_calls = calls;
         self.resolved_operator_calls = operator_calls;
         self.resolved_stmt_operator_calls = stmt_operator_calls;
+        self.selected_generic_calls = generic_calls;
     }
 }
 
@@ -135,20 +140,36 @@ pub(super) fn approximate_reference_types(types: HashMap<ExprId, Ty>) -> HashMap
 
 impl Checker<'_> {
     /// A call completes before its consumer reads it: kotlinc approximates a captured type its
-    /// result mentions, so a capture never leaves the call that introduced it. A property read
+    /// result mentions, so a capture never leaves the call that introduced it. A call written as
+    /// an argument completes with its enclosing call, which reads the capture: `use(make())`
+    /// through one `Holder<*>` receiver hands `use` the type `make` returns. A property read
     /// keeps the capture, which is how two members of one receiver share it. A result checked
     /// against an expectation naming a capture is that capture's to relate: `mc.addAll(
-    /// arrayListOf())` solves `arrayListOf`'s variable to the capture.
-    pub(super) fn completed_call_result(&mut self, e: ExprId, t: Ty, expected: Option<Ty>) -> Ty {
+    /// arrayListOf())` solves `arrayListOf`'s variable to the capture. A result that does not fit
+    /// its `declared` expectation keeps the capture too, so the mismatch names it as kotlinc does.
+    pub(super) fn completed_call_result(
+        &mut self,
+        e: ExprId,
+        t: Ty,
+        expected: Option<Ty>,
+        declared: bool,
+    ) -> Ty {
         if matches!(
             self.file.expr(e),
             Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
         ) && t.mentions_capture()
+            && !self.receiver_captures.is_argument(self.file, e)
             && !expected.is_some_and(|expected| expected.mentions_capture())
         {
             let approximated = t.approximate_result_captures_with(&|classifier, index| {
                 crate::assignable::TypeOracle::type_param_variance(self, classifier, index)
             });
+            if declared
+                && expected
+                    .is_some_and(|expected| !self.receiver_is_assignable(approximated, expected))
+            {
+                return t;
+            }
             self.set(e, approximated)
         } else {
             t

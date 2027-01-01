@@ -196,3 +196,35 @@ impl<'s> Linker<'_, 's> {
             .map(Some)
     }
 }
+
+/// Whether `declaration` is an abstract member: a dispatch slot its class declares, with no body.
+pub(super) fn is_abstract_member(declaration: &KlibIrFunction) -> bool {
+    declaration.body.is_none()
+        && crate::metadata::semantic::declaration_modality(declaration.base.flags)
+            == crate::metadata::semantic::KotlinModality::Abstract
+}
+
+impl<'s> Linker<'_, 's> {
+    /// The exact declaration of the `indices` getter a loop calls, which dependency preparation
+    /// reached as the loop's edge.
+    pub(super) fn indices_getter_identity(
+        &self,
+        getter: &KlibAccessorIdSignature,
+    ) -> Result<KlibDependencyCallable, KlibBodyDeclineReason> {
+        let signature = KlibDeclarationSignature::Accessor(getter.clone());
+        match self
+            .sources
+            .bodies
+            .callee_origin(&self.active_module, &signature)
+        {
+            KlibCalleeOrigin::Exact(identity) => Ok(identity),
+            // Dependency preparation omitted this getter's edge: the loop is not one this unit counts.
+            KlibCalleeOrigin::Missing => Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a `for` loop over an `indices` getter without a provider declaration",
+            )),
+            KlibCalleeOrigin::Ambiguous => Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(
+                Box::new(getter.property().clone()),
+            )),
+        }
+    }
+}

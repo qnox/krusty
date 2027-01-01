@@ -11,8 +11,15 @@ impl Checker<'_> {
         self.check_expression_deprecation(expression);
         self.check_expression_module_export(expression);
         self.check_expression_dsl_scope(expression);
+        self.check_expression_unavailable_instance(expression);
         self.check_reserved_underscore_reference(expression);
-        self.record_suspension_point(expression);
+        self.record_suspension_point(scope, expression);
+    }
+
+    /// Check the declarations statement `statement` uses through the calls it makes itself.
+    pub(super) fn check_statement_usage(&mut self, scope: &CheckerScope<'_>, statement: StmtId) {
+        self.check_statement_missing_supertypes(statement);
+        self.record_statement_suspension_points(scope, statement);
     }
 
     /// Report a resolved reference or call whose written name is underscores only and not

@@ -40,11 +40,11 @@ mod use_site_annotations;
 mod value_class_syntax;
 pub use backing_field_reads::{accessor_uses_backing_field, getter_declares_field};
 pub use binary_reference_tokens::BinaryReferenceTokens;
-pub(crate) use call_shape::explicit_call_receiver;
+pub(crate) use call_shape::{explicit_call_receiver, terminal_value_expressions};
 pub use call_shape::{first_lambda_param_or_it, lambda_params_or_implicit};
 pub use constructors::{
-    CtorDelegation, CtorDelegationCall, PrimaryConstructorModifiers, PrimaryCtorLines,
-    SecondaryCtor,
+    parenless_base_supertype, CtorDelegation, CtorDelegationCall, PrimaryConstructorModifiers,
+    PrimaryCtorLines, SecondaryCtor,
 };
 pub use declaration_prefixes::{
     DeclarationPrefix, DeclarationPrefixes, ModifierKeyword, WrittenModifiers,
@@ -52,7 +52,6 @@ pub use declaration_prefixes::{
 pub use destructuring::{DestructureProperty, DestructuringSyntax};
 pub use external_modifier_targets::{ExternalModifierTarget, ExternalModifierUse};
 pub use import_path::ImportPath;
-use operators::{binop, unop};
 pub use operators::{BinOp, UnOp};
 pub(crate) use property_shape::setter_param_or_value;
 pub use property_shape::{
@@ -247,6 +246,11 @@ pub enum Expr {
         cond: ExprId,
         then_branch: ExprId,
         else_branch: Option<ExprId>,
+        /// The then-branch is absent in the source (`if (c) else x`, `if (c);`) and
+        /// `then_branch` is an empty block standing for it.
+        then_is_missing: bool,
+        /// kotlinc's syntactic `usedAsExpression`, from the position alone.
+        used_as_expression: bool,
     },
     /// `{ stmts; trailing? }` — block as an expression; trailing expr is its value.
     Block {
@@ -261,6 +265,8 @@ pub enum Expr {
         arms: Vec<WhenArm>,
         /// Span of the `when` token, independent of the expression range.
         keyword_span: Span,
+        /// kotlinc's syntactic `usedAsExpression`, as on [`Expr::If`].
+        used_as_expression: bool,
     },
     /// `receiver::name` or `::name` (top-level) — a callable reference or class literal.
     /// krusty parses these to avoid cascade errors but does not implement them at runtime.
@@ -569,6 +575,17 @@ pub struct AnnotationRef {
     pub property_site: Option<crate::types::PropertyAnnotationSite>,
 }
 
+/// Where kotlinc reports a type annotation that repeats one before it on the same type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeAnnotationRepeatSite {
+    /// Nowhere: the type is not part of a declared type.
+    Unchecked,
+    /// At the repeated annotation: it is written on the declared type itself.
+    Written,
+    /// At the start of the whole declared type that holds the annotated one.
+    Within(u32),
+}
+
 /// Source annotations on one declaration type parameter (`<@Ann("x") T>`). The parameter and every
 /// annotation retain exact spans; semantic resolution keys annotation identities by those spans.
 #[derive(Clone, Debug)]
@@ -787,6 +804,9 @@ pub struct FunDecl {
     /// a `$default` stub's entry pc to this line, which differs from [`Self::decl_line`] exactly when
     /// an expression body starts on a later line than the signature. Filled by the same post-pass.
     pub sig_line: u32,
+    /// The 1-based source line each declared parameter stands on, in `params` order. Filled by the
+    /// same parser post-pass as `sig_line`.
+    pub param_lines: Vec<u32>,
     /// The lines the body ENDS on. Filled by the same parser post-pass as `decl_line`.
     pub body_lines: FunBodyLines,
     /// Bit-packed `is_inline`/`is_final`/`is_open`/`is_override`/`is_abstract`/`is_suspend`/`is_tailrec`/
@@ -959,6 +979,8 @@ pub struct PropParam {
     /// Source span of the parameter name (zero when synthesized, e.g. an inner class's captured
     /// outer). Filled by the parser; the post-pass derives `decl_line` from it.
     pub span: Span,
+    /// Where `val` or `var` starts, or the declaration without one.
+    pub binding_start: u32,
     /// The whole parameter declaration: its modifiers and annotations through its type or default.
     /// A diagnostic about the declaration as a whole starts here, which is where kotlinc puts it.
     pub declaration_span: Span,
@@ -1003,14 +1025,9 @@ pub struct AstEnumEntry {
     /// Per-argument name for a NAMED argument (`RED(rgb = 0xFF0000)`), parallel to `args`; `None` for
     /// a positional argument. Lets the lowering reorder named/omitted arguments to constructor order.
     pub arg_names: Vec<Option<String>>,
-    /// Per-entry class-body method overrides (`RED { override fun m() = … }`) — the anonymous subclass
-    /// kotlinc emits as `Enum$RED`. Empty when the entry has no body.
-    pub methods: Vec<FunDecl>,
-    /// Per-entry class-body properties (`RED { val y = … }`) — backing fields + getters on the
-    /// `Enum$RED` subclass. Empty when the entry has none.
-    pub props: Vec<PropDecl>,
-    /// Source-ordered property initializers and `init` blocks of the entry's anonymous subclass.
-    pub init_order: Vec<ClassInit>,
+    /// The class body `RED { … }` wrote: the anonymous subclass of the enum that kotlinc emits as
+    /// `Enum$RED`. Its declaration lives in the arena and is not listed in `File::decls`.
+    pub body: Option<DeclId>,
 }
 
 pub type ClassTypeParameters = crate::types::TypeParameters<Vec<(String, TypeRef)>>;
@@ -1282,35 +1299,6 @@ impl ClassDecl {
     }
 }
 
-/// A class with NO primary constructor names its base class WITHOUT parentheses — `class D : Base {
-/// constructor(): super(…) }` — because the base arguments come from each secondary `super(…)`. The
-/// parser parks every parenless supertype in `supertypes` and promotes only the ones naming a class
-/// declared in the SAME FILE (`fixup_parenless_base_classes`); it cannot see another source file or
-/// a classpath, where a base class and an interface look identical. Semantic callers pass one
-/// origin-neutral `is_base_class` query and get back the supertype that is really the base.
-pub fn parenless_base_supertype(
-    class: &ClassDecl,
-    mut is_base_class: impl FnMut(&str) -> bool,
-) -> Option<&str> {
-    if class.primary_ctor_annotations.is_some() || class.base_class.is_some() {
-        return None;
-    }
-    let delegates_to_super = class.secondary_ctors.iter().any(|constructor| {
-        matches!(
-            constructor.delegation,
-            CtorDelegation::Super(_) | CtorDelegation::None
-        )
-    });
-    if !delegates_to_super {
-        return None;
-    }
-    class
-        .supertypes
-        .iter()
-        .map(|supertype| supertype.name.as_str())
-        .find(|name| is_base_class(name))
-}
-
 /// A primary-constructor init step (source-ordered): a body-property initializer or an `init` block.
 #[derive(Clone, Debug)]
 pub enum ClassInit {
@@ -1331,6 +1319,8 @@ pub struct InitBlockHeader {
 
 #[derive(Clone, Debug)]
 pub struct ExplicitBackingField {
+    /// The `field` keyword.
+    pub keyword: Span,
     pub ty: Option<TypeRef>,
 }
 
@@ -1803,6 +1793,8 @@ pub struct File {
     /// range value or membership test, and the `in`/`!in` a `contains` call (and its negation)
     /// stands for, which marks that call as kotlinc's `IN`/`NOT_IN` origin. Kept sparse.
     pub operator_token_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The `in`/`!in` of each range membership test, whose operator span above is the range's.
+    pub membership_token_spans: crate::fx_hash::HashMap<u32, Span>,
     /// The assignment tokens kotlinc's binary-expression diagnostic positioning searches.
     pub binary_reference_tokens: BinaryReferenceTokens,
     /// Callable references whose classifier receiver was written nullable (`A?::member`). The
@@ -1826,6 +1818,10 @@ pub struct File {
     /// ordinary `Member { receiver: a, name: "foo" }`, but resolver/lowering need the source form for
     /// primitive builtin names where Kotlin treats `a rem b` differently from `a.rem(b)`.
     pub infix_calls: crate::fx_hash::HashSet<u32>,
+    /// `ExprId`s of `Expr::Call`s written with a lambda literal and no value-argument list: `f { … }`
+    /// and `a f { … }`, as opposed to `f() { … }`, `f({ … })` or `a f ({ … })`. A type-argument list
+    /// is not a value-argument list, so `f<T> { … }` is one of them.
+    pub lambda_only_calls: crate::fx_hash::HashSet<u32>,
     /// Explicit type arguments on a call or classifier segment (`Foo<Int>()`, `E<Int>.entries`),
     /// keyed by the expression that owns the written list. Keeping its type references and exact
     /// `<…>` span in one retained value prevents compaction from remapping semantic input while
@@ -1874,6 +1870,9 @@ pub struct File {
     /// stable source range. This transient structural edge is consumed while declaration headers
     /// receive stable identities; it never survives Pass 1 or becomes semantic identity itself.
     pub enum_entry_nested_classifier_owners: crate::fx_hash::HashMap<DeclId, Span>,
+    /// The classifiers that are enum entry bodies. Such a classifier is not a type source can name,
+    /// and the enum constructs it.
+    pub enum_entry_classes: crate::fx_hash::HashSet<DeclId>,
     /// Nested types hoisted out of a local class during its parse, named by the path from that
     /// class (`Local.Inner`). They are requalified with it when it is given its final name.
     pub local_class_nested: crate::fx_hash::HashMap<StmtId, Vec<DeclId>>,
@@ -1960,6 +1959,9 @@ pub struct File {
     /// the start offset of the class's `base_class_span`. The call's access diagnostic is reported
     /// there, apart from the type reference's own.
     pub base_class_callee_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The parenthesized arguments of each supertype written as a constructor call, by the
+    /// supertype's span start.
+    pub supertype_call_spans: crate::fx_hash::HashMap<u32, Span>,
     /// Declared return type of an anonymous function (`fun (…): T = …`), keyed by the desugared
     /// lambda's `ExprId.0`. A block body that ends in `return` has body type `Nothing`, so the checker
     /// must take the function's type from this annotation, not from the (diverging) body value.
@@ -2013,6 +2015,11 @@ pub struct File {
     /// reference retains its complete source spelling and own span until name resolution commits it
     /// to a canonical classifier identity.
     pub type_annotations: crate::fx_hash::HashMap<u32, Vec<AnnotationRef>>,
+    /// The annotations that continue a modifier list: an application's span start to the `@` that
+    /// opened its list. An application with no entry opens its own list.
+    pub annotation_list_continuations: crate::fx_hash::HashMap<u32, u32>,
+    /// Where each type-use annotation is checked for repetition, keyed by its span start.
+    pub type_annotation_repeat_sites: crate::fx_hash::HashMap<u32, TypeAnnotationRepeatSite>,
     /// Argument expressions of the type-use annotations in [`Self::type_annotations`] written with
     /// a non-empty argument list, keyed by the annotation reference's span.
     pub type_annotation_arguments: crate::fx_hash::HashMap<(u32, u32), Vec<ExprId>>,
@@ -2025,6 +2032,11 @@ pub struct File {
     /// [`Self::type_annotations`]: `class C<@Ann T>` annotates the declaration of `T`, not a type use.
     pub declaration_type_parameter_annotations:
         crate::fx_hash::HashMap<u32, Vec<AnnotatedTypeParameter>>,
+    /// The name identifier of each declaration type parameter, in source order, keyed by the exact
+    /// start of the owning declaration's signature like
+    /// [`Self::declaration_type_parameter_annotations`]. kotlinc reports a conflicting type
+    /// parameter there.
+    pub type_parameter_name_spans: crate::fx_hash::HashMap<u32, Vec<crate::diag::Span>>,
     /// The declaring type parameter of each upper bound, keyed by the start of the bound's type
     /// reference: `<T : B>` and `where T : B` both map `B` to the parameter as `<…>` wrote it,
     /// annotations and inline bound included, which is where kotlinc reports about the parameter.
@@ -2081,6 +2093,7 @@ impl File {
         self.empty_call_open_paren_spans = Default::default();
         self.exact_member_name_spans = Default::default();
         self.operator_token_spans = Default::default();
+        self.membership_token_spans = Default::default();
         self.binary_reference_tokens = Default::default();
         self.nullable_callable_ref_receivers = Default::default();
         self.class_literal_references = Default::default();
@@ -2088,6 +2101,7 @@ impl File {
         self.call_has_trailing_lambda = Default::default();
         self.trailing_call_close_paren_ends = Default::default();
         self.infix_calls = Default::default();
+        self.lambda_only_calls = Default::default();
         self.call_type_args = Default::default();
         self.parenthesized_expression_spans = Default::default();
         self.annotation_type_references = Default::default();
@@ -2250,6 +2264,47 @@ impl File {
         id
     }
 
+    /// The declaration of an enum entry's class body.
+    pub fn enum_entry_body(&self, entry: &AstEnumEntry) -> Option<&ClassDecl> {
+        entry.body.map(|declaration| match self.decl(declaration) {
+            Decl::Class(body) => body,
+            Decl::Fun(_) | Decl::Property(_) => unreachable!("an enum-entry body is a class"),
+        })
+    }
+
+    /// The enum class whose entry wrote `body`, and that entry's position.
+    pub fn enum_entry_of_body(&self, body: DeclId) -> (&ClassDecl, usize) {
+        self.decls
+            .iter()
+            .find_map(|&declaration| match self.decl(declaration) {
+                Decl::Class(class) => class
+                    .enum_entries
+                    .iter()
+                    .position(|entry| entry.body == Some(body))
+                    .map(|index| (class, index)),
+                Decl::Fun(_) | Decl::Property(_) => None,
+            })
+            .expect("an entry's body has an enum entry")
+    }
+
+    /// The methods an enum entry's body declares.
+    pub fn enum_entry_methods(&self, entry: &AstEnumEntry) -> &[FunDecl] {
+        self.enum_entry_body(entry)
+            .map_or(&[], |body| body.methods.as_slice())
+    }
+
+    /// The properties an enum entry's body declares.
+    pub fn enum_entry_properties(&self, entry: &AstEnumEntry) -> &[PropDecl] {
+        self.enum_entry_body(entry)
+            .map_or(&[], |body| body.body_props.as_slice())
+    }
+
+    /// The property initializers and `init` blocks of an enum entry's body, in source order.
+    pub fn enum_entry_init_order(&self, entry: &AstEnumEntry) -> &[ClassInit] {
+        self.enum_entry_body(entry)
+            .map_or(&[], |body| body.init_order.as_slice())
+    }
+
     /// Evaluate the narrow AST-only string-constant language shared by lowering and native plugins.
     ///
     /// Keeping this traversal on [`File`] gives both consumers one definition of which syntax is
@@ -2293,7 +2348,7 @@ impl File {
     ) -> bool {
         match self.decl(declaration) {
             Decl::Fun(function) => any_fun_decl_expr(function, predicate),
-            Decl::Class(class) => any_class_decl_expr(class, predicate),
+            Decl::Class(class) => any_class_decl_expr(self, class, predicate),
             Decl::Property(property) => any_property_decl_expr(property, predicate),
         }
     }
@@ -2396,6 +2451,7 @@ impl File {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => fe(*cond) || fe(*then_branch) || else_branch.is_some_and(&mut *fe),
             Expr::Block { stmts, trailing } => {
                 stmts.iter().any(|&s| fs(s)) || trailing.is_some_and(&mut *fe)
@@ -2547,455 +2603,6 @@ fn expr_refs_name_inner(
             &mut |c| expr_refs_name_inner(file, c, names, into_lambdas),
             &mut |s| stmt_refs_name(file, s, names, into_lambdas),
         ),
-    }
-}
-
-// ---- S-expression debug printer (used by parser tests) ---------------------------------------
-
-impl File {
-    pub fn debug_tree(&self) -> String {
-        let mut s = String::new();
-        for &d in &self.decls {
-            self.write_decl(d, &mut s);
-            s.push('\n');
-        }
-        s
-    }
-
-    fn write_decl(&self, id: DeclId, out: &mut String) {
-        match self.decl(id) {
-            Decl::Property(p) => {
-                out.push_str(&format!(
-                    "({} {}",
-                    if p.is_var { "var" } else { "val" },
-                    p.name
-                ));
-                if let Some(t) = &p.ty {
-                    out.push_str(&format!(" :{}", t.name));
-                }
-                out.push(' ');
-                match p.init {
-                    Some(i) => self.write_expr(i, out),
-                    None => out.push_str("<lateinit>"),
-                }
-                out.push(')');
-            }
-            Decl::Class(c) if c.is_interface() => {
-                out.push_str(&format!("(interface {}", c.name));
-                for m in &c.methods {
-                    out.push_str(&format!(" (absfun {})", m.name));
-                }
-                out.push(')');
-            }
-            Decl::Class(c) if c.is_enum() => {
-                out.push_str(&format!("(enum {}", c.name));
-                for e in &c.enum_entries {
-                    out.push_str(&format!(" {}", e.name));
-                }
-                out.push(')');
-            }
-            Decl::Class(c) => {
-                let keyword = match (c.singleton, c.kind) {
-                    (true, _) => "object",
-                    (_, ClassKind::Annotation) => "annotation",
-                    _ => "class",
-                };
-                out.push_str(&format!("({} {}", keyword, c.name));
-                for p in &c.props {
-                    out.push_str(&format!(
-                        " ({} {} {})",
-                        if p.is_var { "var" } else { "val" },
-                        p.name,
-                        p.ty.name
-                    ));
-                }
-                for m in &c.methods {
-                    out.push(' ');
-                    let id = DeclId(u32::MAX); // not arena-backed; render inline
-                    let _ = id;
-                    out.push_str(&format!("(method {}", m.name));
-                    for p in &m.params {
-                        out.push_str(&format!(" (param {} {})", p.name, p.ty.name));
-                    }
-                    if let Some(r) = &m.ret {
-                        out.push_str(&format!(" :{}", r.name));
-                    }
-                    out.push(')');
-                }
-                out.push(')');
-            }
-            Decl::Fun(f) => {
-                out.push_str(&format!("(fun {}", f.name));
-                for p in &f.params {
-                    out.push_str(&format!(" (param {} {})", p.name, p.ty.name));
-                }
-                if let Some(r) = &f.ret {
-                    out.push_str(&format!(" :{}", r.name));
-                }
-                out.push(' ');
-                match &f.body {
-                    FunBody::Expr(e) | FunBody::Block(e) => self.write_expr(*e, out),
-                    FunBody::None => out.push_str("<none>"),
-                }
-                out.push(')');
-            }
-        }
-    }
-
-    fn write_member_name(&self, access: ExprId, out: &mut String) {
-        if let Expr::Member { name, .. } = self.expr(access) {
-            out.push(' ');
-            out.push_str(name);
-        }
-    }
-
-    fn write_safe_index(
-        &self,
-        out: &mut String,
-        label: &str,
-        receiver: ExprId,
-        access: ExprId,
-        indices: &[ExprId],
-    ) {
-        out.push_str(label);
-        self.write_expr(receiver, out);
-        self.write_member_name(access, out);
-        for &index in indices {
-            out.push(' ');
-            self.write_expr(index, out);
-        }
-        out.push(')');
-    }
-
-    fn write_expr(&self, id: ExprId, out: &mut String) {
-        match self.expr(id) {
-            Expr::IntLit(v) => out.push_str(&v.to_string()),
-            Expr::LongLit(v) => out.push_str(&format!("{v}L")),
-            Expr::UIntLit(v) => out.push_str(&format!("{v}u")),
-            Expr::ULongLit(v) => out.push_str(&format!("{v}uL")),
-            Expr::DoubleLit(v) => out.push_str(&format!("{v}d")),
-            Expr::FloatLit(v) => out.push_str(&format!("{v}f")),
-            Expr::BoolLit(b) => out.push_str(if *b { "true" } else { "false" }),
-            Expr::StringLit(s) => out.push_str(&format!("{s:?}")),
-            // A code unit that is not a scalar value (a lone surrogate) has no `char` to print.
-            Expr::CharLit(c) => match char::from_u32(*c as u32) {
-                Some(c) => out.push_str(&format!("'{c}'")),
-                None => out.push_str(&format!("'\\u{c:04X}'")),
-            },
-            Expr::NullLit => out.push_str("null"),
-            Expr::AnnotationArrayLiteral(elements) => {
-                out.push('[');
-                for (index, element) in elements.iter().enumerate() {
-                    if index > 0 {
-                        out.push_str(", ");
-                    }
-                    self.write_expr(*element, out);
-                }
-                out.push(']');
-            }
-            Expr::UnsupportedAnnotationArgument(kind) => {
-                out.push_str(match kind {
-                    UnsupportedAnnotationArgument::NestedAnnotation => {
-                        "<unsupported nested annotation>"
-                    }
-                });
-            }
-            Expr::Name(n) => out.push_str(n),
-            Expr::NotNull { operand } => {
-                out.push_str("(!! ");
-                self.write_expr(*operand, out);
-                out.push(')');
-            }
-            Expr::Elvis { lhs, rhs } => {
-                out.push_str("(?: ");
-                self.write_expr(*lhs, out);
-                out.push(' ');
-                self.write_expr(*rhs, out);
-                out.push(')');
-            }
-            Expr::Throw { operand } => {
-                out.push_str("(throw ");
-                self.write_expr(*operand, out);
-                out.push(')');
-            }
-            Expr::Break { label } => {
-                out.push_str("(break");
-                if let Some(l) = label {
-                    out.push_str(&format!("@{l}"));
-                }
-                out.push(')');
-            }
-            Expr::Continue { label } => {
-                out.push_str("(continue");
-                if let Some(l) = label {
-                    out.push_str(&format!("@{l}"));
-                }
-                out.push(')');
-            }
-            Expr::Return { value, label } => {
-                out.push_str("(return");
-                if let Some(l) = label {
-                    out.push_str(&format!("@{l}"));
-                }
-                if let Some(v) = value {
-                    out.push(' ');
-                    self.write_expr(*v, out);
-                }
-                out.push(')');
-            }
-            Expr::Lambda { params, body } => {
-                out.push_str(&format!(
-                    "(lambda {} ",
-                    if params.is_empty() {
-                        first_lambda_param_or_it(params)
-                    } else {
-                        params.join(",")
-                    }
-                ));
-                self.write_expr(*body, out);
-                out.push(')');
-            }
-            Expr::Index { array, indices } => {
-                out.push_str(if indices.len() == 1 {
-                    "(index "
-                } else {
-                    "(index-multi "
-                });
-                self.write_expr(*array, out);
-                for &i in indices {
-                    out.push(' ');
-                    self.write_expr(i, out);
-                }
-                out.push(')');
-            }
-            Expr::SafeIndex {
-                receiver,
-                access,
-                indices,
-                ..
-            } => {
-                let receiver = *receiver;
-                let access = *access;
-                let indices = indices.clone();
-                self.write_safe_index(out, "(safe-index ", receiver, access, &indices);
-            }
-            Expr::SafeIndexIncDec {
-                receiver,
-                access,
-                indices,
-                prefix,
-                ..
-            } => {
-                let label = if *prefix {
-                    "(safe-index-pre "
-                } else {
-                    "(safe-index-post "
-                };
-                let receiver = *receiver;
-                let access = *access;
-                let indices = indices.clone();
-                self.write_safe_index(out, label, receiver, access, &indices);
-            }
-            Expr::Try {
-                body,
-                catches,
-                finally,
-            } => {
-                out.push_str("(try ");
-                self.write_expr(*body, out);
-                for c in catches {
-                    out.push_str(&format!(" catch {}:{} ", c.name, c.ty.name));
-                    self.write_expr(c.body, out);
-                }
-                if let Some(f) = finally {
-                    out.push_str(" finally ");
-                    self.write_expr(*f, out);
-                }
-                out.push(')');
-            }
-            Expr::Is {
-                operand,
-                ty,
-                negated,
-            } => {
-                out.push_str(if *negated { "(!is " } else { "(is " });
-                self.write_expr(*operand, out);
-                out.push_str(&format!(" {})", ty.name));
-            }
-            Expr::As {
-                operand,
-                ty,
-                nullable,
-            } => {
-                out.push_str(if *nullable { "(as? " } else { "(as " });
-                self.write_expr(*operand, out);
-                out.push_str(&format!(" {})", ty.name));
-            }
-            Expr::InRange {
-                value,
-                start,
-                end,
-                kind,
-                negated,
-            } => {
-                out.push_str(if *negated { "(!in " } else { "(in " });
-                self.write_expr(*value, out);
-                let op = match kind {
-                    RangeKind::Through => "..",
-                    RangeKind::OpenEnd => "..<",
-                    RangeKind::Until => "until",
-                    RangeKind::DownTo => "downTo",
-                };
-                out.push_str(&format!(" {op} "));
-                self.write_expr(*start, out);
-                out.push(' ');
-                self.write_expr(*end, out);
-                out.push(')');
-            }
-            Expr::RangeTo { lo, hi, kind } => {
-                let op = match kind {
-                    RangeKind::Through => "..",
-                    RangeKind::OpenEnd => "..<",
-                    RangeKind::Until => "until",
-                    RangeKind::DownTo => "downTo",
-                };
-                out.push_str(&format!("({op} "));
-                self.write_expr(*lo, out);
-                out.push(' ');
-                self.write_expr(*hi, out);
-                out.push(')');
-            }
-            Expr::IncDec {
-                target,
-                dec,
-                prefix,
-            } => {
-                out.push_str(if *prefix { "(pre" } else { "(post" });
-                out.push_str(if *dec { "-- " } else { "++ " });
-                self.write_expr(*target, out);
-                out.push(')');
-            }
-            Expr::SafeCall {
-                receiver,
-                name,
-                args,
-            } => {
-                out.push_str("(?. ");
-                self.write_expr(*receiver, out);
-                out.push_str(&format!(" {name}"));
-                if let Some(args) = args {
-                    for a in args {
-                        out.push(' ');
-                        self.write_expr(*a, out);
-                    }
-                }
-                out.push(')');
-            }
-            Expr::Template(parts) => {
-                out.push_str("(template");
-                for p in parts {
-                    match p {
-                        TemplatePart::Str(s, ..) => out.push_str(&format!(" {s:?}")),
-                        TemplatePart::Expr(e) => {
-                            out.push(' ');
-                            self.write_expr(*e, out);
-                        }
-                    }
-                }
-                out.push(')');
-            }
-            Expr::Unary { op, operand } => {
-                out.push_str(&format!("({} ", unop(*op)));
-                self.write_expr(*operand, out);
-                out.push(')');
-            }
-            Expr::Binary { op, lhs, rhs, .. } => {
-                out.push_str(&format!("({} ", binop(*op)));
-                self.write_expr(*lhs, out);
-                out.push(' ');
-                self.write_expr(*rhs, out);
-                out.push(')');
-            }
-            Expr::Member { receiver, name } => {
-                out.push_str("(. ");
-                self.write_expr(*receiver, out);
-                out.push_str(&format!(" {name})"));
-            }
-            Expr::ExtensionAccess { receiver, callable } => {
-                out.push_str("(.invoke ");
-                self.write_expr(*receiver, out);
-                out.push(' ');
-                self.write_expr(*callable, out);
-                out.push(')');
-            }
-            Expr::Call { callee, args } => {
-                out.push_str("(call ");
-                self.write_expr(*callee, out);
-                for a in args {
-                    out.push(' ');
-                    self.write_expr(*a, out);
-                }
-                out.push(')');
-            }
-            Expr::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => {
-                out.push_str("(if ");
-                self.write_expr(*cond, out);
-                out.push(' ');
-                self.write_expr(*then_branch, out);
-                if let Some(e) = else_branch {
-                    out.push(' ');
-                    self.write_expr(*e, out);
-                }
-                out.push(')');
-            }
-            Expr::When { subject, arms, .. } => {
-                out.push_str("(when");
-                if let Some(s) = subject {
-                    out.push(' ');
-                    self.write_expr(*s, out);
-                }
-                for arm in arms {
-                    out.push_str(" (arm");
-                    for cnd in &arm.conditions {
-                        out.push(' ');
-                        self.write_expr(cnd.expression(), out);
-                    }
-                    if arm.conditions.is_empty() {
-                        out.push_str(" else");
-                    }
-                    if let Some(guard) = arm.guard {
-                        out.push_str(" if ");
-                        self.write_expr(guard, out);
-                    }
-                    out.push_str(" => ");
-                    self.write_expr(arm.body, out);
-                    out.push(')');
-                }
-                out.push(')');
-            }
-            Expr::Block { stmts, trailing } => {
-                out.push_str("(block");
-                for s in stmts {
-                    out.push(' ');
-                    self.write_stmt(*s, out);
-                }
-                if let Some(e) = trailing {
-                    out.push_str(" =>");
-                    self.write_expr(*e, out);
-                }
-                out.push(')');
-            }
-            Expr::CallableRef { receiver, name } => {
-                if let Some(r) = receiver {
-                    self.write_expr(*r, out);
-                }
-                out.push_str(&format!("::{name}"));
-            }
-        }
     }
 }
 

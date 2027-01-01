@@ -46,6 +46,8 @@ pub(super) struct LocalDeclarations {
     /// Specialized suspend lambdas regenerated into a caller. The caller references them without
     /// an `InnerClasses` row; the class itself and classes it encloses still list the row.
     call_sites: Rc<crate::fx_hash::HashSet<String>>,
+    /// The rows that lead their qualified name, ahead of pool order.
+    leading: Rc<LeadingRows>,
     /// Runtime capture holders referenced only by instructions copied from an inline declaration,
     /// by the physical caller class that received those instructions. The copied instruction does
     /// not replay the declaration class's `visitInnerClass` event.
@@ -58,6 +60,16 @@ pub(super) struct LocalDeclarations {
     /// This writer's rows whose qualified names tie, by group: kotlinc lists them in the order
     /// its pool met their classes, which is known only once the pool is laid out.
     tied: Vec<Vec<String>>,
+}
+
+/// Among the rows of one qualified name kotlinc lists the continuation classes first, then the
+/// launcher class of a `suspend fun main`, then the rest in the order its pool met them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LeadingRows {
+    /// The internal names of the file's continuation classes.
+    pub continuations: HashSet<String>,
+    /// The launcher class's internal name, when the file has one.
+    pub launcher: Option<String>,
 }
 
 /// Table orders already computed for one file's writers.
@@ -77,6 +89,23 @@ pub struct TableOrders {
 pub(super) struct TiedInnerRows {
     pub(super) rows: Vec<u16>,
     pub(super) declarations: Vec<u16>,
+    /// The group's continuation rows and launcher row, which lead it in that order.
+    pub(super) continuations: Vec<u16>,
+    pub(super) launcher: Option<u16>,
+}
+
+/// Bring the continuation rows of `group`, then its launcher row, ahead of the others, each kind
+/// keeping the order it had.
+pub(super) fn lead_group<T>(
+    group: &mut [T],
+    is_continuation: impl Fn(&T) -> bool,
+    is_launcher: impl Fn(&T) -> bool,
+) {
+    group.sort_by_key(|row| match (is_continuation(row), is_launcher(row)) {
+        (true, _) => 0,
+        (false, true) => 1,
+        (false, false) => 2,
+    });
 }
 
 struct TableOrder {
@@ -231,6 +260,12 @@ impl ClassWriter {
     pub fn set_reference_only_declared(&mut self, classes: Rc<HashSet<String>>) {
         if let InnerClassTable::Referenced(own) = &mut self.inner_class_table {
             own.reference_only_declared = classes;
+        }
+    }
+
+    pub fn set_leading_rows(&mut self, leading: Rc<LeadingRows>) {
+        if let InnerClassTable::Referenced(own) = &mut self.inner_class_table {
+            own.leading = leading;
         }
     }
 
@@ -526,7 +561,7 @@ impl ClassWriter {
                 })
                 .collect();
             let own_orders = own_source_orders(local, &self.internal_name);
-            let ordered = declaration_order(rows, &local.declaring, &own_orders);
+            let ordered = declaration_order(rows, &local.declaring, &own_orders, &local.leading);
             if tied {
                 let groups = tied_groups(&ordered, &local.declaring);
                 self.inner_class_candidates =
@@ -578,7 +613,18 @@ impl ClassWriter {
                     })
                     .collect::<Vec<_>>();
                 declarations.sort_by_key(|(order, _)| **order);
+                let continuations = group
+                    .iter()
+                    .filter(|inner| local.leading.continuations.contains(*inner))
+                    .filter_map(|inner| self.cp.lookup_class(inner))
+                    .collect();
+                let launcher = group
+                    .iter()
+                    .find(|inner| Some(*inner) == local.leading.launcher.as_ref())
+                    .and_then(|inner| self.cp.lookup_class(inner));
                 TiedInnerRows {
+                    continuations,
+                    launcher,
                     rows: group
                         .iter()
                         .filter_map(|inner| self.cp.lookup_class(inner))
@@ -657,6 +703,7 @@ fn declaration_order(
     mut rows: Vec<(String, usize, Rc<InnerClassSpec>)>,
     declaring: &HashMap<String, String>,
     source_orders: &HashMap<String, u32>,
+    leading: &LeadingRows,
 ) -> Vec<(String, usize, Rc<InnerClassSpec>)> {
     rows.sort_by(|(key, rank, _), (other_key, other_rank, _)| {
         key.cmp(other_key).then(rank.cmp(other_rank))
@@ -678,6 +725,13 @@ fn declaration_order(
         for (&place, declaration) in places.iter().zip(declarations) {
             rows[place] = declaration;
         }
+    }
+    for group in rows.chunk_by_mut(|(key, _, _), (other, _, _)| key == other) {
+        lead_group(
+            group,
+            |(_, _, spec)| leading.continuations.contains(&spec.inner),
+            |(_, _, spec)| leading.launcher.as_ref() == Some(&spec.inner),
+        );
     }
     let by_inner: HashMap<&str, usize> = rows
         .iter()
@@ -765,7 +819,8 @@ fn qualified_names(rows: &[Rc<InnerClassSpec>], paths: &HashMap<String, String>)
 #[cfg(test)]
 mod tests {
     use super::{
-        declaration_order, tied_groups, HashMap, HashSet, InnerClassSpec, Rc, TableOrders,
+        declaration_order, tied_groups, HashMap, HashSet, InnerClassSpec, LeadingRows, Rc,
+        TableOrders,
     };
     use crate::jvm::classfile::{
         ClassWriter, InnerClassDetails, InnerClassResolver, ACC_FINAL, ACC_PUBLIC, ACC_STATIC,
@@ -910,10 +965,15 @@ mod tests {
         let rows = vec![row("z", "Parent"), row("a", "Child"), row("m", "Unrelated")];
         let declaring = HashMap::from_iter([("Child".to_string(), "Parent".to_string())]);
 
-        let ordered = declaration_order(rows, &declaring, &HashMap::default())
-            .into_iter()
-            .map(|(_, _, spec)| spec.inner.clone())
-            .collect::<Vec<_>>();
+        let ordered = declaration_order(
+            rows,
+            &declaring,
+            &HashMap::default(),
+            &LeadingRows::default(),
+        )
+        .into_iter()
+        .map(|(_, _, spec)| spec.inner.clone())
+        .collect::<Vec<_>>();
 
         assert_eq!(ordered, ["Unrelated", "Parent", "Child"]);
     }
@@ -930,15 +990,20 @@ mod tests {
         }
         let declaring = HashMap::from_iter([("Child".to_string(), "First".to_string())]);
         let orders = HashMap::from_iter([("First".to_string(), 1), ("Second".to_string(), 2)]);
-        let ordered = declaration_order(rows.clone(), &declaring, &orders)
+        let ordered = declaration_order(rows.clone(), &declaring, &orders, &LeadingRows::default())
             .into_iter()
             .map(|(_, _, spec)| spec.inner.clone())
             .collect::<Vec<_>>();
         assert_eq!(ordered, ["First", "Child", "Second"]);
-        let referenced = declaration_order(rows, &HashMap::default(), &HashMap::default())
-            .into_iter()
-            .map(|(_, _, spec)| spec.inner.clone())
-            .collect::<Vec<_>>();
+        let referenced = declaration_order(
+            rows,
+            &HashMap::default(),
+            &HashMap::default(),
+            &LeadingRows::default(),
+        )
+        .into_iter()
+        .map(|(_, _, spec)| spec.inner.clone())
+        .collect::<Vec<_>>();
         assert_eq!(referenced, ["Second", "Child", "First"]);
     }
 
@@ -950,10 +1015,15 @@ mod tests {
             ("Intermediate".to_string(), "Root".to_string()),
         ]);
 
-        let ordered = declaration_order(rows, &declaring, &HashMap::default())
-            .into_iter()
-            .map(|(_, _, spec)| spec.inner.clone())
-            .collect::<Vec<_>>();
+        let ordered = declaration_order(
+            rows,
+            &declaring,
+            &HashMap::default(),
+            &LeadingRows::default(),
+        )
+        .into_iter()
+        .map(|(_, _, spec)| spec.inner.clone())
+        .collect::<Vec<_>>();
 
         assert_eq!(ordered, ["Root", "Child"]);
     }

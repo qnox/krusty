@@ -31,9 +31,10 @@ pub(crate) fn selected_default_callable(base: &FunctionInfo) -> Option<LibraryCa
     };
     let mut callable = base.callable.clone();
     callable.owner = realization.owner;
-    callable.physical_name = (realization.name != callable.name).then(|| realization.name.clone());
-    callable.descriptor = realization.descriptor.clone();
-    callable.physical_params = realization.real_params.clone();
+    callable.physical_name =
+        (realization.name != callable.name).then(|| realization.name.clone().into());
+    callable.descriptor = realization.descriptor.clone().into();
+    callable.physical_params = realization.real_params.clone().into();
     callable.physical_ret = realization.ret;
     callable.suspend = realization.suspend;
     callable.default_call = true;
@@ -379,6 +380,9 @@ impl<'a> SymbolResolver<'a> {
                 }
             }
         }
+        // A result-only formal bounded by a receiver or argument formal (`V1 : V` of
+        // `Map.getValue`) has no other solution than that bound.
+        complete_dependency_instantiated_bound_bindings(&semantic, &mut bindings, type_args);
         if selected.is_extension() || expected_result.is_some() {
             complete_bottom_constraint_bindings(&semantic, &mut bindings, type_args.len());
         }
@@ -478,13 +482,13 @@ impl<'a> SymbolResolver<'a> {
             };
             merge_specialized_return(provider, inferred)
         };
-        ReceiverFunctionSelection::Selected(SelectedReceiverFunction {
+        ReceiverFunctionSelection::Selected(Box::new(SelectedReceiverFunction {
             function: Box::new(selected),
             params,
             ret,
             applied_receiver,
             bindings,
-        })
+        }))
     }
 }
 
@@ -496,6 +500,34 @@ pub(crate) fn has_bare_bounded_formal_parameter(signature: &GenericSig) -> bool 
         .params
         .iter()
         .any(|parameter| unwrap_bare_formal_bound(*parameter, signature, &unbound).is_some())
+}
+
+/// Whether a call of `spelling` has a candidate with a bare bounded formal parameter, among the
+/// accessible top-level callables or the members of any of `receivers`.
+pub(crate) fn call_has_bare_bounded_candidate(
+    resolver: &SymbolResolver<'_>,
+    spelling: &str,
+    receivers: impl IntoIterator<Item = Ty>,
+) -> bool {
+    let has_bare = |candidate: &crate::libraries::FunctionInfo| {
+        candidate
+            .generic_sig
+            .as_ref()
+            .is_some_and(has_bare_bounded_formal_parameter)
+    };
+    resolver
+        .accessible_top_level_candidates(spelling)
+        .iter()
+        .any(has_bare)
+        || receivers.into_iter().any(|receiver| {
+            resolver
+                .receiver_callables(receiver, spelling)
+                .into_parts()
+                .0
+                .overloads
+                .iter()
+                .any(has_bare)
+        })
 }
 
 /// A callee-owned bare type-parameter formal (`destination: C` with `C : MutableCollection<in T>`,

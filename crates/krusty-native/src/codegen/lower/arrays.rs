@@ -21,6 +21,27 @@ pub(super) const ELEMENTS: i64 = 16;
 /// Where the length sits inside that header.
 const LENGTH: i32 = 8;
 
+/// The byte offset of element `index` past the array's header, as a 64-bit address component.
+///
+/// The index is inside the array, so it is non-negative and widening it unsigned is exact. The
+/// scaling happens after the widening: scaled in 32 bits, the offset of an element past the first
+/// `2^31 / stride` of a large array would wrap and address memory before it.
+///
+/// An element width is a power of two, and that scaling is a shift: an instruction selector folds
+/// a shifted index into the access's addressing mode, where a multiplication stays an instruction
+/// of its own before every load and store.
+fn element_offset(builder: &mut FunctionBuilder<'_>, index: Value, stride: u32) -> Value {
+    let index = builder.ins().uextend(types::I64, index);
+    if stride.is_power_of_two() {
+        return match stride.trailing_zeros() {
+            0 => index,
+            shift => builder.ins().ishl_imm_u(index, i64::from(shift)),
+        };
+    }
+    let stride = builder.ins().iconst(types::I64, i64::from(stride));
+    builder.ins().imul(index, stride)
+}
+
 /// The runtime type and element stride for an array type, or the decline naming it.
 pub(super) fn array_type(array: Ty) -> Result<(&'static str, u32), Unsupported> {
     if array.non_null().is_reference_array() {
@@ -71,13 +92,6 @@ pub(super) struct Shape {
     pub(super) stored: Ty,
 }
 
-/// Whether an element access proves its index against the array's length.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum IndexCheck {
-    Checked,
-    Unchecked,
-}
-
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     pub(super) fn array_shape(&mut self, array: Ty) -> Result<Shape, Unsupported> {
         let (symbol, stride) = array_type(array)?;
@@ -118,25 +132,22 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: Value,
         stride: u32,
     ) -> Result<Value, Unsupported> {
-        self.checked_element_address(array, index, stride, IndexCheck::Checked)
+        self.checked_element_address(array, index, stride, IrIndexCheck::Required)
     }
 
-    /// The address of one element; with [`IndexCheck::Unchecked`] the caller has guaranteed the
+    /// The address of one element; with [`IrIndexCheck::Proven`] the caller has guaranteed the
     /// index is inside the array and no bounds test is emitted.
     fn checked_element_address(
         &mut self,
         array: Value,
         index: Value,
         stride: u32,
-        check: IndexCheck,
+        check: IrIndexCheck,
     ) -> Result<Value, Unsupported> {
-        if check == IndexCheck::Checked {
+        if check == IrIndexCheck::Required {
             self.bounds_check(array, index)?;
         }
-        let stride = self.builder.ins().iconst(types::I32, i64::from(stride));
-        let offset = self.builder.ins().imul(index, stride);
-        // The index is inside the array, so it is non-negative: widening it unsigned is exact.
-        let offset = self.builder.ins().uextend(types::I64, offset);
+        let offset = element_offset(self.builder, index, stride);
         let start = self.builder.ins().iconst(types::I64, ELEMENTS);
         let base = self.builder.ins().iadd(array, start);
         Ok(self.builder.ins().iadd(base, offset))
@@ -148,24 +159,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .ins()
             .load(types::I32, trusted(), array, LENGTH);
         // Unsigned: a negative index is a very large one, so one comparison covers both ends.
-        let inside = self
+        let outside = self
             .builder
             .ins()
-            .icmp(IntCC::UnsignedLessThan, index, length);
-        let fail = self.builder.create_block();
-        let proceed = self.builder.create_block();
-        self.builder.ins().brif(inside, proceed, &[], fail, &[]);
-
-        self.continue_in(fail);
-        self.runtime_call(
-            "kt_index_out_of_bounds",
-            &[Ty::Int, Ty::Int],
-            Ty::Unit,
-            &[index, length],
-        )?;
-        self.builder.ins().trap(TrapCode::unwrap_user(3));
-
-        self.continue_in(proceed);
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, index, length);
+        let (branch, passed) =
+            self.fail_if(outside, CheckFailure::IndexOutOfBounds, &[index, length])?;
+        let fact = dominated_checks::Fact::InBounds { array, index };
+        self.checks.record(branch, fact, passed);
         Ok(())
     }
 
@@ -326,7 +327,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: u32,
         index: u32,
         ret: Ty,
-        check: IndexCheck,
+        check: IrIndexCheck,
     ) -> Result<Option<Value>, Unsupported> {
         let (array, shape) = self.array_of(receiver)?;
         let index = self.coerce(index, Ty::Int)?;
@@ -350,7 +351,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: u32,
         index: u32,
         value: u32,
-        check: IndexCheck,
+        check: IrIndexCheck,
     ) -> Result<Option<Value>, Unsupported> {
         let (array, shape) = self.array_of(receiver)?;
         let index = self.coerce(index, Ty::Int)?;
@@ -378,5 +379,54 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             array,
             LENGTH,
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cranelift_codegen::ir::{types, Function, InstBuilder, Opcode};
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+
+    use super::element_offset;
+
+    /// What computes the offset of an element `stride` wide, with the width of each result.
+    fn scaling(stride: u32) -> Vec<(Opcode, types::Type)> {
+        let mut function = Function::new();
+        let mut context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut function, &mut context);
+        let entry = builder.create_block();
+        builder.switch_to_block(entry);
+        let index = builder.ins().iconst(types::I32, 0x4000_0000);
+        let offset = element_offset(&mut builder, index, stride);
+        builder.ins().return_(&[offset]);
+
+        function
+            .layout
+            .block_insts(entry)
+            .map(|inst| (function.dfg.insts[inst].opcode(), inst))
+            .filter(|(opcode, _)| !matches!(opcode, Opcode::Iconst | Opcode::Return))
+            .map(|(opcode, inst)| {
+                let result = function.dfg.first_result(inst);
+                (opcode, function.dfg.value_type(result))
+            })
+            .collect()
+    }
+
+    /// The scaling must happen in 64 bits: scaled in 32, the offset wraps for an element beyond
+    /// the first `2^31 / stride` of a large array, and the access would land before the array.
+    #[test]
+    fn element_offset_scales_after_widening() {
+        for stride in [2, 4, 8] {
+            assert_eq!(
+                scaling(stride),
+                [(Opcode::Uextend, types::I64), (Opcode::Ishl, types::I64)],
+                "{stride}"
+            );
+        }
+        assert_eq!(scaling(1), [(Opcode::Uextend, types::I64)]);
+        assert_eq!(
+            scaling(12),
+            [(Opcode::Uextend, types::I64), (Opcode::Imul, types::I64)]
+        );
     }
 }

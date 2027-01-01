@@ -595,6 +595,103 @@ impl Checker<'_> {
         (keyword.lo != 0).then_some(keyword)
     }
 
+    pub(super) fn select_source_constructor(
+        &self,
+        scope: &CheckerScope<'_>,
+        arguments: &CtorDelegationCall,
+        candidates: &[CtorDelegationCandidate],
+        equate_unresolved: bool,
+    ) -> SourceConstructorSelection {
+        let partial = arguments
+            .args
+            .iter()
+            .map(|argument| {
+                (!(matches!(self.file.expr(*argument), Expr::CallableRef { .. })
+                    || self.file.yields_lambda_literal(*argument)))
+                .then_some(self.expr_types[argument.0 as usize])
+            })
+            .collect::<Vec<_>>();
+        let names = arguments
+            .names
+            .iter()
+            .any(Option::is_some)
+            .then_some(arguments.names.as_slice());
+        let mut rejected = Vec::new();
+        let mut scored = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(candidate_index, candidate)| {
+                let mut rejection = ConstructorCandidateRejection::new(candidate_index);
+                let Some(selected) = self.match_ctor_delegation_candidate(
+                    scope,
+                    arguments,
+                    candidate,
+                    &mut rejection,
+                ) else {
+                    rejected.push(rejection);
+                    return None;
+                };
+                let params = candidate.target.params();
+                let call_sig = CallSig::source(
+                    candidate.param_names.clone(),
+                    candidate.defaults.clone(),
+                    params
+                        .iter()
+                        .map(|parameter| match parameter.non_null().kind() {
+                            TyKind::Fun(function) => function.params.clone(),
+                            _ => Vec::new(),
+                        })
+                        .collect(),
+                    candidate.lambda_receivers.clone(),
+                    params
+                        .iter()
+                        .map(|parameter| match parameter.non_null().kind() {
+                            TyKind::Fun(function) => function.context_count,
+                            _ => 0,
+                        })
+                        .collect(),
+                    required_arity(params.len(), &candidate.defaults),
+                    candidate.vararg,
+                );
+                let contextual = self.contextual_call_shape(
+                    scope,
+                    params,
+                    &call_sig,
+                    candidate.context_count,
+                    names,
+                )?;
+                let rank = call_applicability::score(
+                    self,
+                    scope,
+                    &contextual.params,
+                    &contextual.call_sig,
+                    ArgSlots {
+                        args: &arguments.args,
+                        partial_arg_tys: &partial,
+                        arg_names: names,
+                        trailing_lambda: arguments.trailing_lambda,
+                    },
+                )
+                .map_or((0, std::cmp::Reverse(0), true), |score| score.rank);
+                Some(source_constructors::ScoredSourceConstructor {
+                    low_priority: candidate.low_priority,
+                    rank,
+                    index: candidate_index,
+                    resolved: selected,
+                })
+            })
+            .collect::<Vec<_>>();
+        // Kotlin ranks an inaccessible constructor below every accessible applicable one; it is
+        // selected, and then reported, only when nothing accessible applies.
+        if scored.iter().any(|scored| candidates[scored.index].visible) {
+            scored.retain(|scored| candidates[scored.index].visible);
+        }
+        if equate_unresolved {
+            source_constructors::equate_unresolved_constructor_scores(&mut scored);
+        }
+        self.choose_scored_source_constructor(arguments, candidates, scored, rejected)
+    }
+
     /// Pick the constructor overload a delegation or construction call resolved to.
     ///
     /// The delegating constructor is an ordinary candidate. A `String` parameter forwarded to
@@ -816,7 +913,7 @@ impl Checker<'_> {
             .get(slot)
             .copied()
             .unwrap_or_else(|| constructor_parameter_constraint(expected));
-        let lambda_literal = matches!(self.file.expr(argument), Expr::Lambda { .. });
+        let lambda_literal = self.file.yields_lambda_literal(argument);
         let fits = self.constructor_argument_fits(scope, argument, expected, actual, constraint);
         let mismatch = if (lambda_literal || actual != Ty::Error) && !fits {
             let implicit_integer_coercion = self.implicit_integer_coercion_applies(
@@ -858,6 +955,37 @@ impl Checker<'_> {
         Some(CheckedConstructorArgument { expected, mismatch })
     }
 
+    /// A generic class-typed constructor parameter admits an argument whose owner is a subtype of
+    /// the parameter owner. A Java collection is published as the mutable face under platform
+    /// nullability (`MutableCollection<E>!`); the argument may be the read-only face (`List`
+    /// reaches `Collection`, the platform upper bound). A Kotlin `MutableCollection<T>` parameter
+    /// has no platform mark and does not accept that read-only face.
+    pub(super) fn generic_constructed_argument_reaches(
+        &self,
+        parameter: Ty,
+        actual_owner: TypeName,
+        expected_owner: TypeName,
+    ) -> bool {
+        if self.obj_name_is_subtype(actual_owner, expected_owner) {
+            return true;
+        }
+        // `@NotNull List<T>` is `(Mutable)List<T!>`: flexible in mutability alone.
+        let mutability_flexible = matches!(
+            parameter.non_null_keeping_mutability().kind(),
+            TyKind::MutabilityFlexible(_)
+        );
+        if !parameter.is_platform_nullable() && !mutability_flexible {
+            return false;
+        }
+        let upper = <Self as crate::assignable::TypeOracle>::platform_flexible_upper_bound(
+            self,
+            parameter.non_null(),
+        );
+        upper.obj_internal().is_some_and(|upper_owner| {
+            upper_owner != expected_owner && self.obj_name_is_subtype(actual_owner, upper_owner)
+        })
+    }
+
     /// Whether one mapped constructor argument fits its parameter. The success path and an excess
     /// call that still mapped a prefix share this predicate.
     fn constructor_argument_fits(
@@ -868,7 +996,7 @@ impl Checker<'_> {
         actual: Ty,
         constraint: ConstructorParameterConstraint,
     ) -> bool {
-        let lambda_literal = matches!(self.file.expr(argument), Expr::Lambda { .. });
+        let lambda_literal = self.file.yields_lambda_literal(argument);
         self.sam_argument_fits(scope, expected, actual, argument)
             || match constraint {
                 // A lambda literal must first land in a FUNCTION slot; its actual type is contextual
@@ -876,7 +1004,7 @@ impl Checker<'_> {
                 // constructor matcher, makes primary/secondary and file/module/classpath delegation
                 // agree instead of teaching the class-header path a private lambda exception.
                 ConstructorParameterConstraint::Concrete if lambda_literal => {
-                    expected.non_null().is_fun() || self.semantic_sam_signature(expected).is_some()
+                    self.parameter_admits_function_value(expected)
                 }
                 // A numeric argument reaches another primitive slot the same way it does at a function
                 // call (`L(b: Long)` accepts `L(1)`): the emit site inserts the conversion. Subtyping

@@ -65,6 +65,8 @@ enum Member {
     DeleteAt,
     Length,
     Get,
+    /// `set(index, value)`: one unit in use replaced.
+    Set,
     /// `setLength(newLength)`: a shorter count drops units, a longer one appends NUL units.
     SetLength,
     /// `toString()`: the units in use, as a string.
@@ -80,6 +82,8 @@ enum Inserted {
     Rendered,
     /// A `CharArray`, inserted as the characters it holds.
     Chars,
+    /// A `CharSequence?`, which the target's stdlib renders or copies after checking the index.
+    CharSequence,
 }
 
 /// The overload of `insert(Int, value)` whose `value` parameter is `param`. An array other than a
@@ -88,6 +92,9 @@ fn inserted(param: Ty) -> Option<Inserted> {
     match param.array_elem() {
         Some(Ty::Char) => Some(Inserted::Chars),
         Some(_) => None,
+        None if matches!(param.kind(), TyKind::Nullable(inner) if is_char_sequence(inner)) => {
+            Some(Inserted::CharSequence)
+        }
         None => Some(Inserted::Rendered),
     }
 }
@@ -139,6 +146,7 @@ fn member(fact: &BackendCallableFact) -> Option<Member> {
         ("deleteAt", [Ty::Int]) if fact.ret == builder_type() => Some(Member::DeleteAt),
         ("<get-length>", []) if fact.ret == Ty::Int => Some(Member::Length),
         ("get", [Ty::Int]) if fact.ret == Ty::Char => Some(Member::Get),
+        ("set", [Ty::Int, Ty::Char]) if fact.ret == Ty::Unit => Some(Member::Set),
         ("reverse", []) if fact.ret == builder_type() => Some(Member::Reverse),
         ("setLength", [Ty::Int]) if fact.ret == Ty::Unit => Some(Member::SetLength),
         ("toString", []) if fact.ret == Ty::String => Some(Member::ToString),
@@ -233,6 +241,7 @@ impl Body<'_> {
             append_char,
             length,
             get,
+            set,
             insert_string,
             delete_at,
             reverse,
@@ -243,6 +252,7 @@ impl Body<'_> {
             builders.append_char,
             builders.length,
             builders.get,
+            builders.set,
             builders.insert_string,
             builders.delete_at,
             builders.reverse,
@@ -306,6 +316,9 @@ impl Body<'_> {
             (Member::AppendRangeOf(declared), [value, start, end]) => {
                 self.append_range(declared, *value, *start, *end)?;
             }
+            (Member::Insert(Inserted::CharSequence), [index, value]) => {
+                self.insert_char_sequence(fact.params[1], *index, *value)?;
+            }
             (Member::Insert(kind), [index, value]) => {
                 // Both operands are evaluated, in order, before `insert` checks its index, which
                 // lies within `0..=length` or throws before the value is rendered.
@@ -324,7 +337,7 @@ impl Body<'_> {
                             &[*value],
                         )?;
                     }
-                    Inserted::Rendered => {
+                    Inserted::Rendered | Inserted::CharSequence => {
                         self.value(*value, fact.params[1])?;
                         self.stacked_string_of(fact.params[1])?;
                     }
@@ -401,8 +414,118 @@ impl Body<'_> {
                 self.throw_unless_index_below()?;
                 self.code.local_get(builder).local_get(offset).call(get);
             }
+            (Member::Set, [index, value]) => {
+                // `StringBuilder.set` throws for an index outside the units in use; both operands
+                // are evaluated first.
+                let (builder, offset, unit) = (
+                    self.local(REFERENCE),
+                    self.local(ValType::I32),
+                    self.local(ValType::I32),
+                );
+                self.code.local_set(builder);
+                self.value(*index, Ty::Int)?;
+                self.code.local_set(offset);
+                self.value(*value, Ty::Char)?;
+                self.code.local_set(unit);
+                self.code.local_get(offset).local_get(builder).call(length);
+                self.throw_unless_index_below()?;
+                self.code
+                    .local_get(builder)
+                    .local_get(offset)
+                    .local_get(unit)
+                    .call(set);
+            }
             _ => return Err("a StringBuilder call with malformed operands".into()),
         }
+        Ok(())
+    }
+
+    /// `insert(index, value: CharSequence?)` on the builder on the stack, leaving the builder. A
+    /// target that copies units reads the length, checks the index, checks the range against a
+    /// second read and then reads each unit; the other checks the index and renders.
+    fn insert_char_sequence(
+        &mut self,
+        param: Ty,
+        index: u32,
+        value: u32,
+    ) -> Result<(), Unsupported> {
+        self.record_char_sequence_reads(false)?;
+        let by_index = self.runtime.char_sequence_appends.reads_by_index();
+        let builders = &self.runtime.string_builders;
+        let (length, insert_string) = (builders.length, builders.insert_string);
+        let (builder, offset) = (self.local(REFERENCE), self.local(ValType::I32));
+        let sequence = self.local(REFERENCE);
+        self.code.local_set(builder);
+        self.value(index, Ty::Int)?;
+        self.code.local_set(offset);
+        self.value(value, param)?;
+        self.code.local_set(sequence);
+        let end = self.local(ValType::I32);
+        if by_index {
+            // `insert(index, value)` passes `value.length` on before anything is checked.
+            let sequence_length = self
+                .runtime
+                .char_sequence_length(self.module)
+                .ok_or("an insert of a `CharSequence` without its checked `length`")?;
+            self.code
+                .local_get(sequence)
+                .ref_is_null()
+                .if_(BlockType::Empty)
+                .else_()
+                .local_get(sequence)
+                .call(sequence_length)
+                .local_set(end)
+                .end();
+        }
+        self.code
+            .local_get(offset)
+            .local_get(builder)
+            .call(length)
+            .i32_const(1)
+            .op(ADD32);
+        self.throw_unless_index_below()?;
+        if !by_index {
+            self.code
+                .local_get(builder)
+                .local_get(offset)
+                .local_get(sequence);
+            self.stacked_string_of(param)?;
+            self.code.call(insert_string).drop_().local_get(builder);
+            return Ok(());
+        }
+        let string = HeapType::Concrete(self.runtime.string);
+        // A string, or `null`, is inserted whole.
+        self.code
+            .local_get(sequence)
+            .ref_test(true, string)
+            .if_(BlockType::Empty)
+            .local_get(builder)
+            .local_get(offset)
+            .local_get(sequence)
+            .ref_cast(true, string)
+            .call(insert_string)
+            .drop_()
+            .else_();
+        // The second read bounds `0..end`, which only a length that changed in between fails.
+        let (start, size) = (self.local(ValType::I32), self.local(ValType::I32));
+        let sequence_length = self
+            .runtime
+            .char_sequence_length(self.module)
+            .ok_or("an insert of a `CharSequence` without its checked `length`")?;
+        self.code
+            .local_get(sequence)
+            .call(sequence_length)
+            .local_set(size);
+        self.check_bounds_indexes(start, end, size)?;
+        let insert = self.runtime.insert_char_sequence(self.module)?;
+        self.code
+            .local_get(builder)
+            .local_get(offset)
+            .local_get(sequence)
+            .local_get(end)
+            .call(insert)
+            .end()
+            .local_get(builder);
         Ok(())
     }
 
