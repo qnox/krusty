@@ -20,6 +20,9 @@ copyright or SPDX line, or a `Third-party:` marker, and its path is missing from
 | Arm optimized-routines `exp`, `expf`, `log`, `logf`, `log2`, `log2f`, `pow`, `powf` and their tables, taken from musl 1.2.5 | `crates/krusty-native/runtime/krusty_math_{exp,expf,log,logf,log2,pow,powf,data}.c`, `crates/krusty-native/runtime/krusty_math.h` | MIT (Arm), MIT (musl) | yes |
 | fdlibm `atan`, `atan2` (FreeBSD msun) | `crates/krusty-native/runtime/krusty_math_atan.c` | Sun fdlibm notice | yes |
 | fdlibm `log10`, `log1p`, `expm1`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` (netlib), their float versions (newlib 4.4.0) | `crates/krusty-native/runtime/krusty_math_{log10,log1p,expm1,hyperbolic,inverse_hyperbolic}.c` | Sun fdlibm notice | yes |
+| CORE-MATH `sin`, `cos`, `tan`, `asin`, `acos`, taken from the `core-math-sys` crate 1.4.0 | `crates/krusty-native/runtime/krusty_math_{trigonometry,trigonometry_data,asin_acos}.c`, `crates/krusty-native/runtime/krusty_math_trigonometry.h` | MIT | yes |
+| Arm optimized-routines `sinf`, `cosf` and fdlibm `tanf`, taken from newlib 4.4.0 | `crates/krusty-native/runtime/krusty_math_trigonometryf.c` | BSD-3-Clause (Arm), Sun fdlibm notice | yes |
+| fdlibm `asinf`, `acosf`, `atanf`, `atan2f`, `remainder`, `remainderf`, taken from newlib 4.4.0 | `crates/krusty-native/runtime/krusty_math_{inverse_trigonometryf,exact}.c` | Sun fdlibm notice | yes |
 | CORE-MATH `cbrt`, by way of the Rust `libm` crate 0.2.15, and FreeBSD msun `cbrtf`, taken from musl 1.2.5 | `crates/krusty-native/runtime/krusty_math_cbrt.c` | MIT, Sun fdlibm notice, MIT (musl) | yes |
 | Kotlin/Native runtime and standard library behaviour: `HashMap`, `HashSet`, collections | `crates/krusty-native/runtime/krusty_maps.c`, `krusty_collections.c` | Apache 2.0 | yes |
 | ASM (`org.objectweb.asm`): `Frame`, `Interpreter`, `InsnList`, `LocalVariablesSorter` | `src/jvm/bytecode_passes/analysis/frame.rs`, `src/jvm/bytecode_passes/insn_list.rs`, `src/jvm/inliner/local_sorter.rs` | BSD-3-Clause | no |
@@ -256,11 +259,52 @@ permissive licensing, and of not having licensing issues being an
 obstacle to adoption, that text has been removed.
 ```
 
+## Arm optimized-routines `sinf` and `cosf` (BSD-3-Clause)
+
+newlib 4.4.0 (https://sourceware.org/newlib) ships these two under this notice, which
+`krusty_math_trigonometryf.c` keeps:
+
+```
+Copyright (c) 2018 Arm Ltd.  All rights reserved.
+
+SPDX-License-Identifier: BSD-3-Clause
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+3. The name of the company may not be used to endorse or promote
+products derived from this software without specific prior written
+permission.
+
+THIS SOFTWARE IS PROVIDED BY ARM LTD ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL ARM LTD BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## CORE-MATH (MIT)
 
 `cbrt` in `krusty_math_cbrt.c` is a C translation of the Rust port in the `libm` crate 0.2.15
 (https://crates.io/crates/libm), whose file names its origin, `core-math/src/binary64/cbrt/cbrt.c`,
-and its license, MIT. The license text is the one the crate ships:
+and its license, MIT.
+
+`krusty_math_trigonometry.c` and its data and header are CORE-MATH's `sin.c`, `cos.c` and `tan.c`
+(Copyright (c) 2022-2025 Paul Zimmermann and Tom Hubrecht), and `krusty_math_asin_acos.c` its `asin.c`
+and `acos.c` (Copyright (c) 2022-2026 Alexei Sibidanov), as the `core-math-sys` crate 1.4.0
+(https://crates.io/crates/core-math-sys) ships them.
+
+All of them carry the same license text, below each file's own copyright line:
 
 ```
 Copyright (c) 2021-2022 Alexei Sibidanov.
@@ -291,7 +335,9 @@ SOFTWARE.
 its `s_cbrtf.c` (converted to float by Ian Lance Taylor, Cygnus Support; debugged and optimized by
 Bruce D. Evans). `krusty_math_log10.c`, `krusty_math_log1p.c`, `krusty_math_expm1.c`,
 `krusty_math_hyperbolic.c` and `krusty_math_inverse_hyperbolic.c` are netlib's fdlibm, with the float
-versions newlib carries (converted by Ian Lance Taylor, Cygnus Support). The notice, kept in each
+versions newlib carries (converted by Ian Lance Taylor, Cygnus Support). `tanf` in
+`krusty_math_trigonometryf.c`, `krusty_math_inverse_trigonometryf.c` and `IEEErem` in
+`krusty_math_exact.c` are newlib's too. The notice, kept in each
 file; some name SunSoft instead of SunPro, and the one of `expm1` is dated 2004 and names neither:
 
 ```

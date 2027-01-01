@@ -213,7 +213,7 @@ enum ConstraintPosition {
     Upper,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ConstraintOrigin {
     Receiver,
     Argument(usize),
@@ -235,6 +235,9 @@ impl ConstraintPosition {
 struct CallInferenceConstraints {
     lower: GSigBinds,
     lower_inputs: crate::fx_hash::HashMap<String, Vec<(Ty, ConstraintOrigin)>>,
+    /// The `T & Any` inputs that a nullable position made from a `T` or `T?` argument. Only these
+    /// may be read back as `T`; an argument that is itself `T & Any` stays one.
+    absorbed_nullability: crate::fx_hash::HashSet<(Ty, ConstraintOrigin)>,
     upper: crate::fx_hash::HashMap<String, Vec<Ty>>,
     /// Arguments whose parameter mentions the formal only at invariant positions. Their inputs fix
     /// the formal exactly, so a later argument's input must fit inside them.
@@ -563,6 +566,15 @@ pub(crate) fn update_preliminary_argument_bindings(
 }
 
 impl CallInferenceConstraints {
+    /// [`nullable_generic_actual`], remembering a `T & Any` that the position itself introduced.
+    fn through_nullable_formal(&mut self, actual: Ty, origin: ConstraintOrigin) -> Ty {
+        let contributed = nullable_generic_actual(actual);
+        if contributed != actual && matches!(contributed.kind(), TyKind::DefinitelyNotNull(_)) {
+            self.absorbed_nullability.insert((contributed, origin));
+        }
+        contributed
+    }
+
     /// Record `actual` as a bound of `name`. Returns whether the system gained a constraint it did
     /// not already hold: an erroneous or self-referential input is dropped, and an input is stored
     /// in its normalized form, so a caller cannot compare the raw input against the stored set.
@@ -694,7 +706,9 @@ impl CallInferenceConstraints {
             let upper = self.upper.clone();
             for (formal, bounds) in signature.formals.iter().zip(&signature.formal_bounds) {
                 for bound in bounds {
-                    if matches!(bound.non_null().kind(), TyKind::Obj(..))
+                    // A function type is a classifier bound like any other: `T : (A) -> R`
+                    // reads `A` and `R` from the function `T` is bound to.
+                    if matches!(bound.non_null().kind(), TyKind::Obj(..) | TyKind::Fun(_))
                         && crate::types::ty_mentions_param(*bound, &signature.formals)
                         && !crate::types::ty_mentions_param(*bound, std::slice::from_ref(formal))
                     {
@@ -712,6 +726,8 @@ impl CallInferenceConstraints {
                                 origin,
                                 &mut incorporated,
                             );
+                            self.absorbed_nullability
+                                .extend(incorporated.absorbed_nullability);
                             for (bound_formal, inputs) in incorporated.lower_inputs {
                                 for (input, origin) in inputs {
                                     if type_depth(input) > depth_limit {
@@ -757,7 +773,7 @@ impl CallInferenceConstraints {
                         .unwrap_or_default()
                     {
                         let actual = if bound.is_nullable() {
-                            actual.contributed_through_nullable_formal()
+                            self.through_nullable_formal(actual, origin)
                         } else {
                             actual
                         };
@@ -936,7 +952,17 @@ impl CallInferenceConstraints {
             // intersection itself, so there is nothing to reduce.
             let fixed_invariantly = self.invariant_arguments.contains_key(formal.as_str());
             if let TyKind::DefinitelyNotNull(original) = current.kind() {
+                let introduced_here =
+                    self.lower_inputs
+                        .get(formal.as_str())
+                        .is_some_and(|inputs| {
+                            inputs
+                                .iter()
+                                .filter(|(actual, _)| *actual == current)
+                                .all(|input| self.absorbed_nullability.contains(input))
+                        });
                 let original_fits = !fixed_invariantly
+                    && introduced_here
                     && bounds.len() == declared_bounds.len()
                     && bounds.iter().all(|bound| {
                         resolution_subtype(
@@ -1165,7 +1191,7 @@ fn collect_call_inference_constraints(
             collect_call_inference_constraints(
                 source,
                 inner,
-                nullable_generic_actual(actual),
+                constraints.through_nullable_formal(actual, origin),
                 position,
                 origin,
                 constraints,
@@ -1187,7 +1213,7 @@ fn collect_call_inference_constraints(
             );
         }
         TyKind::PlatformNullable(inner) => {
-            let actual = nullable_generic_actual(actual);
+            let actual = constraints.through_nullable_formal(actual, origin);
             // A Java `List<T>!` is published as `MutableList<T>!`. `listOf("x")` reaches `List`,
             // not `MutableList`, so the element variable has to be read from the provider's
             // read-only face. A value that already reaches the mutable face keeps that face.

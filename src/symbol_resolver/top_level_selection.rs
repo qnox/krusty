@@ -276,10 +276,21 @@ impl SymbolResolver<'_> {
         include_invisible: bool,
     ) -> TopLevelSelection<(Option<FunctionInfo>, LibraryCallable)> {
         let level = super::scope_level_callables::scope_level;
-        let mut levels = fs.overloads.iter().map(level).collect::<Vec<_>>();
+        let mut admitted = (0..fs.overloads.len()).collect::<Vec<_>>();
+        let source = match arguments {
+            FamilyArguments::Shared(args) => args,
+            FamilyArguments::PerCandidate { source, .. } => source,
+        };
+        CallArgKind::retain_spread_candidates(source, &mut admitted, |&index| {
+            fs.overloads[index].call_sig.vararg
+        });
+        let mut levels = admitted
+            .iter()
+            .map(|&index| level(&fs.overloads[index]))
+            .collect::<Vec<_>>();
         levels.sort_unstable();
         levels.dedup();
-        if levels.len() <= 1 {
+        if levels.len() <= 1 && admitted.len() == fs.overloads.len() {
             return self.pick_top_level_at_level(
                 name,
                 fs,
@@ -290,7 +301,9 @@ impl SymbolResolver<'_> {
             );
         }
         for nearest in levels {
-            let members = (0..fs.overloads.len())
+            let members = admitted
+                .iter()
+                .copied()
                 .filter(|&index| level(&fs.overloads[index]) == nearest)
                 .collect::<Vec<_>>();
             let functions = FunctionSet {
@@ -482,7 +495,7 @@ impl SymbolResolver<'_> {
             params: if o.context_count > 0 {
                 c.params.clone()
             } else {
-                params.clone()
+                params.clone().into()
             },
             ret: ret_ty,
             physical_ret: *ret,
