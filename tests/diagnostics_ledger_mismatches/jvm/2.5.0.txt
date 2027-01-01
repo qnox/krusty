@@ -3724,7 +3724,6 @@ compiler/testData/diagnostics/tests/objects/invokeOnInnerObject.kt
 compiler/testData/diagnostics/tests/objects/kt21515/callableReferences.kt
 compiler/testData/diagnostics/tests/objects/kt21515/staticsFromJava.kt
 compiler/testData/diagnostics/tests/objects/kt21515/staticsFromJavaWithQualification.kt
-compiler/testData/diagnostics/tests/objects/localObjects.kt
 compiler/testData/diagnostics/tests/objects/nestedClassInAnonymousObject.kt
 compiler/testData/diagnostics/tests/openInInterface.kt
 compiler/testData/diagnostics/tests/operatorRem/forbiddenModOperatorConvention.kt

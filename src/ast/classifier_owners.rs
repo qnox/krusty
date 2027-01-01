@@ -54,15 +54,13 @@ impl File {
     }
 
     /// Whether kotlinc treats `classifier` as local: a function body declares it, or an object
-    /// literal or an enum entry body does.
+    /// literal or an enum entry body encloses it.
     pub(crate) fn is_local_classifier(&self, classifier: DeclId) -> bool {
-        self.is_local_declaration(classifier)
-            || self
-                .enum_entry_nested_classifier_owners
-                .contains_key(&classifier)
-            || self
-                .hoisted_classifier_owner(classifier)
-                .is_some_and(|owner| self.is_anonymous_object_class(owner))
+        std::iter::successors(Some(classifier), |&id| self.hoisted_classifier_owner(id)).any(|id| {
+            self.is_local_declaration(id)
+                || self.enum_entry_nested_classifier_owners.contains_key(&id)
+                || self.is_anonymous_object_class(id)
+        })
     }
 
     /// The classifier whose body declares `classifier`, or `None` for a top-level or local one.
