@@ -3,81 +3,8 @@
 //! These rewrites preserve checked Kotlin meaning while making the consumer position explicit in
 //! common IR. They neither discover suspension points nor choose a target representation.
 
-use crate::ir::{for_each_child, ExprId, IrExpr, IrFile, IrTypeOp};
+use crate::ir::{for_each_child, ExprId, IrExpr, IrFile};
 use crate::types::Ty;
-
-/// A statement that is an implicit coercion of a value-less block is that block: the coercion only
-/// retypes the `Unit` a statement discards, and a suspension inside the block belongs to a
-/// statement position of its own. Inline expansion leaves such a block as the statement of a call
-/// whose result type is `Unit?`. Returns the expression that stands in `expression`'s place.
-pub fn unwrap_statement_block_coercions(
-    ir: &mut IrFile,
-    expression: ExprId,
-    statement: bool,
-) -> ExprId {
-    let expression = match ir.exprs[expression as usize] {
-        IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg,
-            ..
-        } if statement && matches!(ir.exprs[arg as usize], IrExpr::Block { value: None, .. }) => {
-            arg
-        }
-        _ => expression,
-    };
-    match ir.exprs[expression as usize].clone() {
-        IrExpr::Lambda { .. } => {}
-        IrExpr::Block { mut stmts, value } => {
-            for child in &mut stmts {
-                *child = unwrap_statement_block_coercions(ir, *child, true);
-            }
-            let value = value.map(|value| unwrap_statement_block_coercions(ir, value, statement));
-            ir.exprs[expression as usize] = IrExpr::Block { stmts, value };
-        }
-        IrExpr::When { mut branches, .. } => {
-            for (_, body) in &mut branches {
-                *body = unwrap_statement_block_coercions(ir, *body, statement);
-            }
-            if let IrExpr::When {
-                branches: stored, ..
-            } = &mut ir.exprs[expression as usize]
-            {
-                *stored = branches;
-            }
-        }
-        IrExpr::Try {
-            body,
-            mut catches,
-            finally,
-            ..
-        } => {
-            let body = unwrap_statement_block_coercions(ir, body, statement);
-            for catch in &mut catches {
-                catch.body = unwrap_statement_block_coercions(ir, catch.body, statement);
-            }
-            let finally = finally.map(|f| unwrap_statement_block_coercions(ir, f, true));
-            if let IrExpr::Try {
-                body: stored_body,
-                catches: stored_catches,
-                finally: stored_finally,
-                ..
-            } = &mut ir.exprs[expression as usize]
-            {
-                *stored_body = body;
-                *stored_catches = catches;
-                *stored_finally = finally;
-            }
-        }
-        IrExpr::While { body, .. } => {
-            let body = unwrap_statement_block_coercions(ir, body, true);
-            if let IrExpr::While { body: stored, .. } = &mut ir.exprs[expression as usize] {
-                *stored = body;
-            }
-        }
-        _ => {}
-    }
-    expression
-}
 
 /// Whether the statement holds an inlined suspension primitive, whose block ends in a return that
 /// hands control to the caller but is resumed after: it does not end the code that follows it.

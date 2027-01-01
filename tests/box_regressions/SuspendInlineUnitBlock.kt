@@ -1,4 +1,3 @@
-// TARGET_BACKEND: JVM, WASM_JS
 // WITH_STDLIB
 // WITH_COROUTINES
 import kotlin.coroutines.*
