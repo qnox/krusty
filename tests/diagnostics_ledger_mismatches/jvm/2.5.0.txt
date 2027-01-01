@@ -4060,8 +4060,6 @@ compiler/testData/diagnostics/tests/qualifiers/noRootIdePackageInCliDisabled.kt
 compiler/testData/diagnostics/tests/rawTypes/kt79777.kt
 compiler/testData/diagnostics/tests/rawTypes/overrideRawTypedJavaMethodWithGenericTyped.kt
 compiler/testData/diagnostics/tests/reassignment/when.kt
-compiler/testData/diagnostics/tests/receiverResolutionInDelegatedConstructor.kt
-compiler/testData/diagnostics/tests/receiverResolutionInDelegatedConstructorAfter.kt
 compiler/testData/diagnostics/tests/recovery/absentLeftHandSide.kt
 compiler/testData/diagnostics/tests/recovery/emptyTypeArgs.kt
 compiler/testData/diagnostics/tests/recovery/namelessInJava.kt

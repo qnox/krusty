@@ -223,6 +223,7 @@ mod compound_assignments;
 mod condition_exclusions;
 mod condition_narrowings;
 mod conditional_branch;
+mod conditional_lambda_arguments;
 mod constant_evaluation;
 mod constructor_arguments;
 mod constructor_commitment;
@@ -8205,8 +8206,9 @@ impl<'a> Checker<'a> {
                     .map(|argument| {
                         if matches!(
                             self.file.expr(*argument),
-                            Expr::Lambda { .. } | Expr::CallableRef { .. } | Expr::Elvis { .. }
-                        ) || self.argument_result_is_open(*argument)
+                            Expr::CallableRef { .. } | Expr::Elvis { .. }
+                        ) || self.file.yields_lambda_literal(*argument)
+                            || self.argument_result_is_open(*argument)
                             || self.is_contextual_sam_constructor_call(scope, *argument)
                         {
                             None
@@ -8413,10 +8415,13 @@ impl<'a> Checker<'a> {
                                     return c.expr_expected(scope, a, expected);
                                 }
                             }
-                            if matches!(c.file.expr(a), Expr::Elvis { .. }) {
+                            if matches!(c.file.expr(a), Expr::Elvis { .. })
+                                || c.conditional_yields_lambda(a)
+                            {
                                 if let Some(expected) = module_lambda_shape
                                     .as_ref()
                                     .and_then(|shape| shape.expected_types.get(i))
+                                    .or_else(|| ext_callable_types.as_ref()?.get(i))
                                     .copied()
                                     .flatten()
                                 {
@@ -9810,36 +9815,14 @@ impl<'a> Checker<'a> {
                 let has_callable_ref_argument = args
                     .iter()
                     .any(|&argument| matches!(self.file.expr(argument), Expr::CallableRef { .. }));
-                let has_function_value_argument = args.iter().any(|&argument| {
-                    matches!(self.file.expr(argument), Expr::Name(name)
-                        if self.local_callable_type(scope, name).is_some())
-                });
+                let has_function_value_argument = args
+                    .iter()
+                    .any(|&argument| self.is_local_function_value(scope, argument));
                 let lexical_value_claims_call =
                     self.lexical_callable_precedes_receivers(scope, &fname, args);
-                let toplevel_partial: Option<Vec<Option<Ty>>> = if !lexical_value_claims_call
-                    && (has_lambda_argument
-                        || has_callable_ref_argument
-                        || has_function_value_argument)
-                {
-                    Some(
-                        args.iter()
-                            .map(|&a| {
-                                if matches!(
-                                    self.file.expr(a),
-                                    Expr::Lambda { .. } | Expr::CallableRef { .. }
-                                ) {
-                                    None
-                                } else {
-                                    self.check_call_argument_or_postpone_context_sensitive_name(
-                                        scope, a,
-                                    )
-                                }
-                            })
-                            .collect(),
-                    )
-                } else {
-                    None
-                };
+                let toplevel_partial = (!lexical_value_claims_call)
+                    .then(|| self.argument_evidence_before_selection(scope, args))
+                    .flatten();
                 let local_extension_lambda = has_lambda_argument
                     && self
                         .lookup_lexical_callable_overload_rungs(scope, &fname)
@@ -11231,17 +11214,12 @@ impl<'a> Checker<'a> {
                                 // enclosing callable (`consume(arrayOf(N()))` binds `T = N`). The
                                 // selected-call seam below re-enters genuinely postponed generic
                                 // results after those bindings have specialized the parameter.
-                                let has_open_callee_formal =
-                                    sig.generic_sig.as_ref().is_some_and(|generic| {
-                                        generic.formals.iter().any(|formal| {
-                                            !known_generic_bindings.contains_key(formal.as_str())
-                                                && ty_mentions_param(
-                                                    expected,
-                                                    std::slice::from_ref(formal),
-                                                )
-                                        })
-                                    });
-                                if has_open_callee_formal {
+                                if self.argument_precedes_open_parameter(
+                                    a,
+                                    expected,
+                                    sig.generic_sig.as_ref(),
+                                    &known_generic_bindings,
+                                ) {
                                     return self.expr(scope, a);
                                 }
                                 // `@Exact` is tested against the argument's semantic type after
@@ -32683,6 +32661,8 @@ impl<'a> Checker<'a> {
             && expected.non_null().is_fun()
         {
             self.check_argument_expected(scope, argument, expected, false, None)
+        } else if self.conditional_lambda_awaits_selection(argument, actual) {
+            self.expr_expected(scope, argument, expected)
         } else if self.lambda_awaits_unshaped_analysis(argument, expected) {
             self.check_unshaped_argument(scope, argument, implicit_lambda_label)
         } else if self.lambda_needs_selected_shape(scope, argument, actual, expected) {
