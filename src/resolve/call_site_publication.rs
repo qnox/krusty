@@ -94,7 +94,7 @@ pub(super) fn declared_selection(
     candidate.callable.vararg_elem = candidate.callable.vararg_elem.map(declared);
     SelectedCallable {
         info: candidate,
-        call_site_params,
+        call_site_params: call_site_params.to_vec(),
         bindings: variables.declared_bindings(bindings),
         intersection_bindings: intersection_bindings
             .into_iter()

@@ -210,7 +210,14 @@ fn box_branch(
             Repr::Unboxed(value_class) | Repr::Boxed(value_class) => Some(value_class),
             Repr::NotVc => None,
         });
-    if one_class && (nested || matches!(exprs[node as usize], IrExpr::Try { .. })) {
+    // A `try` its checker typed as the box (`X?` declared over branches of `X`) already holds the
+    // box, so each of its branches is boxed instead of the merge of their carriers.
+    let holds_box = matches!(
+        &exprs[node as usize],
+        IrExpr::Try { result, .. }
+            if result.non_null().obj_internal().is_some_and(|name| repr_ctx.under.contains_key(&name))
+    );
+    if one_class && !holds_box && (nested || matches!(exprs[node as usize], IrExpr::Try { .. })) {
         let Some(value_class) = class else {
             return false;
         };
@@ -427,15 +434,35 @@ pub(super) fn record_reference_array_element_boundary(
     }
 }
 
-/// A value `when` materializes every branch at its checked result, as kotlinc does even when the
-/// `when` is discarded. Where that result is a reference supertype of a value class (a sealed
-/// interface over value-class cases), each branch is a boundary into it, so a value-class branch
-/// is boxed rather than merged as its carrier.
-pub(super) fn when_merge_pairs(
+/// The values `id` stores under a type of their own, each with that type: a `when`'s merged
+/// branches, or the value of a property write.
+pub(super) fn stored_value_pairs(
     ir: &IrFile,
     id: ExprId,
     under: &Under,
 ) -> Option<Vec<(ExprId, Ty)>> {
+    match ir.expr(id) {
+        // The write already carries its erased type. A property typed by a value class takes the
+        // carrier, and its realized accessor or field is recorded with it; any other type is a
+        // supertype or type-parameter slot, which takes a value class's box.
+        IrExpr::PropertyWrite {
+            value,
+            ty,
+            operation,
+            ..
+        } => (!ir
+            .property_accessor_jvm_realizations
+            .contains_key(&operation.unwrap_or(id)))
+        .then(|| vec![(*value, *ty)]),
+        _ => when_merge_pairs(ir, id, under),
+    }
+}
+
+/// A value `when` materializes every branch at its checked result, as kotlinc does even when the
+/// `when` is discarded. Where that result is a reference supertype of a value class (a sealed
+/// interface over value-class cases), each branch is a boundary into it, so a value-class branch
+/// is boxed rather than merged as its carrier.
+fn when_merge_pairs(ir: &IrFile, id: ExprId, under: &Under) -> Option<Vec<(ExprId, Ty)>> {
     let IrExpr::When { branches, .. } = ir.expr(id) else {
         return None;
     };

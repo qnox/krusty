@@ -521,12 +521,9 @@ fn member_extension_delegate_preserves_enum_entry_instance_owner() {
         Some(crate::fir::FirLocalDelegateDispatchParameter::ImplicitReceiver(
             crate::fir::FirCapturedReceiver::Enclosing {
                 classifier,
-                owner: Some(crate::fir::EnclosingInstanceOwner {
-                    kind: crate::fir::EnclosingInstanceKind::EnumEntry,
-                    ..
-                }),
+                owner: Some(_),
             }
-        )) if *classifier == crate::types::type_name("Scope")
+        )) if *classifier == crate::types::type_name("Scope$ENTRY")
     ));
 }
 

@@ -40,6 +40,10 @@ const COMMON_FLAGS: &[&str] = &[
     // One section per function, so the linker can tell which runtime functions a program reaches
     // (the runtime is linked whole, and a definition being present is not a use).
     "-ffunction-sections",
+    // The same for data, so that a reference to a variable names that variable and not the section
+    // that happens to hold it (`runtime_entries` reads the objects to see which functions reach which
+    // globals).
+    "-fdata-sections",
     // The stack a throwable carries is found by following frame pointers, so the runtime's own
     // frames keep them.
     "-fno-omit-frame-pointer",
@@ -115,10 +119,75 @@ const HEADERS: &[&str] = &[
 ];
 
 fn main() {
+    if let Err(error) = publish_generator_identity() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
     if let Err(error) = prebuild_runtime() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+}
+
+/// Publishes `KRUSTY_PLATFORM_GENERATOR`, which names what makes krusty's platform libraries: the
+/// interop library generator (`src/cinterop`, which also records the C library's link facts) and
+/// the script that drives it. A library made by another generator is not the one this krusty would
+/// make, so each carries this value and a reader refuses a library whose value differs.
+fn publish_generator_identity() -> Result<(), String> {
+    let script = Path::new("../../scripts/platform-libraries.sh");
+    let mut files = Vec::new();
+    collect_files(Path::new("src/cinterop"), &mut files)?;
+    files.push(script.to_path_buf());
+    // Each file by a name spelled with `/` whatever the host's separator is, sorted by that name: a
+    // release packages libraries made on one host with executables built on another, and both
+    // must name the same generator.
+    let mut named: Vec<(String, PathBuf)> = files
+        .into_iter()
+        .map(|file| {
+            let name = file
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            (name, file)
+        })
+        .collect();
+    named.sort();
+    // FNV-1a over each file's name and bytes: this detects a changed generator, nothing more.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut absorb = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for (name, file) in &named {
+        println!("cargo:rerun-if-changed={}", file.display());
+        let contents = std::fs::read(file)
+            .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+        absorb(name.as_bytes());
+        absorb(&contents);
+    }
+    println!("cargo:rerun-if-changed=src/cinterop");
+    println!("cargo:rustc-env=KRUSTY_PLATFORM_GENERATOR={hash:016x}");
+    Ok(())
+}
+
+/// Every file below `directory`, which is read in a fixed order by the caller's sort.
+fn collect_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = std::fs::read_dir(directory)
+        .map_err(|error| format!("cannot read {}: {error}", directory.display()))?;
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("cannot read {}: {error}", directory.display()))?
+            .path();
+        if path.is_dir() {
+            collect_files(&path, files)?;
+        } else {
+            files.push(path);
+        }
+    }
+    Ok(())
 }
 
 fn prebuild_runtime() -> Result<(), String> {

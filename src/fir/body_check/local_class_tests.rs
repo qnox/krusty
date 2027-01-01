@@ -432,10 +432,7 @@ fn forwarded_nested_anonymous_super_argument_reads_the_live_dispatch_receiver() 
         capture.receiver,
         crate::fir::FirCapturedReceiver::Enclosing {
             classifier: b,
-            owner: Some(crate::fir::EnclosingInstanceOwner {
-                declaration: b_declaration,
-                kind: crate::fir::EnclosingInstanceKind::Classifier,
-            }),
+            owner: Some(b_declaration),
         }
     );
     assert_eq!(
@@ -555,10 +552,7 @@ fn whole_receiver_lifetime_control_keeps_exact_declaring_instance_owners() {
     let declaration = index
         .classifier_declaration(classifier)
         .expect("source Owner");
-    let expected = crate::fir::EnclosingInstanceOwner {
-        declaration,
-        kind: crate::fir::EnclosingInstanceKind::Classifier,
-    };
+    let expected = declaration;
     let mut selected = Vec::new();
     for body in &bodies {
         for raw in 0..body.expression_count() {

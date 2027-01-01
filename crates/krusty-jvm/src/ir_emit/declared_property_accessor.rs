@@ -32,6 +32,7 @@ pub(crate) fn declared_signature(
     override_results: &crate::override_results::OverrideResults,
 ) -> Option<EmittedAccessorSignature> {
     if property.is_private
+        || is_hidden_underlying(class, property)
         || is_jvm_field(class, &property.name)
         || (matches!(side, PropertyAccessorSide::Setter) && property.has_private_default_setter())
     {
@@ -69,6 +70,17 @@ pub(crate) fn declared_signature(
         PropertyAccessorSide::Setter => return None,
     };
     Some(EmittedAccessorSignature { name, descriptor })
+}
+
+/// A value class's underlying property that is not public. Every read of it reaches the carrier
+/// (`unbox-impl` on a box), so kotlinc declares no getter for it.
+pub(super) fn is_hidden_underlying(
+    class: &krusty::ir::IrClass,
+    property: &krusty::ir::IrProperty,
+) -> bool {
+    class.is_value
+        && property.backing_field == Some(0)
+        && property.visibility == krusty::types::Visibility::Internal
 }
 
 /// The default accessor the class writer can emit without duplicating an existing method slot.

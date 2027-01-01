@@ -93,6 +93,7 @@ use field_nullability::{
     declared_field_annotation, declared_property_annotation, declared_static_annotation,
     field_nullability_kind, is_nonnull_reference_field, nullability_annotation,
 };
+mod discarded_value_lines;
 mod discarding;
 use discarding::discard;
 mod diverging_value_type;
@@ -113,7 +114,7 @@ mod frame_map;
 mod function_annotations;
 mod function_debug;
 mod function_invocation;
-mod main_bridge;
+pub(crate) mod main_bridge;
 mod static_function_calls;
 use function_invocation::{
     is_high_arity_function, jvm_function_interface, jvm_function_invoke_descriptor,
@@ -235,7 +236,7 @@ mod primary_super_call;
 mod secondary_constructor;
 mod static_accessors;
 mod static_fields;
-mod storage_kind;
+pub(crate) mod storage_kind;
 mod string_concatenation;
 mod supertype_markers;
 mod synth_debug_tables;
@@ -990,7 +991,7 @@ fn emit_pass(
         emitted.then_some(i)
     });
     let facade_functions: Vec<u32> = facade_functions.collect();
-    let mut main_bridge = main_bridge::PendingMainBridge::plan(ir, env, &facade_functions);
+    let mut main_bridge = main_bridge::PendingMainBridge::plan(ir, env, facade, &facade_functions);
     let mut overloaded = Vec::new();
     for member in member_schedule::facade_source_ordered_members(ir, facade_functions.into_iter()) {
         let i = match member {
@@ -1097,6 +1098,7 @@ fn emit_pass(
     if facade_has_method || facade_has_static || metadata.is_some() {
         crate::file_facades::write_header(&mut cw, ir, metadata, facade, env.multifile_facade);
         out.push((facade.to_string(), env.run.finish_class(cw)));
+        out.extend(main_bridge.launcher_class(ir, facade, env, opts));
         out.extend(drain_lambda_classes(env, opts));
         out.extend(env.run.machine_classes.borrow_mut().drain(..));
     }
@@ -2226,11 +2228,8 @@ fn emit_class(
     let post_primary =
         member_schedule::split_post_primary_members(ir, after_primary, env.super_accessors);
     let overload_sites = jvm_overloads::sites(&post_primary.declared);
-    for member in post_primary.declared {
-        emit_scheduled_member(&member_emission, member, &mut cw);
-    }
-    // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
+    let emit = |m, cw: &mut ClassWriter| emit_scheduled_member(&member_emission, m, cw);
+    member_schedule::emit_declared((ir, c, env), post_primary.declared, &mut cw, emit);
     jvm_overloads::emit_class_overloads(ir, c, ctor_access, &overload_sites, facade, &mut cw, env);
     // kotlinc writes the no-argument constructor an all-default primary constructor gets before
     // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
@@ -2829,9 +2828,7 @@ fn emit_enum_class(
     // The owner-scoped statics the serialization plugin synthesized were emitted with the leading
     // fields above, next to `Companion`, where kotlinc puts them; this binding is the one `<clinit>`
     // below initializes.
-    // Private constructor `(Ljava/lang/String;I<user params>)V` → `super(name, ordinal)` then store the
-    // property params / run the body-property initializers.
-    primary_constructor.emit(&self_desc, &mut cw);
+    let init_locals = primary_constructor.emit(&self_desc, &mut cw);
     if let Some(defaults) = crate::default_wrappers::primary_constructor(ir, c) {
         constructor_defaults::emit_ctor_default_stub_with_prefix(
             ir,
@@ -3185,6 +3182,7 @@ fn emit_enum_class(
                 method: primary_constructor
                     .is_emitted()
                     .then_some((ctor_desc.as_str(), 0)),
+                init_locals: &init_locals,
                 ..Default::default()
             },
         );
@@ -3967,6 +3965,9 @@ struct Emitter<'a> {
     /// The public facade a multifile part's non-private members are invoked through.
     multifile_facade: Option<String>,
     slots: HashMap<u32, (u16, Ty)>,
+    /// The locals of this body that hold a safe cast's temporary, by local index: the indexes of
+    /// one body only, so another function's temporaries never match a read here.
+    safe_cast_locals: HashSet<u32>,
     /// The slots the backend owns, leased and released by `backend_temporaries`. They are not
     /// semantic locals and deliberately do not live in `slots`, which is keyed by real value ids.
     temporaries: backend_temporaries::BackendTemporaries,
@@ -4211,6 +4212,7 @@ impl<'a> Emitter<'a> {
             facade: facade.to_string(),
             multifile_facade: env.multifile_facade.map(str::to_string),
             slots: HashMap::default(),
+            safe_cast_locals: HashSet::default(),
             temporaries: backend_temporaries::BackendTemporaries::default(),
             unassigned_values: HashSet::default(),
             label_unassigned_values: HashMap::default(),
@@ -4730,6 +4732,8 @@ impl<'a> Emitter<'a> {
                 ..
             }
         );
+        let target = property_access::property_store_slot(&access, *operation.ty);
+        let value = self.stored_operand(value, target);
         let plan =
             self.plan_property_write_operands(operation.receiver, takes_receiver, value, code);
         let spilled = plan.spilled;
@@ -4766,8 +4770,6 @@ impl<'a> Emitter<'a> {
             ));
             return;
         }
-        // The assigned value is bridged to what the realization stores, the mirror of the read's bridge.
-        let target = property_access::property_store_slot(&access, *operation.ty);
         if let Some(temps) = &spilled {
             if let Some(scalar) = plan.erased_scalar {
                 self.load_unboxed_invoke_result(*operation.ty, temps[1], scalar, code);

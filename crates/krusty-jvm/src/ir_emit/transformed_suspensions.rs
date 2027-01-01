@@ -346,7 +346,7 @@ impl Emitter<'_> {
 
     /// Trailing suspension point of a value block whose preceding statements still run for effect
     /// before that suspension leaves its erased `Object` result directly on the stack.
-    fn erased_block_suspension_tail(&self, mut e: ExprId) -> Option<ExprId> {
+    pub(super) fn erased_block_suspension_tail(&self, mut e: ExprId) -> Option<ExprId> {
         while let IrExpr::Block {
             value: Some(inner), ..
         } = *self.ir.expr(e)
@@ -1015,8 +1015,15 @@ pub(super) fn request_transform(
             continuation_class: Some(machine.continuation_class.clone()),
             // kotlinc's transformer opens the machine on the declaration's own line, which an
             // expression body on a later line does not move.
+            //
+            // A member whose body moved to `$suspendImpl` keeps its declaration's position on
+            // the trampoline, so the line comes from there.
             line_number: ir
-                .function_position(fid)
+                .function_position(
+                    ir.jvm_suspend_impl_bodies
+                        .get(&fid)
+                        .map_or(fid, |&(_, declaration)| declaration),
+                )
                 .header_line()
                 .map(|line| line.min(u16::MAX as u32) as u16),
             completion_slot,
