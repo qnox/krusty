@@ -701,7 +701,7 @@ fn inherited_members(
                 .callable
                 .external_identity
                 .map(|external| crate::source::ActualizedAliasCallable { external, receiver }),
-            parameters: function.callable.params.clone().into_boxed_slice(),
+            parameters: function.callable.params.as_slice().into(),
             parameter_names: source_parameter_names(&function.call_sig).into_boxed_slice(),
             result: function.callable.ret,
             mutable: false,
@@ -852,7 +852,7 @@ pub(crate) fn resolve_actualization_classifier_for_test(
 /// Java declaration takes no named argument.
 fn source_parameter_names(call_sig: &crate::libraries::CallSig) -> Vec<String> {
     if !call_sig.param_names.is_empty() {
-        return call_sig.param_names.clone();
+        return call_sig.param_names.to_vec();
     }
     call_sig
         .parameter_identities

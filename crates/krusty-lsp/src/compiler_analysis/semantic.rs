@@ -1035,10 +1035,10 @@ impl<'a> SemanticClassifier<'a> {
                         0
                     },
             );
-            for method in &entry.methods {
+            for method in self.file.enum_entry_methods(entry) {
                 self.mark_function(method, true, false, false);
             }
-            for property in &entry.props {
+            for property in self.file.enum_entry_properties(entry) {
                 let _ = self.mark_property(property, false);
             }
         }
@@ -2447,7 +2447,7 @@ impl<'a> SemanticClassifier<'a> {
             .map(|call| &call.callable)
             .or_else(|| types.resolved_extension(expression))
         {
-            (callable.name.clone(), callable.descriptor.clone())
+            (callable.name.to_string(), callable.descriptor.to_string())
         } else if let Some(resolved) = types.resolved_member(expression) {
             (
                 resolved.member.name.clone(),
