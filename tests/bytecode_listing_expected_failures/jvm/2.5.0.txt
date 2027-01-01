@@ -67,7 +67,6 @@ inlineClasses/jvmExposeBoxed/valueClassSecondaryConstructor.kt
 inlineClasses/jvmExposeBoxed/valueClassSecondaryConstructorNoArg.kt
 inlineClasses/jvmName.kt
 inlineClasses/nullabilityAnnotationsOnInlineClassMembers.kt
-inlineClasses/primaryValsWithDifferentVisibilities.kt
 inlineClasses/publishedApiAnnotationOnInlineClassConstructor.kt
 inlineClasses/substitutedTypeParameterArray.kt
 inlineClasses/substitutedTypeParameterNullableWrapper.kt
@@ -80,13 +79,9 @@ jvm8/defaults/enable/bridgeInInterfaceWithProperties.kt
 jvm8/defaults/enable/deprecation.kt
 jvm8/defaults/enable/deprecationWithDefault.kt
 jvm8/defaults/enable/generatedBridgeGenericSpecializedInline.kt
-jvm8/defaults/enable/specialization/primitiveAndAny.kt
-jvm8/defaults/enable/specialization/primitiveAndNullable.kt
 jvmOverloadsExternal.kt
 jvmStatic/jvmStaticExternal.kt
 kt45853.kt
-main/multifileSuspend.kt
-main/suspendMain.kt
 multifileClasses/jvmSynthetic.kt
 multifileClasses/kt43519.kt
 multiplatform/optionalExpectation.kt
@@ -104,4 +99,3 @@ specialBridges/signatures/implementsMap.kt
 specialBridges/signatures/withPlatformDependentDeclarations.kt
 specialBridges/signatures/withoutPlatformDependentDeclarations.kt
 specialBridges/specialBridgeForGet.kt
-specialBridges/unsignedArray.kt

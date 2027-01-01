@@ -49,6 +49,14 @@ impl Checker<'_> {
             .inaccessible_classifier_access(classifier)
     }
 
+    /// Whether the classifier's own visibility hides it from this site.
+    pub(super) fn classifier_hidden(&self, classifier: TypeName) -> bool {
+        matches!(
+            self.inaccessible_classifier_reference(classifier),
+            Some(crate::symbol_resolver::ClassifierDenial::Access(_))
+        )
+    }
+
     pub(super) fn resolver_in_scope<'s>(
         &'s self,
         scope: &'s [TypeName],

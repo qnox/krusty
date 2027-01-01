@@ -12,7 +12,17 @@ class Holder(val prefix: String) {
     }
 }
 
+class OuterInt(val x: Int) {
+    fun read(): Int {
+        class Local {
+            val y = x
+        }
+        return Local().y
+    }
+}
+
 fun box(): String {
+    if (OuterInt(42).read() != 42) return "fail int"
     val joined = Holder("O").join("K")
     return if (joined == "OKOK") "OK" else joined
 }

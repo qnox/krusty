@@ -1034,7 +1034,7 @@ mod tests {
         };
         let mut callable =
             LibraryCallable::library("kotlin/collections", name, params.clone(), ret, ret, "");
-        callable.generic_sig = Some(Box::new(generic.clone()));
+        callable.generic_sig = Some(crate::shared::Shared::from(generic.clone()));
         let mut function = FunctionInfo::plain(FnKind::TopLevel, None, callable);
         function.generic_sig = Some(generic);
         function.call_sig = CallSig::metadata_member(

@@ -165,7 +165,7 @@ fn static_call(
         callee: Box::new(Callee::Static {
             owner: callable.owner,
             name: physical_name,
-            descriptor: callable.descriptor,
+            descriptor: callable.descriptor.to_string(),
             inline: callable.inline,
         }),
         dispatch_receiver: None,

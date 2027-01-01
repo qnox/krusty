@@ -511,7 +511,6 @@ impl Checker<'_> {
                 .find(|receiver| receiver.ty.obj_internal() == Some(owner))
                 .map(|receiver| receiver.identity),
             class_storage: None,
-            enum_entry_property: None,
             source_visible: true,
             source_member: Some(source_member),
             stable_declaration,
@@ -637,7 +636,6 @@ impl Checker<'_> {
                 .find(|receiver| receiver.ty.obj_internal() == Some(owner))
                 .map(|receiver| receiver.identity),
             class_storage: None,
-            enum_entry_property: None,
             source_visible: true,
             source_member: Some(source_member),
             stable_declaration,
@@ -998,9 +996,9 @@ fn apply_checked_accessor_shape(
 ) {
     let checked_contexts = |accessor: &mut crate::libraries::LibraryCallable| {
         let published = accessor.context_count.min(accessor.params.len());
-        accessor
-            .params
-            .splice(..published, context_params.iter().copied());
+        accessor.params.edit(|params| {
+            params.splice(..published, context_params.iter().copied());
+        });
         accessor.context_count = context_params.len();
     };
     checked_contexts(getter);
