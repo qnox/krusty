@@ -9,7 +9,7 @@ use krusty::fx_hash::{HashMap, HashSet};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use krusty::ir::{IrClass, IrFile};
+use krusty::ir::{IrAppliedClassifier, IrClass, IrFile};
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::classreader::{ClassInfo, MethodSig};
 use krusty::jvm::mapped_builtin_declarations::{
@@ -19,6 +19,9 @@ use krusty::jvm::method_descriptors::{jvm_declared_ty, jvm_tys};
 use krusty::jvm::names::{method_descriptor, owned_classfile_internal_name};
 use krusty::names::property_getter_name;
 use krusty::types::{ty_subst, ty_subst_all, Ty, TyKind, TypeName};
+
+mod superclass_finals;
+pub(super) use superclass_finals::source_superclass_finals;
 
 #[derive(Default)]
 pub(super) struct InheritedCollectionBridges {
@@ -117,6 +120,8 @@ pub(super) enum InheritedCollectionBridgeAccess {
 pub(super) struct InheritedCollectionCheck {
     pub(super) parameter: u16,
     pub(super) class_name: String,
+    /// The declared type, which decides whether kotlinc asks `TypeIntrinsics` instead.
+    pub(super) tested: Ty,
     pub(super) nullable: bool,
     /// A null argument jumps past the type test, instead of joining it as `null || is T`
     /// ([`Quirk::BoxedIntRemoveBridgeJoinsNullTest`] has the joined form).
@@ -641,17 +646,23 @@ fn source_superclass_depth(ir: &IrFile, class: &IrClass) -> usize {
 }
 
 /// The mapped builtin faces a source superclass implements, at the arguments its subclass applies
-/// to it, nearest first: the classifiers of its checked hierarchy the classpath maps.
+/// to it, nearest first.
 fn source_builtin_faces(
     ir: &IrFile,
     classpath: &Classpath,
     superclass: &SourceSuperclass<'_>,
 ) -> Vec<Ty> {
-    let mut entries: Vec<_> = ir
-        .classifier_hierarchies
-        .get(&superclass.class.fq_name_id())
+    builtin_faces_of(classpath, hierarchy_of(ir, superclass.class.fq_name_id()))
         .into_iter()
-        .flatten()
+        .map(|face| ty_subst(face, &superclass.bindings))
+        .collect()
+}
+
+/// The classifiers of a checked `hierarchy` the classpath maps, nearest first, over the type
+/// parameters of the classifier it belongs to.
+fn builtin_faces_of(classpath: &Classpath, hierarchy: &[IrAppliedClassifier]) -> Vec<Ty> {
+    let mut entries: Vec<_> = hierarchy
+        .iter()
         .filter(|entry| {
             entry.depth > 0
                 && classpath
@@ -660,10 +671,13 @@ fn source_builtin_faces(
         })
         .collect();
     entries.sort_by_key(|entry| entry.depth);
-    entries
-        .into_iter()
-        .map(|entry| ty_subst(entry.applied, &superclass.bindings))
-        .collect()
+    entries.into_iter().map(|entry| entry.applied).collect()
+}
+
+fn hierarchy_of(ir: &IrFile, classifier: TypeName) -> &[IrAppliedClassifier] {
+    ir.classifier_hierarchies
+        .get(&classifier)
+        .map_or(&[], |hierarchy| hierarchy.as_slice())
 }
 
 /// The concrete instance methods `superclass` declares under the JVM names and descriptors the
@@ -1631,6 +1645,7 @@ fn member_bridges(
         &specialized_descriptor,
     );
     if inherits_final(
+        ir,
         facts,
         classpath,
         class,
@@ -1762,8 +1777,21 @@ fn member_bridges(
         },
     }];
 
-    let needs_erased_barrier =
-        specification.policy.is_some() && member.method.descriptor != substituted_descriptor;
+    // A superclass specialized over its own type parameter may already publish the erased
+    // barrier as final (`final Object get(Object)` of `H<V> : HashMap<String, V>`). One whose own
+    // view of the member is already narrowed (`K<K1> : HashMap<K1, String>` returns `String`)
+    // leaves no erased slot for a subclass to guard, whether or not it wrote a bridge itself.
+    let needs_erased_barrier = specification.policy.is_some()
+        && member.method.descriptor != substituted_descriptor
+        && !narrowed_by_superclass(ir, classpath, facts, &member.method, specification)
+        && !inherits_final(
+            ir,
+            facts,
+            classpath,
+            class,
+            &specification.physical_name,
+            &member.method.descriptor,
+        );
     if needs_erased_barrier {
         let Some((parameters, result)) =
             krusty::jvm::jvm_libraries::parse_method_desc(&member.method.descriptor)
@@ -1847,6 +1875,39 @@ fn member_bridges(
             .collect(),
         before_ordinary: Vec::new(),
     }
+}
+
+/// Whether a superclass compiled in this session already sees the dependency member `method` under
+/// a descriptor other than the declared one, at its own type arguments.
+fn narrowed_by_superclass(
+    ir: &IrFile,
+    classpath: &Classpath,
+    facts: &SuperclassFacts<'_, '_>,
+    method: &InheritedMethod,
+    specification: &BridgeMember,
+) -> bool {
+    let Some(dependency) = facts.sources.last().map(|last| last.class.superclass) else {
+        return false;
+    };
+    facts.sources.iter().any(|source| {
+        let Some(applied) = applied_superclass(ir, source.class, dependency) else {
+            return false;
+        };
+        let chain = java_superclass_chain(classpath, applied);
+        let defaults = interface_chain(classpath, dependency_interface_seeds(&chain));
+        chain
+            .iter()
+            .chain(&defaults)
+            .find(|node| {
+                node.info.methods.iter().any(|declared| {
+                    declared.name == method.name && declared.descriptor == method.descriptor
+                })
+            })
+            .and_then(|node| substituted_method(method, &node.bindings, specification))
+            .is_some_and(|(parameters, result)| {
+                descriptor(&parameters, result) != method.descriptor
+            })
+    })
 }
 
 fn substituted_method(
@@ -1937,6 +1998,7 @@ fn checked_bridge(input: CheckedBridgeInput<'_>) -> InheritedCollectionBridge {
             Some(InheritedCollectionCheck {
                 parameter,
                 class_name: class_name(reference_of(semantic)),
+                tested: semantic,
                 nullable: specification
                     .parameter_accepts_null
                     .get(usize::from(parameter))
@@ -1962,6 +2024,7 @@ fn checked_bridge(input: CheckedBridgeInput<'_>) -> InheritedCollectionBridge {
         .map(|(index, (_, semantic))| InheritedCollectionCheck {
             parameter: u16::try_from(index).expect("bridge parameter count fits u16"),
             class_name: class_name(reference_of(*semantic)),
+            tested: *semantic,
             nullable: false,
             jumps_past_type_test: false,
             unbox: crate::value_classes::unboxed_value_class_parameter(ir, *semantic).is_some(),
@@ -2038,6 +2101,7 @@ fn declares(
 
 /// Whether a superclass of `class` publishes the final special bridge `name` `descriptor`.
 fn inherits_final(
+    ir: &IrFile,
     facts: &SuperclassFacts<'_, '_>,
     classpath: &Classpath,
     class: &IrClass,
@@ -2051,14 +2115,21 @@ fn inherits_final(
         ..
     } = *facts;
     sources.iter().any(|superclass| {
-        planned
-            .for_class(superclass.class.fq_name_id())
-            .iter()
-            .any(|bridge| {
-                matches!(bridge.body, InheritedCollectionBridgeBody::Checked { .. })
-                    && bridge.name == name
-                    && descriptor(&bridge.parameters, bridge.result) == descriptor_
-            })
+        source_superclass_finals(
+            ir,
+            classpath,
+            hierarchy_of(ir, superclass.class.fq_name_id()),
+        )
+        .iter()
+        .any(|(final_name, final_descriptor)| final_name == name && final_descriptor == descriptor_)
+            || planned
+                .for_class(superclass.class.fq_name_id())
+                .iter()
+                .any(|bridge| {
+                    matches!(bridge.body, InheritedCollectionBridgeBody::Checked { .. })
+                        && bridge.name == name
+                        && descriptor(&bridge.parameters, bridge.result) == descriptor_
+                })
             || abstract_overrides
                 .final_bridges(superclass.class.fq_name_id())
                 .iter()

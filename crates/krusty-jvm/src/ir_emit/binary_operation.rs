@@ -19,6 +19,16 @@ impl Emitter<'_> {
         {
             return;
         }
+        // The temporary of a block's checked result is read under the line the check marked.
+        if let krusty::ir::IrExpr::GetValue(local) = self.ir.expr(expression) {
+            if self
+                .operand_lines
+                .discarded_values
+                .take_read_under_check(*local)
+            {
+                return;
+            }
+        }
         // The `Unit` a function returns right behind its inlined expansion's closing `nop` is
         // loaded under that expansion's line; the return marks its own after the load.
         if matches!(self.ir.expr(expression), krusty::ir::IrExpr::UnitInstance)
@@ -51,6 +61,34 @@ impl Emitter<'_> {
         let lt = self.value_ty(lhs);
         match op {
             Add | Sub | Mul | Div | Rem => {
+                for operand in [lhs, rhs] {
+                    // A written `toInt()` is its own coercion, to its own type.
+                    let written_conversion =
+                        self.ir.builtin_calls.get(&operand).is_some_and(|call| {
+                            call.kind == krusty::ir::IrBuiltinCallKind::NumericConversion
+                        });
+                    if written_conversion {
+                        continue;
+                    }
+                    if let krusty::ir::IrExpr::TypeOp {
+                        op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                        arg,
+                        ..
+                    } = self.ir.expr(operand)
+                    {
+                        // So is a `+`, which leaves no operation of its own in the IR: the value
+                        // under it is read at its own type, then widened.
+                        let written_plus = self.ir.builtin_calls.get(arg).is_some_and(|call| {
+                            call.kind
+                                == krusty::ir::IrBuiltinCallKind::Unary(
+                                    krusty::fir::FirUnaryOperation::Identity,
+                                )
+                        });
+                        if !written_plus {
+                            self.arithmetic_operand_values.insert(*arg);
+                        }
+                    }
+                }
                 // A branchy RHS (`result*31 + <nullable-field hashCode ternary>`): keep the numeric LHS on
                 // the operand stack across the RHS's branch — matching kotlinc. Final-bytecode analysis
                 // carries that prefix through every edge, so emitter-side frame annotation is unnecessary. A

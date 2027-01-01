@@ -351,6 +351,16 @@ pub(super) fn materialize_member_delegate(
         let provide_first = ir.exprs.len();
         let this_ref = script_this_ref.unwrap_or_else(|| thisref_argument(ir));
         let property_reference = reference(ir);
+        if !script {
+            record_reserved_reference_position(
+                index,
+                ir,
+                property_reference,
+                property.declaration,
+                class_id,
+                &property.name,
+            )?;
+        }
         let call = delegated_call(
             index,
             ir,
@@ -935,6 +945,34 @@ fn delegated_property_reference(
     // copy of it.
     ir.set_logical_type(expression, metadata.ty);
     expression
+}
+
+/// Give the property reference a member's `provideDelegate` is passed the class-name position its
+/// delegate reserves, the first of the property's chain. kotlinc names that reference in the
+/// initializer, so a copy of the initializer takes a position for it in the copy's chain.
+fn record_reserved_reference_position(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    reference: ExprId,
+    declaration: crate::fir::DeclarationId,
+    class: crate::ir::ClassId,
+    property: &str,
+) -> Result<(), FirFileLoweringFailure> {
+    let missing = || FirFileLoweringFailure::UnsupportedPropertyShape(declaration);
+    let source = index
+        .declaration_anchor(declaration)
+        .ok_or_else(missing)?
+        .source;
+    let package = index.source_package(source).ok_or_else(missing)?;
+    ir.callable_reference_provenance.insert(
+        reference,
+        crate::ir::IrLocalClassNameProvenance::delegate_reference(
+            crate::ir::IrModuleSource { source, package },
+            class,
+            property,
+        ),
+    );
+    Ok(())
 }
 
 fn push_delegate_static(
