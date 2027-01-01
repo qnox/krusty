@@ -7,5 +7,13 @@
 //! keeps the compiler free of any LLVM.
 
 mod bitstream;
+mod layout;
+mod module;
+mod translate;
 
 pub use bitstream::{parse, BitcodeError, Block, Item, Record};
+pub use module::{
+    mentions_any, Body, ConstantValue, Function, Global, Instruction, Module, ModuleError, Type,
+    TypeId, Value, ValueId, ValueKind,
+};
+pub use translate::{translate, Helper, TranslateError};

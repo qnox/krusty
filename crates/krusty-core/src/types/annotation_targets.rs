@@ -173,7 +173,7 @@ pub struct AnnotationTargets {
 }
 
 /// Where an annotation written on a property declaration with no use-site prefix belongs.
-#[derive(crate::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::canonical::Canonical, Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum PropertyAnnotationSite {
     /// A primary-constructor `val`/`var` parameter's own annotation — `RuntimeVisible…
     /// ParameterAnnotations` on the constructor.
@@ -210,6 +210,11 @@ impl PropertyAnnotationSites {
 
     pub fn is_empty(self) -> bool {
         self.0 == 0
+    }
+
+    /// Whether the two selections land on a common site.
+    pub fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
     }
 
     fn insert(&mut self, site: PropertyAnnotationSite) {

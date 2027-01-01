@@ -571,7 +571,7 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
             delegated_forwarder: None,
             target: to_target,
             default_provider: None,
-            params: to.callable.params.clone(),
+            params: to.callable.params.to_vec(),
             ret: to.callable.ret,
             substitutions: Vec::new(),
             defaults: Vec::new(),
@@ -584,7 +584,7 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
     selections.add_expr(IrExpr::New {
         internal: type_name("kotlin/Pair"),
         args: Vec::new(),
-        ctor_params: Some(constructor.callable.params.clone()),
+        ctor_params: Some(constructor.callable.params.to_vec()),
         declared_params: None,
         ctor_desc: None,
         external_target: Some(constructor_target),
@@ -659,7 +659,7 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
         panic!("the body constructs exactly one Pair");
     };
     assert_eq!(*classifier, type_name("kotlin/Pair"));
-    assert_eq!(*parameters, &Some(to.callable.params.clone()));
+    assert_eq!(*parameters, &Some(to.callable.params.to_vec()));
     assert_eq!(*descriptor, &None);
     assert_eq!(*target, Some(constructor_target));
     assert!(defaults.is_empty());
