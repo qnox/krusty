@@ -6,8 +6,9 @@
 //! `Intrinsics.checkNotNullExpressionValue` on the JVM.
 
 use super::qualifiers::{incdec_runtime_operands, QualifierInput};
-use super::{Checker, CheckerScope, ExprLowering, IncDecSite, TypeInfo};
-use crate::ast::{Expr, ExprId, Stmt};
+use super::{Checker, CheckerScope, ExprLowering, IncDecSite, ResolvedPropertyAccess, TypeInfo};
+use crate::ast::{Expr, ExprId, Stmt, StmtId};
+use crate::libraries::PropertyInfo;
 use crate::symbol_resolver::ResolvedMember;
 use crate::types::{Ty, TyKind};
 
@@ -56,6 +57,26 @@ impl ParameterTypeExpectation {
     }
 }
 
+/// The declaration's spelling of a subscript operator's value parameter, where it is one of the
+/// operator's own type parameters: `map[key] = value` guards `key` and `value` against `set(K, V)`,
+/// not against the types this call applied. `values` counts the value parameters, which follow any
+/// context parameters in `signature`.
+pub(super) fn declared_operator_parameter(
+    signature: Option<&crate::libraries::GenericSig>,
+    values: usize,
+    parameter: usize,
+) -> Option<Ty> {
+    let signature = signature?;
+    let first = signature.params.len().checked_sub(values)?;
+    let declared = *signature.params.get(first + parameter)?;
+    let name = declared.non_null().ty_param_name()?;
+    signature
+        .formals
+        .iter()
+        .any(|formal| formal.as_str() == name)
+        .then_some(declared)
+}
+
 impl Checker<'_> {
     /// Record that `e`'s PLATFORM type is committed to a declared non-null `expected` here.
     ///
@@ -78,6 +99,12 @@ impl Checker<'_> {
         e: ExprId,
         position: PlatformNarrowing,
     ) {
+        // A parameter narrowed here rejects `null`, even where a Java value made its type flexible
+        // (`<T : Any>` solved as `String!`).
+        let expected = match position {
+            PlatformNarrowing::Argument => expected.platform_lower_bound(),
+            _ => expected,
+        };
         if self.guard_platform_value(expected, e, position) {
             self.note_java_nullable_result(e, expected);
         }
@@ -161,6 +188,61 @@ impl Checker<'_> {
         {
             self.guard_platform_value(applied, receiver, PlatformNarrowing::Argument);
         }
+    }
+
+    /// Publish the selected extension property read `expression` after guarding its explicit
+    /// receiver against the receiver parameter its getter declares.
+    pub(super) fn record_guarded_extension_property_get(
+        &mut self,
+        expression: crate::ast::ExprId,
+        access: Box<ResolvedPropertyAccess>,
+    ) {
+        if let Expr::Member { receiver, .. } = *self.file.expr(expression) {
+            let getter = &access.property.getter;
+            let declared = getter
+                .generic_sig
+                .as_ref()
+                .and_then(|signature| signature.receiver);
+            if let Some(applied) = access.property.receiver {
+                self.narrow_extension_receiver(expression, receiver, declared, applied);
+            }
+        }
+        self.record_extension_property_get(expression, access);
+    }
+
+    /// Guard the explicit receiver of the extension property write `stmt` against the receiver
+    /// parameter the setter `declared`, as it is `applied`. A safe write has tested the receiver.
+    pub(super) fn narrow_extension_write_receiver(
+        &mut self,
+        stmt: StmtId,
+        declared: Option<Ty>,
+        applied: Ty,
+    ) {
+        let Stmt::AssignMember {
+            receiver,
+            safe: false,
+            ..
+        } = *self.file.stmt(stmt)
+        else {
+            return;
+        };
+        self.narrow_extension_receiver(receiver, receiver, declared, applied);
+    }
+
+    /// [`Self::narrow_extension_write_receiver`] for a top-level extension property's setter.
+    pub(super) fn narrow_extension_property_write_receiver(
+        &mut self,
+        stmt: StmtId,
+        property: &PropertyInfo,
+    ) {
+        let (Some(setter), Some(applied)) = (property.setter.as_ref(), property.receiver) else {
+            return;
+        };
+        let declared = setter
+            .generic_sig
+            .as_ref()
+            .and_then(|signature| signature.receiver);
+        self.narrow_extension_write_receiver(stmt, declared, applied);
     }
 
     /// A member extension's explicit receiver is the argument of its extension receiver

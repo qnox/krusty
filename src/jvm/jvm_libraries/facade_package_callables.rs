@@ -228,7 +228,7 @@ impl JvmLibraries {
                 .flatten();
             let mut callable = LibraryCallable {
                 return_value_status: Some(mf.return_value_status),
-                annotations: mf.annotations.clone(),
+                annotations: mf.annotations.clone().into(),
                 inline,
                 suspend: mf.is_suspend(),
                 source_receiver,
@@ -240,7 +240,7 @@ impl JvmLibraries {
                 result_alias: mf.ret_alias(),
                 context_count: mf.context_count(),
                 contract: mf.contract.clone(),
-                generic_sig: generic_sig.clone().map(Box::new),
+                generic_sig: generic_sig.clone().map(Into::into),
                 reified_type_parameter_ordinals: call_sig
                     .reified_type_parameter_ordinals
                     .clone()
@@ -250,14 +250,14 @@ impl JvmLibraries {
                     .map(|signature| signature.parameters_with_receiver(mf.context_count())),
                 // Carry the bytecode generic `Signature` so a reified extension can bind explicit
                 // type arguments instead of invoking its throwing inline-only method.
-                signature: cand.signature.clone(),
+                signature: cand.signature.clone().map(Into::into),
                 // The name this extension is DECLARED under, beside the JVM method it is
                 // realized as: `@JvmName` renames the method, and a value-class signature
                 // appends kotlinc's hash (`UInt.downTo` is `downTo-J1ME1BU`). Neither is
                 // recoverable from the spelling, so the provider publishes both, as a
                 // classifier member does (`LibraryCallable::classifier_member`).
-                reflection_name: Some(mf.kotlin_name.clone()),
-                physical_name: (jvm_name != mf.kotlin_name).then(|| jvm_name.clone()),
+                reflection_name: Some(mf.kotlin_name.clone().into()),
+                physical_name: (jvm_name != mf.kotlin_name).then(|| jvm_name.clone().into()),
                 ..LibraryCallable::library(
                     facade,
                     mf.kotlin_name.clone(),
@@ -267,7 +267,7 @@ impl JvmLibraries {
                     descriptor,
                 )
             };
-            callable.physical_params = physical_params;
+            callable.physical_params = physical_params.into();
             if synthetic_tail {
                 parameter_plans::source_only(&mut callable);
             }

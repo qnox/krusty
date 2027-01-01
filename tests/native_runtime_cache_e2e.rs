@@ -9,19 +9,38 @@ use std::process::Command;
 /// contract at the same relative path.
 const NATIVE_CRATE: &str = "crates/krusty-native";
 
+fn copy_dir_all(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_all(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 fn runtime_checkout(root: &Path, marker: &str) {
     let source = Path::new(krusty::toolchain::checkout_root());
     let probe = root.join(NATIVE_CRATE);
     fs::create_dir_all(probe.join("src")).unwrap();
     fs::create_dir_all(root.join("src/native_target")).unwrap();
+    fs::create_dir_all(root.join("scripts")).unwrap();
     fs::create_dir(root.join(".cargo")).unwrap();
     for name in [
         "crates/krusty-native/build.rs",
         ".cargo/config.toml",
         "src/native_target/contract.rs",
+        "scripts/platform-libraries.sh",
     ] {
         fs::copy(source.join(name), root.join(name)).unwrap();
     }
+    copy_dir_all(
+        &source.join("crates/krusty-native/src/cinterop"),
+        &probe.join("src/cinterop"),
+    );
     for directory in ["crates/krusty-native/runtime"] {
         fs::create_dir_all(root.join(directory)).unwrap();
         for entry in fs::read_dir(source.join(directory)).unwrap() {

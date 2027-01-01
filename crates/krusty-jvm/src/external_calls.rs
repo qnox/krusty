@@ -582,11 +582,16 @@ fn realize_expressions(
             let [argument] = args[..] else {
                 return Err(target.into());
             };
-            let parts = vec![*receiver, argument];
+            let receiver = *receiver;
             ir.call_inline_modifiers.remove(&expression);
             ir.call_declared_params.remove(&expression);
             ir.ext_call_source_receiver.remove(&expression);
-            ir.exprs[index] = IrExpr::StringConcat(parts, krusty::ir::IrConcatForm::Template);
+            // A concatenation dispatches nothing: the line a call would enter at its dispatch is
+            // the line of the `StringBuilder` it builds.
+            if let Some(line) = ir.take_dispatch_line(expression) {
+                ir.set_source_line(expression, line);
+            }
+            concatenate_reference_operands(ir, expression, receiver, argument);
             continue;
         }
         // A builtin scalar member (`Int.times`, `Boolean.not()`) is a selected Kotlin declaration
@@ -1292,6 +1297,8 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::CountOneBits { .. }
                 | krusty::libraries::CompilerIntrinsic::CharIsSurrogate(_)
                 | krusty::libraries::CompilerIntrinsic::RadixToString { .. }
+                | krusty::libraries::CompilerIntrinsic::SteadyTime(_)
+                | krusty::libraries::CompilerIntrinsic::WallClockNanos
                 | krusty::libraries::CompilerIntrinsic::ArrayStorageCopy
                 | krusty::libraries::CompilerIntrinsic::StringRangeEquals
                 | krusty::libraries::CompilerIntrinsic::StringIndexOf { .. }
@@ -1304,6 +1311,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::ArrayFactory(_)
                 | krusty::libraries::CompilerIntrinsic::ListStorageConstruction(_)
                 | krusty::libraries::CompilerIntrinsic::CompareValues
+                | krusty::libraries::CompilerIntrinsic::IterableToList
                 | krusty::libraries::CompilerIntrinsic::CharCode
                 | krusty::libraries::CompilerIntrinsic::StringLength
                 | krusty::libraries::CompilerIntrinsic::Assert { .. }
@@ -1371,6 +1379,26 @@ fn realize_expressions(
                     name: physical_name.clone(),
                     descriptor,
                     inline: callable.inline,
+                };
+            }
+            ExternalCallableKind::Extension
+                if is_object_java_class_property(
+                    &callable.physical_owner,
+                    &physical_name,
+                    &descriptor,
+                ) =>
+            {
+                // `T.javaClass` is kotlinc's `JavaClassProperty` intrinsic: the receiver's own
+                // `getClass()`, not the standard library's inline body around it.
+                is_intrinsic_call = true;
+                **callee = Callee::Virtual {
+                    owner: krusty::types::wk::java_object(),
+                    name: "getClass".to_string(),
+                    descriptor: "()Ljava/lang/Class;".to_string(),
+                    params: None,
+                    interface: false,
+                    module_target: None,
+                    target: Some(selected),
                 };
             }
             ExternalCallableKind::Extension => {
@@ -1549,7 +1577,8 @@ fn realize_expressions(
                 }
                 krusty::libraries::MemberRealization::Direct { pass_receiver } => {
                     if krusty::jvm::jvm_libraries::unsigned_intrinsics::realizes_jdk_unsigned_operation(
-                        &callable,
+                        callable.declaration_owner,
+                        callable.physical_owner,
                     ) {
                         is_intrinsic_call = true;
                     }
@@ -1599,7 +1628,7 @@ fn realize_expressions(
                                 krusty::ir::IrIntrinsic::array_get()
                             }
                             krusty::libraries::CompilerIntrinsic::ArraySet => {
-                                krusty::ir::IrIntrinsic::ArraySet
+                                krusty::ir::IrIntrinsic::array_set()
                             }
                             _ => krusty::ir::IrIntrinsic::ArraySize,
                         },
@@ -2376,6 +2405,18 @@ pub(crate) fn is_java_class_property(
         && descriptor == "(Lkotlin/reflect/KClass;)Ljava/lang/Class;"
 }
 
+/// Whether the selected physical callee is the standard library's `T.javaClass` getter, the
+/// other half of kotlinc's `JavaClassProperty` intrinsic.
+fn is_object_java_class_property(
+    owner: &krusty::types::TypeName,
+    name: &str,
+    descriptor: &str,
+) -> bool {
+    *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
+        && name == "getJavaClass"
+        && descriptor == "(Ljava/lang/Object;)Ljava/lang/Class;"
+}
+
 /// Whether the selected member is `Array.clone()` / `IntArray.clone()` / …, kotlinc's `Clone`
 /// intrinsic (`Object.clone()` on a non-value-class array).
 fn is_array_clone(
@@ -2433,6 +2474,42 @@ fn logical_descriptor(callable: &krusty::backend::BackendCallableFact) -> String
         None => callable.physical_params.to_vec(),
     };
     krusty::jvm::names::method_descriptor(&parameters, callable.physical_ret)
+}
+
+/// Replace a reference adapter's `String.plus` with the concatenation of its two operands. A bound
+/// receiver is read out of the reference before the `StringBuilder` is built: kotlinc holds it in
+/// an unnamed temporary.
+fn concatenate_reference_operands(
+    ir: &mut IrFile,
+    expression: ExprId,
+    receiver: ExprId,
+    argument: ExprId,
+) {
+    let mut read = receiver;
+    while let IrExpr::TypeOp { arg, .. } = ir.exprs[read as usize] {
+        read = arg;
+    }
+    let form = krusty::ir::IrConcatForm::Template;
+    if !matches!(ir.exprs[read as usize], IrExpr::GetField { .. }) {
+        ir.exprs[expression as usize] = IrExpr::StringConcat(vec![receiver, argument], form);
+        return;
+    }
+    let slot = ir.next_value_slot();
+    let declaration = ir.add_expr(IrExpr::Variable {
+        index: slot,
+        ty: Ty::String,
+        init: Some(receiver),
+        named: false,
+    });
+    let held = ir.add_expr(IrExpr::GetValue(slot));
+    let concatenation = ir.add_expr(IrExpr::StringConcat(vec![held, argument], form));
+    if let Some(line) = ir.source_line(expression) {
+        ir.set_source_line(concatenation, line);
+    }
+    ir.exprs[expression as usize] = IrExpr::Block {
+        stmts: vec![declaration],
+        value: Some(concatenation),
+    };
 }
 
 #[cfg(test)]
