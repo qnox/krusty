@@ -7,6 +7,8 @@ use krusty::libraries::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DependencyOperation {
     ListStorage(ListStorageConstruction),
+    /// `Iterable<T>.toList()`, answered by the runtime's read-only list.
+    IterableToList,
     StringPlus,
     /// `String.compareTo(String)`, the lexicographic order of the two strings' UTF-16 units.
     StringCompare,
@@ -28,6 +30,7 @@ pub(super) fn operation_plan(operation: CompilerIntrinsic) -> Option<DependencyO
         CompilerIntrinsic::ListStorageConstruction(plan) => {
             Some(DependencyOperation::ListStorage(plan))
         }
+        CompilerIntrinsic::IterableToList => Some(DependencyOperation::IterableToList),
         CompilerIntrinsic::StringPlus => Some(DependencyOperation::StringPlus),
         CompilerIntrinsic::StringCompare => Some(DependencyOperation::StringCompare),
         CompilerIntrinsic::PrimitiveHashCode => Some(DependencyOperation::PrimitiveHashCode),
@@ -45,6 +48,41 @@ pub(super) fn operation_plan(operation: CompilerIntrinsic) -> Option<DependencyO
     }
 }
 
+/// The dependency operations one compilation has this runtime answer in place of the standard
+/// library's own bodies: every one it has a plan for, unless the program asked for the body.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DependencyOperations {
+    /// What the compilation reproduces of kotlinc, when it said.
+    reference: Option<krusty::kotlin_version::ReferenceProfile>,
+}
+
+impl DependencyOperations {
+    /// The operations of a compilation with this reference profile, the one its checked files
+    /// carry.
+    pub fn reproducing(reference: krusty::kotlin_version::ReferenceProfile) -> Self {
+        Self {
+            reference: Some(reference),
+        }
+    }
+
+    pub(super) fn realize(self, operation: CompilerIntrinsic) -> bool {
+        operation_plan(operation).is_some()
+            && !self
+                .reference
+                .is_some_and(|reference| runs_the_standard_library_body(operation, reference))
+    }
+}
+
+/// Whether a program that asks for kotlinc-native's runtime calls the standard library's own body
+/// for `operation`, where this runtime otherwise answers with a faster form of its own.
+fn runs_the_standard_library_body(
+    operation: CompilerIntrinsic,
+    reference: krusty::kotlin_version::ReferenceProfile,
+) -> bool {
+    operation == CompilerIntrinsic::IterableToList
+        && reference.has(krusty::kotlin_version::Quirk::IterableToListRunsTheStandardLibraryBody)
+}
+
 /// The operation of a selected dependency declaration. Platform providers can preserve an
 /// ordinary physical call while publishing its language role for targets with their own values.
 pub(super) fn declaration_operation(
@@ -60,6 +98,20 @@ pub(super) fn declaration_operation(
             _ => None,
         },
     }
+}
+
+/// The operation this runtime answers a call of a selected dependency declaration with, in a
+/// compilation with this reference profile: [`declaration_operation`], unless the program asked for
+/// the standard library's own body.
+pub(super) fn called_operation(
+    intrinsic: Option<CompilerIntrinsic>,
+    role: Option<krusty::types::SemanticCallRole>,
+    reference: krusty::kotlin_version::ReferenceProfile,
+) -> Option<DependencyOperation> {
+    if intrinsic.is_some_and(|intrinsic| runs_the_standard_library_body(intrinsic, reference)) {
+        return None;
+    }
+    declaration_operation(intrinsic, role)
 }
 
 #[cfg(test)]
@@ -100,6 +152,39 @@ mod tests {
             operation_plan(CompilerIntrinsic::StringCompare)
         );
         assert_eq!(declaration_operation(None, None), None);
+    }
+
+    fn default_reference() -> krusty::kotlin_version::ReferenceProfile {
+        krusty::kotlin_version::ReferenceProfile::of_release(
+            krusty::kotlin_version::environment_release(),
+        )
+    }
+
+    /// `Iterable<T>.toList()` is the runtime's own answer, and the standard library's body again
+    /// where the program asks for kotlinc-native's runtime, in the lowering and in the backend's
+    /// answer about which bodies it needs.
+    #[test]
+    fn iterable_to_list_is_the_runtimes_unless_the_program_asks_for_the_library_body() {
+        use krusty::kotlin_version::{QuirkFixes, QuirkKind, ReferenceProfile};
+        let default = default_reference();
+        let asked =
+            ReferenceProfile::new(default.release(), QuirkFixes::all(QuirkKind::NativeRuntime));
+        let to_list = CompilerIntrinsic::IterableToList;
+        assert_eq!(
+            called_operation(Some(to_list), None, default),
+            Some(DependencyOperation::IterableToList)
+        );
+        assert_eq!(called_operation(Some(to_list), None, asked), None);
+        for &target in NativeTarget::ALL {
+            assert!(CraneliftBackend::new(target).realizes_dependency_intrinsic(to_list));
+            assert!(CraneliftBackend::new(target)
+                .with_dependency_operations(DependencyOperations::reproducing(default))
+                .realizes_dependency_intrinsic(to_list));
+            let reproducing = CraneliftBackend::new(target)
+                .with_dependency_operations(DependencyOperations::reproducing(asked));
+            assert!(!reproducing.realizes_dependency_intrinsic(to_list));
+            assert!(reproducing.realizes_dependency_intrinsic(CompilerIntrinsic::StringPlus));
+        }
     }
 
     #[test]

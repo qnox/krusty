@@ -274,19 +274,17 @@ fn a_real_interop_klib_publishes_and_calls_its_exact_direct_c_target() {
     );
 }
 
-#[test]
-fn an_authenticated_direct_c_pointer_crosses_a_values_ref_parameter_as_its_address() {
-    let Some(target) = NativeTarget::host()
-        .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
-    else {
-        return;
-    };
+/// Compile `source` against the direct-call fixture, link it with the fixture's C object and run
+/// it: what its `box` printed, or `None` when this host cannot link a Native program.
+fn run_direct_call_program(source: &str, stem: &str) -> Option<String> {
+    let target = NativeTarget::host()
+        .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))?;
     let Some(inputs) = libraries(target) else {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
             "required Native stdlib KLIB is unavailable"
         );
-        return;
+        return None;
     };
 
     let (libraries, imports) = inputs.into_parts();
@@ -294,8 +292,8 @@ fn an_authenticated_direct_c_pointer_crosses_a_values_ref_parameter_as_its_addre
         imports.is_empty(),
         "the direct-call fixture names no C libraries"
     );
-    let inputs = [SourceInput::kotlin(POINTER_SOURCE).with_file_stem("directPointer")];
-    let stems = ["directPointer".to_owned()];
+    let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
+    let stems = [stem.to_owned()];
     let mut diags = DiagSink::new();
     let backend = CraneliftBackend::new(target)
         .with_entry(Entry::Box)
@@ -303,10 +301,7 @@ fn an_authenticated_direct_c_pointer_crosses_a_values_ref_parameter_as_its_addre
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
-        &Session::new(
-            krusty::features::LangFeatures::from_environment(),
-            "pointer",
-        ),
+        &Session::new(krusty::features::LangFeatures::from_environment(), stem),
         &mut diags,
     );
     let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
@@ -342,8 +337,21 @@ fn an_authenticated_direct_c_pointer_crosses_a_values_ref_parameter_as_its_addre
     }
     let output = common::run_freshly_written(Command::new(&executable).env_clear())
         .expect("run the Native program");
-    assert!(output.status.success(), "exit {:?}", output.status.code());
-    let stdout = String::from_utf8(output.stdout).expect("the Native output is UTF-8");
+    assert!(
+        output.status.success(),
+        "exit {:?}: {}{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    Some(String::from_utf8(output.stdout).expect("the Native output is UTF-8"))
+}
+
+#[test]
+fn an_authenticated_direct_c_pointer_crosses_a_values_ref_parameter_as_its_address() {
+    let Some(stdout) = run_direct_call_program(POINTER_SOURCE, "directPointer") else {
+        return;
+    };
     assert_eq!(
         stdout,
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
@@ -351,51 +359,55 @@ fn an_authenticated_direct_c_pointer_crosses_a_values_ref_parameter_as_its_addre
     );
 }
 
-const UNALLOCATED_VALUES_SOURCE: &str = "\
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const SCOPED_VALUES_SOURCE: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 import fixture.directc.krusty_fixture_pointer
+import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CValuesRef
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.refTo
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.usePinned
 
-fun box(values: CValuesRef<*>?): String {
-    krusty_fixture_pointer(values)
+fun through(values: CValuesRef<ByteVar>?) = krusty_fixture_pointer(values)
+
+fun box(): String {
+    val bytes = ByteArray(4)
+    val first = krusty_fixture_pointer(bytes.refTo(0))
+    val third = krusty_fixture_pointer(bytes.refTo(2))
+    if (first == null || third == null) return \"a pointer became a null\"
+    if (third.rawValue.toLong() - first.rawValue.toLong() != 2L) {
+        return \"elements are \" + (third.rawValue.toLong() - first.rawValue.toLong()) + \" apart\"
+    }
+    var element = 0L
+    bytes.usePinned { element = it.addressOf(0).rawValue.toLong() }
+    if (first.rawValue.toLong() != element + 1) return \"the array's own address is not what crossed\"
+    val viaParameter = through(bytes.refTo(1))
+    if (viaParameter == null || viaParameter.rawValue.toLong() != element + 2) {
+        return \"a parameter of CValuesRef type crossed as another address\"
+    }
+    val viaPointer = through(first.reinterpret<ByteVar>())
+    if (viaPointer == null || viaPointer.rawValue.toLong() != first.rawValue.toLong() + 1) {
+        return \"a pointer held as a CValuesRef crossed as another address\"
+    }
+    val none = through(null)
+    if (none == null || none.rawValue.toLong() != 4096L) return \"null crossed as another address\"
     return \"OK\"
 }
 ";
 
 #[test]
-fn a_values_ref_that_is_not_a_pointer_is_declined_by_name() {
-    let Some(target) = NativeTarget::host()
-        .filter(|target| target.arch == Arch::X86_64 && krusty_native::can_link(*target))
-    else {
+fn a_values_ref_that_is_not_a_pointer_crosses_as_the_address_its_memory_scope_gives_it() {
+    let Some(stdout) = run_direct_call_program(SCOPED_VALUES_SOURCE, "scopedValues") else {
         return;
     };
-    let Some(inputs) = libraries(target) else {
-        assert!(
-            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
-            "required Native stdlib KLIB is unavailable"
-        );
-        return;
-    };
-    let (libraries, _) = inputs.into_parts();
-    let inputs = [SourceInput::kotlin(UNALLOCATED_VALUES_SOURCE).with_file_stem("directValues")];
-    let stems = ["directValues".to_owned()];
-    let mut diags = DiagSink::new();
-    let backend = CraneliftBackend::new(target).verified();
-    let analysis = krusty::frontend::analyze_source_set_streaming(
-        &inputs,
-        krusty::frontend::PlatformProvider::new(backend.compilation_target(), Box::new(libraries)),
-        &Session::new(krusty::features::LangFeatures::from_environment(), "values"),
-        &mut diags,
-    );
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
-    assert!(artifacts.is_empty(), "a declined file must emit no object");
-    assert_eq!(diags.diags.len(), 1, "one selected call declines once");
     assert_eq!(
-        diags.render_all(
-            &[("directValues.kt", UNALLOCATED_VALUES_SOURCE)],
-            krusty::diag::DiagnosticNames::Hidden
-        ),
-        "directValues.kt:6:5: error: krusty: the native backend does not support a call of the C function `krusty_fixture_pointer` passing a `kotlinx.cinterop.CValuesRef?` that is not a `CPointer` or `null` for `kotlinx.cinterop.CValuesRef?`, which needs a memory scope to allocate its pointer yet\n    krusty_fixture_pointer(values)\n    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+        stdout,
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`array.refTo(i)` passes the address of the pinned element, and a `CValuesRef` value \
+         passes the address `getPointer` of the call's memory scope answers (kotlinc-native's \
+         `ref?.getPointer(memScope)`)"
     );
 }
 
