@@ -5,9 +5,9 @@
 //! parameters, so the check reads them there and reports the exact `vararg` keyword. Every
 //! declaration that can carry a context clause is read from the arenas that own it: top-level
 //! functions and properties, the members of every class body (companions, enum entry bodies and
-//! local classes included), and local functions.
+//! local classes included; an enum entry's body is a class of the arena), and local functions.
 
-use crate::ast::{Decl, File, FunDecl, Param, PropDecl, Stmt};
+use crate::ast::{Decl, File, FunDecl, Param, Stmt};
 use crate::diag::{names, DiagSink};
 
 pub(super) fn check(file: &File, diagnostics: &mut DiagSink) {
@@ -19,7 +19,6 @@ pub(super) fn check(file: &File, diagnostics: &mut DiagSink) {
             Decl::Class(class) => class.methods.as_slice(),
             _ => &[],
         })
-        .chain(file.decl_arena.iter().flat_map(entry_methods))
         .chain(
             file.stmt_arena
                 .iter()
@@ -35,8 +34,7 @@ pub(super) fn check(file: &File, diagnostics: &mut DiagSink) {
             Decl::Property(property) => std::slice::from_ref(property),
             Decl::Class(class) => class.body_props.as_slice(),
             _ => &[],
-        })
-        .chain(file.decl_arena.iter().flat_map(entry_properties));
+        });
     let context_parameters = functions
         .map(context_parameters_of_function)
         .chain(properties.map(|property| property.context_params.as_slice()));
@@ -54,24 +52,6 @@ pub(super) fn check(file: &File, diagnostics: &mut DiagSink) {
             "Modifier 'vararg' is not applicable to 'context parameter'.",
         );
     }
-}
-
-/// The functions the bodies of a class's enum entries declare.
-fn entry_methods(declaration: &Decl) -> impl Iterator<Item = &FunDecl> {
-    let entries = match declaration {
-        Decl::Class(class) => class.enum_entries.as_slice(),
-        _ => &[],
-    };
-    entries.iter().flat_map(|entry| entry.methods.iter())
-}
-
-/// The properties the bodies of a class's enum entries declare.
-fn entry_properties(declaration: &Decl) -> impl Iterator<Item = &PropDecl> {
-    let entries = match declaration {
-        Decl::Class(class) => class.enum_entries.as_slice(),
-        _ => &[],
-    };
-    entries.iter().flat_map(|entry| entry.props.iter())
 }
 
 fn context_parameters_of_function(function: &FunDecl) -> &[Param] {

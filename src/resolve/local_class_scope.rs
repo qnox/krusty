@@ -468,25 +468,6 @@ pub(super) fn local_class_enclosing_tparams(
                 for initializer in class.props.iter().filter_map(|property| property.default) {
                     record(&FunBody::Expr(initializer), &class_scope, &mut result);
                 }
-                for entry in &class.enum_entries {
-                    for method in &entry.methods {
-                        let mut scope = class_scope.clone();
-                        scope.push(type_parameters(
-                            method.signature_span.lo,
-                            &method.type_params,
-                            &method.type_param_bounds,
-                        ));
-                        record(&method.body, &scope, &mut result);
-                    }
-                    for property in &entry.props {
-                        record_property(property, class_scope.clone(), &mut result);
-                    }
-                    for step in &entry.init_order {
-                        if let ClassInit::Block(body) = step {
-                            record(&FunBody::Block(*body), &class_scope, &mut result);
-                        }
-                    }
-                }
             }
             Decl::Property(property) => record_property(property, Vec::new(), &mut result),
         }
@@ -627,19 +608,6 @@ pub(super) fn local_class_sibling_declarations(
                 }
                 for initializer in class.props.iter().filter_map(|property| property.default) {
                     record(&FunBody::Expr(initializer), &mut result);
-                }
-                for entry in &class.enum_entries {
-                    for method in &entry.methods {
-                        record(&method.body, &mut result);
-                    }
-                    for property in &entry.props {
-                        record_property(property, &mut result);
-                    }
-                    for step in &entry.init_order {
-                        if let ClassInit::Block(body) = step {
-                            record(&FunBody::Block(*body), &mut result);
-                        }
-                    }
                 }
             }
             Decl::Property(property) => record_property(property, &mut result),

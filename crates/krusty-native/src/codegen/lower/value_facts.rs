@@ -11,20 +11,17 @@ use cranelift_codegen::ir::Function;
 
 use super::*;
 
-mod dominated_null_checks;
 mod held_scalars;
 
 /// The notes of one function.
 #[derive(Default)]
 pub(super) struct ValueFacts {
-    pub(super) null_checks: dominated_null_checks::NullChecks,
     held_scalars: held_scalars::HeldScalars,
 }
 
 impl ValueFacts {
     /// Settle every note in the finished `function`.
     pub(super) fn settle(self, function: &mut Function) {
-        self.null_checks.drop_dominated(function);
         self.held_scalars.compare_by_value(function);
     }
 }

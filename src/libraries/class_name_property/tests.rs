@@ -10,6 +10,7 @@ use crate::types::{type_name, wk, Ty, Visibility};
 
 fn name_property(name: &str) -> PropertyInfo {
     let declaration = KotlinProperty {
+        deprecated_hidden: false,
         name: name.into(),
         receiver: None,
         context_params: Vec::new(),
@@ -111,7 +112,7 @@ fn is_instance_function() -> crate::libraries::FunctionInfo {
         Ty::Boolean,
         "(Ljava/lang/Object;)Z",
     );
-    callable.params = vec![any];
+    callable.params = vec![any].into();
     let mut function = crate::libraries::FunctionInfo::plain(
         crate::libraries::FnKind::Member,
         Some(Ty::obj_name(wk::kclass())),
