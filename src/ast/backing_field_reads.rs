@@ -182,13 +182,17 @@ mod tests {
             val initializerReads: Int get() { val field = field; return field }
             val throughLambda: Int get() = run { field }
             val lambdaParameter: Int get() = 9.let { field -> field }
-            val throughLocalFunction: Int get() { fun read() = field; return read() }
-            val localFunctionParameter: Int get() { fun read(field: Int) = field; return read(1) }
+            val throughLocalFunction: Int get() { fun read() = field;
+ return read() }
+            val localFunctionParameter: Int get() { fun read(field: Int) = field;
+ return read(1) }
             val throughObject: Int get() = object { fun read() = field }.read()
             val catchParameter: Int get() = try { 1 } catch (field: Exception) { field.hashCode() }
             val loopVariable: Int get() { for (field in 1..2) { println(field) }; return 1 }
-            val parameterDefault: Int get() { fun read(x: Int = field) = x; return read() }
-            val shadowingParameterDefault: Int get() { fun read(field: Int = 1, x: Int = field) = x; return read() }
+            val parameterDefault: Int get() { fun read(x: Int = field) = x;
+ return read() }
+            val shadowingParameterDefault: Int get() { fun read(field: Int = 1, x: Int = field) = x;
+ return read() }
             val objectMember: Int get() = object { val field = 1; fun read() = field }.read()
         }";
         assert_eq!(

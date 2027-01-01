@@ -15,6 +15,9 @@ pub(super) struct ClassfileMemberShape {
     /// constructor, which publishes its own declaration parameters. A Kotlin class's synthetic
     /// members (`constructor-impl`, `box-impl`) declare nothing of their own.
     pub(super) java_declaration: bool,
+    /// The member is the concrete, non-static method of a Java interface: realized as a JVM
+    /// default method.
+    pub(super) jvm_default: bool,
 }
 
 /// Publish the call shape of `member`, a classfile member with no Kotlin declaration of its own.
@@ -33,6 +36,7 @@ pub(super) fn publish_classfile_member_shape(
         .and_then(|arity| arity.checked_sub(1));
     member.call_sig =
         CallSig::metadata_member(shape.value_arity, Vec::new(), Vec::new(), vararg_index);
+    member.call_sig.jvm_default_member = shape.jvm_default;
     // Java has no `operator` modifier. Kotlin therefore recognizes a Java method as an operator
     // declaration from the language-defined name/arity convention. Normalize that capability
     // here; the resolver can then require the same semantic flag for Kotlin metadata, Java
