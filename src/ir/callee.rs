@@ -3,7 +3,7 @@
 use crate::libraries::InlineKind;
 use crate::types::{Ty, TypeName};
 
-use super::{FunId, IrCheckedSubstitution, IrIntrinsic};
+use super::{ClassId, FunId, IrCheckedSubstitution, IrIntrinsic};
 
 /// The source operator a convention call was written as (kotlinc's `IrStatementOrigin`). Lowerings
 /// kotlinc keys on the operator form read it; an explicit call of the same declaration has none.
@@ -252,6 +252,9 @@ pub enum Callee {
         /// super call a compiler plugin synthesizes. A target realizes a dependency holder's
         /// physical entry from the external case.
         declaration: Option<crate::fir::ResolvedFunctionOverrideTarget>,
+        /// Set where `owner`, or a class above it, supplies the selected interface member by
+        /// delegation: `params` and `ret` are then the generated forwarder's own.
+        delegated_results: Option<IrForwarderResults>,
         /// Final semantic parameter ordinals omitted at the checked call site.
         defaults: Vec<u32>,
         source_member: Option<crate::libraries::SourceMember>,
@@ -325,6 +328,17 @@ pub enum IrSuperCallKind {
     PropertySetter(crate::fir::PropertyId),
 }
 
+/// The Kotlin results an interface-delegation forwarder stands between. A target may carry the
+/// forwarder's result the way a member it overrides does, and reads that from the declarations:
+/// the types a call carries may already be the target's own representation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IrForwarderResults {
+    /// The result the forwarder declares.
+    pub declared: crate::types::Ty,
+    /// The results the members it overrides declare, before any substitution.
+    pub overridden: Box<[crate::types::Ty]>,
+}
+
 /// The member a [`Callee::Virtual`] dispatches to, as the frontend selected it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IrVirtualTarget {
@@ -338,6 +352,7 @@ pub enum IrVirtualTarget {
     DelegatedFunction {
         member: crate::fir::ResolvedDelegatedMemberId,
         overridden: crate::fir::ResolvedFunctionOverrideTarget,
+        results: IrForwarderResults,
         /// Checked type arguments for the forwarder's own declared type parameters.
         type_arguments: Box<[crate::types::Ty]>,
     },
@@ -345,6 +360,7 @@ pub enum IrVirtualTarget {
     DelegatedPropertyGetter {
         member: crate::fir::ResolvedDelegatedMemberId,
         overridden: crate::fir::ResolvedPropertyOverrideTarget,
+        results: IrForwarderResults,
         /// Checked type arguments for the forwarder's own declared type parameters.
         type_arguments: Box<[crate::types::Ty]>,
     },
@@ -405,28 +421,30 @@ impl Callee {
 }
 
 impl super::IrFile {
-    /// A virtual call of the checked member property whose source-declared getter is `getter`, the
-    /// same selection a source read of that property records. A backend names the call from that
+    /// A virtual call of the getter of member property number `property` of `class`, the same
+    /// selection a source read of that property records. A backend names the call from that
     /// property's realization, never from `name`'s spelling.
-    pub(crate) fn declared_getter_call(
+    pub(crate) fn member_getter_call(
         &self,
         owner: TypeName,
         name: String,
-        getter: FunId,
+        class: ClassId,
+        property: u32,
     ) -> Callee {
-        let (property, ty) = self
+        let (identity, ty) = self
             .local_property_layouts
             .iter()
-            .find_map(|(&property, layout)| match layout {
+            .find_map(|(&identity, layout)| match layout {
                 super::IrLocalPropertyLayout::Member {
-                    getter: Some(function),
+                    class: declaring,
+                    property: declared,
                     ty,
                     ..
-                } if *function == getter => Some((property, *ty)),
+                } if (*declaring, *declared) == (class, property) => Some((identity, *ty)),
                 _ => None,
             })
             .unwrap_or_else(|| {
-                panic!("declared getter {getter} is no checked member property's getter")
+                panic!("property {property} of class {class} is no checked member property")
             });
         Callee::Virtual {
             owner,
@@ -436,7 +454,7 @@ impl super::IrFile {
             interface: false,
             module_target: None,
             target: Some(IrVirtualTarget::PropertyGetter(
-                crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                crate::fir::ResolvedPropertyOverrideTarget::Module(identity),
             )),
         }
     }

@@ -439,7 +439,7 @@ impl ProductionSignatureSemantics<'_> {
                     generic.params = parameters;
                     generic.ret = result;
                 } else {
-                    candidate.callable.params = parameters;
+                    candidate.callable.params = parameters.into();
                     candidate.callable.ret = result;
                 }
             }

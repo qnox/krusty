@@ -101,7 +101,7 @@ impl JvmLibraries {
                     name: bridge_name.clone(),
                     descriptor: method.descriptor.clone(),
                     declaration_owner: current,
-                    real_params: callable.physical_params.clone(),
+                    real_params: callable.physical_params.to_vec(),
                     mask_count,
                     ret,
                     suspend: callable.suspend,

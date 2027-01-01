@@ -212,6 +212,11 @@ impl PropertyAnnotationSites {
         self.0 == 0
     }
 
+    /// Whether the two selections land on a common site.
+    pub fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
     fn insert(&mut self, site: PropertyAnnotationSite) {
         self.0 |= 1 << site as u8;
     }

@@ -17,6 +17,8 @@ mod classifier_signatures;
 mod collection_roles;
 mod compiled_entries;
 mod declaration_bodies;
+#[cfg(test)]
+pub(crate) use declaration_bodies::tests::parameter_default_errors::malformed_override;
 mod declaration_signatures;
 mod direct_c_calls;
 mod external_identities;
