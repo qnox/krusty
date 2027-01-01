@@ -11,6 +11,7 @@
 //! structure the index is built from. It is indexed when the tree holding it is decoded, which is
 //! before any body of that tree can name it.
 
+use crate::types::TypeName;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -116,6 +117,9 @@ pub struct KlibIrModuleTrees {
     index: StructureIndex,
     body_declarations: Mutex<BodyDeclarations>,
     file_private_functions: Mutex<FilePrivateFunctions>,
+    /// The publicly signed classes of `index.local_classes` by classifier name, so that a type
+    /// name is looked up once rather than compared against every class the library serializes.
+    public_local_class_names: OnceLock<HashMap<TypeName, KlibIrSignature>>,
     /// See [`Self::local_class_supertypes`].
     local_class_supertypes: OnceLock<Result<Vec<KlibPublicIdSignature>, KlibIrDecodeError>>,
 }
@@ -558,6 +562,30 @@ impl KlibIrModuleTrees {
             .then(|| self.resolve_function(entry, signature))?
     }
 
+    /// The function private to its file under the file-local `signature` that its tree declares:
+    /// the top-level declaration or accessor of [`Self::file_private_function`], or a member of
+    /// the class the tree declares or of a class nested in it. A function local to a body, a
+    /// lambda's included, is declared by none of them.
+    pub(crate) fn file_local_declared_function(
+        &self,
+        signature: &KlibIrSignature,
+    ) -> Option<(&KlibIrArena, &KlibIrFunction)> {
+        let entry = self.local_function_entry(signature)?;
+        let (arena, function) = self.resolve_function(entry, signature)?;
+        let tree = self.tree(entry.tree as usize)?;
+        let id = KlibIrFunctionId(
+            u32::try_from(
+                arena
+                    .functions
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, function))?,
+            )
+            .expect("arena fits u32"),
+        );
+        (entry.top_level || tree.declaration.declares_class_member(&tree.arena, id))
+            .then_some((arena, function))
+    }
+
     /// The serialized file whose top-level declaration, or top-level property accessor, is the
     /// function this module serializes under `signature`. `None` for a member, a local function
     /// or a signature the module does not serialize.
@@ -744,8 +772,30 @@ impl KlibIrModuleTrees {
             .collect()
     }
 
+    /// The publicly signed class this library keeps to itself whose classifier is `name`; the
+    /// first, when several are. A class with a file-local signature has no public name.
+    pub(crate) fn public_local_class_named(
+        &self,
+        name: TypeName,
+    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
+        let names = self.public_local_class_names.get_or_init(|| {
+            let mut names = HashMap::default();
+            for signature in self.index.local_classes.keys() {
+                let KlibIrSignature::Public(public) = signature else {
+                    continue;
+                };
+                if let Ok(name) = super::semantic_types::classifier_name(public) {
+                    names.entry(name).or_insert_with(|| signature.clone());
+                }
+            }
+            names
+        });
+        self.local_class(names.get(&name)?)
+    }
+
     /// The file-local class this library serializes whose signature `wanted` accepts; the first,
     /// when several are.
+    #[cfg(test)]
     pub(crate) fn local_class_where(
         &self,
         wanted: impl Fn(&KlibIrSignature) -> bool,
@@ -800,6 +850,14 @@ impl KlibIrModuleTrees {
     /// The class private to the serialized file `file` whose file-private identity has the paths
     /// `path`. `None` unless exactly one class has them.
     pub(crate) fn file_private_class_at(
+        &self,
+        file: u32,
+        path: &crate::metadata::id_signature::KlibDeclarationPath,
+    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
+        self.file_private_class_in(file, path)
+    }
+
+    fn file_private_class_in(
         &self,
         file: u32,
         path: &crate::metadata::id_signature::KlibDeclarationPath,
@@ -1181,5 +1239,7 @@ pub fn open_declaration_trees(
     KlibIrModuleTrees::open(archive, false, |_| true)
 }
 
+#[cfg(test)]
+mod body_local_function_tests;
 #[cfg(test)]
 mod tests;

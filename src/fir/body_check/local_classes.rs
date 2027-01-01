@@ -3,7 +3,7 @@
 use super::enclosing_capture_owners::CheckedClassCaptureSource;
 use super::*;
 use crate::ast::DeclId;
-use crate::fir::FirAnonymousSuperArgument;
+use crate::fir::{FirAnonymousSuperArgument, FirArrayElement};
 use crate::resolve::{AnonymousObjectCaptureSource, AnonymousObjectReceiverSource};
 
 #[derive(Clone)]
@@ -100,30 +100,15 @@ impl BodyFirChecker<'_> {
         if self.hoist_anonymous_super_argument {
             return Ok(None);
         }
-        let selected = match self.info.expr_lowers.get(&expression) {
-            Some(
-                selected @ (ExprLowering::ClassStorageRead(_)
-                | ExprLowering::EnumEntryStorageRead { .. }),
-            ) => selected,
-            _ => return Ok(None),
+        let Some(ExprLowering::ClassStorageRead(storage)) = self.info.expr_lowers.get(&expression)
+        else {
+            return Ok(None);
         };
         let span = self
             .file
             .expr_span(expression)
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
-        let binding = match selected {
-            ExprLowering::ClassStorageRead(storage) => {
-                self.selected_class_capture_binding(*storage, span)?
-            }
-            ExprLowering::EnumEntryStorageRead { owner, field } => self
-                .enum_entry_storage_binding(
-                    *owner,
-                    *field,
-                    self.expression_type(expression)?,
-                    span,
-                )?,
-            _ => unreachable!("matched storage lowering"),
-        };
+        let binding = self.selected_class_capture_binding(*storage, span)?;
         Ok(Some(binding))
     }
 
@@ -135,71 +120,6 @@ impl BodyFirChecker<'_> {
         self.index
             .classifier_declaration(storage.owner)
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))
-    }
-
-    // The existing storage channel carries an entry-local ordinal; keep its declaration-ancestry
-    // projection here. Explicit selected-property reads use their recorded entry declaration.
-    fn enum_entry_property(&self, sibling: u32) -> Option<PropertyId> {
-        let mut owner = crate::fir::DeclarationId::from_raw(self.body.owner().raw());
-        loop {
-            let anchor = self.index.declaration_anchor(owner)?;
-            if anchor.kind == crate::fir::DeclarationKind::EnumEntry {
-                break;
-            }
-            owner = anchor.owner?;
-        }
-        let declaration =
-            self.index
-                .owned_declaration(owner, crate::fir::DeclarationKind::Property, sibling)?;
-        self.index.property_for_declaration(declaration)
-    }
-
-    pub(super) fn selected_enum_entry_storage_owner(
-        &self,
-        expected: crate::types::TypeName,
-        field: u32,
-        span: Option<Span>,
-    ) -> Result<DeclarationId, BodyCheckFailure> {
-        let property = self
-            .enum_entry_property(field)
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget))?;
-        let declaration = self
-            .index
-            .property_declaration(property)
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget))?;
-        let owner = self
-            .index
-            .declaration_anchor(declaration)
-            .and_then(|anchor| anchor.owner)
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget))?;
-        if !crate::resolve::enum_entry_storage_owner_matches(self.index, owner, expected)
-            || self
-                .index
-                .declaration_anchor(owner)
-                .map(|anchor| anchor.kind)
-                != Some(DeclarationKind::EnumEntry)
-            || self
-                .index
-                .owned_declaration(owner, DeclarationKind::Property, field)
-                != Some(declaration)
-        {
-            return Err(self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget));
-        }
-        Ok(owner)
-    }
-
-    pub(super) fn enum_entry_storage_binding(
-        &self,
-        expected: crate::types::TypeName,
-        field: u32,
-        ty: ResolvedTy,
-        span: Span,
-    ) -> Result<ClassCaptureBinding, BodyCheckFailure> {
-        let owner = self.selected_enum_entry_storage_owner(expected, field, Some(span))?;
-        match self.selected_storage_capture_binding(owner, field, span)? {
-            Some(binding) => Ok(binding),
-            None => self.declared_class_storage_binding(owner, field, ty),
-        }
     }
 
     pub(super) fn selected_class_capture_binding(
@@ -348,21 +268,6 @@ impl BodyFirChecker<'_> {
                             Source::ClassStorage(storage) => self
                                 .selected_class_capture_binding(*storage, span)
                                 .map(ConstructorCaptureOperand::Class),
-                            Source::EnumEntryProperty { owner, ordinal } => {
-                                if identity
-                                    != (ClassCaptureIdentity::DeclaredProperty {
-                                        owner: *owner,
-                                        ordinal: *ordinal,
-                                    })
-                                {
-                                    return Err(self.failure(
-                                        Some(span),
-                                        BodyCheckFailureKind::MissingStableCallTarget,
-                                    ));
-                                }
-                                self.enum_entry_storage_binding(*owner, *ordinal, required.ty, span)
-                                    .map(ConstructorCaptureOperand::Class)
-                            }
                             Source::Receiver(receiver) => Ok(
                                 ConstructorCaptureOperand::ImplicitReceiver(receiver.clone()),
                             ),
@@ -816,37 +721,6 @@ impl BodyFirChecker<'_> {
                         .expect("a dispatch owner has a receiver depth"),
                 })
             })
-    }
-
-    fn declared_class_storage_binding(
-        &self,
-        owner: DeclarationId,
-        field: u32,
-        ty: ResolvedTy,
-    ) -> Result<ClassCaptureBinding, BodyCheckFailure> {
-        let receiver_source = if self.body.local_callable().is_some() {
-            Some(
-                self.enclosing_storage_receiver_source(owner)
-                    .ok_or_else(|| {
-                        self.failure(None, BodyCheckFailureKind::MissingStableCallTarget)
-                    })?,
-            )
-        } else {
-            None
-        };
-        Ok(ClassCaptureBinding {
-            owner,
-            field,
-            ty,
-            declared_ty: ty,
-            shared_cell: false,
-            enclosing_depth: 0,
-            semantic_receiver_depth: None,
-            receiver_source,
-            enclosing_instance_owner: None,
-            capture_identity: None,
-            lexical_binding: None,
-        })
     }
 
     /// How a read of the captured value `binding` stores reads it: from the constructor parameter
@@ -1610,61 +1484,16 @@ impl BodyFirChecker<'_> {
                         self.class_storage_capture_source(construction, binding, origin, span)?
                     }
                 }
-                source @ (AnonymousObjectCaptureSource::ClassStorage(_)
-                | AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. }) => {
-                    let (source_binding, declared_property) = match source {
-                        AnonymousObjectCaptureSource::ClassStorage(storage) => (
-                            Some(self.selected_class_capture_binding(storage, span)?),
-                            None,
-                        ),
-                        AnonymousObjectCaptureSource::EnumEntryPropertyStorage {
-                            owner: expected,
-                            field,
-                        } => {
-                            let owner = self.selected_enum_entry_storage_owner(
-                                expected,
-                                field,
-                                Some(span),
-                            )?;
-                            (
-                                self.selected_storage_capture_binding(owner, field, span)?,
-                                Some((owner, field)),
-                            )
-                        }
-                        _ => unreachable!("matched storage source"),
-                    };
-                    instance_owner =
-                        source_binding.and_then(|binding| binding.enclosing_instance_owner);
+                AnonymousObjectCaptureSource::ClassStorage(storage) => {
+                    let source_binding = self.selected_class_capture_binding(storage, span)?;
+                    instance_owner = source_binding.enclosing_instance_owner;
                     let hoisted_receiver = self
                         .hoist_anonymous_super_argument
                         .then_some(capture.semantic_receiver)
                         .flatten();
                     if hoisted_receiver.is_none() {
-                        if let Some(binding) = source_binding {
-                            ty = binding.ty;
-                            declared_ty = binding.declared_ty;
-                        }
-                    }
-                    if hoisted_receiver.is_none()
-                        && matches!(
-                            source,
-                            AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. }
-                        )
-                    {
-                        if let Some(identity) = capture.capture_dependency {
-                            let Some(binding) = source_binding else {
-                                return Err(self.failure(
-                                    Some(span),
-                                    BodyCheckFailureKind::MissingStableCallTarget,
-                                ));
-                            };
-                            if binding.capture_identity != Some(identity) {
-                                return Err(self.failure(
-                                    Some(span),
-                                    BodyCheckFailureKind::MissingStableCallTarget,
-                                ));
-                            }
-                        }
+                        ty = source_binding.ty;
+                        declared_ty = source_binding.declared_ty;
                     }
                     let semantic_receiver_depth = capture
                         .semantic_receiver
@@ -1687,9 +1516,7 @@ impl BodyFirChecker<'_> {
                         enclosing_instance_owner: None,
                         capture_identity,
                         // A field forwarded from the enclosing class holds that field's binding.
-                        lexical_binding: capture
-                            .lexical_binding
-                            .or(source_binding.and_then(|binding| binding.lexical_binding)),
+                        lexical_binding: capture.lexical_binding.or(source_binding.lexical_binding),
                     };
                     if semantic_receiver_depth.is_some() {
                         context.receivers.push(captured_binding);
@@ -1697,7 +1524,7 @@ impl BodyFirChecker<'_> {
                         self.record_forwarded_capture(
                             &mut context,
                             capture,
-                            source_binding,
+                            Some(source_binding),
                             captured_binding,
                             &mut name,
                         );
@@ -1707,39 +1534,13 @@ impl BodyFirChecker<'_> {
                             self.anonymous_receiver_capture_source(origin, semantic, ty, false)?;
                         instance_owner = selected.instance_owner;
                         selected.source
-                    } else if let Some(binding) = source_binding {
-                        self.class_storage_capture_source(construction, binding, origin, span)?
                     } else {
-                        let (source_owner, source_field) = declared_property
-                            .expect("only declared property storage can have no capture binding");
-                        if self.reads_constructor_prefix_capture(source_owner, 0) {
-                            FirLocalClassCaptureSource::ConstructorCapture {
-                                owner: source_owner,
-                                field: source_field,
-                                site: self.capture_constructor_prefix(
-                                    ClassCaptureBinding {
-                                        owner: source_owner,
-                                        field: source_field,
-                                        ty,
-                                        declared_ty,
-                                        shared_cell: capture.shared_cell,
-                                        enclosing_depth: 0,
-                                        semantic_receiver_depth: None,
-                                        receiver_source: None,
-                                        enclosing_instance_owner: None,
-                                        capture_identity: None,
-                                        lexical_binding: None,
-                                    },
-                                    origin,
-                                ),
-                            }
-                        } else {
-                            FirLocalClassCaptureSource::ClassStorage {
-                                owner: source_owner,
-                                enclosing_depth: 0,
-                                field: source_field,
-                            }
-                        }
+                        self.class_storage_capture_source(
+                            construction,
+                            source_binding,
+                            origin,
+                            span,
+                        )?
                     }
                 }
                 AnonymousObjectCaptureSource::EnclosingInstance { current, depth } => {
@@ -2015,7 +1816,9 @@ impl BodyFirChecker<'_> {
                 (
                     resolved.argument_slots.clone(),
                     resolved.argument_types.clone(),
-                    resolved.vararg,
+                    resolved
+                        .packed_vararg()
+                        .and_then(|slot| Some((slot, *resolved.target.params().get(slot)?))),
                 )
             });
         let forwarded = self
@@ -2024,10 +1827,11 @@ impl BodyFirChecker<'_> {
             .get(&transient)
             .cloned()
             .unwrap_or_default();
-        if forwarded.is_empty() {
+        let packs = matches!(&delegation, Some((_, _, Some(_))));
+        if forwarded.is_empty() && !packs {
             return Ok(Box::new([]));
         }
-        let (argument_slots, argument_types, vararg) = delegation.ok_or_else(|| {
+        let (argument_slots, argument_types, mut packed) = delegation.ok_or_else(|| {
             self.failure(
                 Some(class.span),
                 BodyCheckFailureKind::MissingStableCallTarget,
@@ -2035,16 +1839,28 @@ impl BodyFirChecker<'_> {
         })?;
         let mut forwards = Vec::new();
         for (index, argument) in class.base_args.iter().copied().enumerate() {
-            if !forwarded.contains(&argument) {
+            let slot = argument_slots.get(index).copied();
+            if let Some((vararg, array)) = packed.filter(|(vararg, _)| slot == Some(*vararg)) {
+                forwards.push(self.packed_super_vararg(
+                    transient,
+                    class,
+                    &argument_slots,
+                    vararg,
+                    array,
+                )?);
+                packed = None;
+            }
+            if !forwarded.contains(&argument)
+                || forwards
+                    .iter()
+                    .any(|record| slot == Some(record.slot as usize))
+            {
                 continue;
             }
             let (core, shells) = peel_super_type_operators(self.file, argument);
-            let slot = argument_slots.get(index).copied().ok_or_else(|| {
+            let slot = slot.ok_or_else(|| {
                 self.failure(Some(class.span), BodyCheckFailureKind::UnsupportedCallShape)
             })?;
-            if vararg == Some(slot) {
-                continue;
-            }
             let slot = u32::try_from(slot).map_err(|_| {
                 self.failure(Some(class.span), BodyCheckFailureKind::UnsupportedCallShape)
             })?;
@@ -2078,7 +1894,94 @@ impl BodyFirChecker<'_> {
                 type_operator_shells: shells,
             });
         }
+        // A vararg no argument reaches is still one array, in its parameter's place.
+        if let Some((vararg, array)) = packed {
+            let record =
+                self.packed_super_vararg(transient, class, &argument_slots, vararg, array)?;
+            let position = forwards
+                .iter()
+                .position(|forward| forward.slot > record.slot)
+                .unwrap_or(forwards.len());
+            forwards.insert(position, record);
+        }
         Ok(forwards.into_boxed_slice())
+    }
+
+    /// The one array an anonymous object's construction site builds for the superclass vararg.
+    fn packed_super_vararg(
+        &mut self,
+        transient: DeclId,
+        class: &crate::ast::ClassDecl,
+        argument_slots: &[usize],
+        vararg: usize,
+        array: crate::types::Ty,
+    ) -> Result<FirAnonymousSuperArgument, BodyCheckFailure> {
+        let slot = u32::try_from(vararg).map_err(|_| {
+            self.failure(Some(class.span), BodyCheckFailureKind::UnsupportedCallShape)
+        })?;
+        let array_type = self.resolved_type(class.span, array)?;
+        let cause = self.origins.source(self.source, class.span);
+        let previous = self.hoist_anonymous_super_argument;
+        self.hoist_anonymous_super_argument = true;
+        self.construction_site_receiver_frames.push(transient);
+        let elements = class
+            .base_args
+            .iter()
+            .zip(argument_slots)
+            .filter(|(_, slot)| **slot == vararg)
+            .map(|(argument, _)| {
+                // A named array passed whole is copied at the construction site, as a spread is.
+                let spread = self.file.is_spread_arg(*argument)
+                    || self
+                        .info
+                        .resolved_whole_array_vararg_args
+                        .contains(argument);
+                let expected = if spread {
+                    array
+                } else {
+                    array.array_read_elem().ok_or_else(|| {
+                        self.failure(Some(class.span), BodyCheckFailureKind::UnsupportedCallShape)
+                    })?
+                };
+                let target = self.resolved_type(class.span, expected)?;
+                let value = self.expression(*argument)?;
+                Ok(FirArrayElement {
+                    value,
+                    spread,
+                    conversion: self.selected_value_conversion(*argument, value, target, cause)?,
+                })
+            })
+            .collect::<Result<Vec<_>, BodyCheckFailure>>();
+        self.construction_site_receiver_frames
+            .pop()
+            .expect("anonymous super vararg frame");
+        self.hoist_anonymous_super_argument = previous;
+        let elements = elements?;
+        let origin = match elements.first() {
+            Some(first) => {
+                self.body
+                    .expr(first.value)
+                    .expect("checked vararg element")
+                    .origin
+            }
+            None => self
+                .origins
+                .synthetic(cause, SyntheticOriginKind::VarargArray),
+        };
+        let value = self.body.add_expr(FirExpr {
+            origin,
+            ty: array_type,
+            kind: FirExprKind::ArrayLiteral {
+                array_type,
+                elements: elements.into_boxed_slice(),
+                vararg_factory: true,
+            },
+        });
+        Ok(FirAnonymousSuperArgument {
+            slot,
+            value,
+            type_operator_shells: 0,
+        })
     }
 
     pub(super) fn local_class_enclosing_receiver(
@@ -2116,13 +2019,7 @@ impl BodyFirChecker<'_> {
         };
         if let Some(binding) = captured_binding {
             let kind = self.enclosing_receiver_capture_read(binding, origin)?;
-            let receiver_ty = self.receiver_instance_type(
-                binding
-                    .enclosing_instance_owner
-                    .map(|owner| owner.declaration),
-                selected_ty,
-                None,
-            )?;
+            let receiver_ty = selected_ty;
             let value = self.body.add_expr(FirExpr {
                 origin,
                 ty: receiver_ty,
@@ -2206,8 +2103,7 @@ impl BodyFirChecker<'_> {
                     depth == source_depth
                 }
                 AnonymousObjectCaptureSource::LexicalValue
-                | AnonymousObjectCaptureSource::ClassStorage(_)
-                | AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. } => false,
+                | AnonymousObjectCaptureSource::ClassStorage(_) => false,
             }
         }) else {
             return Ok(None);
@@ -2229,15 +2125,7 @@ impl BodyFirChecker<'_> {
             lexical_binding: None,
         };
         let kind = self.enclosing_receiver_capture_read(binding, origin)?;
-        let receiver_ty = self.receiver_instance_type(
-            capture
-                .receiver
-                .as_ref()
-                .and_then(|receiver| receiver.enclosing_owner())
-                .map(|owner| owner.declaration),
-            selected_ty,
-            None,
-        )?;
+        let receiver_ty = selected_ty;
         let value = self.body.add_expr(FirExpr {
             origin,
             ty: receiver_ty,

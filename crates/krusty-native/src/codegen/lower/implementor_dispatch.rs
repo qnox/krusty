@@ -330,7 +330,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let applied_operands: Vec<(Value, Option<Ty>)> = arguments
             .iter()
             .zip(params)
-            .map(|(&value, &param)| (value, Some(param)))
+            .map(|(&value, &param)| (value, Some(parameter_slot(param))))
             .collect();
         // Runtime and linked implementations receive the same declared interface frame.
         let Some(crossed) =
@@ -341,9 +341,35 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let operands: Vec<(Value, Option<Ty>)> = crossed
             .iter()
             .zip(&declared_member_params)
-            .map(|(&value, &param)| (value, Some(param)))
+            .map(|(&value, &param)| (value, Some(parameter_slot(param))))
             .collect();
         let declared_ret = signature.ret;
+        // A collection the runtime made records no implementation, so it is asked for first.
+        let collection = receiver_type
+            .filter(|&ty| self.file.mapped_collection(ty).is_some())
+            .and_then(|ty| {
+                super::lists::collection_runtime_member(self.file, ty, signature, params)
+                    .or_else(|| self.iteration_protocol_member(ty, signature))
+            })
+            .filter(|(_, carried, _)| carried.len() == args.len() + 1);
+        if let Some((symbol, carried, answer)) = collection {
+            return self.collection_interface_call(
+                "kt_is_runtime_collection",
+                RuntimeEntry {
+                    symbol,
+                    carried: &carried,
+                    answer,
+                },
+                InterfaceStub {
+                    number,
+                    params: &declared_member_params,
+                    ret: declared_ret,
+                },
+                object,
+                &applied_operands,
+                ret,
+            );
+        }
         let produced = self.dispatch_runtime_implementations(
             &runtime,
             object,
@@ -398,7 +424,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ) -> Result<Option<Vec<Value>>, Unsupported> {
         let mut declared_arguments = Vec::with_capacity(operands.len());
         for (&(value, applied), &declared) in operands.iter().zip(declared_params) {
-            let Some(converted) = self.convert(value, applied, declared)? else {
+            let Some(converted) = self.convert(value, applied, parameter_slot(declared))? else {
                 return Ok(None);
             };
             declared_arguments.push(converted);
@@ -641,6 +667,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 },
             }]);
         }
+        // `CharSequence.subSequence` of a string or a builder is the runtime's cut, a `String`,
+        // which is the declared `CharSequence`. Every other object runs its own member.
+        if signature.name == "subSequence"
+            && signature.params == [Ty::Int, Ty::Int]
+            && signature
+                .owner
+                .semantic_classifier()
+                .is_some_and(|owner| owner == krusty::types::type_name("kotlin/CharSequence"))
+        {
+            return Ok(vec![RuntimeImplementation {
+                receiver: RuntimeReceiver::Predicate("kt_has_text_storage"),
+                call: RuntimeCall::Function {
+                    symbol: "kt_string_substring",
+                    parameters: vec![any(), Ty::Int, Ty::Int],
+                    result: Ty::String,
+                },
+            }]);
+        }
         let mut implementations = Vec::new();
         if super::super::super::intrinsics::is_comparable_compare_to(signature) {
             implementations.push(RuntimeImplementation {
@@ -838,6 +882,57 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.dependency_interface_member(internal, target, signature, call, stub)
     }
 
+    /// A member of a library's abstract collection class, on a receiver the runtime's own
+    /// collections stand behind: `ArrayList` has its `contains` from `AbstractCollection`.
+    ///
+    /// Where a class of the program extends the abstract class, that class has a table, and the
+    /// runtime's collections do not carry it. Every object behind the receiver implements the
+    /// interface member this one overrides, so the call is that member's. `None` where the class
+    /// has no table or no runtime collection extends the receiver's class.
+    pub(super) fn inherited_collection_member(
+        &mut self,
+        target: krusty::fir::ExternalCallableId,
+        signature: super::super::super::intrinsics::FunctionSignature<'_>,
+        member: &krusty::backend::BackendCallableFact,
+        call: InterfaceMemberCall<'_>,
+        params: &[Ty],
+    ) -> Option<Result<Option<Value>, Unsupported>> {
+        let identity = self.runtime_collection_slot(member, call.receiver)?;
+        self.collection_interface_member(target, signature, call, Some((identity.clone(), params)))
+    }
+
+    /// The same for a read of a property: `size` through an `AbstractMutableList`.
+    pub(super) fn inherited_collection_property(
+        &mut self,
+        getter: &krusty::backend::BackendCallableFact,
+        name: &str,
+        receiver: u32,
+        ret: Ty,
+    ) -> Option<Result<Option<Value>, Unsupported>> {
+        self.runtime_collection_slot(getter, receiver)?;
+        self.list_property_member(name, receiver, ret)
+    }
+
+    /// The interface member that `member`, declared by a class with a table, overrides, where a
+    /// collection the runtime makes may be the object behind `receiver`.
+    fn runtime_collection_slot<'m>(
+        &self,
+        member: &'m krusty::backend::BackendCallableFact,
+        receiver: u32,
+    ) -> Option<&'m Vec<u8>> {
+        let Some(krusty::types::SemanticCallableOwner::Classifier(owner)) =
+            member.declaration_owner
+        else {
+            return None;
+        };
+        self.file.laid_out.get(owner)?;
+        let class = self.checked_type(receiver)?.non_null().obj_internal()?;
+        (!member.owner_is_interface
+            && super::classifier_shapes::has_runtime_collections(self.file.classifiers, class))
+        .then(|| member.overridden_interface_slots.first())
+        .flatten()
+    }
+
     /// Dispatch among the classes of this file implementing a dependency interface member, then
     /// among the classes the runtime makes that implement it.
     ///
@@ -859,13 +954,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         let mut operands = Vec::with_capacity(call.args.len());
         for argument in call.args {
-            let Some(value) = self.expression(*argument)? else {
+            let Some(operand) = self.handed_over(*argument)? else {
                 return Ok(None);
             };
-            if self.terminated {
-                return Ok(None);
-            }
-            operands.push((value, self.physical_type(*argument)));
+            operands.push(operand);
         }
         let runtime_operands = operands.clone();
         self.dispatch_by_implementor_with(
@@ -939,6 +1031,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             carried,
             answer: runtime_answer,
         } = runtime;
+        let sources: Vec<Option<Ty>> = operands.iter().map(|(_, source)| *source).collect();
+        let scalar = super::lists::scalar_entry(symbol, carried, runtime_answer, &sources, ret);
+        let (symbol, carried, runtime_answer) = match &scalar {
+            Some((entry, entry_carried, entry_answer)) => {
+                (*entry, entry_carried.as_slice(), *entry_answer)
+            }
+            None => (symbol, carried, runtime_answer),
+        };
         let mut values = Vec::with_capacity(carried.len());
         values.push(object);
         for ((value, source), target) in operands.iter().zip(carried.iter().skip(1)) {
@@ -947,13 +1047,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             values.push(converted);
         }
-        if symbol == "kt_iterable_iterator" && self.frame_iterator_site && values.len() == 1 {
+        if symbol == "kt_iterable_iterator" && self.frame.iterator_site && values.len() == 1 {
             return self.frame_iterator_of(object, runtime_answer, ret);
         }
-        let (symbol, runtime_answer) = match super::lists::scalar_answer_entry(symbol, ret) {
-            Some(scalar) => (scalar, ret),
-            None => (symbol, runtime_answer),
-        };
         let Some(produced) = self.runtime_call(symbol, carried, runtime_answer, &values)? else {
             return Ok(None);
         };
@@ -1065,7 +1161,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let operands: Vec<(Value, Option<Ty>)> = arguments
             .iter()
             .zip(&params)
-            .map(|(value, ty)| (*value, Some(*ty)))
+            .map(|(value, ty)| (*value, Some(parameter_slot(*ty))))
             .collect();
         let descriptor = self.file.classes[class as usize].descriptor;
         let (symbol, runtime_params, answer) = runtime;
@@ -1181,13 +1277,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             let mut operands = Vec::with_capacity(arguments.len());
             for (&(value, source), boundary) in arguments.iter().zip(&arm.params) {
-                let Some(crossing) = self.convert(value, source, boundary.declared)? else {
+                // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
+                let declared = parameter_slot(boundary.declared);
+                let Some(crossing) = self.convert(value, source, declared)? else {
                     return Ok(None);
                 };
-                // A `Unit` parameter is passed as the `Unit` instance, in a reference slot.
                 let Some(converted) = self.convert(
                     crossing,
-                    Some(boundary.declared),
+                    Some(declared),
                     parameter_slot(boundary.implementation),
                 )?
                 else {

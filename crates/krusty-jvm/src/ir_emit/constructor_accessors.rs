@@ -62,10 +62,15 @@ pub(super) fn reached_through_accessor(
     }
 }
 
-/// Whether a sealed class hides its secondary constructor `ordinal`. The serialization plugin's
-/// constructor is public, so kotlinc leaves it callable.
+/// Whether a sealed class hides its secondary constructor `ordinal`. kotlinc leaves the
+/// plugin-generated public ones callable: the serialization plugin's deserialization constructor
+/// and the no-arg plugin's platform-visible one.
 pub(super) fn hides_secondary(ir: &IrFile, class: &IrClass, ordinal: usize) -> bool {
     class.is_sealed
+        && !class
+            .secondary_ctors
+            .get(ordinal)
+            .is_some_and(|constructor| constructor.platform_visible)
         && ir
             .generated_secondary_constructor_by_owner(
                 class.fq_name_id(),

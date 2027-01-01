@@ -27,16 +27,5 @@ tests/fixtures/klib_compose_split_entries/split.klib  # test KLIB input
 tests/fixtures/klib_dynamic/signatures.klib  # test KLIB input
 tests/fixtures/klib_function_type_annotations/annotations.klib  # test KLIB input
 tests/fixtures/klib_internal_member/holder.klib  # test KLIB input
-tests/fixtures/klib_legacy_lexical_function_override/lexicalOverride.klib  # test KLIB input
-tests/fixtures/klib_legacy_lexical_override_paths/lexicalOverridePaths.klib  # test KLIB input
 tests/fixtures/klib_private_member/holder.klib  # test KLIB input
 tests/fixtures/klib_signatures/signatures.klib  # test KLIB input
-tests/fixtures/klib_wasm_js_external/host.klib  # test KLIB input
-tests/fixtures/klib_wasm_js_external_class/host.klib  # test KLIB input
-tests/fixtures/klib_wasm_js_external_function/host.klib  # test KLIB input
-tests/fixtures/klib_whole_program_inheritance/native/caller.klib  # test KLIB input
-tests/fixtures/klib_whole_program_inheritance/native/owner.klib  # test KLIB input
-tests/fixtures/klib_whole_program_link/native/caller.klib  # test KLIB input
-tests/fixtures/klib_whole_program_link/native/owner.klib  # test KLIB input
-tests/fixtures/native_cinterop/direct_call.klib  # test KLIB input
-tests/fixtures/native_cinterop/struct_fields.klib  # test KLIB input

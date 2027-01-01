@@ -9,10 +9,11 @@
 //! nullable value classes over non-null reference carriers), which kotlinc unboxes and renders
 //! through `"null"` on `null` or static `toString-impl` over its carrier.
 
-use super::value_boundaries::record_value_boundary;
+use super::value_boundaries::{carrier_join_box, record_value_boundary};
 use super::{BoxOp, Repr, ReprCtx, Under};
 use krusty::fx_hash::HashSet;
 use krusty::ir::{ExprId, IrExpr};
+use krusty::types::Ty;
 
 pub(super) fn record(
     exprs: &[IrExpr],
@@ -54,27 +55,41 @@ pub(super) fn record(
                 Repr::NotVc => "NotVc",
             }
         );
-        if template && rendered_value_class_text.contains(&element) {
+        // A function value's argument and an array element are `Object` slots like any other.
+        if !template {
+            let slot = Ty::obj("kotlin/Any");
+            record_value_boundary(ops, exprs, repr_ctx, element, slot, under);
             continue;
         }
+        if rendered_value_class_text.contains(&element) {
+            continue;
+        }
+        // A conditional over a suspend call's box may still merge on the carrier.
+        let representation = match representation {
+            Repr::Boxed(class)
+                if carrier_join_box(exprs, repr_ctx, element, class, under).is_some() =>
+            {
+                Repr::Unboxed(class)
+            }
+            representation => representation,
+        };
         match representation {
             Repr::Unboxed(value_class) => {
                 // Synthesis already rendered this value-class carrier to text. The expression keeps
                 // the nested class as its logical type so concat selects kotlinc's Object boundary,
                 // but this exact provenance says the physical String must not be rendered again.
                 let op = match repr_ctx.box_op(element, value_class) {
-                    BoxOp::Box(value_class) if template => BoxOp::StringOf(value_class, id),
+                    BoxOp::Box(value_class) => BoxOp::StringOf(value_class, id),
                     BoxOp::BoxNull(value_class)
-                        if template && !super::nullable_is_boxed(value_class, under) =>
+                        if !super::nullable_is_boxed(value_class, under) =>
                     {
                         BoxOp::StringOfNull(value_class)
                     }
                     BoxOp::BoxNull(value_class)
-                        if template
-                            && !repr_ctx
-                                .physical
-                                .physical(element)
-                                .is_some_and(krusty::types::Ty::is_nullable) =>
+                        if !repr_ctx
+                            .physical
+                            .physical(element)
+                            .is_some_and(Ty::is_nullable) =>
                     {
                         BoxOp::StringOf(value_class, id)
                     }
@@ -82,7 +97,7 @@ pub(super) fn record(
                 };
                 ops.push((element, op));
             }
-            Repr::Boxed(value_class) if template => {
+            Repr::Boxed(value_class) => {
                 if repr_ctx.operand_nonnull(element) {
                     ops.push((element, BoxOp::Unbox(value_class)));
                     ops.push((element, BoxOp::StringOf(value_class, id)));
@@ -91,7 +106,7 @@ pub(super) fn record(
                     ops.push((element, BoxOp::StringOfNull(value_class)));
                 }
             }
-            Repr::Boxed(_) | Repr::NotVc => {}
+            Repr::NotVc => {}
         }
     }
 }

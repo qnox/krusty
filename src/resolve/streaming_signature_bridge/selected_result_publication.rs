@@ -212,27 +212,39 @@ impl ProductionSignatureSemantics<'_> {
 }
 
 impl crate::fir::SelectedResultPublicationSemantics for ProductionSignatureSemantics<'_> {
+    fn declared_parameter_abbreviations(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        index: u32,
+    ) -> Option<crate::fir::ResolvedTypeAbbreviations> {
+        let (spelled, vararg) =
+            super::declaration_spellings::declared_parameter_spelling(self, declaration, index)?;
+        let ty = self
+            .parameters
+            .get(&declaration)?
+            .get(index as usize)?
+            .get();
+        crate::resolve::declared_abbreviations::of_parameter(&spelled, vararg, ty)
+    }
+
     fn call_result_abbreviations(
         &self,
         origin: crate::fir::OriginId,
-        published: Option<crate::fir::ResolvedTy>,
         written: &[Option<crate::fir::ResolvedTypeAbbreviation>],
+        site: &crate::fir::CallResultSite,
     ) -> Option<crate::fir::ResolvedTypeAbbreviations> {
         let inferred = self.selected_calls.inferred_abbreviation(origin);
-        let own = match (self.selected_calls.abbreviation(origin), published) {
+        let own = match (self.selected_calls.abbreviation(origin), site.published) {
             (Some(own), Some(published)) => {
                 Some(rebind_to_published(own, inferred.as_ref(), published.get()))
             }
             (own, _) => own.or_else(|| self.selected_aliases.abbreviation(origin)),
         };
-        let nested = self.selected_calls.publication(origin);
-        crate::fir::ResolvedTypeAbbreviations::new(
-            own.into_iter().chain(
-                nested
-                    .into_iter()
-                    .flat_map(|nested| nested.written_type_argument_abbreviations(written)),
-            ),
-        )
+        let abbreviations = match self.selected_calls.publication(origin) {
+            Some(call) => call.call_abbreviations(own, written, site, self.table),
+            None => own.into_iter().collect(),
+        };
+        crate::fir::ResolvedTypeAbbreviations::new(abbreviations)
     }
 
     fn open_result_expectation(

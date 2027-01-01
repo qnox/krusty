@@ -237,6 +237,7 @@ struct OwnInvokeParameters {
 
 impl OwnInvokeParameters {
     fn new(
+        ir: &IrFile,
         reference: &krusty::ir::IrCallableReference,
         signature: &krusty::types::FnSig,
     ) -> Result<Self, FunctionReferenceRealizationTarget> {
@@ -301,7 +302,7 @@ impl OwnInvokeParameters {
                 (!signature.suspend
                     && !platform_parameter
                     && ty.is_reference()
-                    && !ty.upper_bound_admits_null())
+                    && !crate::declared_type_nullability::admits_null_by_some_bound(ir, *ty))
                 .then_some(krusty::ir::IrParameterCheck::NonNull)
             })
             .collect();
@@ -433,7 +434,7 @@ fn realize_adapter_reference(
     let arity = u8::try_from(function_type.params.len())
         .map_err(|_| FunctionReferenceRealizationTarget::Invalid)?;
     let own_invoke_parameters = own_invoke
-        .then(|| OwnInvokeParameters::new(&reference, function_type))
+        .then(|| OwnInvokeParameters::new(ir, &reference, function_type))
         .transpose()?;
     // Values bound for context parameters live in the runtime's `boundContextArguments`, ahead
     // of the field captures.
@@ -1023,6 +1024,11 @@ fn realize_own_invoke(
         return;
     };
     let expressions = krusty::ir::value_namespace_expressions(ir, body);
+    // The body belongs to the carrier: what it reaches of the referring class's private members it
+    // reaches from outside.
+    for &moved in &expressions {
+        ir.expression_owners.insert(moved, internal);
+    }
     // The adapter takes its captured values first, then the bound receiver, then the function
     // type's parameters. The carrier keeps each captured value in a field of its own and the bound
     // receiver in the runtime base class's; its `invoke` takes `this` and the parameters.
@@ -1775,6 +1781,7 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
             krusty::ir::IrCallableReferenceTarget::Module(_)
                 | krusty::ir::IrCallableReferenceTarget::Local { .. }
                 | krusty::ir::IrCallableReferenceTarget::External { .. }
+                | krusty::ir::IrCallableReferenceTarget::FunctionValueConversion { .. }
                 | krusty::ir::IrCallableReferenceTarget::Classifier {
                     operation: krusty::ir::IrClassifierCallable::EnumValueOf,
                     ..
@@ -1808,7 +1815,12 @@ fn fuse_conversion(
     arity: usize,
     binds_receiver: bool,
 ) -> u32 {
-    let IrExpr::Lambda { sam, .. } = ir.exprs[conversion].clone() else {
+    let IrExpr::Lambda {
+        impl_fn: forwarder,
+        sam,
+        ..
+    } = ir.exprs[conversion].clone()
+    else {
         unreachable!("a fusable conversion is a lambda");
     };
     let mut target = sam.expect("a fusable conversion has its SAM target");
@@ -1868,6 +1880,8 @@ fn fuse_conversion(
     };
     // The reference is now part of the class, not a value of its own.
     ir.exprs[reference] = IrExpr::UnitInstance;
+    // The reference's adapter took over from the method that forwarded to the reference's value.
+    crate::sam_wrappers::drop_replaced_forwarders(ir, &[forwarder]);
     constructed
 }
 
