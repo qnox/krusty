@@ -18,6 +18,7 @@ mod constructor_exports;
 mod continuation_intrinsics;
 mod control_forms;
 mod demo_package;
+mod demo_references;
 mod elvis_blocks;
 mod enum_entries;
 mod enum_entry_frames;
@@ -2672,3 +2673,6 @@ fn only_a_declared_function_invocation_has_invocation_semantics() {
         None
     );
 }
+
+mod parameter_default_errors;
+mod unrecorded_members;

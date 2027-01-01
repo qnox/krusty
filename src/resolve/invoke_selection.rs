@@ -92,35 +92,6 @@ impl Checker<'_> {
         name: &str,
         receiver: ImplicitReceiver,
     ) -> Result<Option<Ty>, ()> {
-        if let Some(binding) = self.lookup(scope, name) {
-            if let ReceiverFnValueOrigin::DispatchProperty {
-                owner,
-                receiver_identity,
-                enum_entry_property: Some(property),
-                ..
-            } = binding.origin
-            {
-                if receiver_identity == receiver.identity {
-                    if !self.value_type_claims_call(scope, binding.ty) {
-                        return Ok(None);
-                    }
-                    if !self.publish_enum_entry_property_read(
-                        scope,
-                        expression,
-                        owner,
-                        property,
-                        receiver_identity,
-                    ) {
-                        self.diags.internal_error(
-                            self.span(expression),
-                            "selected enum-entry property has no declaring receiver",
-                        );
-                        return Err(());
-                    }
-                    return Ok(Some(self.set(expression, binding.ty)));
-                }
-            }
-        }
         let selection = match self.implicit_callable_property(scope, receiver.ty, name) {
             Ok(Some(selection)) => selection,
             Ok(None) => return Ok(None),
@@ -584,19 +555,19 @@ impl Checker<'_> {
         if !member_extensions.is_empty() {
             super::member_extension_instantiation::ResultPreference::retain_preferred(
                 &mut member_extensions,
-                |candidate| candidate.1.result_preference,
+                |candidate| candidate.1.ranked.preference,
             );
-            let mut maximal = member_extension_selection::maximal_member_extensions(
+            let maximal = member_extension_selection::maximal_member_extensions(
                 self,
                 &member_extensions,
                 |candidate| candidate.0.priority,
             );
-            let best = maximal
-                .iter()
-                .map(|index| member_extensions[*index].1.score)
-                .max()
-                .unwrap_or_default();
-            maximal.retain(|index| member_extensions[*index].1.score == best);
+            let maximal = member_extension_selection::retain_ranked(
+                &self.fed_source(),
+                &member_extensions,
+                maximal,
+                |candidate| &candidate.1.ranked,
+            );
             let [selected] = maximal.as_slice() else {
                 return None;
             };

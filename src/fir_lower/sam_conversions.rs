@@ -139,6 +139,27 @@ impl BodyLowering<'_> {
         );
         let (implementation, expression) =
             self.ir.sam_function_value_adapter(target, function, name)?;
+        // The adapter forwards values typed by the type parameters of the callable it is written
+        // in; the frame it runs in publishes their declarations, as a lambda's closure does.
+        let named = {
+            let adapter = &self.ir.functions[implementation as usize];
+            adapter
+                .params
+                .iter()
+                .copied()
+                .chain(std::iter::once(adapter.ret))
+                .collect::<Vec<_>>()
+        };
+        let closure = self.declared_type_parameters_named_by(named);
+        if !closure.is_empty()
+            && self
+                .ir
+                .recorded_lambda_closure_type_parameters(implementation)
+                .is_none()
+        {
+            self.ir
+                .record_lambda_closure_type_parameters(implementation, closure);
+        }
         // A Kotlin fun interface wraps the value in the file's shared `$sam$` class, not a lifted
         // lambda method, so kotlinc's `$lambda$N` sequence does not count it.
         if !conversion.kotlin_interface {

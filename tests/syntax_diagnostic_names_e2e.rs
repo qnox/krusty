@@ -76,6 +76,22 @@ fn a_misplaced_top_level_token_is_syntax() {
 }
 
 #[test]
+fn a_second_statement_on_the_same_line_is_syntax() {
+    assert_rendered_like_kotlinc(
+        "same-line-keyword",
+        "fun f(x: Int) {\n    val a = x val b = 1\n}\n",
+    );
+    assert_rendered_like_kotlinc(
+        "same-line-after-local-function",
+        "fun f(x: Int) {\n    fun loc() = x; loc()\n}\n",
+    );
+    assert_rendered_like_kotlinc(
+        "same-line-in-lambda",
+        "fun f(x: Int) = run { fun loc() = x; loc() }\n",
+    );
+}
+
+#[test]
 fn a_missing_expression_is_syntax() {
     assert_syntax_errors_like_kotlinc("missing-expression", "val x = if (true) 1 else\n", true);
 }

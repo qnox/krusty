@@ -125,7 +125,7 @@ fn any_equals_relation_is_published_for_every_classifier_placement() {
             .and_then(|header| header.owner)
             .and_then(|owner| index.declaration_header(owner))
             .expect("equals owner");
-        let placement = if owner.kind == DeclarationKind::EnumEntry {
+        let placement = if owner.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS) {
             1
         } else if owner.flags.has(DeclarationFlags::ANONYMOUS_OBJECT) {
             3

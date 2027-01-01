@@ -344,6 +344,32 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .map(|(&value, &param)| (value, Some(parameter_slot(param))))
             .collect();
         let declared_ret = signature.ret;
+        // A collection the runtime made records no implementation, so it is asked for first.
+        let collection = receiver_type
+            .filter(|&ty| self.file.mapped_collection(ty).is_some())
+            .and_then(|ty| {
+                super::lists::collection_runtime_member(self.file, ty, signature, params)
+                    .or_else(|| self.iteration_protocol_member(ty, signature))
+            })
+            .filter(|(_, carried, _)| carried.len() == args.len() + 1);
+        if let Some((symbol, carried, answer)) = collection {
+            return self.collection_interface_call(
+                "kt_is_runtime_collection",
+                RuntimeEntry {
+                    symbol,
+                    carried: &carried,
+                    answer,
+                },
+                InterfaceStub {
+                    number,
+                    params: &declared_member_params,
+                    ret: declared_ret,
+                },
+                object,
+                &applied_operands,
+                ret,
+            );
+        }
         let produced = self.dispatch_runtime_implementations(
             &runtime,
             object,
@@ -859,7 +885,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         let mut operands = Vec::with_capacity(call.args.len());
         for argument in call.args {
-            let Some(operand) = self.operand(*argument)? else {
+            let Some(operand) = self.handed_over(*argument)? else {
                 return Ok(None);
             };
             operands.push(operand);
@@ -936,6 +962,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             carried,
             answer: runtime_answer,
         } = runtime;
+        let sources: Vec<Option<Ty>> = operands.iter().map(|(_, source)| *source).collect();
+        let scalar = super::lists::scalar_entry(symbol, carried, runtime_answer, &sources, ret);
+        let (symbol, carried, runtime_answer) = match &scalar {
+            Some((entry, entry_carried, entry_answer)) => {
+                (*entry, entry_carried.as_slice(), *entry_answer)
+            }
+            None => (symbol, carried, runtime_answer),
+        };
         let mut values = Vec::with_capacity(carried.len());
         values.push(object);
         for ((value, source), target) in operands.iter().zip(carried.iter().skip(1)) {
@@ -944,13 +978,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             values.push(converted);
         }
-        if symbol == "kt_iterable_iterator" && self.frame_iterator_site && values.len() == 1 {
+        if symbol == "kt_iterable_iterator" && self.frame.iterator_site && values.len() == 1 {
             return self.frame_iterator_of(object, runtime_answer, ret);
         }
-        let (symbol, runtime_answer) = match super::lists::scalar_answer_entry(symbol, ret) {
-            Some(scalar) => (scalar, ret),
-            None => (symbol, runtime_answer),
-        };
         let Some(produced) = self.runtime_call(symbol, carried, runtime_answer, &values)? else {
             return Ok(None);
         };
