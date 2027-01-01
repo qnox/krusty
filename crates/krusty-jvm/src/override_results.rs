@@ -254,6 +254,24 @@ impl OverrideResults {
             {
                 self.boxed_property_result(ir, *property)
             }
+            // An interface-delegation forwarder of a class in another file; one in this file is
+            // called as that class's own method.
+            IrExpr::Call {
+                callee: call_callee,
+                ..
+            } if let Callee::Virtual {
+                target:
+                    Some(
+                        krusty::ir::IrVirtualTarget::DelegatedFunction { results, .. }
+                        | krusty::ir::IrVirtualTarget::DelegatedPropertyGetter { results, .. },
+                    ),
+                ..
+            } = &**call_callee =>
+            {
+                (!ir.suspend_calls.contains_key(&expression))
+                    .then(|| boxed_forwarder_result(results))
+                    .flatten()
+            }
             IrExpr::Call {
                 callee: call_callee,
                 ..
@@ -269,6 +287,17 @@ impl OverrideResults {
             _ => None,
         }
     }
+}
+
+/// The scalar result of an interface-delegation forwarder whose JVM result is its wrapper, because
+/// a member it overrides returns a reference. A value class is no such scalar: its forwarder
+/// returns the carrier.
+fn boxed_forwarder_result(results: &krusty::ir::IrForwarderResults) -> Option<Ty> {
+    results
+        .overridden
+        .iter()
+        .any(|&overridden| scalar_over_reference(results.declared, overridden))
+        .then_some(results.declared)
 }
 
 /// Source classes, enum-entry subclasses, and anonymous classes copied for a reified inline call.
