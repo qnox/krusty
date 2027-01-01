@@ -1275,6 +1275,10 @@ pub struct CallSig {
     pub enhanced_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration enhances its head to non-null.
     pub java_declared_nonnull_params: ParamFlags,
+    /// Per logical parameter, whether it is a type variable of a `@NullMarked` Java declaration.
+    /// Its argument may still be `null` when the variable is bound to a nullable type, but the
+    /// declaration is Java's: no call asserts an argument passed to it.
+    pub java_marked_type_variable_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration asks for a warning when a nullable
     /// value is passed, while the type stays flexible.
     pub java_warning_nonnull_params: ParamFlags,
@@ -1295,6 +1299,10 @@ pub struct CallSig {
     /// to it (`Quirk::VarargReferenceTakesTypeVariableInputAsElement`, KT-90169). The adapter still
     /// collects the input as one element, but the reference reports no vararg conversion.
     pub vararg_element_mapped_whole: bool,
+    /// The declaration is a concrete member of a Java interface, which its class file realizes as
+    /// a JVM default method: calling it through `super` from a Kotlin interface needs the
+    /// `AllowSuperCallToJavaInterface` language feature or an enabled `-jvm-default` mode.
+    pub jvm_default_member: bool,
     /// The declaration's parameter names are not stable, so a call cannot pass an argument by
     /// name (kotlinc's `hasStableParameterNames == false`): every Java declaration. Providers
     /// publish it at their boundary; consumers never ask where a callable came from.

@@ -1127,6 +1127,7 @@ impl<'a> CommonIrBodySink<'a> {
                     source_order: index
                         .source_order(alias)
                         .ok_or(FirFileLoweringFailure::MissingSourceOrder(alias))?,
+                    annotations: Default::default(),
                 });
             }
             if !type_aliases.is_empty() {

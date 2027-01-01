@@ -630,3 +630,95 @@ fn assembly_outside_the_templates_is_an_error_that_quotes_it() {
         "cannot translate the C helper `unlisted`: it contains inline assembly `not $0` with constraints `=r,0,~{dirflag},~{fpsr},~{flags}`, which is not supported"
     );
 }
+
+/// Helpers whose volatile accesses an optimizer would otherwise merge, drop or forward.
+const VOLATILE: &str = "\
+int read_twice(volatile int *p) { int a = *p; return a + *p; }
+void write_twice(volatile int *p) { *p = 1; *p = 2; }
+int write_then_read(volatile int *p) { *p = 5; return *p; }
+void read_and_discard(volatile int *p) { (void)*p; }
+";
+
+/// Counts the instructions that touch one page: the page faults on each, the handler opens it and
+/// single-steps, and the trap after the instruction closes it again.
+const ACCESS_COUNTER: &str = "\
+#define _GNU_SOURCE
+#include <signal.h>
+#include <stdio.h>
+#include <sys/mman.h>
+#include <ucontext.h>
+int read_twice(volatile int *);
+void write_twice(volatile int *);
+int write_then_read(volatile int *);
+void read_and_discard(volatile int *);
+static int *page;
+static volatile int accesses;
+static void fault(int signal, siginfo_t *info, void *context) {
+    accesses++;
+    mprotect(page, 4096, PROT_READ | PROT_WRITE);
+    ((ucontext_t *)context)->uc_mcontext.gregs[REG_EFL] |= 0x100;
+}
+static void step(int signal, siginfo_t *info, void *context) {
+    mprotect(page, 4096, PROT_NONE);
+    ((ucontext_t *)context)->uc_mcontext.gregs[REG_EFL] &= ~0x100;
+}
+static void handle(int number, void (*handler)(int, siginfo_t *, void *)) {
+    struct sigaction action = {0};
+    action.sa_sigaction = handler;
+    action.sa_flags = SA_SIGINFO;
+    sigaction(number, &action, 0);
+}
+static void report(const char *name, int value) {
+    printf(\"%s %d %d\\n\", name, value, accesses);
+    accesses = 0;
+}
+int main(void) {
+    page = mmap(0, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    handle(SIGSEGV, fault);
+    handle(SIGTRAP, step);
+    report(\"read_twice\", read_twice(page));
+    write_twice(page);
+    report(\"write_twice\", 0);
+    report(\"write_then_read\", write_then_read(page));
+    read_and_discard(page);
+    report(\"read_and_discard\", 0);
+    return 0;
+}
+";
+
+#[test]
+fn a_volatile_access_in_a_helper_happens_as_often_as_it_is_written() {
+    // The counter single-steps through the x86 trap flag.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let Some(module) = bitcode_of(&compiler, &scratch, VOLATILE) else {
+        return;
+    };
+    let object = translate(
+        &module,
+        &helpers(&[
+            "read_twice",
+            "write_twice",
+            "write_then_read",
+            "read_and_discard",
+        ]),
+        target,
+    )
+    .expect("translate the volatile helpers");
+    let translated = scratch.0.join("translated.o");
+    std::fs::write(&translated, object).unwrap();
+    let main = scratch.0.join("counter.c");
+    std::fs::write(&main, ACCESS_COUNTER).unwrap();
+    assert_eq!(
+        run(&compiler, &[&translated, &main], &scratch.0.join("counter")),
+        "read_twice 0 2\nwrite_twice 0 2\nwrite_then_read 5 2\nread_and_discard 0 1\n"
+    );
+}
