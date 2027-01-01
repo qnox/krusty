@@ -167,6 +167,31 @@ impl CallArgKind {
         }
     }
 
+    /// [`Self::function_type`], or a function type a plain value implements, the one taking
+    /// `arity` parameters when it implements several. A checked body states that type on the
+    /// argument ([`Self::FunctionValue`]); a signature being inferred passes the value as typed.
+    pub(super) fn implemented_function_type(
+        &self,
+        source: &dyn SymbolSource,
+        arity: usize,
+    ) -> Option<Ty> {
+        self.function_type().or_else(|| {
+            let Self::Typed(ty) = self else {
+                return None;
+            };
+            let functions = super::value_callable_signatures(
+                &|ty| super::classifier_callable_signatures(source, ty),
+                &|_| Vec::new(),
+                ty.non_null(),
+            );
+            functions
+                .iter()
+                .find(|function| function.fun_arity().map(usize::from) == Some(arity))
+                .or_else(|| functions.first())
+                .map(|&function| ty.rewrap_nullability(function))
+        })
+    }
+
     pub(super) fn allows_sam_unit_coercion(&self) -> bool {
         matches!(
             self,
@@ -263,7 +288,7 @@ impl CallArgKind {
             if already {
                 return (parameter, nominal);
             }
-            if let Some(function) = self.function_type() {
+            if let Some(function) = self.implemented_function_type(source, sam.params.len()) {
                 return (sam.function_shape(), function);
             }
             return (parameter, self.type_for(parameter));
