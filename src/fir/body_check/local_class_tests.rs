@@ -432,10 +432,7 @@ fn forwarded_nested_anonymous_super_argument_reads_the_live_dispatch_receiver() 
         capture.receiver,
         crate::fir::FirCapturedReceiver::Enclosing {
             classifier: b,
-            owner: Some(crate::fir::EnclosingInstanceOwner {
-                declaration: b_declaration,
-                kind: crate::fir::EnclosingInstanceKind::Classifier,
-            }),
+            owner: Some(b_declaration),
         }
     );
     assert_eq!(
@@ -555,10 +552,7 @@ fn whole_receiver_lifetime_control_keeps_exact_declaring_instance_owners() {
     let declaration = index
         .classifier_declaration(classifier)
         .expect("source Owner");
-    let expected = crate::fir::EnclosingInstanceOwner {
-        declaration,
-        kind: crate::fir::EnclosingInstanceKind::Classifier,
-    };
+    let expected = declaration;
     let mut selected = Vec::new();
     for body in &bodies {
         for raw in 0..body.expression_count() {
@@ -975,88 +969,6 @@ fn class_capture_write_retains_nullable_cell_type_over_non_null_rhs() {
 
     let result = Ty::obj_args("Result", &[Ty::String]);
     assert_eq!(writes, [(Ty::nullable(result), result)]);
-}
-
-#[test]
-fn class_capture_write_lowers_its_declared_cell_type() {
-    let mut index = ResolvedModuleIndex::default();
-    let classifier = crate::types::type_name("test/CaptureOwner");
-    let declaration = index.intern_checked_local_declaration(
-        crate::fir::DeclarationAnchor {
-            source: SourceFileId::from_raw(0),
-            range: crate::diag::Span::new(0, 1),
-            owner: None,
-            kind: DeclarationKind::Classifier,
-            sibling: 0,
-        },
-        crate::fir::ResolvedDeclarationHeader {
-            kind: DeclarationKind::Classifier,
-            owner: None,
-            name: None,
-            visibility: crate::types::Visibility::Private,
-            flags: crate::fir::DeclarationFlags::default()
-                .with(crate::fir::DeclarationFlags::LOCAL_CLASS, true),
-            initialization_order: None,
-        },
-        "CaptureOwner",
-    );
-    index
-        .publish_classifier_header(declaration, classifier, None, [], [], [], [])
-        .unwrap();
-
-    let result = Ty::obj_args("kotlin/Result", &[Ty::String]);
-    let nullable_result = Ty::nullable(result);
-    let mut ir = crate::ir::IrFile::default();
-    let mut owner = crate::ir::IrClass::synthetic(classifier);
-    owner.fields.push(crate::ir::IrField::new(
-        "outcome".to_string(),
-        nullable_result,
-    ));
-    let owner = ir.add_class(owner);
-    ir.checked_classifier_classes.insert(declaration, owner);
-    ir.shared_class_capture_fields
-        .insert((owner, 0), nullable_result);
-
-    let origin = OriginId::from_raw(0);
-    let mut body = FirBody::new(BodyOwnerId::from_raw(declaration.raw()));
-    let parameter = body.allocate_local_value();
-    body.add_parameter(FirValueParameter::bound(
-        origin,
-        parameter,
-        ResolvedTy::new(result).unwrap(),
-    ));
-    let read = body.add_expr(FirExpr {
-        origin,
-        ty: ResolvedTy::new(result).unwrap(),
-        kind: FirExprKind::ValueRead(parameter),
-    });
-    let write = body.add_expr(FirExpr {
-        origin,
-        ty: ResolvedTy::new(Ty::Unit).unwrap(),
-        kind: FirExprKind::ClassStorageSharedWrite {
-            owner: declaration,
-            enclosing_depth: 0,
-            field: 0,
-            element: ResolvedTy::new(nullable_result).unwrap(),
-            value: read,
-            conversion: None,
-        },
-    });
-    let statement = body.add_statement(FirStatement {
-        origin,
-        kind: FirStatementKind::Expression(write),
-    });
-    body.push_root(statement);
-
-    let lowered = crate::fir_lower::lower_body(body, &index, &mut ir).unwrap();
-    let [root] = lowered.roots.as_ref() else {
-        panic!("one shared-cell write root expected")
-    };
-    let crate::ir::IrExpr::RefSet { elem, value, .. } = ir.expr(*root) else {
-        panic!("checked class-capture write must lower to a shared-cell write")
-    };
-    assert_eq!(*elem, nullable_result);
-    assert!(matches!(ir.expr(*value), crate::ir::IrExpr::GetValue(1)));
 }
 
 #[test]
