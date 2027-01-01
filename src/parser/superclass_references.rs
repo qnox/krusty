@@ -97,6 +97,11 @@ impl Parser<'_> {
                     let (annotation, arguments) = self.parse_annotation();
                     if let Some(annotation) = annotation {
                         self.record_type_annotation_arguments(annotation.span, arguments);
+                        // A supertype is not a declared type.
+                        self.file.type_annotation_repeat_sites.insert(
+                            annotation.span.lo,
+                            crate::ast::TypeAnnotationRepeatSite::Unchecked,
+                        );
                         supertype_annotations.push(annotation);
                     }
                 }
@@ -155,6 +160,28 @@ impl Parser<'_> {
                     }
                     continue;
                 }
+                // A nominal supertype may be written in grouping parentheses (`: (Base)`).
+                let mut groups = 0;
+                let mut inner_annotations = Vec::new();
+                while self.eat(TokenKind::LParen) {
+                    groups += 1;
+                    if self.at(TokenKind::At) {
+                        inner_annotations.push(self.parse_leading_type_annotations().lo);
+                    }
+                }
+                // Inside parentheses the entry is anchored at its name, and written from them.
+                let written_start = sup_span.lo;
+                let sup_span = if groups > 0 {
+                    let name = self.tok().span;
+                    // Innermost first, so the outer annotations end up ahead of the inner ones.
+                    for &annotated in inner_annotations.iter().rev() {
+                        self.move_leading_type_annotations(annotated, name.lo);
+                    }
+                    self.move_leading_type_annotations(written_start, name.lo);
+                    name
+                } else {
+                    sup_span
+                };
                 let segments = self.parse_qualified_name_segments();
                 let callee_span = segments.last().map(|(_, span)| *span);
                 self.file
@@ -185,7 +212,10 @@ impl Parser<'_> {
                 } else {
                     Vec::new()
                 };
-                self.record_written_type_span(sup_span, sup_span.lo);
+                for _ in 0..groups {
+                    self.expect(TokenKind::RParen, "')'");
+                }
+                self.record_written_type_span(sup_span, written_start);
                 let has_primitive_targ = targs.iter().any(|ta| {
                     !ta.nullable()
                         && matches!(

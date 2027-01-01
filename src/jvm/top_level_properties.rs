@@ -60,7 +60,7 @@ pub(super) fn merge_metadata_const(
         field.ty,
         field.descriptor.clone(),
     );
-    getter.physical_name = getter_physical_name;
+    getter.physical_name = getter_physical_name.map(Into::into);
     getter.external_identity = field.external_identity;
     properties.push(PropertyInfo {
         stores_backing_field: false,
