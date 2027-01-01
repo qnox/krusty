@@ -109,6 +109,9 @@ pub struct ResolvedDelegatedFunction {
     /// declaration the forwarder also overrides; metadata marks them `EnhancedNullability`.
     pub parameter_enhancements: Box<[crate::libraries::TypeEnhancement]>,
     pub call: ResolvedDelegatedCall,
+    /// The delegated declaration is `@Deprecated(level = HIDDEN)`: it stays callable through the
+    /// delegate only as a compiler-generated forwarder, which carries no source-level facts.
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -197,14 +197,26 @@ impl Emitter<'_> {
                         (when::keeps_discarded_value(true, ty).then_some(ty), false)
                     } else {
                         let scalar = self.discarded_safe_call_scalar_wrapper(*selector);
-                        let selector_to_unit = scalar.is_some()
-                            && self.lambda_body_scope.discards_unit_at(expression)
-                            && crate::line_numbers::realizes_inlined_call(
-                                self.ir,
-                                safe_call_selector_boundary(self.ir, *selector),
-                            );
+                        let inlined = crate::line_numbers::realizes_inlined_call(
+                            self.ir,
+                            safe_call_selector_boundary(self.ir, *selector),
+                        );
+                        // kotlinc joins an inlined `Unit` selector's value with the null path and
+                        // pops it after; `PopBackwardPropagation` drops the pair, except in a method
+                        // too large for its analysis.
+                        let selector_to_unit = inlined
+                            && (scalar.is_some()
+                                && self.lambda_body_scope.discards_unit_at(expression)
+                                || scalar.is_none()
+                                    && self.value_ty(*selector) == Ty::obj("kotlin/Unit"));
                         if selector_to_unit {
                             (Some(Ty::obj("kotlin/Unit")), true)
+                        } else if scalar.is_none() && inlined && !self.diverges(*selector) {
+                            // An inlined selector's reference value joins with the null path and is
+                            // popped after, which kotlinc's pop propagation moves back onto the
+                            // selector's last call, ahead of the inline frame's closing line.
+                            let ty = self.when_value_ty(expression);
+                            (when::keeps_discarded_value(true, ty).then_some(ty), false)
                         } else {
                             (scalar, false)
                         }
@@ -286,6 +298,16 @@ impl Emitter<'_> {
     /// Keep a discarded nullable scalar through the safe call's join. The JVM optimizer
     /// distinguishes a box merged with null from a box discarded inside the selector.
     fn discarded_safe_call_scalar_wrapper(&self, selector: u32) -> Option<Ty> {
+        // A value class the safe call's nullable result keeps boxed (`Result<T>?`, an `Int`-backed
+        // class): the selector's `box-impl` joins with the null path, so kotlinc's optimizer keeps
+        // it and the join discards the box.
+        if let IrExpr::Call { callee, .. } = self.ir.expr(selector) {
+            if let super::Callee::Static { owner, name, .. } = &**callee {
+                if name == "box-impl" {
+                    return Some(Ty::nullable(Ty::obj_name(*owner)));
+                }
+            }
+        }
         let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
             arg,
@@ -403,13 +425,12 @@ impl Emitter<'_> {
             return;
         }
         // The folded chain types the receiver temporary by the inner selector, as kotlinc's
-        // `JvmSafeCallChainFoldingLowering` does; a non-null value class there is never `null`.
+        // `JvmSafeCallChainFoldingLowering` does; a non-null value class or primitive there is
+        // never `null`.
         let selector_boundary = safe_call_selector_boundary(self.ir, *selector);
-        if self
-            .ir
-            .logical_type(selector_boundary)
-            .is_some_and(|ty| !ty.is_nullable() && self.is_value_class_ty(&ty))
-        {
+        if self.ir.logical_type(selector_boundary).is_some_and(|ty| {
+            !ty.is_nullable() && (self.is_value_class_ty(&ty) || is_primitive_scalar(&ty))
+        }) {
             self.safe_call_chains.mark_never_null_guard(outer);
         }
         let label = match self.safe_call_null_exits.get(&outer) {
@@ -427,6 +448,14 @@ impl Emitter<'_> {
         self.safe_call_chains
             .record_exit_temporary(label, temporary);
     }
+}
+
+/// A type the JVM holds as a primitive when it is not nullable.
+fn is_primitive_scalar(ty: &Ty) -> bool {
+    matches!(
+        *ty,
+        Ty::Int | Ty::Byte | Ty::Short | Ty::Long | Ty::Float | Ty::Double | Ty::Boolean | Ty::Char
+    )
 }
 
 impl Emitter<'_> {
