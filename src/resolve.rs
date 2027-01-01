@@ -223,6 +223,7 @@ mod compound_assignments;
 mod condition_exclusions;
 mod condition_narrowings;
 mod conditional_branch;
+mod conditional_lambda_arguments;
 mod constant_evaluation;
 mod constructor_arguments;
 mod constructor_commitment;
@@ -272,15 +273,10 @@ mod module_export_usage;
 mod restricted_suspension;
 mod type_test_narrowing;
 use type_test_narrowing::TypeTest;
-mod enum_entries;
-mod enum_entry_properties;
-pub use enum_entry_properties::EnumEntryProperty;
-use enum_entry_properties::{EnumEntryPropertyBinding, EnumEntryStorage};
-mod enum_entry_method_owner;
-pub(crate) use enum_entry_method_owner::owns_storage as enum_entry_storage_owner_matches;
 mod bound_reference_selection;
 mod callable_reference_function_type;
 mod callable_reference_result;
+mod enum_entries;
 mod explicit_backing_fields;
 mod explicit_property_write;
 mod explicit_receiver_levels;
@@ -443,7 +439,7 @@ mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
 mod receiver_tower;
-use receiver_tower::receiver_label_identity;
+use receiver_tower::{receiver_label_identity, ConstructorHeader};
 mod tower_facts;
 pub use receiver_tower::ImplicitReceiverSelection;
 mod null_inference;
@@ -510,8 +506,8 @@ mod type_spellings;
 pub(crate) use signature_collection::collect_signatures_with_cp_headers;
 use signature_collection::{
     base_class_type_ref, commit_package_overload_conflicts, compact_classifier_identity,
-    compact_source_imports, enum_entry_member_signature, has_projected_generic_return_hazard,
-    spelling_scope, supertype_components, supertype_graph, TopLevelFunctionConflictCandidates,
+    compact_source_imports, has_projected_generic_return_hazard, spelling_scope,
+    supertype_components, supertype_graph, TopLevelFunctionConflictCandidates,
     TopLevelFunctionConflictDecl, TopLevelFunctionConflictDeclaration, TopLevelFunctionConflictKey,
     TopLevelFunctionConflictRegistration,
 };
@@ -1649,6 +1645,8 @@ pub struct ResolvedEnumEntry {
     /// Stable source declaration identity when the selected entry belongs to the current module.
     /// Dependency entries have no local declaration and remain target-realized static reads.
     pub declaration: Option<crate::fir::DeclarationId>,
+    /// Set for a read inside the entry's own class, where the entry is that class's instance.
+    pub own_receiver: Option<ImplicitReceiverSelection>,
 }
 
 impl ResolvedExtensionCall {
@@ -2681,16 +2679,6 @@ pub enum ExprLowering {
     /// class capture). The checker records the exact logical value and scope owner; checked FIR
     /// projects its finalized capture binding without repeating member selection.
     ClassStorageRead(ClassStorageSource),
-    EnumEntryStorageRead {
-        owner: TypeName,
-        field: u32,
-    },
-    /// A property of an enum-entry anonymous subclass selected from a nested classifier. The
-    /// owner-local ordinal becomes a stable `PropertyId` while checked FIR is built; the selected
-    /// enclosing receiver is recorded independently in `implicit_receiver_selections`.
-    EnumEntryPropertyRead {
-        property: EnumEntryProperty,
-    },
     /// The accessor soft-keyword `field`, selected only when no lexical value named `field` shadows
     /// it. Lowering consumes the selection in the current accessor or fails cleanly when the access
     /// crosses a closure/class boundary it cannot materialize. `storage` is the field's declared
@@ -3007,10 +2995,6 @@ pub enum ReceiverFnValueOrigin {
         /// Type at declaration time. A later narrowing shadow retains this origin but changes the
         /// binding type; comparing the two distinguishes flow information from cached lookup data.
         declared_ty: Ty,
-        /// Owner-local property ordinal when the dispatch property belongs to an enum-entry
-        /// anonymous subclass. The checker converts it to a stable declaration before publishing
-        /// FIR; ordinary classifier properties leave it absent.
-        enum_entry_property: Option<EnumEntryProperty>,
         /// The property has an explicit backing field. A lexical read whose receiver type is
         /// exactly the declaring class sees the field's type, including from a nested class.
         /// Only a read compiled into the declaring class loads the field; a nested class calls
@@ -3020,15 +3004,6 @@ pub enum ReceiverFnValueOrigin {
     /// A captured value selected by immutable logical identity. FIR projects it to the complete
     /// realized binding; provisional constructor-prefix positions stay in capture-layout analysis.
     ClassStorage(ClassStorageSource),
-    /// A source property declared by an enum-entry anonymous subclass. The entry owner is the
-    /// selected semantic storage owner and `field` is the property's stable owner-local sibling.
-    /// Reads use the same physical storage operation as generated class captures, while writes
-    /// retain enough identity to publish a stable FIR property target.
-    EnumEntryPropertyStorage {
-        owner: TypeName,
-        field: u32,
-        declaration: Option<crate::fir::DeclarationId>,
-    },
     TopLevelProperty,
 }
 
@@ -3104,9 +3079,6 @@ pub enum StmtLowering {
         receiver: Ty,
         owner: TypeName,
         ty: Ty,
-        /// Exact enum-entry property sibling when the target belongs to an entry body. Ordinary
-        /// classifier deferred properties are selected through their resolved dispatch binding.
-        enum_entry_property: Option<EnumEntryProperty>,
     },
     /// Selected member-property write. The backend chooses the property's physical realization.
     MemberPropertyWrite {
@@ -3504,7 +3476,6 @@ struct NamedCallArguments<'a> {
 
 /// Provenance of a dispatch receiver beyond the property's declaring owner.
 struct DispatchPropertyProvenance {
-    enum_entry: Option<EnumEntryProperty>,
     selected_receiver: Option<(usize, usize)>,
 }
 
@@ -3713,15 +3684,9 @@ impl CheckerScope<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum LexicalCallableOrigin {
-    Local(StmtId),
-    Member { receiver: Ty, owner: TypeName },
-}
-
 #[derive(Clone)]
 struct LexicalCallable {
-    origin: LexicalCallableOrigin,
+    declaration: StmtId,
     signature: Signature,
 }
 
@@ -3812,7 +3777,6 @@ struct ScopedProperty {
     /// Exact contributing receiver rung; the same inherited declaration can have distinct runtime identities.
     dispatch_receiver_identity: Option<(usize, usize)>,
     class_storage: Option<u32>,
-    enum_entry_property: Option<(EnumEntryProperty, Span)>,
     source_member: Option<crate::libraries::SourceMember>,
     stable_declaration: Option<crate::fir::DeclarationId>,
 }
@@ -6952,19 +6916,6 @@ impl<'a> Checker<'a> {
                     // A dispatch property is reached through the enclosing instance, not captured
                     // as a lexical value with the same spelling. The receiver candidate below owns
                     // that identity and is emitted once even when several properties are read.
-                    if matches!(
-                        local.origin,
-                        ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
-                    ) {
-                        property_shadows.insert(name.to_string());
-                        if !self.enum_entry_storage_has_declaring_receiver(scope, local) {
-                            self.diags.internal_error(
-                                span,
-                                "selected enum-entry property has no declaring receiver",
-                            );
-                        }
-                        return;
-                    }
                     if matches!(local.origin, ReceiverFnValueOrigin::DispatchProperty { .. }) {
                         property_shadows.insert(name.to_string());
                         return;
@@ -6975,11 +6926,6 @@ impl<'a> Checker<'a> {
                     let source = match local.origin {
                         ReceiverFnValueOrigin::ClassStorage(storage) => {
                             AnonymousObjectCaptureSource::ClassStorage(storage)
-                        }
-                        ReceiverFnValueOrigin::EnumEntryPropertyStorage {
-                            owner, field, ..
-                        } => {
-                            AnonymousObjectCaptureSource::EnumEntryPropertyStorage { owner, field }
                         }
                         _ => AnonymousObjectCaptureSource::LexicalValue,
                     };
@@ -7013,7 +6959,6 @@ impl<'a> Checker<'a> {
                         narrows.get(name).copied().unwrap_or(local.ty)
                     };
                     candidates.push(AnonymousCaptureCandidate {
-                        enum_entry_storage: local.enum_entry_storage(),
                         name: name.to_string(),
                         ty,
                         shared_cell,
@@ -7120,7 +7065,6 @@ impl<'a> Checker<'a> {
                         );
                         Some((
                             AnonymousCaptureCandidate {
-                                enum_entry_storage: None,
                                 name: if receiver.class_receiver {
                                     "this$0".to_string()
                                 } else if depth == 0 {
@@ -8262,8 +8206,9 @@ impl<'a> Checker<'a> {
                     .map(|argument| {
                         if matches!(
                             self.file.expr(*argument),
-                            Expr::Lambda { .. } | Expr::CallableRef { .. } | Expr::Elvis { .. }
-                        ) || self.argument_result_is_open(*argument)
+                            Expr::CallableRef { .. } | Expr::Elvis { .. }
+                        ) || self.file.yields_lambda_literal(*argument)
+                            || self.argument_result_is_open(*argument)
                             || self.is_contextual_sam_constructor_call(scope, *argument)
                         {
                             None
@@ -8470,13 +8415,15 @@ impl<'a> Checker<'a> {
                                     return c.expr_expected(scope, a, expected);
                                 }
                             }
-                            if matches!(c.file.expr(a), Expr::Elvis { .. }) {
-                                if let Some(expected) = module_lambda_shape
-                                    .as_ref()
-                                    .and_then(|shape| shape.expected_types.get(i))
-                                    .copied()
-                                    .flatten()
-                                {
+                            if matches!(c.file.expr(a), Expr::Elvis { .. })
+                                || c.conditional_yields_lambda(a)
+                            {
+                                if let Some(expected) = lambda_call_shapes::conditional_argument_type(
+                                    module_lambda_shape.as_ref(),
+                                    ext_callable_types.as_deref(),
+                                    provider_member_lambda_pts.as_deref(),
+                                    i,
+                                ) {
                                     return c.expr_expected(scope, a, expected);
                                 }
                             }
@@ -9243,9 +9190,7 @@ impl<'a> Checker<'a> {
                     let receiver_function = self.receiver_function_value(scope, &fname);
                     let implicit_receiver_function = if matches!(
                         origin,
-                        ReceiverFnValueOrigin::Local
-                            | ReceiverFnValueOrigin::ClassStorage(_)
-                            | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
+                        ReceiverFnValueOrigin::Local | ReceiverFnValueOrigin::ClassStorage(_)
                     ) {
                         receiver_function.map(|(signature, _)| {
                             self.classify_implicit_receiver_function_invoke(
@@ -9283,9 +9228,7 @@ impl<'a> Checker<'a> {
                     } else {
                         if matches!(
                             origin,
-                            ReceiverFnValueOrigin::Local
-                                | ReceiverFnValueOrigin::ClassStorage(_)
-                                | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
+                            ReceiverFnValueOrigin::Local | ReceiverFnValueOrigin::ClassStorage(_)
                         ) {
                             // Commit a lexical/storage value read only after this function-value
                             // candidate has not been rejected by receiver/context applicability.
@@ -9498,52 +9441,10 @@ impl<'a> Checker<'a> {
                                 names: arg_names.as_deref(),
                                 candidate_tys: candidate_arg_tys.as_ref(),
                                 callee: &fname,
-                                origin: callable.origin,
+                                declaration: callable.declaration,
                             },
                         );
-                    if let LexicalCallableOrigin::Member { receiver, owner } = callable.origin {
-                        let arg_tys =
-                            candidate_arg_tys.unwrap_or_else(|| self.arg_tys(scope, args));
-                        self.expect_call_args_at(
-                            scope,
-                            &sig.params,
-                            sig.vararg_index,
-                            args,
-                            &arg_tys,
-                        );
-                        if let Some(dispatch_receiver) = callee_receivers
-                            .iter()
-                            .copied()
-                            .find(|candidate| candidate.ty == receiver)
-                        {
-                            self.mark_implicit_receiver_selection(call, dispatch_receiver);
-                        }
-                        let ret = self.commit_lexical_member_call(
-                            scope,
-                            call,
-                            &sig,
-                            inferred_type_arguments,
-                            &arg_tys,
-                        );
-                        self.resolved_calls.insert(
-                            call,
-                            ResolvedCall::Member(
-                                crate::symbol_resolver::ResolvedMember::from_member(
-                                    receiver,
-                                    crate::module_symbols::member_from_signature(
-                                        &fname, &sig, owner, false,
-                                    ),
-                                    ret,
-                                    sig.projected_return_hazard,
-                                    Origin::Module { facade: owner },
-                                ),
-                            ),
-                        );
-                        return ret;
-                    }
-                    let LexicalCallableOrigin::Local(stmt_id) = callable.origin else {
-                        unreachable!("lexical callable origin handled above")
-                    };
+                    let stmt_id = callable.declaration;
                     // Context parameters on a local function (`context(a: A) fun f() = a`): the leading
                     // `context_count` params are supplied implicitly from the enclosing context. When
                     // the explicit args fill the remaining value params and every context param is
@@ -9913,36 +9814,14 @@ impl<'a> Checker<'a> {
                 let has_callable_ref_argument = args
                     .iter()
                     .any(|&argument| matches!(self.file.expr(argument), Expr::CallableRef { .. }));
-                let has_function_value_argument = args.iter().any(|&argument| {
-                    matches!(self.file.expr(argument), Expr::Name(name)
-                        if self.local_callable_type(scope, name).is_some())
-                });
+                let has_function_value_argument = args
+                    .iter()
+                    .any(|&argument| self.is_local_function_value(scope, argument));
                 let lexical_value_claims_call =
                     self.lexical_callable_precedes_receivers(scope, &fname, args);
-                let toplevel_partial: Option<Vec<Option<Ty>>> = if !lexical_value_claims_call
-                    && (has_lambda_argument
-                        || has_callable_ref_argument
-                        || has_function_value_argument)
-                {
-                    Some(
-                        args.iter()
-                            .map(|&a| {
-                                if matches!(
-                                    self.file.expr(a),
-                                    Expr::Lambda { .. } | Expr::CallableRef { .. }
-                                ) {
-                                    None
-                                } else {
-                                    self.check_call_argument_or_postpone_context_sensitive_name(
-                                        scope, a,
-                                    )
-                                }
-                            })
-                            .collect(),
-                    )
-                } else {
-                    None
-                };
+                let toplevel_partial = (!lexical_value_claims_call)
+                    .then(|| self.argument_evidence_before_selection(scope, args))
+                    .flatten();
                 let local_extension_lambda = has_lambda_argument
                     && self
                         .lookup_lexical_callable_overload_rungs(scope, &fname)
@@ -11334,17 +11213,12 @@ impl<'a> Checker<'a> {
                                 // enclosing callable (`consume(arrayOf(N()))` binds `T = N`). The
                                 // selected-call seam below re-enters genuinely postponed generic
                                 // results after those bindings have specialized the parameter.
-                                let has_open_callee_formal =
-                                    sig.generic_sig.as_ref().is_some_and(|generic| {
-                                        generic.formals.iter().any(|formal| {
-                                            !known_generic_bindings.contains_key(formal.as_str())
-                                                && ty_mentions_param(
-                                                    expected,
-                                                    std::slice::from_ref(formal),
-                                                )
-                                        })
-                                    });
-                                if has_open_callee_formal {
+                                if self.argument_precedes_open_parameter(
+                                    a,
+                                    expected,
+                                    sig.generic_sig.as_ref(),
+                                    &known_generic_bindings,
+                                ) {
                                     return self.expr(scope, a);
                                 }
                                 // `@Exact` is tested against the argument's semantic type after
@@ -12185,7 +12059,6 @@ impl<'a> Checker<'a> {
                         origin,
                         ReceiverFnValueOrigin::DispatchProperty { .. }
                             | ReceiverFnValueOrigin::ClassStorage(_)
-                            | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
                             | ReceiverFnValueOrigin::TopLevelProperty
                     ) {
                         if let Some(ret) = self.record_receiver_function_invoke(
@@ -12683,98 +12556,92 @@ impl<'a> Checker<'a> {
                 // diagnostic Kotlin reports; applicability still fell through normally before this
                 // point, so an enclosing/top-level applicable declaration would already have won.
                 if let [callable] = direct_local_overloads.as_slice() {
-                    if let LexicalCallableOrigin::Local(statement) = callable.origin {
-                        let signature = &callable.signature;
-                        let context_count = signature.context_count.min(signature.params.len());
-                        let value_count = signature.params.len() - context_count;
-                        let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
-                        if arg_names.is_some() || trailing_lambda {
-                            if let Err(error) = map_call_args(
-                                args,
-                                arg_names.as_deref(),
-                                crate::libraries::ParameterSlots {
-                                    names: &signature.param_names[context_count..],
-                                    count: value_count,
-                                    required: signature.required.saturating_sub(context_count),
-                                    defaults: signature
-                                        .param_defaults
-                                        .get(context_count..)
-                                        .unwrap_or_default(),
-                                    vararg: signature
-                                        .vararg_index
-                                        .and_then(|index| index.checked_sub(context_count)),
-                                },
-                                trailing_lambda,
-                            ) {
-                                let callee = DiagnosticFunction::of_signature(
-                                    &fname,
-                                    signature,
-                                    context_count,
-                                )
-                                .declaration();
-                                self.report_call_arg_mapping_error(
-                                    call,
-                                    args,
-                                    error,
-                                    callee.as_deref(),
-                                );
-                                return Ty::Error;
-                            }
-                        }
-                        let missing_required = args.len() < value_count
-                            && (context_count + args.len()..signature.params.len()).any(|index| {
-                                signature.vararg_index != Some(index)
-                                    && signature
-                                        .param_defaults
-                                        .get(index)
-                                        .map_or(index < signature.required, |default| !*default)
-                            });
-                        if (!signature.vararg() && args.len() > value_count) || missing_required {
-                            let source_display = match self.file.stmt(statement) {
-                                Stmt::LocalFun(function) => Some(source_function_display(
-                                    self.file,
-                                    function,
-                                    signature.ret,
-                                )),
-                                _ => None,
-                            };
-                            self.report_function_arity(
+                    let statement = callable.declaration;
+                    let signature = &callable.signature;
+                    let context_count = signature.context_count.min(signature.params.len());
+                    let value_count = signature.params.len() - context_count;
+                    let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
+                    if arg_names.is_some() || trailing_lambda {
+                        if let Err(error) = map_call_args(
+                            args,
+                            arg_names.as_deref(),
+                            crate::libraries::ParameterSlots {
+                                names: &signature.param_names[context_count..],
+                                count: value_count,
+                                required: signature.required.saturating_sub(context_count),
+                                defaults: signature
+                                    .param_defaults
+                                    .get(context_count..)
+                                    .unwrap_or_default(),
+                                vararg: signature
+                                    .vararg_index
+                                    .and_then(|index| index.checked_sub(context_count)),
+                            },
+                            trailing_lambda,
+                        ) {
+                            let callee =
+                                DiagnosticFunction::of_signature(&fname, signature, context_count)
+                                    .declaration();
+                            self.report_call_arg_mapping_error(
                                 call,
-                                DiagnosticFunction {
-                                    name: &fname,
-                                    params: &signature.params,
-                                    param_names: &signature.param_names,
-                                    param_defaults: &signature.param_defaults,
-                                    required: signature.required,
-                                    vararg_index: signature.vararg_index,
-                                    context_count,
-                                    ret: signature.ret,
-                                    source_display,
-                                },
                                 args,
+                                error,
+                                callee.as_deref(),
                             );
                             return Ty::Error;
                         }
-                        // The arguments map, so an argument's type is what makes the declaration
-                        // inapplicable; its mismatch is the terminal diagnostic.
-                        let fit = self.check_local_call_arguments(
-                            scope,
+                    }
+                    let missing_required = args.len() < value_count
+                        && (context_count + args.len()..signature.params.len()).any(|index| {
+                            signature.vararg_index != Some(index)
+                                && signature
+                                    .param_defaults
+                                    .get(index)
+                                    .map_or(index < signature.required, |default| !*default)
+                        });
+                    if (!signature.vararg() && args.len() > value_count) || missing_required {
+                        let source_display = match self.file.stmt(statement) {
+                            Stmt::LocalFun(function) => {
+                                Some(source_function_display(self.file, function, signature.ret))
+                            }
+                            _ => None,
+                        };
+                        self.report_function_arity(
                             call,
-                            LocalArguments {
-                                args,
-                                names: arg_names.as_deref(),
-                                trailing_lambda,
+                            DiagnosticFunction {
+                                name: &fname,
+                                params: &signature.params,
+                                param_names: &signature.param_names,
+                                param_defaults: &signature.param_defaults,
+                                required: signature.required,
+                                vararg_index: signature.vararg_index,
+                                context_count,
+                                ret: signature.ret,
+                                source_display,
                             },
-                            signature,
-                            context_count,
-                            &fname,
+                            args,
                         );
-                        if fit.is_some() && !self.call_already_has_argument_diagnostic(call, args) {
-                            self.diags
-                                .error(span, INAPPLICABLE_OVERLOAD_PREFIX.to_string());
-                        }
                         return Ty::Error;
                     }
+                    // The arguments map, so an argument's type is what makes the declaration
+                    // inapplicable; its mismatch is the terminal diagnostic.
+                    let fit = self.check_local_call_arguments(
+                        scope,
+                        call,
+                        LocalArguments {
+                            args,
+                            names: arg_names.as_deref(),
+                            trailing_lambda,
+                        },
+                        signature,
+                        context_count,
+                        &fname,
+                    );
+                    if fit.is_some() && !self.call_already_has_argument_diagnostic(call, args) {
+                        self.diags
+                            .error(span, INAPPLICABLE_OVERLOAD_PREFIX.to_string());
+                    }
+                    return Ty::Error;
                 }
                 if !had_rejected_callable {
                     if let Some(rejections) = retained_receiver_call_rejections {
@@ -13137,8 +13004,7 @@ impl<'a> Checker<'a> {
                     .unwrap_or(it.approximate_captures()),
                 _ => it.approximate_captures(),
             },
-            // A stored type cannot name a capture made while checking the initializer.
-            None => it.approximate_captures(),
+            None => self.smart_cast_initializer_declared_ty(scope, init, it),
         };
         if declared.is_none() {
             self.narrow_enhanced_value(bind, init);
@@ -13200,6 +13066,7 @@ impl<'a> Checker<'a> {
             self.local_properties
                 .record_initializer_narrowing(flow_identity, bind);
         }
+        self.keep_smart_cast_local(scope, &name, flow_identity, (declared, is_var), (bind, it));
         if deferred {
             self.local_initialization.declare_deferred(s, flow_identity);
         }
@@ -13411,48 +13278,27 @@ impl<'a> Checker<'a> {
             return;
         }
         let scoped = self.lookup(scope, &name);
-        // A committed enum property cannot be retried as an ordinary setter or a lexical value.
-        let deferred_property = if let Some(local) =
-            scoped.filter(|local| local.enum_entry_storage().is_some())
-        {
-            let Some((storage, selected)) = self.selected_enum_entry_receiver(scope, local) else {
-                self.diags.internal_error(
-                    self.assignment_target_span(s),
-                    "selected enum-entry property has no declaring receiver",
-                );
-                return;
-            };
-            self.mark_extension_receiver_stmt_used(s, selected);
-            Some((selected.ty, storage.owner, local.ty, Some(storage.property)))
-        } else {
-            scoped.and_then(|local| match local.origin {
-                ReceiverFnValueOrigin::DispatchProperty { owner, .. } if local.is_var => self
-                    .select_property_setter(Ty::obj_name(owner), &name)
-                    .is_none()
-                    .then(|| {
-                        self.implicit_receivers(scope)
-                            .into_iter()
-                            .find(|receiver| {
-                                self.receiver_is_assignable(receiver.ty, Ty::obj_name(owner))
-                            })
-                            .map(|receiver| (receiver.ty, owner, local.ty, None))
-                    })
-                    .flatten(),
-                _ => None,
-            })
-        };
+        let deferred_property = scoped.and_then(|local| match local.origin {
+            ReceiverFnValueOrigin::DispatchProperty { owner, .. } if local.is_var => self
+                .select_property_setter(Ty::obj_name(owner), &name)
+                .is_none()
+                .then(|| {
+                    self.implicit_receivers(scope)
+                        .into_iter()
+                        .find(|receiver| {
+                            self.receiver_is_assignable(receiver.ty, Ty::obj_name(owner))
+                        })
+                        .map(|receiver| (receiver.ty, owner, local.ty))
+                })
+                .flatten(),
+            _ => None,
+        });
         if let Some(local) = scoped {
             self.report_uninitialized_default_parameter_write(s, local.flow_identity);
         }
         self.record_local_write(s, scoped);
         let local = scoped
-            .filter(|local| {
-                !matches!(
-                    local.origin,
-                    ReceiverFnValueOrigin::DispatchProperty { .. }
-                        | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
-                )
-            })
+            .filter(|local| !matches!(local.origin, ReceiverFnValueOrigin::DispatchProperty { .. }))
             .map(|local| (local.write_ty.unwrap_or(local.ty), local.write_ty.is_some()));
         let property = if deferred_property.is_none() && local.is_none() {
             self.implicit_property_write(scope, &name)
@@ -13475,7 +13321,7 @@ impl<'a> Checker<'a> {
             self.field_ty
         } else {
             deferred_property
-                .map(|(_, _, ty, _)| ty)
+                .map(|(_, _, ty)| ty)
                 .or_else(|| local.map(|(ty, _)| ty))
                 .or_else(|| property.storage().map(|(ty, _)| ty))
         };
@@ -13492,25 +13338,19 @@ impl<'a> Checker<'a> {
         if let Some(expected) = assignment_expected {
             self.narrow_platform_value(expected, value, PlatformNarrowing::Declaration);
         }
-        if let Some((receiver, owner, ty, enum_entry_property)) = deferred_property {
+        if let Some((receiver, owner, ty)) = deferred_property {
             self.expect_assignable(ty, vt, self.value_diagnostic_span(value, vt), "assignment");
-            if enum_entry_property.is_some() && scoped.is_some_and(|local| !local.is_var) {
-                self.report_val_reassignment(self.assignment_target_span(s));
-                return;
-            }
             if let Some(ReceiverFnValueOrigin::DispatchProperty {
                 receiver_identity, ..
             }) = scoped.map(|binding| binding.origin)
             {
-                if enum_entry_property.is_none() {
-                    let initialized = InitializedProperty {
-                        receiver_identity,
-                        owner,
-                        name: &name,
-                        ty,
-                    };
-                    self.record_initialized_property(scope, initialized, value, vt);
-                }
+                let initialized = InitializedProperty {
+                    receiver_identity,
+                    owner,
+                    name: &name,
+                    ty,
+                };
+                self.record_initialized_property(scope, initialized, value, vt);
                 if let Some(selected) = self
                     .implicit_receivers(scope)
                     .into_iter()
@@ -13525,7 +13365,6 @@ impl<'a> Checker<'a> {
                     receiver,
                     owner,
                     ty,
-                    enum_entry_property,
                 },
             );
             return;
@@ -22726,14 +22565,13 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         imports,
         import_levels,
         function_import_scope,
-        this_unavailable: false,
+        this_unavailable: None,
         suppress_receiver_capture_accounting: false,
         static_companion_this: None,
         static_singleton_this: None,
         this_extension_receiver: None,
         this_narrow: None,
         this_labels: Vec::new(),
-        active_enum_entry_receivers: enum_entries::ActiveEnumEntryReceivers::default(),
         lexical_class_context: Vec::new(),
         classifier_header: None,
         annotated_classifier: None,
@@ -22951,31 +22789,8 @@ fn class_declaration_label(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
-fn enclosing_enum_entry_context<'a>(
-    file: &'a File,
-    class: &ClassDecl,
-) -> Option<(DeclId, &'a ClassDecl, usize, &'a crate::ast::AstEnumEntry)> {
-    file.decls.iter().find_map(|&declaration| {
-        let Decl::Class(owner) = file.decl(declaration) else {
-            return None;
-        };
-        if !owner.is_enum() {
-            return None;
-        }
-        let tail = class.name.strip_prefix(&format!("{}.", owner.name))?;
-        let entry_name = tail.split('.').next()?;
-        owner
-            .enum_entries
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.name == entry_name)
-            .map(|(entry_index, entry)| (declaration, owner, entry_index, entry))
-    })
-}
-
 fn class_receiver_labels(
     class: &ClassDecl,
-    file: &File,
     symbols: &SymbolTable,
     current: Option<Ty>,
 ) -> Vec<ReceiverLabel> {
@@ -23008,25 +22823,6 @@ fn class_receiver_labels(
             .and_then(ClassSig::inner_of_name);
     }
     let mut labels = enclosing_receiver_labels(symbols, roots);
-    // A classifier declared in an enum-entry body is physically inner to that anonymous entry
-    // subclass, but its source receiver is the enum value and its explicit label is the ENTRY name
-    // (`this@X`), not the enum declaration (`this@A`). The parser records the enum as `inner_of`
-    // because entries have no `Decl`; replace that one semantic receiver's spelling rather than
-    // inventing a second receiver rung.
-    if let Some((_, owner, _, entry)) = enclosing_enum_entry_context(file, class) {
-        let entry = entry.name.clone();
-        let receiver = Ty::obj_name(type_name(&class_internal(file, &owner.name)));
-        if let Some(label) = labels
-            .iter_mut()
-            .rev()
-            .find(|(_, candidate, _, _)| *candidate == receiver)
-        {
-            label.0 = entry;
-            label.2 = false;
-        } else {
-            labels.push((entry, receiver, false, None));
-        }
-    }
     if let Some(ty) = current {
         // The current AST declaration is the authoritative source spelling for its explicit label;
         // using a reverse symbol-table lookup here would be ambiguous in an already-diagnosed duplicate
@@ -24527,7 +24323,7 @@ struct Checker<'a> {
     import_levels: Vec<crate::symbol_resolver::ClassifierImportLevel>,
     function_import_scope: crate::symbol_resolver::FunctionImportScope,
     /// Implicit `this` is unavailable: constructor delegation arguments and parameter defaults.
-    this_unavailable: bool,
+    this_unavailable: Option<ConstructorHeader>,
     /// Anonymous super-constructor arguments are evaluated at the construction site. Receiver
     /// selections inside them must not count as uses of the anonymous object's enclosing instance.
     suppress_receiver_capture_accounting: bool,
@@ -24549,7 +24345,6 @@ struct Checker<'a> {
     this_narrow: Option<ReceiverNarrowing>,
     /// Labeled receivers in scope, innermost last.
     this_labels: Vec<ReceiverLabel>,
-    active_enum_entry_receivers: enum_entries::ActiveEnumEntryReceivers,
     /// Source class owners of a hoisted anonymous-object declaration, nearest first. They contribute
     /// lexical classifier scope but are not implicit runtime receivers (captures remain a separate ABI).
     lexical_class_context: Vec<TypeName>,
@@ -24994,7 +24789,7 @@ struct BodyState {
     local_function_execution: Option<StmtId>,
     loop_labels: Vec<String>,
     loop_depth: usize,
-    this_unavailable: bool,
+    this_unavailable: Option<ConstructorHeader>,
     suppress_receiver_capture_accounting: bool,
     this_extension_receiver: Option<Span>,
     static_companion_this: Option<crate::symbol_resolver::ClassifierCompanionInstance>,
@@ -25409,7 +25204,7 @@ impl<'a> Checker<'a> {
             // A nested classifier starts a distinct body whose own dispatch receiver is
             // initialized. An enclosing constructor-header restriction still applies at the
             // construction expression, but must not leak into the classifier's member bodies.
-            this_unavailable: std::mem::replace(&mut self.this_unavailable, false),
+            this_unavailable: self.this_unavailable.take(),
             suppress_receiver_capture_accounting: std::mem::replace(
                 &mut self.suppress_receiver_capture_accounting,
                 false,
@@ -25597,17 +25392,6 @@ impl<'a> Checker<'a> {
 
     fn with_ret<R>(&mut self, ret_ty: Ty, f: impl FnOnce(&mut Self) -> R) -> R {
         self.with_ret_allowed(ret_ty, true, f)
-    }
-
-    /// Evaluate a constructor-header region before a dispatch receiver exists. Centralizing the
-    /// save/restore transition keeps primary defaults, secondary defaults, and delegation arguments
-    /// on one rule and prevents an early return in one caller from leaking the state into a body where
-    /// `this` is initialized.
-    fn with_this_unavailable<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let previous = std::mem::replace(&mut self.this_unavailable, true);
-        let result = f(self);
-        self.this_unavailable = previous;
-        result
     }
 
     fn with_ret_allowed<R>(
@@ -27992,7 +27776,6 @@ impl<'a> Checker<'a> {
             is_var,
             owner,
             DispatchPropertyProvenance {
-                enum_entry: None,
                 selected_receiver: None,
             },
         );
@@ -28008,7 +27791,6 @@ impl<'a> Checker<'a> {
         provenance: DispatchPropertyProvenance,
     ) {
         let DispatchPropertyProvenance {
-            enum_entry: enum_entry_property,
             selected_receiver: selected_receiver_identity,
         } = provenance;
         let implicit_receivers = self.implicit_receivers(scope);
@@ -28045,7 +27827,6 @@ impl<'a> Checker<'a> {
                     owner,
                     receiver_identity,
                     declared_ty: binding.declared_ty,
-                    enum_entry_property,
                     owner_storage: binding.owner_storage,
                 },
                 binding.error_provenance,
@@ -28148,19 +27929,6 @@ impl<'a> Checker<'a> {
                 ))
             })
             .collect::<Vec<_>>();
-        if let Some((_, owner, _, entry)) = enclosing_enum_entry_context(self.file, class) {
-            let receiver = Ty::obj_name(type_name(&class_internal(self.file, &owner.name)));
-            if let Some(label) = labels
-                .iter_mut()
-                .rev()
-                .find(|(_, candidate, _, _)| *candidate == receiver)
-            {
-                label.0 = entry.name.clone();
-                label.2 = false;
-            } else {
-                labels.push((entry.name.clone(), receiver, false, None));
-            }
-        }
         if let Some(current) = current {
             labels.push((
                 class_declaration_label(&class.name).to_owned(),
@@ -28300,7 +28068,6 @@ impl<'a> Checker<'a> {
                         owner: property.owner,
                         dispatch_receiver_identity,
                         class_storage: None,
-                        enum_entry_property: None,
                         source_member: property.source_member,
                         stable_declaration: property.stable_declaration,
                     });
@@ -28424,24 +28191,6 @@ impl<'a> Checker<'a> {
             || self
                 .lookup_lexical_callable_overloads(scope, name)
                 .is_some_and(|overloads| !overloads.is_empty())
-    }
-    fn register_lexical_member(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-        receiver: Ty,
-        owner: TypeName,
-        signature: Signature,
-    ) {
-        let mut entries = scope
-            .own_binding(name, Ns::Function)
-            .map(|binding| binding.funs().to_vec())
-            .unwrap_or_default();
-        entries.push(LexicalCallable {
-            origin: LexicalCallableOrigin::Member { receiver, owner },
-            signature,
-        });
-        scope.rebind(name, Ns::Function, ScopeBinding::Funs(entries));
     }
 
     fn select_ctor_delegation(
@@ -30065,20 +29814,7 @@ impl<'a> Checker<'a> {
             // Compiler plugins' own class rules read the applications checked just above.
             self.check_plugin_class_rules(scope, cl);
         }
-        // Duplicate primary-constructor parameter names are illegal (kotlinc reports a
-        // conflicting declaration). `cl.props` holds every primary-ctor parameter (property
-        // and plain) in order.
-        {
-            let mut seen = crate::fx_hash::HashSet::default();
-            for pp in &cl.props {
-                if !seen.insert(pp.name.as_str()) {
-                    self.diags.error(
-                        cl.span,
-                        format!("conflicting declaration: constructor parameter '{}' is declared more than once", pp.name),
-                    );
-                }
-            }
-        }
+        self.record_primary_constructor_parameter_declarations(scope, d, current_owner, cl);
         // A `data class`'s primary-constructor parameters must all be `val`/`var` (kotlinc:
         // "data class primary constructor must have only property (val / var) parameters").
         if cl.is_data {
@@ -30764,7 +30500,6 @@ impl<'a> Checker<'a> {
                 })
                 .map(|owner| self.scoped_properties(scope, owner))
                 .unwrap_or_default();
-            let outer_properties = props.len();
             if let Some(owner) = current_owner {
                 props.extend(self.scoped_properties(scope, owner));
             }
@@ -30867,12 +30602,6 @@ impl<'a> Checker<'a> {
             let enclosing_label_depth = self.this_labels.len();
             let label_depth = labels.len();
             self.this_labels.extend(labels);
-            // An inner class declared inside one enum entry captures the entry receiver and its
-            // properties, which its own members hide. Shared with Pass-1 inference.
-            let entry_properties =
-                self.enclosing_enum_entry_properties(scope, cl, &props[..outer_properties]);
-            props.splice(outer_properties..outer_properties, entry_properties);
-            self.declare_enclosing_enum_entry_methods(scope, cl);
             // The class's type parameters belong to the CLASS rung, so they retire with it rather
             // than staying visible to the next declaration checked from the same enclosing scope.
             // An inner/local classifier also owns semantic formals captured from enclosing
@@ -31227,8 +30956,7 @@ impl<'a> Checker<'a> {
                                     .find(|receiver| receiver.ty.obj_internal() == Some(owner))
                                     .map(|receiver| receiver.identity),
                                 class_storage: None,
-                                enum_entry_property: None,
-                                source_visible: true,
+                                        source_visible: true,
                                 source_member: Some(source_member),
                                 stable_declaration,
                             });
@@ -31510,19 +31238,6 @@ impl<'a> Checker<'a> {
             }
             self.check_deferred_override_results(cl, deferred_results);
             self.check_abstract_members_after_methods(d, cl, current_owner, body_local_class);
-            self.check_enum_entry_bodies(
-                scope,
-                enum_entries::EnumEntryCheckContext {
-                    class: cl,
-                    declaration: d,
-                    current_owner,
-                    default_owned_class,
-                    class_tparams: &class_tparams,
-                    class_props: &props,
-                    method_capture_plan,
-                    method_check_index: &mut method_check_index,
-                },
-            );
             // Secondary constructors: check and record one delegation target before the body.
             let collected = match (&self.module, self.active_declarations) {
                 (CheckerModuleSymbols::Legacy(source), None) => current_owner
@@ -31883,95 +31598,97 @@ impl<'a> Checker<'a> {
                     let delegation_scope = &delegation_scope;
                     let previous_static_this =
                         std::mem::replace(&mut checker.static_companion_this, static_this);
-                    checker.with_this_unavailable(|c| match &sc.delegation {
-                        CtorDelegation::This(delegation) => {
-                            c.type_delegation_arguments(delegation_scope, &delegation.args);
-                            // An unboxed value class has no ordinary `$default` constructor. A boxed
-                            // full value class does, so `this(x)` may omit a parameter that has one.
-                            // The delegating constructor stays a candidate: selecting it is a cycle.
-                            let supports_default_abi = !cl.is_value
-                                || current_owner.is_some_and(|owner| {
-                                    c.resolved_index.is_some_and(|index| {
-                                        index
-                                            .classifier_declaration(owner)
-                                            .and_then(|declaration| {
-                                                index.declaration_header(declaration)
-                                            })
-                                            .is_some_and(|header| {
-                                                header
-                                                    .flags
-                                                    .has(crate::fir::DeclarationFlags::FULL_VALUE)
-                                            })
-                                    })
-                                });
-                            let candidates = c.this_ctor_delegation_candidates(
-                                delegation_scope,
-                                cl,
-                                stable_classifier_header,
-                                &primary_params,
-                                &secondary_params,
-                                supports_default_abi,
-                            );
-                            c.select_ctor_delegation(
-                                delegation_scope,
-                                CtorDelegationSite {
-                                    class: d,
-                                    secondary: sc_index,
-                                    span: if sc.delegation_keyword.lo == 0 {
-                                        sc.span
-                                    } else {
-                                        sc.delegation_keyword
+                    checker.with_this_unavailable(ConstructorHeader::Secondary, |c| {
+                        match &sc.delegation {
+                            CtorDelegation::This(delegation) => {
+                                c.type_delegation_arguments(delegation_scope, &delegation.args);
+                                // An unboxed value class has no ordinary `$default` constructor. A boxed
+                                // full value class does, so `this(x)` may omit a parameter that has one.
+                                // The delegating constructor stays a candidate: selecting it is a cycle.
+                                let supports_default_abi = !cl.is_value
+                                    || current_owner.is_some_and(|owner| {
+                                        c.resolved_index.is_some_and(|index| {
+                                            index
+                                                .classifier_declaration(owner)
+                                                .and_then(|declaration| {
+                                                    index.declaration_header(declaration)
+                                                })
+                                                .is_some_and(|header| {
+                                                    header.flags.has(
+                                                        crate::fir::DeclarationFlags::FULL_VALUE,
+                                                    )
+                                                })
+                                        })
+                                    });
+                                let candidates = c.this_ctor_delegation_candidates(
+                                    delegation_scope,
+                                    cl,
+                                    stable_classifier_header,
+                                    &primary_params,
+                                    &secondary_params,
+                                    supports_default_abi,
+                                );
+                                c.select_ctor_delegation(
+                                    delegation_scope,
+                                    CtorDelegationSite {
+                                        class: d,
+                                        secondary: sc_index,
+                                        span: if sc.delegation_keyword.lo == 0 {
+                                            sc.span
+                                        } else {
+                                            sc.delegation_keyword
+                                        },
+                                        delegates_to_this: true,
+                                        keyword: sc.delegation_keyword,
+                                        argument_names: &sc.delegation_argument_name_spans,
+                                        class_name: &cl.name,
+                                        label: "this",
                                     },
-                                    delegates_to_this: true,
-                                    keyword: sc.delegation_keyword,
-                                    argument_names: &sc.delegation_argument_name_spans,
-                                    class_name: &cl.name,
-                                    label: "this",
-                                },
-                                delegation,
-                                candidates,
-                            );
+                                    delegation,
+                                    candidates,
+                                );
+                            }
+                            CtorDelegation::Super(delegation) => {
+                                c.type_delegation_arguments(delegation_scope, &delegation.args);
+                                let candidates = c.super_ctor_delegation_candidates(current_owner);
+                                c.select_ctor_delegation(
+                                    delegation_scope,
+                                    CtorDelegationSite {
+                                        class: d,
+                                        secondary: sc_index,
+                                        span: sc.span,
+                                        delegates_to_this: false,
+                                        keyword: sc.delegation_keyword,
+                                        argument_names: &sc.delegation_argument_name_spans,
+                                        class_name: &cl.name,
+                                        label: "super",
+                                    },
+                                    delegation,
+                                    candidates,
+                                );
+                            }
+                            // An enum secondary constructor implicitly reaches `Enum(name, ordinal)` with
+                            // compiler-supplied arguments that do not exist in the source argument list.
+                            // There is therefore no source constructor call to select or record here.
+                            CtorDelegation::None if cl.is_enum() => {}
+                            CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
+                                c.delegate_omitted_superclass(
+                                    delegation_scope,
+                                    CtorDelegationSite {
+                                        class: d,
+                                        secondary: sc_index,
+                                        span: sc.span,
+                                        delegates_to_this: false,
+                                        keyword: sc.delegation_keyword,
+                                        argument_names: &sc.delegation_argument_name_spans,
+                                        class_name: &cl.name,
+                                        label: "super",
+                                    },
+                                    current_owner,
+                                );
+                            }
+                            CtorDelegation::None => {}
                         }
-                        CtorDelegation::Super(delegation) => {
-                            c.type_delegation_arguments(delegation_scope, &delegation.args);
-                            let candidates = c.super_ctor_delegation_candidates(current_owner);
-                            c.select_ctor_delegation(
-                                delegation_scope,
-                                CtorDelegationSite {
-                                    class: d,
-                                    secondary: sc_index,
-                                    span: sc.span,
-                                    delegates_to_this: false,
-                                    keyword: sc.delegation_keyword,
-                                    argument_names: &sc.delegation_argument_name_spans,
-                                    class_name: &cl.name,
-                                    label: "super",
-                                },
-                                delegation,
-                                candidates,
-                            );
-                        }
-                        // An enum secondary constructor implicitly reaches `Enum(name, ordinal)` with
-                        // compiler-supplied arguments that do not exist in the source argument list.
-                        // There is therefore no source constructor call to select or record here.
-                        CtorDelegation::None if cl.is_enum() => {}
-                        CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
-                            c.delegate_omitted_superclass(
-                                delegation_scope,
-                                CtorDelegationSite {
-                                    class: d,
-                                    secondary: sc_index,
-                                    span: sc.span,
-                                    delegates_to_this: false,
-                                    keyword: sc.delegation_keyword,
-                                    argument_names: &sc.delegation_argument_name_spans,
-                                    class_name: &cl.name,
-                                    label: "super",
-                                },
-                                current_owner,
-                            );
-                        }
-                        CtorDelegation::None => {}
                     });
                     for argument in match &sc.delegation {
                         CtorDelegation::This(call) | CtorDelegation::Super(call) => {
@@ -32092,65 +31809,14 @@ impl<'a> Checker<'a> {
                     && check_primary_constructor_body
                     && !cl.interface_delegations.is_empty()
                 {
-                    // An object expression's synthetic class is parser-hoisted, but its supertype
-                    // and interface-delegate expressions are evaluated at the lexical construction
-                    // site, before the anonymous dispatch instance exists. Consequently `super.m()`
-                    // here denotes the enclosing class's super, as in
-                    // `object : I by super.makeI() {}`. Hide only the labels introduced by this
-                    // synthetic declaration; named-class initialization keeps its ordinary class
-                    // receiver behavior.
-                    let anonymous_labels = is_anonymous_object
-                        .then(|| self.this_labels.split_off(enclosing_label_depth));
-                    let delegation_scope = if is_anonymous_object {
-                        enclosing_declaration_scope
-                    } else {
-                        scope
-                    };
-                    let finalized_delegation_interfaces =
-                        self.finalized_delegation_interfaces(d, current_owner, cl);
-                    for (delegation_index, delegation) in
-                        cl.interface_delegations.iter().enumerate()
-                    {
-                        let expected = finalized_delegation_interfaces
-                            .get(delegation_index)
-                            .copied();
-                        let actual = match expected {
-                            Some(expected) => {
-                                let nominal = self.expr_expected(
-                                    delegation_scope,
-                                    delegation.value,
-                                    expected,
-                                );
-                                self.recorded_expression_type_for_expected(
-                                    delegation_scope,
-                                    delegation.value,
-                                    nominal,
-                                    expected,
-                                )
-                            }
-                            None => self.expr(delegation_scope, delegation.value),
-                        };
-                        if let Some(expected) = expected {
-                            self.expect_assignable(
-                                expected,
-                                actual,
-                                self.span(delegation.value),
-                                "interface delegation",
-                            );
-                            self.record_delegate_calls(
-                                d,
-                                delegation_index,
-                                delegation.value,
-                                actual,
-                            );
-                        }
-                        if !is_anonymous_object {
-                            self.finish_executable_root(delegation.value);
-                        }
-                    }
-                    if let Some(labels) = anonymous_labels {
-                        self.this_labels.extend(labels);
-                    }
+                    self.check_interface_delegations(interface_delegate_calls::DelegationCheck {
+                        declaration: d,
+                        owner: current_owner,
+                        class: cl,
+                        constructor_scope: scope,
+                        object_construction: is_anonymous_object
+                            .then_some((enclosing_declaration_scope, enclosing_label_depth)),
+                    });
                 }
                 // Constructor properties are stored before body initializers and `init` blocks.
                 // Start those regions from the dispatch rung and add only plain parameters; the
@@ -32994,6 +32660,8 @@ impl<'a> Checker<'a> {
             && expected.non_null().is_fun()
         {
             self.check_argument_expected(scope, argument, expected, false, None)
+        } else if self.conditional_lambda_awaits_selection(argument, actual) {
+            self.expr_expected(scope, argument, expected)
         } else if self.lambda_awaits_unshaped_analysis(argument, expected) {
             self.check_unshaped_argument(scope, argument, implicit_lambda_label)
         } else if self.lambda_needs_selected_shape(scope, argument, actual, expected) {
@@ -34442,6 +34110,7 @@ impl<'a> Checker<'a> {
             self.expr_inner(scope, e, expected, value_required)
         });
         let t = self.completed_call_result(e, t, expected, provenance.declared);
+        self.mark_own_entry_receiver_used(scope, e);
         if !self.postponed_context_sensitive_names.contains(&e) {
             expression_finalization::finalize(self, scope, e, t);
         }
@@ -35269,16 +34938,13 @@ impl<'a> Checker<'a> {
                                 false,
                                 Some(name),
                             )
-                        } else if let Some(lambda_receiver) = lambda_receiver {
-                            self.check_lambda_with_receiver_labeled(
-                                scope,
-                                x,
-                                lambda_receiver,
-                                pt.get(1..).unwrap_or_default(),
-                                Some(name),
-                            )
                         } else {
-                            self.check_lambda_with_types_labeled(scope, x, pt, Some(name))
+                            self.check_lambda_against_selected_parameter(
+                                scope,
+                                (x, lambda_receiver, pt, expected_callable),
+                                (shape.as_ref(), i, call),
+                                name,
+                            )
                         }
                     }
                     _ => {
@@ -35839,13 +35505,7 @@ impl<'a> Checker<'a> {
             // check (the same path a HOF/typed-initializer argument takes).
             // A written function classifier (`Function1<Any?, *>`) is the same function shape.
             if let Some(signature) = self.lambda_literal_function_type(e, &params, expected) {
-                return self.check_lambda_with_function_type_labeled(
-                    scope,
-                    e,
-                    signature,
-                    false,
-                    implicit_label,
-                );
+                return self.check_literal_under_expected_type(scope, e, signature, implicit_label);
             }
             // A lambda literal `{ a, b -> body }` — type is `Fun(arity)`. Without an expected
             // function type, only a contextual one-parameter shape could introduce `it`, so a
@@ -37519,19 +37179,6 @@ impl<'a> Checker<'a> {
                     // shape beside its nominal reflection type; invoking the read consumes it.
                     self.read_callable_reference_types.insert(e, function);
                 }
-                if matches!(
-                    l.origin,
-                    ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
-                ) {
-                    if self.publish_enum_entry_storage_read(scope, e, l) {
-                        return self.set(e, self.local_narrowing(scope, &n).unwrap_or(l.ty));
-                    }
-                    self.diags.internal_error(
-                        self.span(e),
-                        "selected enum-entry property has no declaring receiver",
-                    );
-                    return self.set(e, Ty::Error);
-                }
                 if let ReceiverFnValueOrigin::ClassStorage(storage) = l.origin {
                     self.expr_lowers
                         .insert(e, ExprLowering::ClassStorageRead(storage));
@@ -37541,29 +37188,12 @@ impl<'a> Checker<'a> {
                     return self.set(e, self.local_narrowing(scope, &n).unwrap_or(l.ty));
                 }
                 if let ReceiverFnValueOrigin::DispatchProperty {
-                    owner,
                     receiver_identity,
                     declared_ty,
-                    enum_entry_property,
                     owner_storage,
+                    ..
                 } = l.origin
                 {
-                    if let Some(property) = enum_entry_property {
-                        if self.publish_enum_entry_property_read(
-                            scope,
-                            e,
-                            owner,
-                            property,
-                            receiver_identity,
-                        ) {
-                            return self.set(e, self.local_narrowing(scope, &n).unwrap_or(l.ty));
-                        }
-                        self.diags.internal_error(
-                            self.span(e),
-                            "selected enum-entry property has no declaring receiver",
-                        );
-                        return self.set(e, Ty::Error);
-                    }
                     // Dispatch properties are present in the lexical value scope for shadowing, but
                     // they are not locals. Walk the actual implicit-receiver tower before committing
                     // the cached dispatch binding: an extension receiver or receiver lambda is nearer
@@ -38511,46 +38141,6 @@ impl<'a> Checker<'a> {
                 // selected property target separately.
                 rt = projected;
             }
-            // Entry-body properties are source members of the anonymous enum-entry subclass, while
-            // the labeled receiver itself has the enum type. A qualified `this@X.x` must therefore
-            // consume the same lexical property identity as an unqualified `x`; ordinary enum
-            // member lookup cannot find it and must not be used as a fallback. Preserve the labeled
-            // receiver's exact depth so checked FIR reads the stable entry property from that value.
-            if matches!(
-                self.expr_lowers.get(&receiver),
-                Some(ExprLowering::LabeledThisInner | ExprLowering::LabeledThisDispatch)
-            ) {
-                if let Some(binding) = self.lookup(scope, &name) {
-                    if let ReceiverFnValueOrigin::DispatchProperty {
-                        owner,
-                        receiver_identity,
-                        enum_entry_property: Some(property),
-                        ..
-                    } = binding.origin
-                    {
-                        // The explicit receiver must select this property's recorded instance.
-                        // A different labeled class continues its own ordinary member selection.
-                        if self.implicit_receiver_identities.get(&receiver)
-                            == Some(&receiver_identity)
-                        {
-                            if self.publish_enum_entry_property_read(
-                                scope,
-                                e,
-                                owner,
-                                property,
-                                receiver_identity,
-                            ) {
-                                return self.set(e, binding.ty);
-                            }
-                            self.diags.internal_error(
-                                self.span(e),
-                                "selected enum-entry property receiver is unavailable",
-                            );
-                            return self.set(e, Ty::Error);
-                        }
-                    }
-                }
-            }
             let declared = self.check_member(scope, rt, &name, self.span(e), Some(e));
             // A member whose own type is still being determined reads as a placeholder. Ask the
             // engine for that declaration before accepting the failure. This sits here rather than
@@ -39032,12 +38622,9 @@ impl<'a> Checker<'a> {
     }
 
     /// An UNBOUND callable/property reference on a classifier named by its FULLY-QUALIFIED path
-    /// (`pkg.Cls::method`). The reference's first parameter is the receiver, exactly as for the simple
-    /// name an import would bind — this differs only in how the classifier is named, so it resolves
-    /// the path to ONE identity and then runs the same member/property rungs against it.
-    ///
-    /// An `object` is deliberately excluded: `pkg.Obj::m` is BOUND to the singleton, which emit does
-    /// not model, and typing it as unbound would miscompile rather than reject.
+    /// (`pkg.Cls::method`). The reference's first parameter is the receiver, exactly as for the
+    /// simple name an import would bind, so it resolves the path to ONE identity and then runs the
+    /// same rungs against it. An `object` is excluded: `pkg.Obj::m` is BOUND to its singleton.
     fn select_unbound_ref(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -39051,6 +38638,9 @@ impl<'a> Checker<'a> {
         else {
             return UnboundRefSelection::NotClassifier;
         };
+        if receiver_ty == Ty::Error {
+            return UnboundRefSelection::Selected(Ty::Error);
+        }
         // `C::name` naming one of `C`'s associated declarations binds no receiver.
         let associated = {
             let resolver = self.resolver();

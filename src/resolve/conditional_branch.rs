@@ -1,6 +1,7 @@
 //! Conditional-result joining and branch-value discovery.
 
 use super::{Checker, CheckerScope, Wanted};
+pub(super) use crate::ast::terminal_value_expressions;
 use crate::ast::{Expr, ExprId, File, Stmt};
 use crate::integer_constant::IntegerConstant;
 use crate::libraries::GenericSig;
@@ -290,50 +291,6 @@ pub(super) fn unit_expected_values(file: &File, expression: ExprId, out: &mut Ve
         _ => out.push(expression),
     }
 }
-
-/// The expressions whose values `expression` can produce: a block's trailing value, each branch of
-/// an `if` with an `else` or an exhaustive `when`, both sides of an elvis, and a `try`'s body and
-/// catches, recursively. Any other expression is its own value.
-pub(super) fn terminal_value_expressions(
-    file: &File,
-    expression: ExprId,
-    is_exhaustive: &impl Fn(ExprId) -> bool,
-    out: &mut Vec<ExprId>,
-) {
-    match file.expr(expression) {
-        Expr::Block {
-            trailing: Some(trailing),
-            ..
-        } => terminal_value_expressions(file, *trailing, is_exhaustive, out),
-        Expr::If {
-            then_branch,
-            else_branch: Some(else_branch),
-            ..
-        } => {
-            terminal_value_expressions(file, *then_branch, is_exhaustive, out);
-            terminal_value_expressions(file, *else_branch, is_exhaustive, out);
-        }
-        Expr::When { arms, .. }
-            if is_exhaustive(expression) || arms.iter().any(|arm| arm.conditions.is_empty()) =>
-        {
-            for arm in arms {
-                terminal_value_expressions(file, arm.body, is_exhaustive, out);
-            }
-        }
-        Expr::Elvis { lhs, rhs } => {
-            terminal_value_expressions(file, *lhs, is_exhaustive, out);
-            terminal_value_expressions(file, *rhs, is_exhaustive, out);
-        }
-        Expr::Try { body, catches, .. } => {
-            terminal_value_expressions(file, *body, is_exhaustive, out);
-            for catch in catches {
-                terminal_value_expressions(file, catch.body, is_exhaustive, out);
-            }
-        }
-        _ => out.push(expression),
-    }
-}
-
 /// The branch value expressions of a conditional used as a call argument, or `None` when
 /// `argument` is not an `if` with an `else`. Each branch is its own lower bound on the formal, as
 /// kotlinc's constraint system sees it: `mk(if (c) 1L else 2)` against `<T : Number>` solves `T`

@@ -155,8 +155,6 @@ fn record_expr_lowering_declarations(
         | ExprLowering::ExtensionFunctionBinding { .. }
         | ExprLowering::PluginExpression(_)
         | ExprLowering::ClassStorageRead(_)
-        | ExprLowering::EnumEntryStorageRead { .. }
-        | ExprLowering::EnumEntryPropertyRead { .. }
         | ExprLowering::BackingFieldRead { .. }
         | ExprLowering::LocalFunction { .. }
         | ExprLowering::AdaptedLocalFunctionRef { .. }

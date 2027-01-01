@@ -63,3 +63,14 @@ suspend fun b(items: List<String?>): Int {
 "#;
     assert_identical("NestedRun.kt", SRC);
 }
+
+#[test]
+fn a_local_after_an_as_cast_elvis_early_return_matches_kotlinc_slots() {
+    const SRC: &str = r#"suspend fun f(xs: List<Any>) = xs.mapNotNull {
+    val s = it as? String ?: return@mapNotNull null
+    val n = s.length
+    n
+}
+"#;
+    assert_identical("AsCastElvis.kt", SRC);
+}

@@ -511,7 +511,6 @@ impl Checker<'_> {
                 .find(|receiver| receiver.ty.obj_internal() == Some(owner))
                 .map(|receiver| receiver.identity),
             class_storage: None,
-            enum_entry_property: None,
             source_visible: true,
             source_member: Some(source_member),
             stable_declaration,
@@ -637,7 +636,6 @@ impl Checker<'_> {
                 .find(|receiver| receiver.ty.obj_internal() == Some(owner))
                 .map(|receiver| receiver.identity),
             class_storage: None,
-            enum_entry_property: None,
             source_visible: true,
             source_member: Some(source_member),
             stable_declaration,

@@ -66,6 +66,9 @@ impl super::Emitter<'_> {
         node: &IrExpr,
         code: &mut CodeBuilder,
     ) {
+        if self.emit_box_inside_inline_result(node, code) {
+            return;
+        }
         // A `Companion` field this class may not read is read through the accessor the plan
         // placed for it.
         if let (Some(context), Some(read)) = (
@@ -1285,6 +1288,16 @@ impl super::Emitter<'_> {
                     code.invokestatic(m, aw, slot_words(ret) as i32);
                     self.guard_private_lateinit_read(e, &descriptor, code);
                 }
+                // `Object.getClass()` is the class of its receiver, which `T.javaClass` also
+                // reads from a primitive: the same token a bound class literal loads.
+                Callee::Virtual {
+                    owner,
+                    name,
+                    params: None,
+                    ..
+                } if *owner == krusty::types::wk::java_object() && name == "getClass" => {
+                    self.emit_java_class_token(None, *dispatch_receiver, false, false, code);
+                }
                 Callee::Virtual { .. } => {
                     self.emit_virtual_call(e, callee, *dispatch_receiver, args, code);
                 }
@@ -1466,32 +1479,13 @@ impl super::Emitter<'_> {
                 name,
                 erased,
             } => {
-                self.emit_value(*arg, code);
-                // The marker and its type operation take a reference: a scalar operand is boxed
-                // first, as kotlinc's `-value as T` boxes the negated `Double`.
-                let physical = self.value_ty(*arg);
-                if physical.is_jvm_scalar() {
-                    let semantic = self.ir.logical_type(*arg).unwrap_or(physical);
-                    super::box_prim_free(
-                        self.cw,
-                        code,
-                        super::semantic_scalar_adapter(semantic, physical),
-                    );
-                }
                 let mode = match op {
                     IrTypeOp::Cast | IrTypeOp::CastNonNull => 1,
                     IrTypeOp::SafeCast => 2,
                     IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => 3,
                     IrTypeOp::ImplicitCoercion => unreachable!("coercions cannot be reified"),
                 };
-                code.push_int(mode, self.cw);
-                code.push_string(name, self.cw);
-                let m = self.cw.methodref(
-                    "kotlin/jvm/internal/Intrinsics",
-                    "reifiedOperationMarker",
-                    "(ILjava/lang/String;)V",
-                );
-                code.invokestatic(m, 2, 0);
+                self.emit_reified_operation_marker(*arg, mode, name, code);
                 let ci = self.cw.class_ref(&erased.render());
                 if mode == 3 {
                     code.instance_of(ci);
