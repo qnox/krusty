@@ -276,7 +276,7 @@ fn place_in_frame(
             | IrExpr::Variable { index: slot, .. } => relocate(slot),
             IrExpr::Try { catches, .. } => catches.iter_mut().for_each(|c| relocate(&mut c.var)),
             IrExpr::When {
-                origin: crate::ir::IrWhenOrigin::SafeCallGuard { guarded_local },
+                origin: crate::ir::IrWhenOrigin::SafeCallGuard { guarded_local, .. },
                 ..
             } => relocate(guarded_local),
             _ => {}

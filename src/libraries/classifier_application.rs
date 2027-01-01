@@ -74,7 +74,7 @@ pub(crate) fn classifier_bindings(
 ) -> crate::types::TyParamBindings {
     let arguments =
         application_arguments_with_star_bounds(&classifier.type_parameters, receiver.type_args());
-    classifier
+    let mut bindings: crate::types::TyParamBindings = classifier
         .type_params
         .iter()
         .map(crate::types::TyParamName::from)
@@ -104,7 +104,18 @@ pub(crate) fn classifier_bindings(
                     }
                 }),
         )
-        .collect()
+        .collect();
+    for (index, formal) in classifier.type_params.iter().enumerate() {
+        let declared_non_null = classifier
+            .type_param_bounds()
+            .get(index)
+            .and_then(|bounds| bounds.first())
+            .is_some_and(|bound| !bound.upper_bound_admits_null());
+        if declared_non_null {
+            bindings.mark_declared_non_null(crate::types::TyParamName::from(formal));
+        }
+    }
+    bindings
 }
 
 /// The declared upper bound carried by each classifier type-parameter occurrence.

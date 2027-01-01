@@ -360,7 +360,7 @@ impl JvmLibraries {
         if !callable.inline.can_inline() || callable.suspend {
             return None;
         }
-        let body_descriptor = callable.descriptor.as_str();
+        let body_descriptor = &callable.descriptor;
         let generic_signature = callable
             .generic_sig
             .as_deref()
@@ -368,7 +368,7 @@ impl JvmLibraries {
         let cache_input = crate::jvm::classpath::InlinePlanCacheInput {
             owner: callable.owner,
             name: callable.physical_name(),
-            body_descriptor,
+            body_descriptor: body_descriptor.as_str(),
             physical_parameters: &callable.physical_params,
             context_count: callable.context_count,
             source_receiver: callable.source_receiver,
@@ -385,7 +385,7 @@ impl JvmLibraries {
         let mut decode_unavailable = false;
         let plan = self.inline_body_plan_uncached(
             callable,
-            body_descriptor,
+            body_descriptor.as_str(),
             &parameter_slots,
             &mut decode_unavailable,
         );

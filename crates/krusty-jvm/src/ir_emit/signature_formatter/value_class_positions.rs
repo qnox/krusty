@@ -82,6 +82,8 @@ impl JvmSignatureFormatter<'_> {
     fn expanded(&self, ty: Ty, visited: &mut HashSet<Visited>) -> Option<Ty> {
         let semantic = ty.non_null();
         match semantic.kind() {
+            // `T & Any` is carried as `T` is.
+            TyKind::DefinitelyNotNull(inner) => self.expanded(inner, visited),
             TyKind::TyParam(name, bound) => {
                 if !visited.insert(Visited::Parameter(name.as_str())) {
                     return None;
@@ -199,6 +201,7 @@ fn type_parameter_or_array_thereof(ty: Ty) -> Option<Ty> {
         let array = ty.non_null();
         match array.kind() {
             TyKind::TyParam(_, bound) => Some(bound),
+            TyKind::DefinitelyNotNull(inner) => type_parameter_or_array_thereof(inner),
             _ if array.is_reference_array() => {
                 type_parameter_or_array_thereof(array.array_elem()?.projection_read_ty())
             }
@@ -213,7 +216,7 @@ fn substitute_upper_bound(ty: Ty, upper: Ty) -> Ty {
     let replaced = {
         let array = ty.non_null();
         match array.kind() {
-            TyKind::TyParam(..) => upper,
+            TyKind::TyParam(..) | TyKind::DefinitelyNotNull(_) => upper,
             _ => {
                 let element = {
                     let element = array.array_elem().expect("an array of a type parameter");
