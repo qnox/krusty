@@ -19,3 +19,14 @@ budget_rustc_memory() {
     export RUSTC_WRAPPER="$wrapper"
   fi
 }
+
+# The harness built at KRUSTY_HARNESS_OPT_LEVEL is not what Cargo believes it built, so it is removed
+# and the next run compiles it again. `<artifacts>` lists `<target> <kind> <executable>` by tabs, as
+# far as the build got: a build that failed later has still left the harness behind.
+drop_overridden_harness() { # <artifacts>
+  [ -n "${KRUSTY_HARNESS_OPT_LEVEL:-}" ] && [ -f "$1" ] || return 0
+  local harness
+  while IFS= read -r harness; do
+    rm -f "$harness"
+  done < <(awk -F'\t' '$1 == "krusty" && $2 == "lib" { print $3 }' "$1")
+}

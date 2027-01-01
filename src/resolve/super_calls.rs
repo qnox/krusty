@@ -170,14 +170,14 @@ impl ResolvedSuperCall {
             qualifier: owner,
             owner: physical_owner,
             name: physical_name,
-            params: callable.params,
+            params: callable.params.to_vec(),
             vararg_index: None,
-            physical_params: callable.physical_params,
+            physical_params: callable.physical_params.to_vec(),
             declared_params: callable.declared_params,
             ret: callable.ret,
             enhanced_result: callable.enhanced_result.marks.head(),
             physical_ret: callable.physical_ret,
-            descriptor: callable.descriptor,
+            descriptor: callable.descriptor.to_string(),
             interface,
             realization,
             stable_declaration: selected.stable_declaration,
@@ -222,6 +222,7 @@ impl Checker<'_> {
             // them, so nested constructor arguments reach the same enclosing class.
             let constructing = self
                 .this_unavailable
+                .is_some()
                 .then(|| classes.nth(self.constructor_receiver_frames.len().max(1) - 1))
                 .flatten();
             constructing.or(nearest).or_else(|| {

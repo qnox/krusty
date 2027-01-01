@@ -159,6 +159,7 @@ mod tests {
         use crate::types::Visibility;
 
         let declaration = KotlinProperty {
+            deprecated_hidden: false,
             name: "message".into(),
             receiver: None,
             context_params: Vec::new(),
