@@ -189,8 +189,8 @@ fn collect_class_property_owners(
         .iter()
         .enumerate()
         .filter(|(_, entry)| {
-            entry
-                .props
+            ctx.file
+                .enum_entry_properties(entry)
                 .iter()
                 .any(|property| property_contains_anonymous(ctx.file, property, ctx.local))
         })
@@ -218,7 +218,8 @@ fn collect_class_property_owners(
     }
     for (entry_index, entry) in matching_entries {
         let entry_id = ctx.enum_entry_anchor(ids, class_id, &class.enum_entries, entry_index);
-        for (property_sibling, property) in entry.props.iter().enumerate() {
+        for (property_sibling, property) in ctx.file.enum_entry_properties(entry).iter().enumerate()
+        {
             if let Some(found) = anonymous_property_owner(
                 ctx.file,
                 ctx.source,
@@ -243,14 +244,16 @@ fn collect_enum_entry_executable_owners(
     entry: &AstEnumEntry,
     out: &mut Vec<(u32, DeclarationId)>,
 ) {
-    let methods = entry
-        .methods
+    let methods = ctx
+        .file
+        .enum_entry_methods(entry)
         .iter()
         .enumerate()
         .filter(|(_, method)| ctx.contains(method.span))
         .collect::<Vec<_>>();
-    let initializers = entry
-        .init_order
+    let initializers = ctx
+        .file
+        .enum_entry_init_order(entry)
         .iter()
         .enumerate()
         .filter_map(|(order, step)| match step {
@@ -342,14 +345,21 @@ fn collect_class_executable_owners(
         .filter(|range| ctx.contains(*range))
         .collect::<Vec<_>>();
     let has_enum_entry_match = class.enum_entries.iter().any(|entry| {
-        entry.methods.iter().any(|method| ctx.contains(method.span))
-            || entry.init_order.iter().any(|step| match step {
-                ClassInit::Block(block) => ctx
-                    .file
-                    .expr_span(*block)
-                    .is_some_and(|range| ctx.contains(range)),
-                ClassInit::PropInit(_) => false,
-            })
+        ctx.file
+            .enum_entry_methods(entry)
+            .iter()
+            .any(|method| ctx.contains(method.span))
+            || ctx
+                .file
+                .enum_entry_init_order(entry)
+                .iter()
+                .any(|step| match step {
+                    ClassInit::Block(block) => ctx
+                        .file
+                        .expr_span(*block)
+                        .is_some_and(|range| ctx.contains(range)),
+                    ClassInit::PropInit(_) => false,
+                })
             || entry.args.iter().any(|arg| {
                 ctx.file
                     .expr_span(*arg)

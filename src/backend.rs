@@ -4,6 +4,7 @@
 
 pub mod address_carriers;
 pub mod annotation_members;
+pub mod associated_objects;
 pub mod class_names;
 pub mod class_statics;
 pub mod class_tables;
@@ -49,6 +50,7 @@ pub use source_class_members::SourceMemberAnnotations;
 pub mod value_classes;
 
 pub use crate::fir::{BuiltinImplementation, BuiltinOverrideDeclaration};
+pub use crate::libraries::FloatingPointText;
 pub use constructor_selection::selected_constructor;
 pub use dependency_call_shape::{DeclaredOperandRoles, DependencyCallShape, DependencyExportCall};
 #[cfg(any(test, feature = "test-support"))]
@@ -79,11 +81,11 @@ pub use crate::ir::MainEntryParameters;
 pub use entry::ProgramEntry;
 pub use entry::{Entry, BOX_RESULT_FRAME};
 
-pub use module_facts::{
+pub use crate::classifier_facts::{
     AnnotationConstructorFact, BackendClassifierFact, BackendClassifierSource, BackendFactError,
-    BackendModuleFacts, CStructValueLayout, CheckedBackendClassifiers, DependencyImplementor,
-    EnumEntriesAccessor, UndeterminedType,
+    CStructValueLayout, EnumEntriesAccessor, UndeterminedType,
 };
+pub use module_facts::{BackendModuleFacts, CheckedBackendClassifiers, DependencyImplementor};
 pub use source_class_members::{
     SourceClassMembers, SourceFunctionSignature, SourceMemberFunction, SourceMemberProperty,
     SourcePropertyReceivers,
@@ -221,13 +223,6 @@ pub struct TestSupportUnit<'a> {
 
 /// One emitted artifact: a target-relative path and its bytes (e.g. `Foo.class`, a `.wasm` module).
 pub type Artifact = (String, Vec<u8>);
-
-/// Exact declarations the selected standard library uses to format floating-point values.
-pub struct FloatingPointText {
-    pub companion: DependencyClassifier,
-    pub float: KlibDependencyCallable,
-    pub double: KlibDependencyCallable,
-}
 
 /// Target-owned policy for common IR lowerings which run before emission closure.
 #[derive(Clone, Copy)]
@@ -519,3 +514,14 @@ pub trait Backend: Sync {
     /// Emit any whole-module artifacts from the accumulated `state` (e.g. `META-INF/<m>.kotlin_module`).
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact>;
 }
+
+#[cfg(test)]
+mod coroutine_runtime_tests;
+#[cfg(test)]
+mod declaration_name_tests;
+#[cfg(test)]
+mod local_property_accessor_tests;
+#[cfg(test)]
+mod plugin_class_name_tests;
+#[cfg(test)]
+mod property_layout_tests;
