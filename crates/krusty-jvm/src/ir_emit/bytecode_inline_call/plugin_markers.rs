@@ -19,7 +19,7 @@ impl Emitter<'_> {
         body: &krusty::jvm::classreader::MethodCode,
         reified: &ReifiedArguments,
     ) -> Option<ReifiedArguments> {
-        let planned = self.ir.reified_plugin_markers.get(&call)?.clone();
+        let planned = self.ir.reified_markers.plugin_markers.get(&call)?.clone();
         let mut arguments = reified.clone();
         for marker in planned
             .into_iter()

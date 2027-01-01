@@ -33,8 +33,8 @@ pub(super) fn plan_plugin_expressions(
                                 .libraries
                                 .top_level_callable_package(&target.callable),
                         ),
-                        target.callable.name.clone(),
-                        target.callable.params.clone(),
+                        target.callable.name.to_string(),
+                        target.callable.params.to_vec(),
                         target.callable.ret,
                         target.callable.generic_sig.as_deref().cloned(),
                         target.callable.inline,
@@ -50,7 +50,7 @@ pub(super) fn plan_plugin_expressions(
                                     .top_level_callable_package(&target.callable),
                             ),
                         },
-                        target.callable.name.clone(),
+                        target.callable.name.to_string(),
                         target.params.clone(),
                         target.callable.ret,
                         target.callable.generic_sig.as_deref().cloned(),
@@ -105,6 +105,11 @@ pub(super) fn plan_plugin_expressions(
                 generic_sig,
                 inline,
                 implementation,
+                declared_in_another_file:
+                    super::checked_declaration_references::resolved_call_declaration(call)
+                        .zip(annotation_inputs.resolved_index)
+                        .and_then(|(declaration, index)| index.declaration_anchor(declaration))
+                        .is_some_and(|anchor| anchor.source.raw() != checker.file_index),
                 type_arguments: checker
                     .selected_call_type_arguments(expression)
                     .map(|arguments| arguments.to_vec())

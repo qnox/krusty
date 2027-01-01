@@ -374,6 +374,13 @@ pub(super) fn prepare_common_ir(
             || !static_c_function_targets.is_empty())
         .then(|| crate::backend::target_calls::struct_bridge(provider))
         .flatten();
+        let c_function_invoke_targets =
+            crate::backend::target_calls::c_function_invoke_targets(&file.ir, provider);
+        let values_ref_targets =
+            crate::backend::target_calls::values_ref_targets(&file.ir, provider);
+        let memory_scope = (!values_ref_targets.is_empty())
+            .then(|| crate::backend::target_calls::memory_scope_bridge(provider))
+            .flatten();
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
@@ -383,8 +390,11 @@ pub(super) fn prepare_common_ir(
                 ktype_arguments_targets: &ktype_arguments_targets,
                 projection_list: projection_list.as_ref(),
                 foreign_struct_targets: &foreign_struct_targets,
+                c_function_invoke_targets: &c_function_invoke_targets,
                 struct_bridge: struct_bridge.as_ref(),
                 static_c_function_targets: &static_c_function_targets,
+                values_ref_targets: &values_ref_targets,
+                memory_scope: memory_scope.as_ref(),
                 classifiers: &file.classifiers,
             },
         )?;
@@ -486,6 +496,7 @@ pub(super) fn prepare_common_ir(
             ))
         })?;
     file.callables = callables;
+    crate::backend::index_bounds::prove(&mut file.ir, &file.callables);
     Ok(())
 }
 

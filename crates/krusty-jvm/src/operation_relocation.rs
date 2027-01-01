@@ -30,13 +30,27 @@ pub(super) fn clone_below_representation_wrapper(ir: &mut IrFile, source: ExprId
             }
         };
     }
+    // A `when` keeps its own line and checked result: without the result the moved node joins on its semantic type, a
+    // value class where the branches leave the carrier.
+    if let Some(result) = ir.whens.exhaustive.remove(&source) {
+        ir.whens.exhaustive.insert(target, result);
+    }
+    if let Some(line) = ir.whens.source_lines.remove(&source) {
+        ir.whens.source_lines.insert(target, line);
+    }
+    // The written cast is the relocated node; the wrapper only converts its result.
+    if ir.written_casts.remove(&source) {
+        ir.written_casts.insert(target);
+    }
     // CPS and bytecode specialization consume the selected call, not its result wrapper.
     move_fact!(suspend_calls);
     move_fact!(suspend_call_overridden_results);
     move_fact!(value_class_suspend_calls);
     move_fact!(intrinsic_suspension_points);
     move_fact!(reified_call_subst);
-    move_fact!(reified_plugin_markers);
+    if let Some(value) = ir.reified_markers.plugin_markers.remove(&source) {
+        ir.reified_markers.plugin_markers.insert(target, value);
+    }
     move_fact!(inline_call_type_arguments);
     move_fact!(construction_targets);
     move_fact!(synthesized_accessor_calls);

@@ -18,17 +18,34 @@ pub struct ReifiedMarkers {
     /// per nested array level, the parameter's source spelling, and `?` for a marked-nullable
     /// element. Array emission writes it, mode 0, before the `anewarray`.
     pub arrays: HashMap<ExprId, String>,
+    /// The JVM's realization of [`super::IrExpr::ReifiedPluginMarkers`]: call `ExprId` → what a
+    /// plugin substitutes for its markers in the compiled body that call inlines. The JVM backend
+    /// derives it at its realization boundary, once common lowering and inline expansion no longer
+    /// copy calls; the common IR carries the same facts as the marker node's own operands.
+    pub plugin_markers: HashMap<ExprId, Vec<super::IrReifiedPluginMarker>>,
 }
 
 impl InheritedFacts for ReifiedMarkers {
     fn inherit(&mut self, source: ExprId, target: ExprId) {
-        let Self { catches, arrays } = self;
+        let Self {
+            catches,
+            arrays,
+            plugin_markers,
+        } = self;
         catches.inherit(source, target);
         arrays.inherit(source, target);
+        plugin_markers.inherit(source, target);
+    }
+
+    fn relocate(&mut self, source: ExprId, target: ExprId) {
+        // Only plugin markers are operation-owned on a relocated call; catch and array markers
+        // stay on the source expression too.
+        self.plugin_markers.relocate(source, target);
     }
 
     fn truncate_from(&mut self, first: ExprId) {
         self.catches.truncate_from(first);
         self.arrays.truncate_from(first);
+        self.plugin_markers.truncate_from(first);
     }
 }
