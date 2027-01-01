@@ -68,11 +68,12 @@ impl Checker<'_> {
         // The federated classifier answers with one property/member structure regardless of whether
         // its declaration is in this module or a dependency. The selected target is handed to lowering
         // verbatim; no provider-specific re-resolution remains there.
-        // Nullability on a callable-reference classifier LHS does not remove the
-        // classifier's instance-member rung (`A?::foo` denotes the same member as
-        // `A::foo`). Keep the nullable application only for the extension rung below,
-        // where `A?` is a semantically distinct extension receiver type.
-        let receiver_candidates = self.callable_ref_candidates(receiver_ty, name);
+        // A `A?` qualifier offers only what accepts `null`: no member of `A` is a candidate, so
+        // `String?::plus` names the extension over `String?`, not `String.plus`.
+        let mut receiver_candidates = self.callable_ref_candidates(receiver_ty, name);
+        if extension_receiver_ty != receiver_ty {
+            receiver_candidates.drop_members();
+        }
         *expected =
             self.natural_reference_expectation(*expected, &receiver_candidates, Some(receiver_ty));
         let (declared, synthetic) =

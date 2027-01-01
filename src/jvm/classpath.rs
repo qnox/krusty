@@ -41,6 +41,7 @@ use builtin_signatures::{
     builtin_bounds, builtin_declared_return, builtin_descriptor, builtin_erased, builtin_ty,
 };
 mod ext_candidate_record;
+mod facade_interning;
 pub mod mapped_builtin_realizations;
 mod metadata_alignment;
 mod metadata_indexes;
@@ -54,6 +55,7 @@ mod property_access;
 mod property_identity;
 mod stub_overlay;
 use ext_candidate_record::ExtCandidateRecord;
+use facade_interning::{ClassFacade, IndexedFacades};
 pub(super) use stub_overlay::StubOverlayGuard;
 #[cfg(test)]
 mod alias_declaration_names_tests;
@@ -89,9 +91,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::jvm::classreader::{parse_class, ClassBodies, ClassInfo, MethodCode, ReadError};
-use crate::jvm::compilation_inputs::{
-    classify_classpath_entry, JvmClasspathEntryKind, JvmCompilationInputInventory,
-};
+use crate::jvm::compilation_inputs::{classify_classpath_entry, JvmClasspathEntryKind};
 use crate::libraries::{GenericSig, ReturnInfo};
 use crate::name_tree::{NameId, NameTree};
 use crate::symbol_source::SymbolNamespace;
@@ -1215,7 +1215,6 @@ pub struct Classpath {
     cache_key: Vec<EntryKey>,
     /// Common-expectation metadata paired with the selected stdlib. Discovery performs filesystem
     /// validation once when this reusable classpath is constructed, never once per source module.
-    common_expectation_klib: Option<PathBuf>,
     // Two-level parsed-class cache: `local_cache` is a per-thread L1 (a `WorkerCell`, never contended —
     // serves the hot repeated lookups) holding the whole-classpath search result. Backing it,
     // `entry_caches` (parallel to `entries`) are process-global PER-ENTRY L2 caches (`RwLock`), so a
@@ -1333,30 +1332,15 @@ impl Classpath {
         }
     }
 
-    /// Common declaration metadata distributed beside the selected Kotlin stdlib. The JVM stdlib
-    /// intentionally omits optional expectations with no JVM actual; the sibling KLIB retains their
-    /// common `expect` headers. Discovery is anchored to the explicit classpath entry, never to an
-    /// ambient compiler installation.
-    pub(super) fn common_expectation_klib(&self) -> Option<PathBuf> {
-        self.common_expectation_klib.clone()
-    }
-
     /// Whether `internal` is supplied by the entry whose declarations are the compiler's stdlib.
-    /// This is dependency provenance, not an owner-name test: a copied or shadowing jar cannot
-    /// claim the compiler operations or common identities of the selected stdlib.
+    /// This is dependency provenance, not an owner-name test: a jar that declares the same owner
+    /// behind the stdlib cannot claim the compiler operations.
     pub(super) fn compiler_stdlib_owns(&self, internal: TypeName) -> bool {
         let Some(expected) = self.builtins_stdlib_entry() else {
             return false;
         };
         let physical = super::jvm_class_map::to_jvm_type_name(internal);
         self.owning_entry(physical) == Some(expected)
-    }
-
-    /// Exact classpath entry paired with the selected common stdlib KLIB.
-    fn paired_stdlib_entry(&self) -> Option<usize> {
-        let directory = self.common_expectation_klib.as_ref()?.parent()?;
-        let stdlib = directory.join("kotlin-stdlib.jar");
-        self.entries.iter().position(|entry| entry.path() == stdlib)
     }
 
     /// Declaration evidence from the selected stdlib itself, independent of ordinary alias lookup
@@ -1400,10 +1384,6 @@ impl Classpath {
             .iter()
             .map(|path| friend_paths.contains(path))
             .collect::<Vec<_>>();
-        let common_expectation_klib =
-            JvmCompilationInputInventory::from_effective_classpath(&paths)
-                .common_expectation_klib()
-                .map(Path::to_path_buf);
         let entries: Vec<Entry> = paths
             .into_iter()
             .map(|path| match classify_classpath_entry(&path, jdk_release) {
@@ -1495,7 +1475,6 @@ impl Classpath {
             source_friend_entries: Default::default(),
             snapshot,
             cache_key: cache_key.clone(),
-            common_expectation_klib,
             local_cache: WorkerCell::new(|| crate::lru::LruCache::new(CLASS_CAP)),
             class_load_error: SharedCell::new(None),
             entry_caches: cache_key.iter().map(global_entry_class_cache).collect(),
@@ -1978,6 +1957,7 @@ impl Classpath {
         visited.insert(root);
         while let Some((current, ci)) = cur.take() {
             let compiler_stdlib = self.compiler_stdlib_owns(current);
+            let mut class_facade = ClassFacade::named(ci.meta.multifile_facade.as_deref());
             for m in &ci.methods {
                 // Static methods of this name only — never `<init>`/`<clinit>` (the eager scan excluded
                 // `<`-prefixed names; a real call name never starts with `<`, so this only hardens the path).
@@ -1998,13 +1978,9 @@ impl Classpath {
                     signature: m.signature.clone(),
                     public: root_public && m.is_public(),
                     compiler_stdlib,
-                    facade: if root_public && m.is_public() {
-                        None
-                    } else {
-                        ci.meta.multifile_facade.as_deref().map(|facade| {
-                            crate::types::insert_type_name_in(owner_names, type_name(facade))
-                        })
-                    },
+                    facade: class_facade.of_static(root_public && m.is_public(), |facade| {
+                        crate::types::insert_type_name_in(owner_names, type_name(facade))
+                    }),
                 });
             }
             cur = ci.super_class.and_then(|next| {
@@ -3062,6 +3038,7 @@ impl Classpath {
             }
             let Some(ci) = self.find_name(cn) else { break };
             let compiler_stdlib = self.compiler_stdlib_owns(cn);
+            let mut class_facade = ClassFacade::named(ci.meta.multifile_facade.as_deref());
             for m in &ci.methods {
                 if !m.is_static() || m.name.starts_with('<') {
                     continue;
@@ -3084,11 +3061,7 @@ impl Classpath {
                     signature: m.signature.clone(),
                     public,
                     compiler_stdlib,
-                    facade: if public {
-                        None
-                    } else {
-                        ci.meta.multifile_facade.as_deref().map(type_name)
-                    },
+                    facade: class_facade.of_static(public, type_name),
                 });
             }
             cur = ci.super_class;
@@ -3135,6 +3108,7 @@ impl Classpath {
                     roots.push(part);
                 }
             }
+            let mut facade_ids = IndexedFacades::default();
             for facade in &roots {
                 let facade = facade.as_str();
                 for cand in self.facade_statics(type_name(facade)).iter() {
@@ -3182,7 +3156,7 @@ impl Classpath {
                     let idx = m.candidates.len();
                     let candidate_facade = cand
                         .facade
-                        .map(|facade| crate::types::insert_type_name_in(&m.owner_names, facade));
+                        .map(|facade| facade_ids.id(&m.owner_names, facade));
                     m.candidates.push(ExtCandidateRecord::from_candidate(
                         candidate_owner,
                         candidate_facade,

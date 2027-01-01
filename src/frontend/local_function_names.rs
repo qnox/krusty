@@ -24,8 +24,8 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{
-    ClassDecl, ClassInit, CtorDelegation, Decl, Expr, ExprId, File, FunBody, FunDecl, LiftingSite,
-    LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
+    ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, File, FunBody, FunDecl,
+    LiftingSite, LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
 };
 use crate::lifting_provenance::{LiftingCallableKind, LiftingOwner};
 
@@ -84,6 +84,7 @@ struct Walker<'a> {
     counters: &'a mut LiftingCounters,
     sites: LiftingSites,
     visited_exprs: HashSet<ExprId>,
+    visited_nested_classifiers: HashSet<DeclId>,
     /// Where the class member being walked is written.
     member_start: u32,
     /// Each local delegated property walked, with its lexical owner.
@@ -97,6 +98,7 @@ pub(super) fn record(file: &File, counters: &mut LiftingCounters) -> LiftingSite
         counters,
         sites: LiftingSites::default(),
         visited_exprs: HashSet::default(),
+        visited_nested_classifiers: HashSet::default(),
         member_start: 0,
         local_delegate_owners: Vec::new(),
     };
@@ -251,9 +253,9 @@ impl Walker<'_> {
             ));
         }
         for entry in &class.enum_entries {
-            let has_body = !entry.methods.is_empty()
-                || !entry.props.is_empty()
-                || !entry.init_order.is_empty();
+            let has_body = !self.file.enum_entry_methods(entry).is_empty()
+                || !self.file.enum_entry_properties(entry).is_empty()
+                || !self.file.enum_entry_init_order(entry).is_empty();
             // An entry with a body is its own class, whose constructor evaluates the entry's
             // arguments, so kotlinc numbers them there, ahead of the entry's initializers.
             if has_body {
@@ -262,8 +264,12 @@ impl Walker<'_> {
                 for argument in &entry.args {
                     self.expr(*argument, &entry_initializer);
                 }
-                self.initializers(&entry.init_order, &entry.props, &entry_owner);
-                for method in &entry.methods {
+                self.initializers(
+                    self.file.enum_entry_init_order(entry),
+                    self.file.enum_entry_properties(entry),
+                    &entry_owner,
+                );
+                for method in self.file.enum_entry_methods(entry) {
                     self.function(method, &entry_owner);
                 }
             } else {
@@ -431,6 +437,31 @@ impl Walker<'_> {
         }
     }
 
+    /// Walk the classifiers nested in the local class `statement` declares. They are hoisted out
+    /// of its body, and the file walk skips every declaration of a local class, so nothing else
+    /// reaches their members. A hoisted anonymous object is walked where it is constructed.
+    fn local_class_members(&mut self, statement: StmtId) {
+        let file = self.file;
+        let Some(nested) = file.local_class_nested.get(&statement) else {
+            return;
+        };
+        for &declaration in nested {
+            // A local class declared inside a member lists its own nested classifiers too, so
+            // the outer class's list repeats them.
+            if file
+                .anonymous_object_classes
+                .values()
+                .any(|&object| object == declaration)
+                || !self.visited_nested_classifiers.insert(declaration)
+            {
+                continue;
+            }
+            if let Decl::Class(class) = file.decl(declaration) {
+                let owner = LiftingOwner::LocalClass(class.name_span.lo);
+                self.class_body(class, &owner, false);
+            }
+        }
+    }
     fn stmt(&mut self, statement: StmtId, scope: &Scope) {
         let file = self.file;
         match file.stmt(statement) {
@@ -478,6 +509,7 @@ impl Walker<'_> {
                         self.class_body(hoisted, &owner, false);
                     }
                 }
+                self.local_class_members(statement);
             }
             _ => {
                 let mut children = Vec::new();
