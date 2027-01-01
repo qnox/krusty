@@ -35,16 +35,16 @@ fn ldc(value: &str) -> I {
 fn type_insn(op: u8, class: &str) -> I {
     I::Insn(Insn::Type {
         op,
-        class: class.to_string(),
+        class: class.to_string().into(),
     })
 }
 
 fn call(op: u8, owner: &str, name: &str, desc: &str) -> I {
     I::Insn(Insn::Method {
         op,
-        owner: owner.to_string(),
-        name: name.to_string(),
-        desc: desc.to_string(),
+        owner: owner.to_string().into(),
+        name: name.to_string().into(),
+        desc: desc.to_string().into(),
         interface: op == INVOKEINTERFACE,
     })
 }
@@ -631,9 +631,9 @@ fn a_label_nothing_names_does_not_separate_a_check_from_its_load() {
 fn the_intrinsics_calls_are_known_by_owner_name_and_descriptor() {
     let method = |owner: &str, name: &str, desc: &str| Insn::Method {
         op: INVOKESTATIC,
-        owner: owner.to_string(),
-        name: name.to_string(),
-        desc: desc.to_string(),
+        owner: owner.to_string().into(),
+        name: name.to_string().into(),
+        desc: desc.to_string().into(),
         interface: false,
     };
     assert_eq!(
@@ -721,9 +721,9 @@ fn a_call_that_only_shares_the_markers_name_is_no_placeholder() {
         let named = || {
             I::Insn(Insn::Method {
                 op: INVOKESTATIC,
-                owner: INTRINSICS.to_string(),
-                name: "reifiedOperationMarker".to_string(),
-                desc: desc.to_string(),
+                owner: INTRINSICS.to_string().into(),
+                name: "reifiedOperationMarker".to_string().into(),
+                desc: desc.to_string().into(),
                 interface,
             })
         };

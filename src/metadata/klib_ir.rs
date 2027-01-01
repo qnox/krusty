@@ -35,6 +35,7 @@ mod tree_source;
 mod wire;
 
 pub use declaration_facts::PropertyFact;
+pub(crate) use module_trees::open_inlinable_declaration_trees_where;
 pub use module_trees::{
     open_declaration_trees, read_declaration_trees, read_declaration_trees_where,
     read_inlinable_declaration_trees, read_inlinable_declaration_trees_where, KlibIrModuleTrees,
@@ -302,7 +303,7 @@ fn read_bodies(archive: &KlibArchive, mode: DecodeMode) -> Result<KlibIrBodies, 
         .then(|| read_per_file_table(archive, "bodies.knb"))
         .transpose()?;
     let expected = files.len();
-    let body_files = bodies.as_ref().map(Vec::len);
+    let body_files = bodies.as_ref().map(|table| table.len());
     if [strings.len(), signatures.len(), declarations.len()]
         .into_iter()
         .chain(body_files)

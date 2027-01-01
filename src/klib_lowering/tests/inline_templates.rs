@@ -454,7 +454,37 @@ fn the_stdlib_array_initializing_constructor_is_an_array_initialization() {
         libraries.declaration_bodies(),
     )
     .expect("the serialized constructor agrees with the selected declaration");
-    assert!(declaration.is_reference_array_initializer());
+    assert!(declaration.array_initializer_element().is_some());
+}
+
+#[test]
+fn a_primitive_array_initializing_constructor_is_authenticated_as_an_array_initializer() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let array = libraries
+        .classifier(crate::types::type_name("kotlin/IntArray"))
+        .expect("IntArray declaration");
+    let constructors = array
+        .constructors
+        .iter()
+        .filter(|constructor| constructor.params.len() == 2 && constructor.params[0] == Ty::Int)
+        .collect::<Vec<_>>();
+    let [constructor] = constructors.as_slice() else {
+        panic!("expected one IntArray initializing constructor");
+    };
+    let realized = libraries
+        .external_callable(constructor.external_identity.expect("constructor identity"))
+        .expect("the selected constructor is realized");
+    let declaration = crate::klib_lowering::constructor_calls::authenticate(
+        realized
+            .klib_body_callable()
+            .expect("constructor declaration"),
+        libraries.declaration_bodies(),
+    )
+    .expect("the serialized constructor agrees with the selected declaration");
+    assert_eq!(declaration.array_initializer_element(), Some(Ty::Int));
 }
 
 #[test]

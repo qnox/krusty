@@ -1,6 +1,6 @@
 //! Constructor-prefix transport proved by common IR, separately from physical field ordinals.
 
-use krusty::fir::{ClassCaptureIdentity, EnclosingInstanceKind};
+use krusty::fir::ClassCaptureIdentity;
 use krusty::ir::{ClassId, IrCapturedReceiver, IrCtorArg, IrCtorParameterProvenance, IrFile};
 use krusty::types::{Ty, TyKind, TypeName};
 
@@ -33,11 +33,8 @@ pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
     // local.
     if class.is_inner_class
         && prefix.iter().all(|argument| {
-            !matches!(
-                argument.provenance,
-                IrCtorParameterProvenance::Capture
-                    | IrCtorParameterProvenance::InterfaceDelegate { .. }
-            ) && argument.capture_identity.is_none()
+            argument.provenance != IrCtorParameterProvenance::Capture
+                && argument.capture_identity.is_none()
                 && (argument.capture.is_none() || enclosing_dispatch_forward(ir, id, argument))
         })
     {
@@ -55,9 +52,6 @@ pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
                     && !argument.is_field
                     && argument.field_index.is_none()
                     && (argument.capture.is_none() || enclosing_dispatch_forward(ir, id, argument))
-            }
-            IrCtorParameterProvenance::InterfaceDelegate { interface, field } => {
-                delegate_parameter(ir, id, parameter, argument, interface, field)
             }
             IrCtorParameterProvenance::Capture => {
                 argument
@@ -212,86 +206,22 @@ fn enclosing_receiver(ir: &IrFile, argument: &IrCtorArg, receiver: &IrCapturedRe
     {
         return false;
     }
-    if ir
-        .checked_classifier_classes
-        .contains_key(&owner.declaration)
-        && ir
-            .checked_enum_entry_classes
-            .contains_key(&owner.declaration)
-    {
+    // An instance belongs to a class declaration, never to the constant whose body it is.
+    if ir.checked_enum_entry_classes.contains_key(owner) {
         return false;
     }
-    let registry = match owner.kind {
-        EnclosingInstanceKind::Classifier => &ir.checked_classifier_classes,
-        EnclosingInstanceKind::EnumEntry => &ir.checked_enum_entry_classes,
-    };
-    let Some(&selected) = registry.get(&owner.declaration) else {
+    let Some(&selected) = ir.checked_classifier_classes.get(owner) else {
         return false;
     };
-    let Some(class) = ir.classes.get(selected as usize) else {
-        return false;
-    };
-    let declared_receiver = match owner.kind {
-        EnclosingInstanceKind::Classifier => class.fq_name_id() == *classifier,
-        EnclosingInstanceKind::EnumEntry => {
-            let Some(entry) = ir.checked_enum_entry_bodies.get(&owner.declaration) else {
-                return false;
-            };
-            let Some(enumeration) = ir.classes.get(entry.class as usize) else {
-                return false;
-            };
-            entry.declaration == owner.declaration
-                && enumeration.is_enum
-                && enumeration.fq_name_id() == *classifier
-                && class.is_enum_entry
-                && class.superclass == *classifier
-                && enumeration
-                    .enum_entries
-                    .get(entry.ordinal as usize)
-                    .and_then(|entry| entry.subclass)
-                    == Some(class.fq_name_id())
-        }
-    };
-    declared_receiver
-        && registry
+    ir.classes
+        .get(selected as usize)
+        .is_some_and(|class| class.fq_name_id() == *classifier)
+        && ir
+            .checked_classifier_classes
             .values()
             .filter(|&&class| class == selected)
             .count()
             == 1
-}
-
-// The positive producer-owned role identifies an explicit post-super initializer. Its field
-// and applied interface are retained on this exact parameter; arbitrary Value prefixes stay out.
-fn delegate_parameter(
-    ir: &IrFile,
-    id: ClassId,
-    parameter: u32,
-    argument: &IrCtorArg,
-    interface: krusty::types::Ty,
-    field: u32,
-) -> bool {
-    let class = &ir.classes[id as usize];
-    let Some(storage) = class.fields.get(field as usize) else {
-        return false;
-    };
-    argument.capture.is_none()
-        && argument.capture_identity.is_none()
-        && !ir.class_capture_identities.contains_key(&(id, parameter))
-        && argument.anonymous_super_forward.is_none()
-        && !argument.is_field
-        && argument.field_index.is_none()
-        && matches!(interface.kind(), TyKind::Obj(name, _) if class.interfaces.contains_name(name))
-        && class.supertypes.contains(&interface)
-        && storage.is_final()
-        && storage.ty == argument.ty
-        && !class.pre_super_param_fields.iter().any(|(source, target)| {
-            *source == parameter || *target == field
-        })
-        && class.ctor_args.iter().filter(|other| {
-            other.field_index == Some(field)
-                || matches!(other.provenance,
-                    IrCtorParameterProvenance::InterfaceDelegate { field: target, .. } if target == field)
-        }).count() == 1
 }
 
 /// Every shared-capture field of `id` holds the recorded element and is one capture parameter of

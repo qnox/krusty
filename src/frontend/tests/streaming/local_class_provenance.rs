@@ -1,6 +1,6 @@
 use super::*;
 use crate::enclosing_declarations::EnclosingDeclaration::{
-    self, InstanceInitializer, StaticInitializer,
+    self, MemberInitializer, StaticInitializer,
 };
 use crate::features::Session;
 
@@ -193,8 +193,8 @@ fn an_initializer_object_records_the_instance_or_static_initialization_it_runs_i
         recorded,
         vec![
             row("<file>", &["top"], &[StaticInitializer]),
-            row("Holder", &[], &[InstanceInitializer]),
-            row("Holder", &["kept"], &[InstanceInitializer]),
+            row("Holder", &[], &[MemberInitializer]),
+            row("Holder", &["kept"], &[MemberInitializer]),
             row("Holder.Companion", &["shared"], &[StaticInitializer]),
             row("Registry", &[], &[StaticInitializer]),
         ]

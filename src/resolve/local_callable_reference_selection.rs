@@ -171,6 +171,7 @@ impl Checker<'_> {
                     .collect::<Vec<_>>();
                 if !local_functions.is_empty() {
                     return Some(self.select_adapted_receiverless_local_reference(
+                        scope,
                         expression,
                         name,
                         expected,
@@ -194,6 +195,7 @@ impl Checker<'_> {
                 unreachable!("a function type has a function shape")
             };
             return Some(self.select_adapted_receiverless_local_reference(
+                scope,
                 expression,
                 name,
                 natural,
@@ -208,7 +210,7 @@ impl Checker<'_> {
         );
         let type_arguments =
             local_call_applicability::bound_local_type_arguments(&signature, &Default::default());
-        self.mark_local_function_ref(expression, statement, false, type_arguments);
+        self.mark_local_function_ref(scope, expression, statement, false, type_arguments);
         let (params, ret) = Self::local_function_reference_shape(&signature, None);
         // No expected function type still keeps the declaration's suspend kind. Dropping it
         // types `::suspendLocal` as `() -> R`, so the carrier implements `Function0` and its
@@ -222,6 +224,7 @@ impl Checker<'_> {
 
     fn select_adapted_receiverless_local_reference(
         &mut self,
+        scope: &CheckerScope<'_>,
         expression: ExprId,
         name: &str,
         expected: &'static crate::types::FnSig,
@@ -302,6 +305,7 @@ impl Checker<'_> {
                 declared_suspend,
             ) {
                 self.mark_local_function_ref(
+                    scope,
                     expression,
                     *statement,
                     false,
@@ -319,6 +323,11 @@ impl Checker<'_> {
                         bound_context_types: params[..*bound_contexts].to_vec(),
                         type_arguments: type_arguments.clone().into_boxed_slice(),
                     },
+                );
+                self.record_local_function_receiver_uses_at(
+                    scope,
+                    super::capture_field_order::CaptureReadSite::Expr(expression),
+                    *statement,
                 );
             }
             return realized;
@@ -345,27 +354,11 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
-    pub(super) fn mark_local_function_ref(
-        &mut self,
-        e: ExprId,
-        stmt_id: StmtId,
-        bound_receiver: bool,
-        type_arguments: Box<[Ty]>,
-    ) {
-        self.expr_lowers.insert(
-            e,
-            ExprLowering::LocalFunction {
-                stmt_id,
-                bound_receiver,
-                type_arguments,
-            },
-        );
-    }
-
     /// Record the lowering of a selected local function reference: a plain reference to the
     /// function when its adaptation is exact against `expected`, otherwise the adapted reference.
     pub(super) fn record_local_function_reference(
         &mut self,
+        scope: &CheckerScope<'_>,
         expression: ExprId,
         candidate: &super::local_extension_applicability::LocalExtensionReferenceCandidate,
         expected: Option<&'static crate::types::FnSig>,
@@ -373,6 +366,7 @@ impl Checker<'_> {
     ) {
         let Some((plan, suspend_conversion)) = &candidate.adaptation else {
             self.mark_local_function_ref(
+                scope,
                 expression,
                 candidate.statement,
                 bound_receiver,
@@ -387,6 +381,7 @@ impl Checker<'_> {
             *suspend_conversion,
         ) {
             self.mark_local_function_ref(
+                scope,
                 expression,
                 candidate.statement,
                 bound_receiver,
@@ -405,6 +400,11 @@ impl Checker<'_> {
                 bound_context_types: Vec::new(),
                 type_arguments: candidate.type_arguments.clone(),
             },
+        );
+        self.record_local_function_receiver_uses_at(
+            scope,
+            super::capture_field_order::CaptureReadSite::Expr(expression),
+            candidate.statement,
         );
     }
 }

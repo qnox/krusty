@@ -92,7 +92,7 @@ fn instance_check(node: &mut MethodNode, target: &ReifiedTarget<'_>) -> Vec<Node
         }
         None => vec![Node::Insn(Insn::Type {
             op: INSTANCEOF,
-            class: target.class.to_owned(),
+            class: target.class.to_owned().into(),
         })],
     }
 }
@@ -105,7 +105,7 @@ fn suspend_function_instance_check(node: &mut MethodNode, arity: u16) -> Vec<Nod
         Node::Insn(Insn::Op(DUP)),
         Node::Insn(Insn::Type {
             op: INSTANCEOF,
-            class: type_intrinsics::SUSPEND_FUNCTION_MARKER.to_owned(),
+            class: type_intrinsics::SUSPEND_FUNCTION_MARKER.to_owned().into(),
         }),
         Node::Insn(Insn::Jump {
             op: IFEQ,
@@ -132,7 +132,7 @@ fn suspend_function_instance_check(node: &mut MethodNode, arity: u16) -> Vec<Nod
 fn cast(target: &ReifiedTarget<'_>) -> Vec<Node> {
     let checkcast = Node::Insn(Insn::Type {
         op: CHECKCAST,
-        class: target.class.to_owned(),
+        class: target.class.to_owned().into(),
     });
     match target.intrinsic.map(type_intrinsics::cast) {
         Some(CastCheck::Call {
@@ -147,7 +147,7 @@ fn cast(target: &ReifiedTarget<'_>) -> Vec<Node> {
         }
         Some(CastCheck::SuspendFunction { arity }) => vec![Node::Insn(Insn::Type {
             op: CHECKCAST,
-            class: crate::jvm::names::function_interface_internal_name(usize::from(arity)),
+            class: crate::jvm::names::function_interface_internal_name(usize::from(arity)).into(),
         })],
         None => vec![checkcast],
     }
@@ -212,7 +212,7 @@ fn null_check_for_non_safe_as(node: &mut MethodNode, rendered: &str) -> Vec<Node
         }),
         Node::Insn(Insn::Type {
             op: NEW,
-            class: NULL_POINTER_EXCEPTION.to_owned(),
+            class: NULL_POINTER_EXCEPTION.to_owned().into(),
         }),
         Node::Insn(Insn::Op(DUP)),
         Node::Insn(Insn::Ldc(Constant::String(
@@ -220,9 +220,9 @@ fn null_check_for_non_safe_as(node: &mut MethodNode, rendered: &str) -> Vec<Node
         ))),
         Node::Insn(Insn::Method {
             op: INVOKESPECIAL,
-            owner: NULL_POINTER_EXCEPTION.to_owned(),
-            name: "<init>".to_owned(),
-            desc: "(Ljava/lang/String;)V".to_owned(),
+            owner: NULL_POINTER_EXCEPTION.to_owned().into(),
+            name: "<init>".to_owned().into(),
+            desc: "(Ljava/lang/String;)V".to_owned().into(),
             interface: false,
         }),
         Node::Insn(Insn::Op(ATHROW)),
@@ -246,7 +246,7 @@ fn safe_cast(node: &mut MethodNode, target: &ReifiedTarget<'_>) -> Vec<Node> {
         Node::Label(accepted),
         Node::Insn(Insn::Type {
             op: CHECKCAST,
-            class: target.class.to_owned(),
+            class: target.class.to_owned().into(),
         }),
     ]);
     nodes
@@ -259,9 +259,9 @@ fn intrinsic_call(call: &IntrinsicCall) -> Vec<Node> {
     }
     nodes.push(Node::Insn(Insn::Method {
         op: INVOKESTATIC,
-        owner: call.owner().to_owned(),
-        name: call.name.clone(),
-        desc: call.descriptor.clone(),
+        owner: call.owner().to_owned().into(),
+        name: call.name.clone().into(),
+        desc: call.descriptor.clone().into(),
         interface: false,
     }));
     nodes

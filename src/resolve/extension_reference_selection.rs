@@ -210,7 +210,8 @@ fn applicable_extension(
                     expected_receiver,
                     receiver,
                     |actual, target| rules.assignable(actual, target),
-                ) {
+                ) || !rules.input_fits(expected_receiver, receiver)
+                {
                     return None;
                 }
             }
