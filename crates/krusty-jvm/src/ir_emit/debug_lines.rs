@@ -328,7 +328,7 @@ impl Emitter<'_> {
         {
             return;
         }
-        if let Some(line) = self.expression_start_line(expression, code) {
+        if let Some(line) = self.expression_start_line(expression) {
             code.mark_line_keeping_nop(line);
         }
     }
