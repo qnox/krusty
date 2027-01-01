@@ -80,7 +80,7 @@ pub(crate) use declaration_inventory::record_referenced as record_referenced_val
 use descriptor_parameters::erase_descriptor;
 pub(crate) use inherited_default_calls::InheritedDefaultStatics;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrExpr, IrFile, ValueClassAdapter};
+use krusty::ir::{Callee, ExprId, IrExpr, IrFile, ValueClassAdapter};
 use krusty::jvm::method_descriptors::jvm_tys;
 use krusty::jvm::names::{method_descriptor, property_getter_name, type_descriptor};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
@@ -1887,9 +1887,8 @@ pub(crate) fn lower_value_classes(
             }
             // An ordinary, already-selected `equals(Any?)` call on an UNBOXED value-class receiver.
             // This is purely JVM ABI realization: checked FIR and common IR retain the normal member
-            // call. Equal unboxed classes compare their carriers directly; every other argument uses
-            // the value class's static `equals-impl(U, Object)` entry point, whose first parameter is
-            // the carrier and whose second parameter is boxed by the normal call-boundary pass below.
+            // call. It becomes the value class's static `equals-impl(U, Object)`, which
+            // `equality::specialize_calls` then specializes by the argument.
             IrExpr::Call {
                 callee: call_callee,
                 dispatch_receiver: Some(receiver),
@@ -1899,33 +1898,20 @@ pub(crate) fn lower_value_classes(
             {
                 match repr_ctx.unboxed_value_class(*receiver, &callable_under) {
                     Some(receiver_class) if receiver_class == *owner => {
-                        let argument = args[0];
-                        let argument_value = value_class_equals_argument(&ir.exprs, argument);
-                        if repr_ctx.unboxed_value_class(argument_value, &callable_under)
-                            == Some(*owner)
-                        {
-                            let eq =
-                                IrExpr::primitive_bin_op(IrBinOp::Eq, *receiver, argument_value);
-                            Some(Rw::Ctor(eq))
-                        } else {
-                            let underlying = callable_under
-                                .get(owner)
-                                .map(|ty| erase(ty, &callable_under))
-                                .unwrap_or(Ty::Error);
-                            Some(Rw::Ctor(IrExpr::Call {
-                                callee: Box::new(Callee::Static {
-                                    owner: *owner,
-                                    name: "equals-impl".to_string(),
-                                    descriptor: format!(
-                                        "({}Ljava/lang/Object;)Z",
-                                        desc(&underlying)
-                                    ),
-                                    inline: InlineKind::None,
-                                }),
-                                dispatch_receiver: None,
-                                args: vec![*receiver, argument],
-                            }))
-                        }
+                        let underlying = callable_under
+                            .get(owner)
+                            .map(|ty| erase(ty, &callable_under))
+                            .unwrap_or(Ty::Error);
+                        Some(Rw::Ctor(IrExpr::Call {
+                            callee: Box::new(Callee::Static {
+                                owner: *owner,
+                                name: "equals-impl".to_string(),
+                                descriptor: format!("({}Ljava/lang/Object;)Z", desc(&underlying)),
+                                inline: InlineKind::None,
+                            }),
+                            dispatch_receiver: None,
+                            args: vec![*receiver, args[0]],
+                        }))
                     }
                     _ => None,
                 }
@@ -2408,6 +2394,8 @@ pub(crate) fn lower_value_classes(
         .into_iter()
         .chain(type_operation_roles::recorded_unbox_type_operation_receivers(ir))
         .collect();
+
+    equality::specialize_calls(ir, &callable_under);
 
     // 5. Box/unbox at call boundaries, per function so each value's slot type is known: an UNBOXED
     //    value-class value into a reference target (`Object`/generic/nullable-`X`) is `box-impl`'d; a
@@ -3664,24 +3652,6 @@ fn repr_of_ty(t: &Ty, under: &Under) -> Repr {
 /// The actual value passed to the already-selected `equals(Any?)` declaration. Common IR keeps the
 /// checked widening to `Any?`; JVM value-class realization needs the value underneath when two
 /// unboxed instances can compare their carriers directly.
-fn value_class_equals_argument(exprs: &[IrExpr], argument: ExprId) -> ExprId {
-    match &exprs[argument as usize] {
-        IrExpr::TypeOp {
-            op: krusty::ir::IrTypeOp::ImplicitCoercion,
-            arg,
-            type_operand,
-            ..
-        } if type_operand
-            .non_null()
-            .obj_internal()
-            .is_some_and(|classifier| classifier == krusty::types::wk::any()) =>
-        {
-            *arg
-        }
-        _ => argument,
-    }
-}
-
 fn target(t: &Ty, under: &Under) -> Target {
     if let Some(fq_name) = t.non_null().obj_internal() {
         let nullable = t.is_nullable();

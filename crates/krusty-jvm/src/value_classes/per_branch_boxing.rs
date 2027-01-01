@@ -95,7 +95,7 @@ fn mark_unpositioned(ir: &mut IrFile, id: ExprId) {
     ir.mark_dispatch_line(id, 0);
 }
 
-fn box_call(value: ExprId, value_class: TypeName) -> IrExpr {
+pub(super) fn box_call(value: ExprId, value_class: TypeName) -> IrExpr {
     IrExpr::Call {
         callee: Box::new(Callee::ValueClassAdapter {
             adapter: ValueClassAdapter::Box,

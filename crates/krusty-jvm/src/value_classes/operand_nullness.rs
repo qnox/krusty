@@ -84,13 +84,16 @@ fn operand_nonnull(
         // A construction the lowering realized as a call of the value class's static
         // `constructor-impl` (or its `$default` entry) is recorded as that construction.
         IrExpr::Call { .. } if constructs_value_class(id) => true,
-        IrExpr::Call {
-            callee: call_callee,
-            ..
-        } if match &**call_callee {
-            Callee::ValueClassAdapter { adapter, .. } => *adapter == ValueClassAdapter::Box,
-            _ => false,
-        } =>
+        // A box is a fresh object. `unbox-impl` answers for a box it was invoked on, so what it
+        // returns is that non-null value, even where the carrier itself may hold `null`.
+        IrExpr::Call { callee, .. }
+            if matches!(
+                &**callee,
+                Callee::ValueClassAdapter {
+                    adapter: ValueClassAdapter::Box | ValueClassAdapter::Unbox,
+                    ..
+                }
+            ) =>
         {
             true
         }

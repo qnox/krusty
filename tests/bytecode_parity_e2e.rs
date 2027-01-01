@@ -1330,15 +1330,17 @@ fun box(): String {\n  val a = p(2)\n  return if (a.equals(r(2))) \"f\" else \"O
             ][..],
             &["kotlin/UInt.equals", "kotlin/UInt.\"box-impl\""][..],
         ),
-        // A LITERAL `null` is where kotlinc DOES box the receiver and `invokevirtual` (its intrinsic
-        // declines the `Nothing?` argument). krusty keeps the static: same constant `false`, no box.
-        // Pinned so the divergence is a decision on record rather than a drift nobody noticed.
+        // A literal `null` argument is where kotlinc's intrinsic declines (`Nothing?`): it boxes the
+        // receiver and calls the virtual `equals`.
         (
             "ueq_null_literal",
             "fun p(n: Int): UInt = n.toUInt()\n\
 fun box(): String {\n  val a = p(2)\n  return if (a.equals(null)) \"f\" else \"OK\"\n}\n",
-            &["kotlin/UInt.\"equals-impl\":(ILjava/lang/Object;)Z"][..],
-            &["kotlin/UInt.equals", "box-impl"][..],
+            &[
+                "kotlin/UInt.\"box-impl\"",
+                "kotlin/UInt.equals:(Ljava/lang/Object;)Z",
+            ][..],
+            &["kotlin/UInt.\"equals-impl\""][..],
         ),
     ] {
         let Some((dir, jh)) = krusty_compile_stdlib(name, src) else {
