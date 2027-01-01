@@ -48,7 +48,7 @@ mod mapped_top_level_expectation;
 pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLevelSelection};
 mod member_hierarchy;
 mod member_property_selection;
-pub use member_property_selection::ShadowingKotlinProperty;
+pub use member_property_selection::{SelectedMemberProperty, ShadowingKotlinProperty};
 pub(crate) mod member_specialization;
 mod overload_selection;
 pub(super) use overload_selection::parameter_at_least_as_specific;
@@ -93,10 +93,11 @@ pub(crate) use argument_compatibility::{
     sam_parameters_admit, sam_result_is_discarded, sam_return_matches,
 };
 pub(crate) use call_argument::{
-    expected_result_keeps_call_evidence, CallArgKind, ProvisionalResult,
+    expected_result_keeps_call_evidence, reached_through_bounds, CallArgKind, ProvisionalResult,
 };
 pub(crate) use callable_shapes::{
     classifier_callable_signature, classifier_callable_signatures, declared_function_type,
+    value_callable_signatures,
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
@@ -2018,12 +2019,12 @@ impl<'a> SymbolResolver<'a> {
             // specialized by this call's constraints; otherwise an omitted-default call such as
             // `assertEquals(String?, String)` selects correctly and is then spuriously rechecked as
             // `Any <- String?`.
-            callable.params = apply_platform_call_parameter_nullability(
+            callable.params = From::from(apply_platform_call_parameter_nullability(
                 semantic_params,
                 &base.call_sig.platform_nullable_params,
                 args,
                 base.call_sig.vararg,
-            );
+            ));
             // Same reasoning as `base_gsig`, for the JVM `Signature`: the `$default` synthetic carries
             // none, and a `<reified T>` splice reads its formal type-parameter NAMES from there to bind
             // the call's type arguments. The base's formals ARE the synthetic's — the mask/marker
@@ -2366,37 +2367,6 @@ pub(crate) fn select_instance_reference_from_functions(
     }
     let ret = o.ret.apply(o.callable.ret);
     Some(o.member_with_return(ret))
-}
-
-pub struct SelectedMemberProperty {
-    pub owner: TypeName,
-    /// Declaring classifier with its own type parameters still symbolic. The applied receiver is
-    /// the lookup input, but later declaration-result publication must bind through this exact
-    /// selected declaration shape instead of reconstructing it from the applied result.
-    pub declaration_receiver: Option<Ty>,
-    pub ty: Ty,
-    pub interface: bool,
-    pub visibility: crate::types::Visibility,
-    /// The selected Kotlin declaration. Target storage realization remains opaque on its accessors.
-    pub property: Option<PropertyInfo>,
-    /// Synthetic accessor properties of the same classifier that tie with `property` through a
-    /// different getter method (`isX()` and `getIsX()`). Non-empty means the read is ambiguous.
-    pub competing_accessors: Vec<PropertyInfo>,
-    pub shadowing_kotlin_property: Option<ShadowingKotlinProperty>,
-}
-
-impl SelectedMemberProperty {
-    pub(crate) fn read(&self, receiver: Ty) -> Option<ResolvedMember> {
-        self.property
-            .as_ref()
-            .and_then(|property| member_property_read_from_declaration(receiver, property))
-    }
-
-    pub(crate) fn setter(&self) -> Option<ResolvedPropertySetter> {
-        self.property
-            .as_ref()
-            .and_then(member_property_write_from_declaration)
-    }
 }
 
 /// Resolve an instance member and carry the logical return selected for this call. Generic member
@@ -3891,7 +3861,7 @@ mod tests {
             Ty::Int,
             "(I)I",
         );
-        callable.physical_name = Some("make$default".to_string());
+        callable.physical_name = Some("make$default".to_string().into());
         callable.physical_parameter_plan = None;
         callable.default_call = true;
         FunctionInfo {
@@ -3909,9 +3879,9 @@ mod tests {
         base.callable.default_realization = Some(Box::new(DefaultCallRealization {
             owner: bridge.callable.owner,
             name: bridge.callable.physical_name().to_string(),
-            descriptor: bridge.callable.descriptor.clone(),
+            descriptor: bridge.callable.descriptor.to_string(),
             declaration_owner: bridge.callable.owner,
-            real_params: base.callable.physical_params.clone(),
+            real_params: base.callable.physical_params.to_vec(),
             mask_count: 1,
             ret: bridge.callable.physical_ret,
             suspend: bridge.callable.suspend,
@@ -4097,7 +4067,7 @@ mod tests {
         let mut leaf = top_level_nullable_string_info();
         leaf.kind = FnKind::Member;
         leaf.receiver = Some(Ty::obj("demo/Leaf"));
-        leaf.callable.params = vec![Ty::obj("demo/Leaf")];
+        leaf.callable.params = vec![Ty::obj("demo/Leaf")].into();
 
         let mut base = leaf.clone();
         base.receiver = Some(Ty::obj("demo/Base"));
@@ -4131,7 +4101,7 @@ mod tests {
         let mut leaf = top_level_nullable_string_info();
         leaf.kind = FnKind::Member;
         leaf.receiver = Some(Ty::obj("demo/Leaf"));
-        leaf.callable.params.clear();
+        leaf.callable.params = Default::default();
         leaf.callable.ret = Ty::String;
         leaf.ret = crate::libraries::ReturnInfo::default();
 
@@ -4275,9 +4245,9 @@ mod tests {
                     "(Lkotlin/jvm/functions/Function1;)V",
                 ),
             );
-            candidate.callable.annotations = vec![crate::types::type_name(
+            candidate.callable.annotations = From::from(vec![crate::types::type_name(
                 "kotlin/OverloadResolutionByLambdaReturnType",
-            )];
+            )]);
             candidate
         };
         let int_candidate = candidate("chooseInt", int_transform);
@@ -4362,7 +4332,7 @@ mod tests {
 
         let with_trailing_default = |mut member: LibraryMember| {
             member.call_sig.required = 1;
-            member.call_sig.param_names = vec!["value".into(), "label".into()];
+            member.call_sig.param_names = vec!["value".into(), "label".into()].into();
             member.call_sig.param_defaults = vec![false, true].into();
             member
         };
@@ -4382,7 +4352,7 @@ mod tests {
         let as_vararg = |mut member: LibraryMember| {
             member.call_sig.vararg = true;
             member.call_sig.vararg_index = Some(0);
-            member.call_sig.param_names = vec!["values".into()];
+            member.call_sig.param_names = vec!["values".into()].into();
             member.call_sig.param_defaults = vec![false].into();
             member
         };
@@ -4546,7 +4516,7 @@ mod tests {
             Ty::Unit,
             "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;)V",
         );
-        callable.physical_name = Some("same$default".to_string());
+        callable.physical_name = Some("same$default".to_string().into());
         callable.default_call = true;
         let mut bridge = FunctionInfo::plain(FnKind::TopLevel, None, callable);
         bridge.call_sig.required = 2;

@@ -575,7 +575,7 @@ fn property_default_frames(property: &crate::libraries::PropertyInfo) -> Vec<Sam
     let frame = |accessor: &crate::libraries::LibraryCallable| {
         accessor.external_identity.map(|identity| SamMethodFrame {
             declaration: Some(SamMethodDeclaration::External(identity)),
-            parameters: accessor.params.clone(),
+            parameters: accessor.params.to_vec(),
             result: accessor.ret,
         })
     };
@@ -832,7 +832,8 @@ mod tests {
             vec![crate::fir::ResolvedParameterIdentity::ContextValue {
                 ordinal: 0,
                 source_name: "context".into(),
-            }];
+            }]
+            .into();
         assert!(sam_parameter_identities(&member).is_some());
     }
 }
