@@ -282,6 +282,7 @@ const MODELED_FEATURES: &[&str] = &[
     "ForbidUselessTypeArgumentsIn26",
     "ForbidValueClassRecursionViaTypeParameters",
     "FullValueClasses",
+    "FunctionalTypeWithExtensionAsSupertype",
     "ImplicitSignedToUnsignedIntegerConversion",
     "ImprovedCapturedTypeApproximationInInference",
     "ImprovedResolutionInSecondaryConstructors",

@@ -29,7 +29,11 @@ impl Checker<'_> {
             self.check_function_declaration(scope, method, host);
         }
         // An enum entry's body is an anonymous subclass, which no `@JvmStatic` member fits.
-        for method in class.enum_entries.iter().flat_map(|entry| &entry.methods) {
+        for method in class
+            .enum_entries
+            .iter()
+            .flat_map(|entry| self.file.enum_entry_methods(entry))
+        {
             self.check_function_declaration(scope, method, FunctionHost::Elsewhere);
         }
     }
@@ -72,15 +76,16 @@ impl Checker<'_> {
         function: &FunDecl,
         host: FunctionHost,
     ) {
-        let annotations = self
-            .resolved_annotation_in_scope(scope, &function.annotations, "kotlin/jvm/JvmStatic")
-            .map(|annotation| {
-                (
-                    crate::types::type_name("kotlin/jvm/JvmStatic"),
-                    Span::new(annotation.at, annotation.span.hi),
-                )
-            })
+        let annotations = ["kotlin/jvm/JvmStatic", "kotlin/jvm/Synchronized"]
             .into_iter()
+            .filter_map(|identity| {
+                let annotation =
+                    self.resolved_annotation_in_scope(scope, &function.annotations, identity)?;
+                Some((
+                    crate::types::type_name(identity),
+                    Span::new(annotation.at, annotation.span.hi),
+                ))
+            })
             .collect();
         let subject = FunctionSubject {
             spans: SourceSpans {
@@ -92,6 +97,7 @@ impl Checker<'_> {
             host,
             is_override: function.is_override(),
             is_public: function.visibility.is_public(),
+            is_suspend: function.is_suspend(),
         };
         let mut reporter = Reporter::new(
             self.diags,
