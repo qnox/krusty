@@ -24,6 +24,7 @@ pub(super) struct RetainedSourceFile {
     klib_first_stage_inlining: bool,
     dependency_exports: DependencyExportSignatures,
     plugins_realized: bool,
+    safe_call_equalities_folded: bool,
 }
 
 /// The module state a checked file's backend view borrows.
@@ -54,15 +55,20 @@ pub(super) struct CheckedModule {
 
 impl CheckedModule {
     /// Let `transform` rewrite the IR of every file of this module, once, before any is lowered.
-    pub(super) fn transform(
+    pub(super) fn transform<B: crate::backend::Backend>(
         &mut self,
         transform: &mut dyn super::CheckedModuleTransform,
         index: &crate::fir::ResolvedModuleIndex,
-        dispatched_classes: &[crate::types::TypeName],
-        same_module_inlining: crate::ir::SameModuleInlining,
-        expands_dependency_inline_calls: bool,
+        backend: &B,
         diags: &mut DiagSink,
     ) {
+        let dispatched_classes = &backend.dispatched_dependency_classes();
+        let same_module_inlining = backend.same_module_inlining();
+        let expands_dependency_inline_calls = backend.expands_dependency_inline_calls();
+        let added_constructors = backend
+            .common_ir_preparation()
+            .and_then(|preparation| preparation.target_calls)
+            .and_then(|calls| calls.added_constructors);
         let dependency_templates: Option<
             std::rc::Rc<dyn crate::fir_lower::DependencyInlineTemplates>,
         > = if same_module_inlining == crate::ir::SameModuleInlining::ExpandInIr {
@@ -103,11 +109,23 @@ impl CheckedModule {
         let platform = self.state.symbols.semantic_platform();
         let represented = crate::resolve::RepresentedOverrides::new(platform, dispatched_classes);
         for file in &mut self.files {
+            // A rewritten `in` check may compare with bounds the source file never read.
+            let classifiers =
+                crate::backend::CheckedBackendClassifiers::new(&self.state.facts, platform);
+            if let Err(error) =
+                file.callables
+                    .freeze_membership_dependencies(&file.ir, platform, &classifiers)
+            {
+                diags.set_file(file.raw_source as u32);
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error:?}"));
+                return;
+            }
             if let Err(error) = super::backend_handoff::record_checked_klib_dependency_facts(
                 &mut file.callables,
                 platform,
                 dispatched_classes,
                 &super::backend_handoff::source_read_objects(&file.ir),
+                added_constructors,
             ) {
                 diags.set_file(file.raw_source as u32);
                 diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
@@ -116,6 +134,7 @@ impl CheckedModule {
             if let Err(identity) = super::builtin_implementations::record_checked(
                 &mut file.callables,
                 &file.ir,
+                self.state.symbols.number_runtime(),
                 represented,
             ) {
                 diags.set_file(file.raw_source as u32);
@@ -163,6 +182,7 @@ impl CheckedModule {
                     stems: &self.state.stems,
                     origins: self.state.file_origins(retained.raw_source),
                     plugins_realized: retained.plugins_realized,
+                    safe_call_equalities_folded: retained.safe_call_equalities_folded,
                 };
                 let exports = metadata.record_ir_file(&mut file, state, diags);
                 ir = file.ir;
@@ -197,6 +217,7 @@ impl RetainedSourceFile {
             klib_first_stage_inlining: file.klib_first_stage_inlining,
             dependency_exports: file.dependency_exports,
             plugins_realized: file.plugins_realized,
+            safe_call_equalities_folded: file.safe_call_equalities_folded,
         }
     }
 }
@@ -224,8 +245,11 @@ impl RetainedFiles {
         module_name: &str,
         stems: &[String],
         symbols: PassTwoSymbols,
-        facts: BackendModuleFacts,
+        mut facts: BackendModuleFacts,
     ) -> CheckedModule {
+        for file in &self.files {
+            facts.record_transformed_signatures(&file.ir);
+        }
         CheckedModule {
             state: ModuleState {
                 module_name: module_name.to_owned(),
@@ -339,17 +363,20 @@ pub(super) fn emit_program<B: Backend>(
                 stems: &state.stems,
                 origins: state.file_origins(retained.raw_source),
                 plugins_realized: retained.plugins_realized,
+                safe_call_equalities_folded: retained.safe_call_equalities_folded,
             };
             // A target emitting library bodies builds a range class it does not lay out through
             // the library's own declaration, which support emission below then selects.
             diags.set_file(retained.raw_source as u32);
-            if let Err(error) = crate::backend::range_constructions::realize(
-                &mut file.ir,
-                &file.callables,
-                &|classifier| backend.represents_dependency_classifier(classifier),
-            ) {
-                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
-                return;
+            if backend.emits_dependency_support() {
+                if let Err(error) = crate::backend::range_constructions::realize(
+                    &mut file.ir,
+                    &file.callables,
+                    &|classifier| backend.represents_dependency_classifier(classifier),
+                ) {
+                    diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
+                    return;
+                }
             }
             checked.push((retained.raw_source, state, file));
         }
@@ -536,6 +563,7 @@ pub(super) fn lower_checked_file<B: Backend>(
 ) -> Vec<Artifact> {
     use crate::compilation_target::CompilationTarget;
     let target = backend.compilation_target();
+    file.fold_safe_call_equalities();
     if matches!(
         target,
         CompilationTarget::Native | CompilationTarget::WasmJs | CompilationTarget::WasmWasi

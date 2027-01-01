@@ -3,12 +3,6 @@
 use super::{CodeBuilder, Label};
 
 impl CodeBuilder {
-    /// The method expanded inline bytecode, so [`Self::resolved_exceptions`] sorts the table the
-    /// way kotlinc's inliner does.
-    pub fn note_inlined_bytecode(&mut self) {
-        self.inlined_bytecode = true;
-    }
-
     /// Register a `try` range `[start, end)` guarded by a handler at `handler`, catching
     /// `catch_type` (a constant-pool class index, or 0 for catch-all).
     pub fn add_exception(&mut self, start: Label, end: Label, handler: Label, catch_type: u16) {
@@ -35,10 +29,36 @@ impl CodeBuilder {
             .collect()
     }
 
+    /// Number of exception-table entries recorded so far.
+    pub fn exception_count(&self) -> usize {
+        self.exceptions.len()
+    }
+
+    /// Sort the exception-table slice added since `from` by `(handler, start, end)` byte offset,
+    /// matching kotlinc's `InternalFinallyBlockInliner.processInlineFunFinallyBlocks` for an
+    /// inlined call whose body has a `finally` handler.
+    pub fn sort_exceptions_from(&mut self, from: usize) {
+        let end = self.exceptions.len();
+        if from < end {
+            let id = self.id;
+            let labels = &self.labels;
+            let label_pc = |label: Label| {
+                assert_eq!(
+                    label.builder, id,
+                    "a label can only be bound by its owning bytecode builder"
+                );
+                labels[label.index as usize]
+            };
+            self.exceptions[from..end].sort_by_key(|&(start, end, handler, _)| {
+                (label_pc(handler), label_pc(start), label_pc(end))
+            });
+        }
+    }
+
     /// Resolve the exception table to byte offsets after all labels are bound. Degenerate ranges
     /// protect nothing and are illegal in a class file, so they are omitted.
     pub fn resolved_exceptions(&self) -> Vec<(u16, u16, u16, u16)> {
-        let mut resolved = self
+        let resolved = self
             .exceptions
             .iter()
             // An unbound label belongs to a dead region dropped by `bind_at`; fabricating offset
@@ -58,10 +78,6 @@ impl CodeBuilder {
             })
             .filter(|&(start, end, _, _)| start < end)
             .collect::<Vec<_>>();
-        // `(start, end, handler, type)`. kotlinc's inliner sorts by handler index, then start.
-        if self.inlined_bytecode {
-            resolved.sort_by(|left, right| left.2.cmp(&right.2).then(left.0.cmp(&right.0)));
-        }
         resolved
     }
 }
