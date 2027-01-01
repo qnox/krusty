@@ -1762,8 +1762,17 @@ fn member_bridges(
         },
     }];
 
-    let needs_erased_barrier =
-        specification.policy.is_some() && member.method.descriptor != substituted_descriptor;
+    // A superclass specialized over its own type parameter may already publish the erased
+    // barrier as final (`final Object get(Object)` of `H<V> : HashMap<String, V>`).
+    let needs_erased_barrier = specification.policy.is_some()
+        && member.method.descriptor != substituted_descriptor
+        && !inherits_final(
+            facts,
+            classpath,
+            class,
+            &specification.physical_name,
+            &member.method.descriptor,
+        );
     if needs_erased_barrier {
         let Some((parameters, result)) =
             krusty::jvm::jvm_libraries::parse_method_desc(&member.method.descriptor)
