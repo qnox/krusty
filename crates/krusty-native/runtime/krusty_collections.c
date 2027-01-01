@@ -184,12 +184,19 @@ static KRef kt_list_to_string(KRef self);
 static const kt_fn kt_mutable_list_vtable[] = {(kt_fn)kt_list_equals, (kt_fn)kt_list_hash_code,
                                                (kt_fn)kt_list_to_string};
 
+static KT_ABSTRACT(kt_type_abstract_collection, "kotlin.collections.", "AbstractCollection",
+                   &kt_type_any)
+KT_ABSTRACT(kt_type_abstract_mutable_collection, "kotlin.collections.",
+            "AbstractMutableCollection", &kt_type_abstract_collection)
+static KT_ABSTRACT(kt_type_abstract_mutable_list, "kotlin.collections.", "AbstractMutableList",
+                   &kt_type_abstract_mutable_collection)
+
 const KType kt_type_mutable_list = {
     KT_NAMED("kotlin.collections.", "ArrayList"),
     .instance_size = sizeof(KMutableList),
     .reference_count = 1,
     .reference_offsets = kt_mutable_list_offsets,
-    .super = &kt_type_any,
+    .super = &kt_type_abstract_mutable_list,
     .vtable = kt_mutable_list_vtable,
     .vtable_length = 3,
     .interfaces = kt_mutable_list_interfaces,
@@ -273,7 +280,7 @@ const KType kt_type_mutable_sub_list = {KT_NAMED("kotlin.collections.", "SubList
                                         .instance_size = sizeof(KSubList),
                                         .reference_count = 1,
                                         .reference_offsets = kt_sub_list_offsets,
-                                        .super = &kt_type_any,
+                                        .super = &kt_type_abstract_mutable_list,
                                         .vtable = kt_list_vtable,
                                         .vtable_length = 3,
                                         .interfaces = kt_mutable_list_interfaces,
@@ -344,26 +351,41 @@ static const uint32_t kt_list_iterator_offsets[] = {offsetof(KListIterator, list
     .instance_size = sizeof(KListIterator), .reference_count = 1,                                  \
     .reference_offsets = kt_list_iterator_offsets, .super = &kt_type_any, .vtable = kt_any_vtable, \
     .vtable_length = 3, .interfaces = bases, .interface_count = sizeof(bases) / sizeof(KType *)
-const KType kt_type_list_iterator = {KT_ANONYMOUS("kotlin.collections.Iterator"),
-                                     KT_LIST_ITERATOR_TYPE(kt_iterator_interfaces)};
-/* `ArrayList.iterator()` and `listIterator()` answer the same `Itr`, which is a `ListIterator`. */
-static const KType kt_type_array_list_iterator = {
-    KT_NAMED("kotlin.collections.ArrayList.", "Itr"),
-    KT_LIST_ITERATOR_TYPE(kt_mutable_list_iterator_interfaces)};
-/* The `listIterator()` of a read-only list, which is a `ListIterator` and not a mutable one. */
-static const KType kt_type_read_only_list_iterator = {
-    KT_ANONYMOUS("kotlin.collections.ListIterator"),
-    KT_LIST_ITERATOR_TYPE(kt_list_iterator_interfaces)};
-/* `EnumEntriesList` is an `AbstractList`, and its iterator is that class's own. */
-static const KType kt_type_abstract_list_iterator = {
-    KT_NAMED("kotlin.collections.AbstractList.", "IteratorImpl"),
-    KT_LIST_ITERATOR_TYPE(kt_iterator_interfaces)};
+/* In one array, so that generated code tells a list's iterator from every other one by a single
+   range check over the descriptor's address: it steps such an iterator itself (see
+   `codegen/lower/list_reads.rs`). */
+const KType kt_list_iterator_types[KT_LIST_ITERATOR_TYPE_COUNT] = {
+    [KT_LIST_ITERATOR] = {KT_ANONYMOUS("kotlin.collections.Iterator"),
+                          KT_LIST_ITERATOR_TYPE(kt_iterator_interfaces)},
+    /* `ArrayList.iterator()` and `listIterator()` answer the same `Itr`, which is a
+       `ListIterator`. */
+    [KT_ARRAY_LIST_ITERATOR] = {KT_NAMED("kotlin.collections.ArrayList.", "Itr"),
+                                KT_LIST_ITERATOR_TYPE(kt_mutable_list_iterator_interfaces)},
+    /* The `listIterator()` of a read-only list, which is a `ListIterator` and not a mutable
+       one. */
+    [KT_READ_ONLY_LIST_ITERATOR] = {KT_ANONYMOUS("kotlin.collections.ListIterator"),
+                                    KT_LIST_ITERATOR_TYPE(kt_list_iterator_interfaces)},
+    /* `EnumEntriesList` is an `AbstractList`, and its iterator is that class's own. */
+    [KT_ABSTRACT_LIST_ITERATOR] = {KT_NAMED("kotlin.collections.AbstractList.", "IteratorImpl"),
+                                   KT_LIST_ITERATOR_TYPE(kt_iterator_interfaces)},
+};
+
+/* The layout generated code reads when it steps a list's iterator. */
+_Static_assert(offsetof(KListIterator, list) == 8, "KListIterator.list moved");
+_Static_assert(offsetof(KListIterator, at) == 16, "KListIterator.at moved");
+_Static_assert(offsetof(KListIterator, modifications) == 20, "KListIterator.modifications moved");
+_Static_assert(offsetof(KListIterator, last) == 24, "KListIterator.last moved");
+_Static_assert(offsetof(KList, elements) == 8, "KList.elements moved");
+_Static_assert(offsetof(KMutableList, elements) == 8, "KMutableList.elements moved");
+_Static_assert(offsetof(KMutableList, size) == 16, "KMutableList.size moved");
+_Static_assert(offsetof(KMutableList, modifications) == 20, "KMutableList.modifications moved");
+_Static_assert(offsetof(KArray, length) == 8, "KArray.length moved");
+_Static_assert(sizeof(KArray) == 16, "an array's elements moved");
+_Static_assert(offsetof(struct KObject, as.int_value) == 8, "a boxed Int's value moved");
 
 static kt_boolean kt_is_list_iterator(KRef value) {
-    return value != NULL && (value->header.type == &kt_type_list_iterator ||
-                             value->header.type == &kt_type_array_list_iterator ||
-                             value->header.type == &kt_type_read_only_list_iterator ||
-                             value->header.type == &kt_type_abstract_list_iterator);
+    return value != NULL && value->header.type >= kt_list_iterator_types &&
+           value->header.type < kt_list_iterator_types + KT_LIST_ITERATOR_TYPE_COUNT;
 }
 
 KRef kt_list_of(KRef elements) {
@@ -1426,12 +1448,12 @@ kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements)
 
 static const KType *kt_list_iterator_type_of(KRef list) {
     if (kt_is_mutable_list(list)) {
-        return &kt_type_array_list_iterator;
+        return &kt_list_iterator_types[KT_ARRAY_LIST_ITERATOR];
     }
     if (list->header.type == &kt_type_enum_entries) {
-        return &kt_type_abstract_list_iterator;
+        return &kt_list_iterator_types[KT_ABSTRACT_LIST_ITERATOR];
     }
-    return &kt_type_list_iterator;
+    return &kt_list_iterator_types[KT_LIST_ITERATOR];
 }
 
 static void kt_list_iterator_fill(KListIterator *iterator, KRef list) {
@@ -1462,9 +1484,9 @@ KRef kt_list_list_iterator(KRef list, kt_int index) {
     KRef iterator = kt_list_iterator(list);
     /* A read-only list's and an enum's entries' iterators implement `Iterator` alone; this one
        is a `ListIterator` too. The growable list's already is. */
-    if (iterator->header.type == &kt_type_list_iterator ||
-        iterator->header.type == &kt_type_abstract_list_iterator) {
-        iterator->header.type = &kt_type_read_only_list_iterator;
+    if (iterator->header.type == &kt_list_iterator_types[KT_LIST_ITERATOR] ||
+        iterator->header.type == &kt_list_iterator_types[KT_ABSTRACT_LIST_ITERATOR]) {
+        iterator->header.type = &kt_list_iterator_types[KT_READ_ONLY_LIST_ITERATOR];
     }
     ((KListIterator *)iterator)->at = index;
     return iterator;
@@ -2898,6 +2920,26 @@ void kt_iterable_for_each_indexed(KRef iterable, KRef action) {
    backwards. The array version of both is `kt_array_to_list`/`kt_array_reversed`; this one walks,
    which is what a range and a lazy `withIndex()` need. */
 static KRef kt_iterable_snapshot(KRef iterable, kt_boolean reversed) {
+    /* An iterable that knows its count is copied once into an array of exactly that size: no growing
+       buffer, and no second copy out of it. Walking it runs no program code (a program's own iterable
+       answers no size), so the count cannot change under the walk. */
+    kt_int size = kt_iterable_size(iterable);
+    if (kt_raised()) {
+        return NULL;
+    }
+    if (size >= 0) {
+        KRef elements = kt_array_new(&kt_type_array, size);
+        KRef result = kt_list_of(elements);
+        KRef walk = kt_iterable_iterator(iterable);
+        for (kt_int at = 0; at < size; at++) {
+            KRef element = kt_iterator_next(walk);
+            if (kt_raised()) {
+                return NULL;
+            }
+            kt_elements_of(elements)[reversed ? size - 1 - at : at] = element;
+        }
+        return result;
+    }
     KRef growing = kt_mutable_list_new();
     KRef iterator = kt_iterable_iterator(iterable);
     while (kt_more(iterator)) {

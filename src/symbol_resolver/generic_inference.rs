@@ -35,7 +35,7 @@ pub(crate) use bound_relations::{
     complete_return_only_captured_receiver_bindings, enclosing_bound_is_satisfiable,
     generic_binding_bound_violation, generic_bindings_admit_expected_return_intersection,
     generic_bindings_satisfy_bounds, generic_bound_failures_wait_on,
-    resolve_bound_violating_bindings, unsolved_formal_bound,
+    generic_witnesses_satisfy_bounds, resolve_bound_violating_bindings, unsolved_formal_bound,
 };
 pub(crate) use call_constraints::{
     collect_assignability_constraints_from_symbols, infer_generic_call_constraints_from_symbols,
@@ -43,7 +43,7 @@ pub(crate) use call_constraints::{
     infer_generic_call_constraints_with_receiver_from_symbols,
     integer_literal_adapts_to_existing_bindings, publish_denotable_upper_bindings,
     seed_denotable_upper_placeholders, update_preliminary_argument_bindings,
-    AssignabilityConstraints, GenericBoundViolation,
+    AssignabilityConstraints, GenericBoundViolation, InferredCallBindings,
 };
 pub(crate) use call_site_variables::{CallSiteVariableMap, CallSiteVariables};
 pub(crate) use conditional_result::{
@@ -1801,94 +1801,6 @@ pub(crate) fn infer_generic_call_bindings_with_receiver_from_symbols(
         inferred.bindings.mark_open(formal);
     }
     inferred.bindings
-}
-
-/// Specialize a fully typed call against one semantic declaration signature.
-///
-/// Signature-graph evaluation reaches this operation after postponed arguments have acquired their
-/// semantic types. It must use the same constraint solver and source hierarchy as ordinary overload
-/// selection: comparing an argument directly with a `TyParam` only checks its erased inline bound,
-/// loses the inferred substitution, and can reject a source subtype such as `Token : Marker`.
-pub(crate) fn specialize_typed_call_signature(
-    source: &dyn SymbolSource,
-    signature: &GenericSig,
-    arguments: &[Ty],
-    type_arguments: &[Ty],
-    expected: Option<Ty>,
-) -> Option<(Vec<Ty>, Ty)> {
-    if arguments.len() != signature.params.len() || type_arguments.len() > signature.formals.len() {
-        return None;
-    }
-
-    let mut bindings = seeded_gsig_binds(signature, type_arguments);
-    let inferred = infer_generic_call_bindings_from_symbols(
-        source,
-        signature,
-        arguments
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(parameter, actual)| (parameter, actual, true)),
-        None,
-    );
-    merge_call_argument_bindings(
-        source,
-        signature,
-        type_arguments,
-        &GSigBinds::default(),
-        &mut bindings,
-        inferred,
-    );
-    if let Some(expected) = expected {
-        if let Some(inferred) = infer_generic_return_bindings_from_symbols(
-            source,
-            signature,
-            expected,
-            |actual, bound| resolution_subtype(source, actual, bound),
-        ) {
-            for (formal, actual) in inferred {
-                bindings.entry(formal).or_insert(actual);
-            }
-        }
-    }
-    if !generic_bindings_satisfy_bounds(signature, &bindings, |actual, bound| {
-        resolution_subtype(source, actual, bound)
-    }) {
-        return None;
-    }
-
-    let parameters = signature
-        .params
-        .iter()
-        .map(|parameter| {
-            super::instantiate_slot(
-                source,
-                Some(signature),
-                *parameter,
-                &bindings,
-                super::TypePosition::In,
-                super::UnboundSpecialization::Preserve,
-            )
-        })
-        .collect::<Vec<_>>();
-    if !parameters
-        .iter()
-        .zip(arguments)
-        .all(|(parameter, actual)| resolution_subtype(source, *actual, *parameter))
-    {
-        return None;
-    }
-    Some((
-        parameters,
-        super::instantiate_slot(
-            source,
-            Some(signature),
-            signature.ret,
-            &bindings,
-            super::TypePosition::Out,
-            super::UnboundSpecialization::Preserve,
-        ),
-    ))
 }
 
 /// One call's `@OnlyInputTypes` evidence: the declaration signature, its receiver, each mapped

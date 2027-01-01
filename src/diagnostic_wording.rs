@@ -313,6 +313,14 @@ pub(crate) fn local_function_in_inline() -> NamedMessage {
     }
 }
 
+/// `NOT_YET_SUPPORTED_IN_INLINE` for a class declared inside an `inline` body.
+pub(crate) fn local_class_in_inline() -> NamedMessage {
+    NamedMessage {
+        name: names::NOT_YET_SUPPORTED_IN_INLINE,
+        message: "Local classes are not yet supported in inline functions.".to_owned(),
+    }
+}
+
 /// `INAPPLICABLE_JVM_FIELD`. Kotlin 2.5 quotes annotation names and rewords some reasons.
 pub(crate) fn inapplicable_jvm_field(
     reference: ReferenceProfile,
@@ -433,6 +441,14 @@ pub fn unresolved_reference(name: &str) -> NamedMessage {
     }
 }
 
+/// The name an `UNRESOLVED_REFERENCE` message reports, the inverse of [`unresolved_reference`] and
+/// [`unresolved_reference_on`], which format it. kotlinc's rendering of the error type such a
+/// reference leaves behind (`??? (Unresolved name: x)`) names it.
+pub(crate) fn unresolved_reference_subject(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("Unresolved reference '")?;
+    rest.split_once('\'').map(|(name, _)| name)
+}
+
 /// The report for a type reference whose `segment` bound to no classifier: the `_` placeholder is
 /// `PLACEHOLDER_PROJECTION_IN_TYPEREF` (inference has no meaning in a type reference), any other
 /// spelling is `UNRESOLVED_REFERENCE`.
@@ -482,6 +498,16 @@ pub fn abstract_super_call() -> NamedMessage {
     NamedMessage {
         name: names::ABSTRACT_SUPER_CALL,
         message: "Abstract member cannot be accessed directly.".to_string(),
+    }
+}
+
+/// `INTERFACE_CANT_CALL_DEFAULT_METHOD_VIA_SUPER`: a Kotlin interface's `super.f()` that selects a
+/// JVM default member of a Java interface, with the language feature and `-jvm-default` mode that
+/// would allow it both off.
+pub(crate) fn interface_cant_call_default_method_via_super() -> NamedMessage {
+    NamedMessage {
+        name: names::INTERFACE_CANT_CALL_DEFAULT_METHOD_VIA_SUPER,
+        message: "Calling JVM-default members via super is supported only in Kotlin 2.1 and later, or with -jvm-default=enable/no-compatibility.".to_string(),
     }
 }
 
