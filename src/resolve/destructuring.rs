@@ -121,7 +121,10 @@ impl Checker<'_> {
                         self.resolved_destructure_components
                             .insert((s, idx), target);
                         if !entry.ignored {
-                            self.declare_local_property(scope, entry, t);
+                            let local = self.declare_local_property(scope, entry, t);
+                            if t == component {
+                                self.record_enhanced_component(local, init, s, idx, t);
+                            }
                             self.record_lexical_declaration(
                                 scope,
                                 name,
@@ -155,10 +158,7 @@ impl Checker<'_> {
                 continue;
             }
             let comp = format!("component{}", idx + 1);
-            let component_receiver = self
-                .flow_intersection_member_receiver(scope, init, &comp)
-                .or_else(|| self.type_parameter_member_receiver(scope, it, &comp))
-                .unwrap_or(it);
+            let component_receiver = self.member_call_receiver_view(scope, init, it, &comp);
             let target = match self.destructure_component_target(
                 scope,
                 s,
@@ -201,7 +201,10 @@ impl Checker<'_> {
                         .unwrap_or(component);
                     self.resolved_destructure_components
                         .insert((s, idx), target);
-                    self.declare_local_property(scope, entry, t);
+                    let local = self.declare_local_property(scope, entry, t);
+                    if t == component {
+                        self.record_enhanced_component(local, init, s, idx, t);
+                    }
                     self.record_lexical_declaration(
                         scope,
                         name,
@@ -235,6 +238,11 @@ impl Checker<'_> {
                 }
             }
         }
+        let components = (0..entries.len())
+            .filter_map(|entry| self.resolved_destructure_components.get(&(s, entry)))
+            .map(|target| (*target.operator.call).clone())
+            .collect::<Vec<_>>();
+        self.record_unnarrowed_destructure_source(scope, (init, it), &components);
     }
 
     /// Destructuring entries are local properties with their own stable flow identities, just like
@@ -244,7 +252,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         entry: &crate::ast::DestructureEntry,
         ty: Ty,
-    ) {
+    ) -> u32 {
         let flow_identity = self.declare(scope, &entry.name, ty, entry.mutable);
         self.local_properties.record(flow_identity, entry.mutable);
         self.record_local_variable_declaration(
@@ -254,6 +262,7 @@ impl Checker<'_> {
             ty,
             entry.mutable,
         );
+        flow_identity
     }
 
     fn destructure_component_target(

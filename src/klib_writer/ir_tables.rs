@@ -56,6 +56,20 @@ impl IrTables {
 
     /// [`Self::ty`] of a function-class type whose arguments carry the `@ParameterName` of the
     /// declaration parameter each stands for, and whose own occurrence may carry one too.
+    /// The symbol of the type parameter `ty` of the declaration being written or of its class.
+    pub(super) fn type_parameter_symbol(&self, ty: Ty, parameters: &[(Ty, u64)]) -> u64 {
+        let name = ty
+            .non_null()
+            .ty_param_name()
+            .expect("a type parameter class literal names a type parameter");
+        parameters
+            .iter()
+            .chain(&self.class_parameters)
+            .find(|(parameter, _)| parameter.ty_param_name() == Some(name))
+            .map(|(_, symbol)| *symbol)
+            .expect("a reified type parameter is declared by the function being written")
+    }
+
     pub(super) fn ty_named(
         &mut self,
         ty: Ty,
