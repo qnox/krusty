@@ -82,8 +82,6 @@ jvm8/defaults/enable/generatedBridgeGenericSpecializedInline.kt
 jvmOverloadsExternal.kt
 jvmStatic/jvmStaticExternal.kt
 kt45853.kt
-main/multifileSuspend.kt
-main/suspendMain.kt
 multifileClasses/jvmSynthetic.kt
 multifileClasses/kt43519.kt
 multiplatform/optionalExpectation.kt
