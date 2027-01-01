@@ -177,9 +177,9 @@ fn a_legacy_atomicfu_loop_adapts_its_erased_values_to_their_uses() {
 
 /// A krusty compilation of `main`, a friend of the published coroutines library, whose program
 /// kotlinc-native has built and run to print OK.
-struct Compilation {
+pub(crate) struct Compilation {
     root: std::path::PathBuf,
-    target: krusty_native::NativeTarget,
+    pub(crate) target: krusty_native::NativeTarget,
     coroutines: std::path::PathBuf,
     atomicfu: std::path::PathBuf,
     main: &'static str,
@@ -188,7 +188,7 @@ struct Compilation {
 
 impl Compilation {
     /// `None` without a Native distribution.
-    fn against_coroutines(main: &'static str) -> Option<Self> {
+    pub(crate) fn against_coroutines(main: &'static str) -> Option<Self> {
         let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(std::path::PathBuf::from)
         else {
             assert!(
@@ -230,7 +230,7 @@ impl Compilation {
 
     /// Link the platform's posix library as the library's mutex nodes call it, the way the
     /// command line does.
-    fn with_platform_posix(mut self) -> Self {
+    pub(crate) fn with_platform_posix(mut self) -> Self {
         self.platform_posix = true;
         self
     }
@@ -290,7 +290,10 @@ impl Compilation {
         )
     }
 
-    fn emit<B: krusty::backend::Backend>(&self, backend: &B) -> Vec<krusty::backend::Artifact> {
+    pub(crate) fn emit<B: krusty::backend::Backend>(
+        &self,
+        backend: &B,
+    ) -> Vec<krusty::backend::Artifact> {
         let (artifacts, diagnostics) = self.emit_with_diagnostics(backend);
         assert_eq!(diagnostics, Vec::<String>::new());
         artifacts

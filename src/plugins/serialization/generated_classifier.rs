@@ -74,6 +74,20 @@ pub(super) fn publish_serializer_accessor_declaration(
     {
         return;
     }
+    // A `@Serializable` companion object declares its own `serializer()`. kotlinc allows one inside
+    // a serializable class only when both name the same custom serializer, and the companion's
+    // accessor is then the only one: it adds none for the class around it.
+    if !serializable_by_plugin(
+        ctx.header.annotations,
+        ctx.header.annotation_class_arguments,
+    ) && ctx
+        .header
+        .companion_annotations
+        .iter()
+        .any(|annotation| annotation.matches(SERIALIZABLE_FQ))
+    {
+        return;
+    }
     let serializer = type_name(KSERIALIZER_FQ);
     // kotlinc's accessor declares its own unbounded copy of each class type parameter, whatever
     // the class parameter's bound: its metadata records no upper bound.
@@ -213,6 +227,7 @@ mod tests {
                 header: FrontendClassifierHeader {
                     classifier,
                     companion: None,
+                    companion_annotations: &[],
                     kind: crate::libraries::TypeKind::Class,
                     is_sealed: false,
                     is_abstract: false,
@@ -283,6 +298,7 @@ mod tests {
                 header: FrontendClassifierHeader {
                     classifier: type_name("demo/Singleton"),
                     companion: None,
+                    companion_annotations: &[],
                     kind: crate::libraries::TypeKind::Object,
                     is_sealed: false,
                     is_abstract: false,
@@ -306,6 +322,7 @@ mod tests {
         let context = FrontendClassifierHeader {
             classifier,
             companion: None,
+            companion_annotations: &[],
             kind: crate::libraries::TypeKind::Class,
             is_sealed: false,
             is_abstract: false,
@@ -348,6 +365,7 @@ mod tests {
             let context = FrontendClassifierHeader {
                 classifier: type_name("demo/NotGenerated"),
                 companion: None,
+                companion_annotations: &[],
                 kind,
                 is_sealed,
                 is_abstract,
