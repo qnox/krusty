@@ -49,6 +49,8 @@ pub(crate) struct Sorter {
     next_local: u16,
     /// `2 * slot + size - 1` → the new slot plus one (zero while unassigned).
     remapped: Vec<u16>,
+    /// Words that stay where they are: no other slot is renumbered onto them.
+    pinned: std::collections::BTreeSet<u16>,
 }
 
 impl Sorter {
@@ -58,7 +60,13 @@ impl Sorter {
             first_local,
             next_local: first_local,
             remapped: Vec::new(),
+            pinned: std::collections::BTreeSet::new(),
         }
+    }
+
+    /// Keep `slot` where it is and never hand its words to another slot.
+    pub(crate) fn pin(&mut self, slot: u16, size: u16) {
+        self.pinned.extend(slot..slot + size);
     }
 
     pub(crate) fn remap(&mut self, slot: u16, size: u16) -> Option<u16> {
@@ -70,6 +78,11 @@ impl Sorter {
             self.remapped.resize(key + 1, 0);
         }
         if self.remapped[key] == 0 {
+            while (self.next_local..self.next_local.checked_add(size)?)
+                .any(|word| self.pinned.contains(&word))
+            {
+                self.next_local = self.next_local.checked_add(1)?;
+            }
             let local = self.next_local;
             self.next_local = self.next_local.checked_add(size)?;
             self.remapped[key] = local + 1;

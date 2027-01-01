@@ -66,6 +66,7 @@ impl Checker<'_> {
         let mut calls = std::mem::take(&mut self.resolved_calls);
         let mut operator_calls = std::mem::take(&mut self.resolved_operator_calls);
         let mut stmt_operator_calls = std::mem::take(&mut self.resolved_stmt_operator_calls);
+        let mut generic_calls = std::mem::take(&mut self.selected_generic_calls);
         let approximate = |ty: Ty| {
             ty.approximate_result_captures_with(&|classifier, index| {
                 crate::assignable::TypeOracle::type_param_variance(&*self, classifier, index)
@@ -86,9 +87,13 @@ impl Checker<'_> {
         {
             call.approximate_captures(&approximate);
         }
+        for call in generic_calls.values_mut() {
+            call.approximate_captures(&approximate);
+        }
         self.resolved_calls = calls;
         self.resolved_operator_calls = operator_calls;
         self.resolved_stmt_operator_calls = stmt_operator_calls;
+        self.selected_generic_calls = generic_calls;
     }
 }
 
@@ -147,8 +152,9 @@ impl Checker<'_> {
 
     /// A call completes before its consumer reads it: kotlinc approximates a captured type its
     /// result mentions, so a capture never leaves the call that introduced it. A call written as
-    /// another call's argument completes with that call: a member's result that is itself its
-    /// receiver's capture stays one there, so the taking call relates it to the same receiver. A property read
+    /// another call's argument completes with that call: a member's result without type parameters
+    /// of its own keeps its receiver's capture there, so the taking call relates it to the same
+    /// receiver or its own type variables. A property read
     /// keeps the capture, which is how two members of one receiver share it. A result checked
     /// against an expectation naming a capture is that capture's to relate: `mc.addAll(
     /// arrayListOf())` solves `arrayListOf`'s variable to the capture. A result that does not fit
@@ -164,8 +170,7 @@ impl Checker<'_> {
             self.file.expr(e),
             Expr::Call { .. } | Expr::SafeCall { args: Some(_), .. }
         ) && t.mentions_capture()
-            && !(t.non_null().is_captured()
-                && self.declares_no_type_parameters(e)
+            && !(self.declares_no_type_parameters(e)
                 && self.receiver_captures.keep_as_argument(self.file, e))
             && !expected.is_some_and(|expected| expected.mentions_capture())
         {
