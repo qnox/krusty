@@ -1030,9 +1030,6 @@ impl super::Emitter<'_> {
                     krusty::ir::IrIntrinsic::GeneratedPropertyEquals { ty } => {
                         let left = args[0];
                         let right = args[1];
-                        if self.emit_value_class_property_equals(*ty, left, right, code) {
-                            return;
-                        }
                         let scalar = ty.non_null();
                         if !ty.is_nullable() && matches!(scalar, Ty::Float | Ty::Double) {
                             // The total order of a generated `equals`: `<Box>.compare(a, b) == 0`,
