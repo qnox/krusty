@@ -147,7 +147,7 @@ pub(super) struct LexicalCallArguments<'a> {
     pub(super) names: Option<&'a [Option<String>]>,
     pub(super) candidate_tys: Option<&'a Vec<Ty>>,
     pub(super) callee: &'a str,
-    pub(super) origin: super::LexicalCallableOrigin,
+    pub(super) declaration: crate::ast::StmtId,
 }
 
 impl<'a> Checker<'a> {
@@ -239,7 +239,7 @@ impl<'a> Checker<'a> {
             let wanted: Vec<Ty> = generic
                 .params
                 .iter()
-                .take(self.lexical_context_count(arguments.origin))
+                .take(self.local_function_context_count(arguments.declaration))
                 .map(|&parameter| substitute(parameter, &bindings))
                 .collect();
             context_sources = self.context_arguments_for_lexical_call(
@@ -263,36 +263,11 @@ impl<'a> Checker<'a> {
             );
         } else {
             let wanted = &sig.params[..self
-                .lexical_context_count(arguments.origin)
+                .local_function_context_count(arguments.declaration)
                 .min(sig.params.len())];
             context_sources = self.context_arguments_for_lexical_call(scope, wanted, None, sig);
         }
         (inferred_type_arguments, context_sources)
-    }
-
-    /// A lexical member is a selected generic call like any other module member: its checked
-    /// type arguments are committed once, here.
-    pub(super) fn commit_lexical_member_call(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        sig: &Signature,
-        inferred_arguments: Option<Vec<Option<Ty>>>,
-        arg_tys: &[Ty],
-    ) -> Ty {
-        let call_sig = sig.call_sig();
-        let explicit_type_args = self.resolved_explicit_type_args(scope, call);
-        self.commit_module_member_generic_call(
-            call,
-            intersection_inference::ModuleMemberGenericCall {
-                signature: sig.generic_sig.as_ref(),
-                inferred_arguments,
-                explicit_type_args: &explicit_type_args,
-                logical_arg_tys: arg_tys,
-                call_sig: &call_sig,
-            },
-            sig.ret,
-        )
     }
 }
 

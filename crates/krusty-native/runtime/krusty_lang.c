@@ -230,6 +230,16 @@ KRef kt_ushort_to_string(kt_short value) { return kt_unsigned_to_string((uint16_
 KRef kt_uint_to_string(kt_int value) { return kt_unsigned_to_string((uint32_t)value); }
 KRef kt_ulong_to_string(kt_long value) { return kt_unsigned_to_string((uint64_t)value); }
 
+/* `kotlin.system.getTimeMillis`, `getTimeMicros` and `getTimeNanos`, the standard library's
+   `@GCUnsafeCall("Kotlin_system_getSteadyTime...")` externals: the platform's monotonic clock. */
+kt_long kt_steady_time_nanos(void) { return (kt_long)kt_os_monotonic_ns(); }
+kt_long kt_steady_time_micros(void) { return (kt_long)(kt_os_monotonic_ns() / 1000); }
+kt_long kt_steady_time_millis(void) { return (kt_long)(kt_os_monotonic_ns() / 1000000); }
+
+/* `kotlin.time.getSystemTimeNanos` (`Kotlin_system_getSystemTimeNanos`): nanoseconds of the wall
+   clock since 1970-01-01T00:00:00Z. */
+kt_long kt_wall_clock_nanos(void) { return (kt_long)kt_os_realtime_ns(); }
+
 /* `kotlin.text.longToString`/`intToString` (`Kotlin_Long_toStringRadix`): the value in a radix the
    stdlib has already checked to be in 2..36, with lowercase digits and a leading `-` when negative.
    The magnitude is taken in unsigned space so `Long.MIN_VALUE` has one. */

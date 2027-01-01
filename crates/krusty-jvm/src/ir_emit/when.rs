@@ -311,7 +311,7 @@ impl Emitter<'_> {
         let selector_boundary = super::safe_calls::safe_call_selector_boundary(self.ir, selector);
         let non_null_local = match self.ir.expr(expression) {
             IrExpr::When {
-                origin: krusty::ir::IrWhenOrigin::SafeCallGuard { guarded_local },
+                origin: krusty::ir::IrWhenOrigin::SafeCallGuard { guarded_local, .. },
                 ..
             } => Some(*guarded_local),
             _ => None,
@@ -363,9 +363,19 @@ impl Emitter<'_> {
             self.unassigned_values.extend(temporaries);
         }
         code.restore_stack(&emission.entry_stack);
-        if self.ir.elvis_safe_call_guards.contains(&expression) {
+        let next_link = self.is_elvis_chain_link(null_result);
+        let chain_end =
+            Some(self.folded_chain_line(expression)).filter(|&line| line != 0 && !next_link);
+        if let Some(line) = chain_end {
+            // The chain's last link, folded into its safe call's guard, marks the line the chain
+            // starts on at the fold's condition, as an elvis of its own would.
+            self.mark_expression_line(expression, line, code);
+            code.nop();
+        } else if self.ir.elvis_safe_call_guards.contains(&expression) && !next_link {
             // kotlinc emits the folded Elvis condition before the fallback's line. Keep that
-            // boundary so folding the null test puts its pop before the fallback line mark.
+            // boundary so folding the null test puts its pop before the fallback line mark. A
+            // link whose fallback is the chain's next link has no such condition: the pop stands
+            // after the link's own line row.
             code.nop();
         }
         // A folded chain's shared null exit is the innermost guard's `null`.
@@ -689,8 +699,15 @@ impl Emitter<'_> {
             }
             diverges
         } else if let Some((target, operand)) = branch_cast.and_then(|target| {
-            // Only where the smart cast's own type is not what the consumer asks for: the cast
-            // to it would be followed by a second one.
+            // A consumer at the erased top writes no cast of its own, so the arm's smart cast is
+            // materialized at the conditional's own type.
+            let target = if crate::ir_emit::declaration_types::jvm_is_erased_top(target) {
+                result_ty
+            } else {
+                target
+            };
+            // Only where the smart cast's own type is not what is asked for: the cast to it would
+            // be followed by a second one.
             (uncast_smart_casts
                 && !krusty::jvm::names::same_type_descriptor(self.value_ty(body), target))
             .then(|| self.uncast_for_declared_consumer(body))
@@ -769,6 +786,37 @@ impl Emitter<'_> {
     /// The right side's branch is the fold's `irTrue` condition at the elvis's own position, which
     /// `visitConst` marks on a `nop` as every Boolean constant: the right side's line therefore
     /// starts after the `pop` the temporary's elimination puts at the null target, never on it.
+    /// The line the elvis chain starts on when `expression` is the safe-call guard its last link
+    /// folded into, else `0`.
+    fn folded_chain_line(&self, expression: u32) -> u32 {
+        match self.ir.expr(expression) {
+            IrExpr::When {
+                origin: krusty::ir::IrWhenOrigin::SafeCallGuard { chain_line, .. },
+                ..
+            } => *chain_line,
+            _ => 0,
+        }
+    }
+
+    /// Whether `value` is the next link of an elvis chain, through the conversions and the block
+    /// that declares its temporary.
+    fn is_elvis_chain_link(&self, mut value: u32) -> bool {
+        loop {
+            if self.ir.whens.elvis_chain_links.contains(&value)
+                || self.folded_chain_line(value) != 0
+            {
+                return true;
+            }
+            match self.ir.expr(value) {
+                IrExpr::TypeOp { arg, .. } => value = *arg,
+                IrExpr::Block {
+                    value: Some(inner), ..
+                } => value = *inner,
+                _ => return false,
+            }
+        }
+    }
+
     fn emit_folded_elvis(
         &mut self,
         expression: u32,
