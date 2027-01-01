@@ -2,14 +2,22 @@
 //! or SAM slot carries a value class boxed; a typed lambda-class `invoke` takes its carrier.
 
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::IrFile;
+use krusty::ir::{ExprId, IrExpr, IrFile};
 use krusty::types::{Ty, TypeName};
+
+/// The lifted functions no generic `invoke` slot reaches, whose own parameters therefore arrive as
+/// carriers: `SuspendLambda` implementations and spliced callable reference adapters.
+pub(super) fn carrier_implementations(ir: &IrFile, suspend_fids: &HashSet<u32>) -> HashSet<u32> {
+    let mut implementations = suspend_lambda_classes(ir, suspend_fids);
+    implementations.extend(spliced_reference_adapters(ir));
+    implementations
+}
 
 /// The suspend lambdas that become `SuspendLambda` classes: each one a plain function value with a
 /// class site, not SAM converted and not an argument an inline call's splice consumes. kotlinc
 /// writes every suspend lambda so; the others are realized another way here, over the lifted
 /// function, and keep the boxed slot that realization hands them.
-pub(super) fn suspend_lambda_classes(ir: &IrFile, suspend_fids: &HashSet<u32>) -> HashSet<u32> {
+fn suspend_lambda_classes(ir: &IrFile, suspend_fids: &HashSet<u32>) -> HashSet<u32> {
     suspend_fids
         .iter()
         .copied()
@@ -22,17 +30,40 @@ pub(super) fn suspend_lambda_classes(ir: &IrFile, suspend_fids: &HashSet<u32>) -
 }
 
 /// Where a lifted lambda's own parameters begin when they arrive through a generic `FunctionN` or
-/// SAM slot, which carries a value class boxed. A suspend lambda that becomes a `SuspendLambda`
-/// class has no such slot: kotlinc's typed `invoke-<hash>` takes each value class as its carrier,
-/// the erased `FunctionN.invoke` bridge unboxing the box it receives, so its implementation takes
-/// the carrier like any other function.
+/// SAM slot, which carries a value class boxed. A [`carrier_implementations`] function has no such
+/// slot. For a `SuspendLambda` class, kotlinc's typed `invoke-<hash>` takes each value class as its
+/// carrier, the erased `FunctionN.invoke` bridge unboxing the box it receives, so its
+/// implementation takes the carrier like any other function.
 pub(super) fn boxed_lambda_own_params_from(
     own_params_from: &HashMap<u32, u32>,
-    suspend_lambda_classes: &HashSet<u32>,
+    unboxed_implementations: &HashSet<u32>,
     fid: u32,
 ) -> Option<u32> {
     let own_from = own_params_from.get(&fid).copied()?;
-    (!suspend_lambda_classes.contains(&fid)).then_some(own_from)
+    (!unboxed_implementations.contains(&fid)).then_some(own_from)
+}
+
+/// The adapters of the callable references the emitter only splices into an inline function. Such an
+/// adapter is its own inline body, never an `invoke` implementation: like a lambda's retained
+/// template it takes its parameters unboxed, and the splice unboxes the incoming box.
+fn spliced_reference_adapters(ir: &IrFile) -> HashSet<u32> {
+    let mut spliced = HashSet::default();
+    let mut carried = HashSet::default();
+    for (raw, expression) in ir.exprs.iter().enumerate() {
+        let IrExpr::CallableReference(reference) = expression else {
+            continue;
+        };
+        let inline_argument = ir
+            .inline_callable_reference_arguments
+            .contains(&(raw as ExprId));
+        if inline_argument {
+            spliced.insert(reference.adapter);
+        } else {
+            carried.insert(reference.adapter);
+        }
+    }
+    spliced.retain(|adapter| !carried.contains(adapter));
+    spliced
 }
 
 /// Whether a lifted lambda realizes the value class in one of its OWN slots BOXED.

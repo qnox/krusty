@@ -347,19 +347,22 @@ impl Checker<'_> {
             ));
         }
         let (name, status) = match call {
-            ResolvedCall::Member(selected) => {
-                (&selected.member.name, selected.member.return_value_status)
-            }
-            ResolvedCall::Companion(member) => (&member.name, member.return_value_status),
-            ResolvedCall::TopLevel(call) => {
-                (&call.callable.name, call.callable.return_value_status)
-            }
-            ResolvedCall::Extension(call) => {
-                (&call.callable.name, call.callable.return_value_status)
-            }
+            ResolvedCall::Member(selected) => (
+                selected.member.name.as_str(),
+                selected.member.return_value_status,
+            ),
+            ResolvedCall::Companion(member) => (member.name.as_str(), member.return_value_status),
+            ResolvedCall::TopLevel(call) => (
+                call.callable.name.as_str(),
+                call.callable.return_value_status,
+            ),
+            ResolvedCall::Extension(call) => (
+                call.callable.name.as_str(),
+                call.callable.return_value_status,
+            ),
             ResolvedCall::MemberExtension { .. } | ResolvedCall::LocalFunction(_) => return None,
         };
-        Some((name.clone(), status?))
+        Some((name.to_string(), status?))
     }
 
     /// The name and return value status of the property `expression` reads.
