@@ -76,6 +76,7 @@ impl BodyLowering<'_> {
                 .collect(),
             ret: target_result.get(),
             owner: None,
+            captured_callee: false,
         });
         if suspend {
             self.ir.suspend_calls.insert(invoke, target_result.get());
@@ -158,6 +159,7 @@ impl BodyLowering<'_> {
                 .collect(),
             ret: target_result.get(),
             owner: None,
+            captured_callee: false,
         });
         if target_suspend {
             self.ir.suspend_calls.insert(invoke, target_result.get());

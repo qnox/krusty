@@ -261,6 +261,7 @@ impl Emitter<'_> {
             params,
             ret,
             owner,
+            captured_callee: _,
         } = self.ir.expr(expression).clone()
         else {
             return None;

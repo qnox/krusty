@@ -91,6 +91,7 @@ fn splicing_a_middle_capture_keeps_parameter_checks_parallel() {
         params: Vec::new(),
         ret: Ty::Unit,
         owner: None,
+        captured_callee: false,
     });
     let declaration_implementation = ir.add_fun(IrFunction {
         name: "declaration".to_string(),
@@ -205,6 +206,7 @@ fn captured_lambda_substitution_refreshes_the_retained_inline_body() {
         params: Vec::new(),
         ret: Ty::Unit,
         owner: None,
+        captured_callee: false,
     });
     let implementation = ir.add_fun(IrFunction {
         name: "escaping".to_string(),
@@ -222,6 +224,7 @@ fn captured_lambda_substitution_refreshes_the_retained_inline_body() {
         params: Vec::new(),
         ret: Ty::Unit,
         owner: None,
+        captured_callee: false,
     });
     ir.set_logical_type(retained_inline_body, Ty::Unit);
     let copy = ir.add_expr(IrExpr::Lambda {
@@ -465,6 +468,7 @@ fn failed_later_root_preflight_leaves_no_specialized_artifacts() {
         params: Vec::new(),
         ret: Ty::Unit,
         owner: None,
+        captured_callee: false,
     });
     let escaping_implementation = ir.add_fun(IrFunction {
         name: "escaping".to_string(),
@@ -547,6 +551,7 @@ fn directly_spliced_lambda_is_not_planned_as_escaping() {
         params: Vec::new(),
         ret: Ty::Unit,
         owner: None,
+        captured_callee: false,
     });
     let implementation = ir.add_fun(IrFunction {
         name: "direct".to_string(),
@@ -620,6 +625,7 @@ fn caller_captures_transfer_into_the_specialized_declaration_closure() {
         params: Vec::new(),
         ret: Ty::Unit,
         owner: None,
+        captured_callee: false,
     });
     let escaping_implementation = ir.add_fun(IrFunction {
         name: "escaping".to_string(),
@@ -952,6 +958,7 @@ fn invalid_nested_specialization_invalidates_the_outer_plan() {
         params: Vec::new(),
         ret: Ty::Unit,
         owner: None,
+        captured_callee: false,
     });
     let outer_body = ir.add_expr(IrExpr::Block {
         stmts: vec![nested],
@@ -1057,6 +1064,7 @@ fn duplicate_function_requests_require_identical_capture_provenance() {
         params: Vec::new(),
         ret: Ty::Unit,
         owner: None,
+        captured_callee: false,
     });
     let escaping = ir.add_fun(IrFunction {
         name: "escaping".to_string(),
@@ -1186,6 +1194,7 @@ fn suspend_capture_on_template_lambda_without_inline_body_falls_back_to_closure_
         params: Vec::new(),
         ret: Ty::Unit,
         owner: None,
+        captured_callee: false,
     });
     let value_arg = ir.add_expr(IrExpr::UnitInstance);
     let cast = ir.add_expr(crate::ir::IrExpr::type_op(

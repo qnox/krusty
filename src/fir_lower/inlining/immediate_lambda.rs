@@ -94,6 +94,7 @@ mod tests {
             params: Vec::new(),
             ret: Ty::Unit,
             owner: None,
+            captured_callee: false,
         });
         let index = ResolvedModuleIndex::default();
         let body = FirBody::new(BodyOwnerId::from_raw(0));

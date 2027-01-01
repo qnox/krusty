@@ -98,6 +98,8 @@ mod native_dependency_range_loop_mixed_bounds;
 mod native_dependency_super_secondary_constructor;
 #[path = "native_dependency_suspend_value_when_in_try.rs"]
 mod native_dependency_suspend_value_when_in_try;
+#[path = "native_dependency_suspension_in_inline_lambda_return.rs"]
+mod native_dependency_suspension_in_inline_lambda_return;
 #[path = "plugin_box_corpus.rs"]
 mod plugin_box_corpus;
 #[path = "common/reference_targets/recorded_library.rs"]

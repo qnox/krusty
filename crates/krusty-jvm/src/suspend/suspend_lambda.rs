@@ -162,6 +162,7 @@ pub(super) fn route(
         .iter()
         .map(|capture| (!capture.crossinline).then_some(capture.ty))
         .collect();
+    ir.unmark_captured_invocations(body);
     captured_copies::copy_captures_for_inline_expansions(
         ir,
         body,
