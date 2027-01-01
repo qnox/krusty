@@ -77,6 +77,11 @@ impl CallSig {
                 .get(start..)
                 .unwrap_or_default()
                 .into(),
+            java_marked_type_variable_params: self
+                .java_marked_type_variable_params
+                .get(start..)
+                .unwrap_or_default()
+                .into(),
             java_warning_nonnull_params: self
                 .java_warning_nonnull_params
                 .get(start..)
@@ -93,6 +98,7 @@ impl CallSig {
                 .unwrap_or_default()
                 .into(),
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
+            jvm_default_member: self.jvm_default_member,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }
     }
@@ -129,6 +135,11 @@ impl CallSig {
             enhanced_params: selected(&self.enhanced_params, parameters).into(),
             java_declared_nonnull_params: selected(&self.java_declared_nonnull_params, parameters)
                 .into(),
+            java_marked_type_variable_params: selected(
+                &self.java_marked_type_variable_params,
+                parameters,
+            )
+            .into(),
             java_warning_nonnull_params: selected(&self.java_warning_nonnull_params, parameters)
                 .into(),
             result_enhancement: self.result_enhancement,
@@ -139,6 +150,7 @@ impl CallSig {
             result_is_own_type_parameter: self.result_is_own_type_parameter,
             flexible_formal_params: selected(&self.flexible_formal_params, parameters).into(),
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
+            jvm_default_member: self.jvm_default_member,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }
     }
