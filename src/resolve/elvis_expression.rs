@@ -39,6 +39,9 @@ impl Checker<'_> {
                 }
             }
             let rt = match conditional_expected {
+                Some(ty) if self.elvis_forwards_declared_expectation(e) => {
+                    self.expr_declared(&rhs_scope, rhs, ty)
+                }
                 Some(ty) => self.expr_expected(&rhs_scope, rhs, ty),
                 // The left operand is only a lower bound of the result: its non-null type hints at
                 // what the fallback leaves open. The bottom type contributes no constraint, so

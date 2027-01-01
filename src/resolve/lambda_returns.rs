@@ -85,7 +85,7 @@ impl LambdaResultConstraint {
 pub(super) struct LambdaReturnScopes {
     labels: Vec<(String, ExprId)>,
     function_label: Option<String>,
-    inferred_expression_body: bool,
+    inferred_expression_body: Option<ExprId>,
     returned_types: HashMap<ExprId, Ty>,
     /// The join of only the returned values that state a result of their own: an unconstrained
     /// producer (`return@x empty()`) states none, so the other values solve its variable.
@@ -132,7 +132,7 @@ impl Default for LambdaReturnScopes {
         Self {
             labels: Vec::new(),
             function_label: None,
-            inferred_expression_body: false,
+            inferred_expression_body: None,
             returned_types: HashMap::default(),
             stating_returned_types: HashMap::default(),
             expected_types: HashMap::default(),
@@ -158,7 +158,7 @@ impl Default for LambdaReturnScopes {
 /// The return state of the body around a named function, restored when the function's body ends.
 pub(super) struct FunctionReturnFrame {
     label: Option<String>,
-    inferred_expression_body: bool,
+    inferred_expression_body: Option<ExprId>,
     bare_target: ReturnTarget,
     chain: Vec<ExprId>,
     bodies: Vec<ExprId>,
@@ -183,8 +183,13 @@ struct LambdaExitForms {
 impl LambdaReturnScopes {
     /// Whether `expression` is a value some lambda produces: the body of the one being checked,
     /// or the operand of a labelled return to one.
-    pub(super) fn is_result_value(&self, expression: ExprId) -> bool {
-        self.active_bodies.last() == Some(&expression) || self.returned_values.contains(&expression)
+    pub(super) fn is_inferred_result_value(&self, expression: ExprId) -> bool {
+        self.returned_values.contains(&expression)
+            || (self.active_bodies.last() == Some(&expression)
+                && !matches!(
+                    self.active_constraints.last(),
+                    Some(LambdaResultConstraint::Fixed(_))
+                ))
     }
 
     /// The active lambda, its root body, and selected result contract.
@@ -245,6 +250,10 @@ impl LambdaReturnScopes {
         &self.labels
     }
 
+    pub(super) fn inferred_expression_body_expr(&self) -> Option<ExprId> {
+        self.inferred_expression_body
+    }
+
     /// Open the body of a named function (`label`) nested in the current body. Its returns target
     /// the function itself, and no lambda around it is on their way: a return that names one of
     /// those lambdas crosses the function and is prohibited.
@@ -253,7 +262,10 @@ impl LambdaReturnScopes {
             label: self.function_label.replace(function.name.clone()),
             inferred_expression_body: std::mem::replace(
                 &mut self.inferred_expression_body,
-                function.ret.is_none() && matches!(function.body, FunBody::Expr(_)),
+                match &function.body {
+                    FunBody::Expr(expr) if function.ret.is_none() => Some(*expr),
+                    _ => None,
+                },
             ),
             bare_target: std::mem::replace(&mut self.bare_target, ReturnTarget::Function),
             chain: std::mem::take(&mut self.active_chain),
@@ -477,7 +489,7 @@ impl Checker<'_> {
             self.diags
                 .report_error(span, crate::diagnostic_wording::return_not_allowed());
         } else if target == Some(ReturnTarget::Function)
-            && self.lambda_returns.inferred_expression_body
+            && self.lambda_returns.inferred_expression_body.is_some()
         {
             let keyword = Span::new(
                 span.lo,

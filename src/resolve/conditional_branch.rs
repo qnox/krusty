@@ -338,7 +338,7 @@ pub(super) fn declared_conditional_result(
     let Some(expected) = fixed_expected else {
         return joined;
     };
-    if checker.is_lambda_result(expression) {
+    if checker.is_inferred_lambda_result(expression) {
         return joined;
     }
     if matches!(joined, Ty::Nothing | Ty::Error)
@@ -827,7 +827,9 @@ impl Checker<'_> {
         }
         let declared = self
             .expectation_fixes_branches(scope, conditional, expected)
-            .filter(|_| !self.is_lambda_result(conditional) && !self.is_assigned(conditional));
+            .filter(|_| {
+                !self.is_inferred_lambda_result(conditional) && !self.is_assigned(conditional)
+            });
         nullable_primitive_result(declared, result)
     }
 
@@ -845,9 +847,10 @@ impl Checker<'_> {
         })
     }
 
-    /// Whether `conditional` is the value the lambda being checked produces: its body, or the
-    /// trailing expression of blocks that end it.
-    fn is_lambda_result(&self, conditional: ExprId) -> bool {
+    /// Whether `conditional` is the value an inferred (non-fixed) lambda produces: its body, or
+    /// the operand of a labelled return. A lambda with a fixed functional result type forwards its
+    /// declared expectation to its body's conditional result.
+    pub(super) fn is_inferred_lambda_result(&self, conditional: ExprId) -> bool {
         let mut value = conditional;
         for frame in self
             .conditional_flow
@@ -863,7 +866,7 @@ impl Checker<'_> {
             }
             value = parent;
         }
-        self.lambda_returns.is_result_value(value)
+        self.lambda_returns.is_inferred_result_value(value)
     }
 
     fn complete_conditional_branch(
@@ -990,12 +993,25 @@ impl Checker<'_> {
             .conditional_flow
             .expectation_frames
             .last()
-            .is_some_and(|frame| frame.expression == conditional && frame.declared);
+            .is_some_and(|frame| frame.expression == conditional && frame.declared)
+            && self.lambda_returns.inferred_expression_body_expr() != Some(conditional);
         usable_expected(scope, expected).filter(|ty| {
             declared
                 && !matches!(ty.non_null().kind(), TyKind::Obj(name, _)
                     if crate::types::same(name, crate::types::wk::any()))
         })
+    }
+
+    /// Whether an elvis expression checked under a declared expectation forwards that provenance to
+    /// its right-hand fallback branch (excluding inferred expression-body roots and unfixed lambda
+    /// results).
+    pub(super) fn elvis_forwards_declared_expectation(&self, elvis: ExprId) -> bool {
+        self.conditional_flow
+            .expectation_frames
+            .last()
+            .is_some_and(|frame| frame.expression == elvis && frame.declared)
+            && self.lambda_returns.inferred_expression_body_expr() != Some(elvis)
+            && !self.is_inferred_lambda_result(elvis)
     }
 
     /// Check `e` against a declared expectation: a declaration's type, an assignment target's, or
