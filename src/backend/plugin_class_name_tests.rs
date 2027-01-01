@@ -51,6 +51,7 @@ fn generated_header_names_survive_the_frozen_backend_boundary() {
         &FrontendClassifierHeader {
             classifier: owner,
             companion: None,
+            companion_annotations: &[],
             kind: crate::libraries::TypeKind::Class,
             is_sealed: false,
             is_abstract: false,

@@ -1918,7 +1918,7 @@ impl Translation<'_> {
             Callee::Intrinsic {
                 operation:
                     operation @ (IrIntrinsic::ArrayGet { .. }
-                    | IrIntrinsic::ArraySet
+                    | IrIntrinsic::ArraySet { .. }
                     | IrIntrinsic::ArraySize),
                 ret,
             } => {
