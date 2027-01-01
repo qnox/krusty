@@ -889,8 +889,9 @@ impl Emitter<'_> {
             let class = self.cast_class_ref(expression, internal);
             code.checkcast(class);
         }
-        // A successful non-null cast to a Kotlin scalar produces its value representation.
-        if jvm_ty.is_jvm_scalar() {
+        // A successful non-null cast to a Kotlin scalar produces its value representation, which
+        // a discarded cast has no consumer for.
+        if jvm_ty.is_jvm_scalar() && !self.erased_results.contains(&expression) {
             unbox_prim_from(
                 self.cw,
                 code,
@@ -1603,6 +1604,9 @@ impl Emitter<'_> {
     /// target: only the cast's `checkcast` is written.
     fn emit_cast_operand(&mut self, operand: ExprId, code: &mut CodeBuilder) -> (Ty, Ty) {
         let operand = self.slot_operand(operand);
+        // A cast checks a generic call's erased result itself, whatever scalar the call was
+        // typed as.
+        let operand = self.scalar_read_of_erased_call(operand).unwrap_or(operand);
         let IrExpr::InvokeFunction { ret, .. } = *self.ir.expr(operand) else {
             return self.emit_type_op_operand(operand, code);
         };
@@ -1634,6 +1638,7 @@ impl Emitter<'_> {
             Some(
                 super::operand_representation::ErasedResult::Suspension
                     | super::operand_representation::ErasedResult::CopiedSuspension { .. }
+                    | super::operand_representation::ErasedResult::BlockSuspension { .. }
                     | super::operand_representation::ErasedResult::BlockValue { .. }
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }

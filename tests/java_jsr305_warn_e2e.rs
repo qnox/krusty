@@ -915,6 +915,73 @@ fn a_type_parameter_takes_a_possibly_null_value_like_kotlinc() {
     assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
 }
 
+/// A local takes the marks of the value it is copied from, a lambda's `this` or parameter
+/// included.
+#[test]
+fn a_local_copied_from_a_lambda_input_keeps_the_mark() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        \n\
+        fun copied() {\n\
+        \x20   keep(maybe().let { x -> val y = x; y }.length)\n\
+        \x20   keep(maybe().run { val y = this; y }.length)\n\
+        \x20   with(maybe()) { val y = this; keep(y.length) }\n\
+        \x20   maybe().let { val y = it; keep(y.length) }\n\
+        \x20   maybe().let { var y = it; keep(y.length) }\n\
+        \x20   maybe().run { val y = this; val z = y; keep(z.length) }\n\
+        \x20   maybe().let { val y = it; y!!; keep(y.length) }\n\
+        \x20   \"\".let { val y = it; keep(y.length) }\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("6:10", "String?"),
+        unsafe_receiver("7:10", "String?"),
+        unsafe_receiver("8:40", "String?"),
+        unsafe_receiver("9:36", "String?"),
+        unsafe_receiver("10:36", "String?"),
+        unsafe_receiver("11:49", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
+#[test]
+fn a_destructured_value_keeps_the_mark_of_its_component() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        class Box<T>(val item: T) { operator fun component1(): T = item }\n\
+        data class Row(val name: String, val size: Int)\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        \n\
+        fun destructured() {\n\
+        \x20   listOf(maybe() to 1).forEach { (a, b) -> keep(a.length) }\n\
+        \x20   mapOf(1 to maybe()).forEach { (k, v) -> keep(v.length) }\n\
+        \x20   for ((k, v) in mapOf(1 to maybe())) keep(v.length)\n\
+        \x20   val (p, q) = maybe() to 1\n\
+        \x20   keep(p.length)\n\
+        \x20   listOf(Box(maybe())).forEach { (a) -> keep(a.length) }\n\
+        \x20   val (m) = Box(maybe())\n\
+        \x20   val n = m\n\
+        \x20   keep(n.length)\n\
+        \x20   listOf(Row(\"\", 1)).forEach { (name, size) -> keep(name.length) }\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("9:51", "String?"),
+        unsafe_receiver("10:50", "String?"),
+        unsafe_receiver("11:46", "String?"),
+        unsafe_receiver("13:10", "String?"),
+        unsafe_receiver("14:48", "String?"),
+        unsafe_receiver("17:10", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
 /// A function value is judged by the inputs of the function type it is passed as, as a lambda's
 /// parameters would be marked there.
 #[test]
