@@ -20,8 +20,8 @@ kt_int kt_string_index_of_string(KRef self, KRef other, kt_int from) {
     }
     /* All-ASCII text has a byte per unit, and a needle holding any other character cannot occur
        in it, so the search is by bytes and an offset is a unit offset. */
-    if (self->header.type == &kt_type_string && length == self->as.string.byte_length) {
-        const char *bytes = self->as.string.bytes;
+    if (self->header.type == &kt_type_string && length == ((KString *)self)->byte_length) {
+        const char *bytes = kt_string_bytes(self);
         KUnits sought_text = kt_units_of(other);
         if (sought_text.byte_length != wanted) {
             return -1;
@@ -74,12 +74,12 @@ kt_int kt_string_index_of_char(KRef self, kt_char ch, kt_int from) {
     if (from >= length) {
         return -1;
     }
-    if (self->header.type == &kt_type_string && length == self->as.string.byte_length) {
+    if (self->header.type == &kt_type_string && length == ((KString *)self)->byte_length) {
         if (ch >= 0x80u) {
             return -1;
         }
         for (kt_int at = from; at < length; at++) {
-            if ((kt_char)(unsigned char)self->as.string.bytes[at] == ch) {
+            if ((kt_char)(unsigned char)kt_string_bytes(self)[at] == ch) {
                 return at;
             }
         }
@@ -104,12 +104,12 @@ kt_int kt_string_last_index_of_char(KRef self, kt_char ch, kt_int from) {
         return -1;
     }
     kt_int length = kt_string_length(self);
-    if (self->header.type == &kt_type_string && length == self->as.string.byte_length) {
+    if (self->header.type == &kt_type_string && length == ((KString *)self)->byte_length) {
         if (ch >= 0x80u || length == 0) {
             return -1;
         }
         for (kt_int back = from < length ? from : length - 1; back >= 0; back--) {
-            if ((kt_char)(unsigned char)self->as.string.bytes[back] == ch) {
+            if ((kt_char)(unsigned char)kt_string_bytes(self)[back] == ch) {
                 return back;
             }
         }

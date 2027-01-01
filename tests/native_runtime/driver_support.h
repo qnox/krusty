@@ -14,24 +14,21 @@
 #include "krusty_rt.h"
 #include "krusty_sys.h"
 
-typedef struct DriverValue {
+/* A string as the runtime lays it out: the fixed fields, then the text and a zero byte. */
+typedef struct DriverString {
     KObjectHeader header;
-    union {
-        struct {
-            KRef storage;
-            const char *bytes;
-            kt_int byte_length;
-        } string;
-        kt_char char_value;
-        kt_int int_value;
-    } as;
-} DriverValue;
+    kt_int byte_length;
+    kt_int units_plus_one;
+    uint64_t cursor;
+    KRef checkpoints;
+    char text[];
+} DriverString;
 
 /* A string's UTF-8 bytes, with their count written to `byte_length`. */
 static inline const char *driver_text(KRef string, kt_int *byte_length) {
-    const DriverValue *value = (const DriverValue *)string;
-    *byte_length = value->as.string.byte_length;
-    return value->as.string.bytes;
+    const DriverString *value = (const DriverString *)string;
+    *byte_length = value->byte_length;
+    return value->text;
 }
 
 /* Whether `string` holds exactly the `length` bytes at `expected`. */
