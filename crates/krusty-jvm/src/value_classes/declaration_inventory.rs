@@ -23,13 +23,43 @@ pub(crate) fn record_referenced(
     merge_referenced(ir, classifiers, &mut declarations).is_some()
 }
 
+/// As [`record_referenced`], for the signatures of the members `super` calls enter: those calls are
+/// named when module calls are realized, ahead of the file's own inventory.
+pub(crate) fn record_super_signatures(
+    ir: &mut IrFile,
+    classifiers: &dyn krusty::types::ClassifierFactSource,
+) -> bool {
+    let mut pending = Vec::new();
+    for expression in &ir.exprs {
+        let krusty::ir::IrExpr::Call { callee, .. } = expression else {
+            continue;
+        };
+        if let krusty::ir::Callee::Super { params, ret, .. } = &**callee {
+            for &ty in params.iter().chain([ret]) {
+                collect_classifier_names(ty, &mut pending);
+            }
+        }
+    }
+    let mut declarations = super::representation::declared_underlyings(ir);
+    pending.is_empty() || merge(ir, classifiers, &mut declarations, pending).is_some()
+}
+
 pub(super) fn merge_referenced(
     ir: &mut IrFile,
     classifiers: &dyn krusty::types::ClassifierFactSource,
     declarations: &mut Under,
 ) -> Option<HashMap<TypeName, String>> {
+    let referenced = referenced_classifier_names(ir);
+    merge(ir, classifiers, declarations, referenced)
+}
+
+fn merge(
+    ir: &mut IrFile,
+    classifiers: &dyn krusty::types::ClassifierFactSource,
+    declarations: &mut Under,
+    mut pending: Vec<TypeName>,
+) -> Option<HashMap<TypeName, String>> {
     let mut underlying_properties = HashMap::default();
-    let mut pending = referenced_classifier_names(ir);
     let mut probed = HashSet::default();
     while let Some(classifier) = pending.pop() {
         if !probed.insert(classifier) {

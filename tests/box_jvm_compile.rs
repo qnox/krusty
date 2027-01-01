@@ -4,6 +4,7 @@
 //! classes this emits; the diagnostics lanes ask whether a compilation reports errors and, through
 //! [`recording_diagnostics`], which diagnostics it reports where.
 
+use krusty::plugins::registry::ModuleIrHost;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -337,6 +338,9 @@ fn jvm_fixtures_keep_the_cli_verdict_for_kotlin_2_language_and_api_levels() {
     }
 }
 
+/// The line of a fixture that compiles it with every plugin jar it loads running under the host.
+pub(super) const HOSTED_PLUGINS: &str = "// HOSTED_PLUGINS";
+
 struct ResolvedBoxPlugins {
     native: krusty::plugins::registry::NativePlugins,
     hosted_jars: Vec<krusty::plugins::registry::HostedJar>,
@@ -370,14 +374,19 @@ fn missing_plugin_jar_errors(plugins: &krusty::plugins::cli::PluginConfig) -> Ve
     legacy.chain(modern).collect()
 }
 
-/// Whether a fixture asks for krusty's built-in version of a plugin instead of the plugin's jar
-/// under the host. The classes are still compared with the ones kotlinc's plugin writes.
-fn runs_built_in_plugins<'a>(sources: impl IntoIterator<Item = &'a str>) -> bool {
-    sources.into_iter().any(|source| {
-        source
-            .lines()
-            .any(|line| line.trim() == "// BUILT_IN_PLUGINS")
-    })
+/// The plugin jars a fixture asks to run under the host: none with `// BUILT_IN_PLUGINS`, which
+/// selects krusty's built-in version of a plugin, every one with [`HOSTED_PLUGINS`], and otherwise
+/// those krusty does not substitute. The classes are compared with the ones kotlinc's plugin writes
+/// either way.
+fn module_ir_host<'a>(sources: impl IntoIterator<Item = &'a str>) -> ModuleIrHost {
+    for line in sources.into_iter().flat_map(str::lines) {
+        match line.trim() {
+            "// BUILT_IN_PLUGINS" => return ModuleIrHost::Absent,
+            HOSTED_PLUGINS => return ModuleIrHost::EveryPlugin,
+            _ => {}
+        }
+    }
+    ModuleIrHost::Unsubstituted
 }
 
 /// Resolve the native and hosted compiler plugins a unit's command line requests. A harness
@@ -385,7 +394,7 @@ fn runs_built_in_plugins<'a>(sources: impl IntoIterator<Item = &'a str>) -> bool
 fn resolve_box_plugins(
     options: &krusty_cli::cli::Options,
     classpath: &[std::path::PathBuf],
-    built_in: bool,
+    module_ir_host: ModuleIrHost,
 ) -> Compiled<ResolvedBoxPlugins> {
     let missing = missing_plugin_jar_errors(&options.plugins);
     if !missing.is_empty() {
@@ -406,7 +415,7 @@ fn resolve_box_plugins(
             classpath: &classpath_strings,
             module_name: &options.module_name,
             codegen_host: false,
-            module_ir_host: !built_in,
+            module_ir_host,
             reproduced_releases: &reproduced_releases,
         },
     );
@@ -523,7 +532,7 @@ fn compile_source(
         cp_paths.push(p.to_path_buf());
     }
     // Reuse stable jar/jimage classpaths; scratch directory classpaths die with their compile.
-    let resolved_plugins = resolve_box_plugins(&options, &cp_paths, runs_built_in_plugins([src]))?;
+    let resolved_plugins = resolve_box_plugins(&options, &cp_paths, module_ir_host([src]))?;
     let cp = harness_classpath(cp_paths);
     progress("two-pass FIR");
     let started = std::time::Instant::now();
@@ -842,8 +851,8 @@ fn compile_blocks_mixed(
     if let Some(p) = jdk_modules {
         cp_paths.push(p.to_path_buf());
     }
-    let built_in = runs_built_in_plugins(blocks.iter().map(|(_, source)| source.as_str()));
-    let resolved_plugins = resolve_box_plugins(&options, &cp_paths, built_in)?;
+    let host = module_ir_host(blocks.iter().map(|(_, source)| source.as_str()));
+    let resolved_plugins = resolve_box_plugins(&options, &cp_paths, host)?;
     let cp = compilation_classpath(cp_paths.clone(), friend_paths, overlay);
     report("module two-pass FIR");
     let platform = Box::new(jvm_libraries(&cp, &options));
