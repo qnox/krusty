@@ -19,7 +19,7 @@ use crate::session::SessionRequest;
 mod fir;
 mod module_ir;
 
-pub(crate) const PROTOCOL: u32 = 36;
+pub(crate) const PROTOCOL: u32 = 37;
 
 const HELLO: u8 = 0;
 const LOAD: u8 = 1;

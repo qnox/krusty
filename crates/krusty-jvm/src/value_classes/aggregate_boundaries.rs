@@ -9,10 +9,11 @@
 //! nullable value classes over non-null reference carriers), which kotlinc unboxes and renders
 //! through `"null"` on `null` or static `toString-impl` over its carrier.
 
-use super::value_boundaries::record_value_boundary;
+use super::value_boundaries::{carrier_join_box, record_value_boundary};
 use super::{BoxOp, Repr, ReprCtx, Under};
 use krusty::fx_hash::HashSet;
 use krusty::ir::{ExprId, IrExpr};
+use krusty::types::Ty;
 
 pub(super) fn record(
     exprs: &[IrExpr],
@@ -54,10 +55,25 @@ pub(super) fn record(
                 Repr::NotVc => "NotVc",
             }
         );
-        let template_renders_value_class = template && !repr_ctx.is_ty_param_operand(element);
-        if template_renders_value_class && rendered_value_class_text.contains(&element) {
+        // A function value's argument and an array element are `Object` slots like any other.
+        if !template {
+            let slot = Ty::obj("kotlin/Any");
+            record_value_boundary(ops, exprs, repr_ctx, element, slot, under);
             continue;
         }
+        if rendered_value_class_text.contains(&element) {
+            continue;
+        }
+        let template_renders_value_class = !repr_ctx.is_ty_param_operand(element);
+        // A conditional over a suspend call's box may still merge on the carrier.
+        let representation = match representation {
+            Repr::Boxed(class)
+                if carrier_join_box(exprs, repr_ctx, element, class, under).is_some() =>
+            {
+                Repr::Unboxed(class)
+            }
+            representation => representation,
+        };
         match representation {
             Repr::Unboxed(value_class) => {
                 // Synthesis already rendered this value-class carrier to text. The expression keeps
@@ -78,7 +94,7 @@ pub(super) fn record(
                             && !repr_ctx
                                 .physical
                                 .physical(element)
-                                .is_some_and(krusty::types::Ty::is_nullable) =>
+                                .is_some_and(Ty::is_nullable) =>
                     {
                         BoxOp::StringOf(value_class, id)
                     }
