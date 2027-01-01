@@ -10,7 +10,7 @@ use crate::types::{Ty, TyKind, TypeName};
 /// the arguments substituted the way the selection substitutes the declaration's result, so a
 /// declaration whose type is inferred from that call or read records it in its own metadata. An
 /// argument the expansion never mentions (`typealias Foo<T> = List<String>`) still travels here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DeclaredResultAlias(Ty);
 
 impl DeclaredResultAlias {

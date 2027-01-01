@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod annotation_values;
+mod bootstrap_order;
 pub mod bytecode_analysis;
 mod checkpoint;
 mod class_pool_seed;
@@ -38,10 +39,12 @@ mod method_rewrite;
 mod pool_layout;
 mod pool_noting;
 mod record_attribute;
+mod returns;
 mod source_map_annotation;
 mod stack_maps;
 mod stack_widths;
 mod type_annotations;
+mod unnamed_labels;
 use type_annotations::write_annotation_attr;
 mod utf8_pool;
 mod version;
@@ -1328,6 +1331,7 @@ impl ClassWriter {
 
     fn write(mut self, written: &[Option<Vec<u16>>]) -> Vec<u8> {
         let relaid = self.rewrite_methods();
+        self.order_bootstrap_methods_by_first_use();
         self.copy_method_source_maps(written);
         // Every body is final now: write the frames it implies.
         self.compute_stack_maps();
@@ -1982,6 +1986,8 @@ pub struct CodeBuilder {
     switch_fixups: Vec<(usize, usize, Label)>,
     /// Targets of dead jumps omitted while `dead_line.kept` is set, resolved in `finished_node`.
     pub(crate) dead_jump_targets: Vec<Label>,
+    /// Labels bound behind a dead `goto`: see [`Self::record_dead_goto`].
+    pub(crate) flow_ended_labels: Vec<Label>,
     /// Exception-table entries by label: `(start, end, handler, catch_type)`, resolved in `link()`.
     exceptions: Vec<(Label, Label, Label, u16)>,
     /// `LineNumberTable` marks recorded during emission: `(start_pc, line)`. See [`Self::mark_line`].
@@ -2049,10 +2055,6 @@ pub struct CodeBuilder {
     /// kotlinc's `LineNumberMapper` state for this body (see [`line_numbers::LineNumberMapper`]).
     lines: line_numbers::LineNumberMapper,
     dead_line: line_numbers::DeadLine,
-    /// This method expanded an inline body. kotlinc sorts that method's whole exception table by
-    /// handler pc, then start pc, only after inlining. A method that was not inlined keeps
-    /// emission order (the inner handler of a nested `try` stays ahead of the outer one).
-    inlined_bytecode: bool,
     /// The offsets where kotlinc's closing `InlineMarker.afterInlineCall` of a loop stands. That call sits between the label bound at the end and the line number
     /// of the code that follows, so the line never describes an instruction a rewrite inserts
     /// right after the label.
@@ -2062,6 +2064,9 @@ pub struct CodeBuilder {
     /// initializing store (a temporary's too), and the ones of an inlined body. Only the first sweep
     /// of the temporaries pass sees them, before it removes the unused labels.
     unnamed_labels: Vec<usize>,
+    /// The offsets right after a return an inlined body wrote into this code (see
+    /// [`Self::mark_inlined_return`]).
+    inlined_return_ends: Vec<usize>,
     /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
     /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
     inline_bracket_live: Vec<bool>,
@@ -2080,6 +2085,7 @@ impl CodeBuilder {
             fixups: Vec::new(),
             switch_fixups: Vec::new(),
             dead_jump_targets: Vec::new(),
+            flow_ended_labels: Vec::new(),
             exceptions: Vec::new(),
             line_marks: Vec::new(),
             inlined_line_marks: Vec::new(),
@@ -2098,9 +2104,9 @@ impl CodeBuilder {
             line_binds: std::collections::BTreeMap::new(),
             lines: Default::default(),
             dead_line: Default::default(),
-            inlined_bytecode: false,
             marker_ends: Vec::new(),
             unnamed_labels: Vec::new(),
+            inlined_return_ends: Vec::new(),
             inline_bracket_live: Vec::new(),
         }
     }
@@ -2109,13 +2115,6 @@ impl CodeBuilder {
     pub fn mark_marker_end(&mut self) {
         if !self.dead {
             self.marker_ends.push(self.bytes.len());
-        }
-    }
-
-    /// A label nothing names stands here (see [`Self::unnamed_labels`]).
-    pub fn mark_unnamed_label(&mut self) {
-        if !self.dead {
-            self.unnamed_labels.push(self.bytes.len());
         }
     }
 
@@ -2460,32 +2459,6 @@ impl CodeBuilder {
     }
     pub fn i2s(&mut self) {
         self.op(0x93, 0);
-    }
-
-    // returns — every one ends the path, so what follows is unreachable (see `dead`).
-    pub fn ireturn(&mut self) {
-        self.op(0xac, -1);
-        self.dead = true;
-    }
-    pub fn lreturn(&mut self) {
-        self.op(0xad, -2);
-        self.dead = true;
-    }
-    pub fn freturn(&mut self) {
-        self.op(0xae, -1);
-        self.dead = true;
-    }
-    pub fn dreturn(&mut self) {
-        self.op(0xaf, -2);
-        self.dead = true;
-    }
-    pub fn areturn(&mut self) {
-        self.op(0xb0, -1);
-        self.dead = true;
-    }
-    pub fn ret_void(&mut self) {
-        self.op(0xb1, 0);
-        self.dead = true;
     }
 
     pub fn implicit_ret_void(&mut self) {

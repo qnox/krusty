@@ -503,3 +503,46 @@ fn an_inline_only_member_that_overrides_keeps_the_slot_it_overrides() {
     assert!(vtable.contains(&Slot::Function(inline)));
     assert!(!vtable.contains(&Slot::Function(declared)));
 }
+
+#[test]
+fn a_private_member_a_plugin_adds_to_a_planned_class_is_called_directly() {
+    // A private member is never overridden, so a method no declaration planned owns no slot; a
+    // public one the plan misses is still refused.
+    let planned = |private: bool| {
+        let mut ir = IrFile::default();
+        let owner = class(&mut ir, "Box", "kotlin/Any", 0);
+        let own = add_method(
+            &mut ir,
+            owner,
+            function("own", "Box", vec![], Ty::Int, false),
+        );
+        if private {
+            ir.set_method_visibility(own, crate::types::Visibility::Private);
+        }
+        let plan = super::module_slots::ModuleSlotPlan::with_table(
+            crate::types::type_name("Box"),
+            super::module_slots::PlannedTable {
+                superclass: None,
+                inherited: 0,
+                dependency: false,
+                runtime_exception: false,
+                entries: Vec::new(),
+                slots: Default::default(),
+                function_invokes: Vec::new(),
+            },
+        );
+        build_numbered(
+            &IntsAndReferences,
+            &ir,
+            &plan,
+            &mut Default::default(),
+            &|_| None,
+        )
+        .map(|_| ())
+    };
+    assert_eq!(planned(true), Ok(()));
+    assert_eq!(
+        planned(false),
+        Err("a member its declaration does not plan (`Box.own`)".into())
+    );
+}

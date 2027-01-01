@@ -271,6 +271,28 @@ impl BodyFirChecker<'_> {
                     ReceiverFunctionPropertyCallee::Expression(callee) => {
                         self.expression(callee)?
                     }
+                    ReceiverFunctionPropertyCallee::Selected {
+                        property,
+                        declared_ty,
+                    } => {
+                        let span = self.file.expr_span(expression).ok_or_else(|| {
+                            self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
+                        })?;
+                        let kind = self
+                            .source_property_read_selected(expression, None, Some(*property), None)?
+                            .ok_or_else(|| {
+                                self.failure(
+                                    Some(span),
+                                    BodyCheckFailureKind::MissingStablePropertyTarget,
+                                )
+                            })?;
+                        let ty = self.resolved_type(span, declared_ty)?;
+                        self.body.add_expr(FirExpr {
+                            origin: origin_id,
+                            ty,
+                            kind,
+                        })
+                    }
                     ReceiverFunctionPropertyCallee::EnumEntry {
                         property,
                         declared_ty,
@@ -373,61 +395,22 @@ impl BodyFirChecker<'_> {
         })
     }
 
+    /// The type a selected invoke publishes. A function value publishes the result of its own
+    /// function type; an `operator fun invoke` is an ordinary selected call, so it publishes the
+    /// checker's call-site result, which has the receiver's type arguments applied.
     pub(super) fn invoke_result_type(
         &self,
         expression: ExprId,
         kind: &FirExprKind,
     ) -> Result<ResolvedTy, BodyCheckFailure> {
-        let result = match kind {
-            FirExprKind::FunctionInvoke { result, .. } => result.get(),
-            FirExprKind::Call(call) => match &call.target {
-                FirCallTarget::Module(target) => {
-                    let callable = self.index.callable(*target).ok_or_else(|| {
-                        self.failure(
-                            self.file.expr_span(expression),
-                            BodyCheckFailureKind::MissingStableCallTarget,
-                        )
-                    })?;
-                    let signature =
-                        self.index.signature(callable.declaration).ok_or_else(|| {
-                            self.failure(
-                                self.file.expr_span(expression),
-                                BodyCheckFailureKind::MissingStableCallTarget,
-                            )
-                        })?;
-                    let bindings = call
-                        .substitutions
-                        .iter()
-                        .filter_map(|substitution| {
-                            let FirTypeParameterRef::Module(parameter) = substitution.parameter
-                            else {
-                                return None;
-                            };
-                            self.index
-                                .type_parameter_semantic_name(parameter)
-                                .map(|name| (name.to_owned(), substitution.value.get()))
-                        })
-                        .collect::<crate::fx_hash::HashMap<_, _>>();
-                    crate::types::ty_subst_keep_unbound(signature.result.get(), &bindings)
-                }
-                FirCallTarget::External { result, .. }
-                | FirCallTarget::Intrinsic { result, .. }
-                | FirCallTarget::Classifier { result, .. }
-                | FirCallTarget::Super { result, .. } => result.get(),
-            },
-            _ => {
-                return Err(self.failure(
-                    self.file.expr_span(expression),
-                    BodyCheckFailureKind::UnsupportedCallShape,
-                ));
-            }
-        };
-        self.resolved_type(
-            self.file
-                .expr_span(expression)
-                .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?,
-            result,
-        )
+        match kind {
+            FirExprKind::FunctionInvoke { result, .. } => Ok(*result),
+            FirExprKind::Call(_) => self.expression_type(expression),
+            _ => Err(self.failure(
+                self.file.expr_span(expression),
+                BodyCheckFailureKind::UnsupportedCallShape,
+            )),
+        }
     }
 
     pub(super) fn invoke(

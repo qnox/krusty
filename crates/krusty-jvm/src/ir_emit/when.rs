@@ -3,7 +3,7 @@
 
 use super::*;
 
-mod java_hash_map;
+mod integer_bucket_order;
 #[cfg(test)]
 mod result_tests;
 #[cfg(test)]
@@ -55,6 +55,9 @@ pub(super) struct Emission {
     discarded_join: bool,
     /// The consumer's reference conversion each value branch applies itself.
     branch_cast: Option<Ty>,
+    /// Whether a smart-cast branch value is left uncast for that conversion. A safe cast's
+    /// success branch writes the cast the safe cast itself is.
+    uncast_smart_casts: bool,
 }
 
 impl Emission {
@@ -73,11 +76,17 @@ impl Emission {
             terminal_target,
             discarded_join: false,
             branch_cast: None,
+            uncast_smart_casts: false,
         }
     }
 
     pub(super) fn casting_branches(mut self, target: Option<Ty>) -> Self {
         self.branch_cast = target;
+        self
+    }
+
+    pub(super) fn uncasting_smart_casts(mut self, uncast: bool) -> Self {
+        self.uncast_smart_casts = uncast;
         self
     }
 
@@ -186,9 +195,12 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let before = code.bytes.len();
-        if !after_diverging {
-            self.write_start_site(line_owner, crate::line_numbers::visit_discarded_const, code);
+        if after_diverging {
+            // The dead lines stand in front of this jump target in kotlinc's list, so the
+            // target's own mark leaves them in place.
+            code.keep_dead_lines();
         }
+        self.write_start_site(line_owner, crate::line_numbers::visit_discarded_const, code);
         if code.bytes.len() == before {
             code.nop();
         }
@@ -227,6 +239,20 @@ impl Emitter<'_> {
                 // safe call's nullable result) is not written, and a discarded constant is nothing
                 // at all, not a push and a `pop`.
                 let mut arm = arm;
+                // The safe call's result is the selector read at its declared type, so kotlinc
+                // narrows an erased generic result before the discard: `checkcast T; pop`.
+                if let Some((call, narrowed)) = emitter.erased_selector_narrowing(arm, selector) {
+                    emitter.emit_value(call, code);
+                    let diverges = emitter.diverges(call);
+                    if !diverges {
+                        let class = emitter
+                            .cw
+                            .class_ref(&krusty::jvm::names::instanceof_internal_name(narrowed));
+                        code.checkcast(class);
+                        code.pop();
+                    }
+                    return diverges;
+                }
                 while let IrExpr::TypeOp {
                     op: IrTypeOp::ImplicitCoercion,
                     arg,
@@ -296,7 +322,20 @@ impl Emitter<'_> {
                     expression: selector_boundary,
                     non_null_local,
                 });
+        // kotlinc declares the temporary the selector's result is stored in before evaluating it,
+        // so the selector's own temporaries sit above it. Its declaration enters it for good.
+        let result_hold = self
+            .safe_call_chains
+            .take_selector_result_hold(expression)
+            .filter(|(index, _)| !self.slots.contains_key(index));
+        if let Some((index, ty)) = result_hold {
+            self.frame
+                .enter(super::frame_map::FrameKey::Value(index), ty);
+        }
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
+        if let Some((index, _)) = result_hold {
+            self.frame.leave(super::frame_map::FrameKey::Value(index));
+        }
         self.active_safe_call_selector = enclosing_safe_call_selector;
         if !selector_diverges
             && (self.inside_condition || matches!(exit, Some((_, false))))
@@ -313,7 +352,9 @@ impl Emitter<'_> {
         if matches!(exit, Some((_, false))) {
             return;
         }
-        if !selector_diverges {
+        if selector_diverges {
+            code.record_dead_goto(emission.end, null_path);
+        } else {
             code.goto(emission.end);
         }
         self.bind(null_path, code);
@@ -469,6 +510,10 @@ impl Emitter<'_> {
             } else {
                 (is_stmt, result_ty, keeps_value, terminal_target)
             };
+            // The line goes through the inline mapping like every other mark of this expression.
+            plan.switch_line = self
+                .if_type_switch_line(expression)
+                .map(|line| self.mapped_expression_line(expression, line));
             if !has_else && exhaustive_result.is_some() {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }
@@ -516,6 +561,7 @@ impl Emitter<'_> {
         } else {
             self.branch_casts.remove(&expression)
         };
+        let uncast_smart_casts = !self.ir.whens.safe_casts.contains_key(&expression);
         if let [(Some(null_test), rhs), (None, lhs)] = branches {
             if let Some(&line) = self.ir.whens.elvises.get(&expression) {
                 self.emit_folded_elvis(
@@ -523,7 +569,8 @@ impl Emitter<'_> {
                     line,
                     (*null_test, *rhs, *lhs),
                     Emission::new(is_stmt, result_ty, entry_stack.clone(), end, None)
-                        .casting_branches(branch_cast),
+                        .casting_branches(branch_cast)
+                        .uncasting_smart_casts(uncast_smart_casts),
                     code,
                 );
                 discard_joined_value(keeps_value, result_ty, code);
@@ -542,13 +589,14 @@ impl Emitter<'_> {
                         code.restore_stack(&entry_stack);
                         continue;
                     }
-                    if !self.emit_when_arm(
+                    let diverges = self.emit_when_arm(
                         *body,
                         is_stmt,
                         keeps_value,
-                        (result_ty, branch_cast),
+                        (result_ty, branch_cast, uncast_smart_casts),
                         code,
-                    ) {
+                    );
+                    if !diverges || index + 1 < branches.len() {
                         // Fall through only across empty ELSE branches. An empty conditional branch
                         // still evaluates its condition, which the selected arm must skip.
                         let nothing_follows = branches[index + 1..]
@@ -559,7 +607,11 @@ impl Emitter<'_> {
                             })
                             && (has_else || exhaustive_result.is_none());
                         let falls_into_end = is_stmt && nothing_follows;
-                        if !falls_into_end {
+                        // kotlinc's `visitWhen` leaves every conditional branch with a `goto`,
+                        // after a diverging one too.
+                        if !falls_into_end && diverges {
+                            code.record_dead_goto(end, next);
+                        } else if !falls_into_end {
                             code.goto(end);
                         }
                     }
@@ -575,7 +627,7 @@ impl Emitter<'_> {
                         *body,
                         is_stmt,
                         keeps_value,
-                        (result_ty, branch_cast),
+                        (result_ty, branch_cast, uncast_smart_casts),
                         code,
                     );
                 }
@@ -602,7 +654,7 @@ impl Emitter<'_> {
         body: u32,
         is_stmt: bool,
         discarded_join: bool,
-        (result_ty, branch_cast): (Ty, Option<Ty>),
+        (result_ty, branch_cast, uncast_smart_casts): (Ty, Option<Ty>, bool),
         code: &mut CodeBuilder,
     ) -> bool {
         if is_stmt {
@@ -636,22 +688,61 @@ impl Emitter<'_> {
                 );
             }
             diverges
+        } else if let Some((target, operand)) = branch_cast.and_then(|target| {
+            // Only where the smart cast's own type is not what the consumer asks for: the cast
+            // to it would be followed by a second one.
+            (uncast_smart_casts
+                && !krusty::jvm::names::same_type_descriptor(self.value_ty(body), target))
+            .then(|| self.uncast_for_declared_consumer(body))
+            .flatten()
+            .map(|operand| (target, operand))
+        }) {
+            // A smart cast is kotlinc's implicit cast, which its consumer materializes at its own
+            // type: the arm's value is cast once, to what the conditional's consumer needs.
+            let source = self.emit_consumed_operand(operand, code);
+            let diverges = self.diverges(body);
+            if !diverges {
+                implicit_reference_coercion::emit(
+                    self.ir.expr(operand),
+                    source,
+                    target,
+                    None,
+                    self.cw,
+                    code,
+                );
+            }
+            diverges
         } else {
+            let mut kept_box = false;
             let source =
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
                     && matches!(
                         self.erased_reference_result(body),
                         Some(
                             super::operand_representation::ErasedResult::SharedCell { .. }
-                                | super::operand_representation::ErasedResult::SharedCellAssertion,
+                                | super::operand_representation::ErasedResult::SharedCellAssertion
+                                | super::operand_representation::ErasedResult::Suspension,
                         )
                     )
                 {
                     self.emit_consumed_operand(body, code)
+                } else if let Some(boxed) = self
+                    .smart_cast_box_read(body)
+                    .filter(|_| !ir_ty_to_jvm(&result_ty).is_jvm_scalar())
+                {
+                    // A smart cast to a primitive joined at a reference result is the box it
+                    // tested, as kotlinc's implicit cast leaves it: the one conversion is to the
+                    // type the consumer of the join asks for.
+                    kept_box = true;
+                    self.emit_consumed_operand(boxed, code)
                 } else {
                     self.emit_value(body, code);
                     self.value_ty(body)
                 };
+            if let (true, Some(target)) = (kept_box, branch_cast) {
+                self.adapt_physical_operand_for(body, source, target, code);
+                return self.diverges(body);
+            }
             self.adapt_physical_operand_for(body, source, result_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             let diverges = self.diverges(body);
@@ -689,15 +780,21 @@ impl Emitter<'_> {
         let null_path = code.new_label();
         // A null test folded to a constant `true` jumps unconditionally, and the left value is dead.
         let always_null = self.emit_when_condition(null_test, null_path, true, code);
-        if !always_null
-            && !self.emit_when_arm(
+        let diverges = always_null
+            || self.emit_when_arm(
                 lhs,
                 emission.is_stmt,
                 emission.discarded_join,
-                (emission.result_ty, emission.branch_cast),
+                (
+                    emission.result_ty,
+                    emission.branch_cast,
+                    emission.uncast_smart_casts,
+                ),
                 code,
-            )
-        {
+            );
+        if diverges {
+            code.record_dead_goto(emission.end, null_path);
+        } else {
             code.goto(emission.end);
         }
         self.bind(null_path, code);
@@ -710,7 +807,11 @@ impl Emitter<'_> {
             rhs,
             emission.is_stmt,
             emission.discarded_join,
-            (emission.result_ty, emission.branch_cast),
+            (
+                emission.result_ty,
+                emission.branch_cast,
+                emission.uncast_smart_casts,
+            ),
             code,
         );
         self.bind(emission.end, code);

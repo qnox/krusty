@@ -116,15 +116,26 @@ impl DeclaredBoundsIndex {
                     .map(super::MemberExtFunSig::signature)
             }));
         for generic in signatures.filter_map(|signature| signature.generic_sig.as_ref()) {
-            for (formal, bounds) in generic.formals.iter().zip(&generic.formal_bounds) {
-                if bounds.len() > 1 {
-                    index
-                        .by_parameter
-                        .insert(formal.to_string(), bounds.clone());
-                }
-            }
+            index.record(&generic.formals, &generic.formal_bounds);
+        }
+        // A member extension property's `where T : A, T : B` declares its bounds as a function's.
+        for property in table
+            .classes
+            .values()
+            .flat_map(|class| class.member_ext_props.values().flatten())
+        {
+            index.record(&property.type_params, &property.formal_bounds);
         }
         index
+    }
+
+    /// Record each formal that declares several bounds.
+    fn record(&mut self, formals: &[crate::types::TyParamName], formal_bounds: &[Vec<Ty>]) {
+        for (formal, bounds) in formals.iter().zip(formal_bounds) {
+            if bounds.len() > 1 {
+                self.by_parameter.insert(formal.to_string(), bounds.clone());
+            }
+        }
     }
 
     pub(super) fn extend(&mut self, other: Self) {

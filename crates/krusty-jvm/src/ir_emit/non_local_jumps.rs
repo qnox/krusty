@@ -255,22 +255,23 @@ impl Emitter<'_> {
     /// code is left behind the `finally` blocks between here and it (kotlinc's
     /// `generateAndInsertFinallyBlocks` with the loop's label), a return frame's result stored as
     /// the frame's own `break` stores it; a loop further out leaves this lambda node in turn.
+    /// Returns whether the jump ran a `finally` of this code.
     pub(super) fn emit_inlined_loop_jump(
         &mut self,
         position: usize,
         exit: LoopExit,
         code: &mut CodeBuilder,
-    ) {
+    ) -> bool {
         let outer = self.non_local_jumps.outer_loops.len();
         let Some(own) = position.checked_sub(outer) else {
             self.leave_lambda_node(position, exit, code);
-            return;
+            return false;
         };
         let Some(open) = self.loop_stack.get(own).cloned() else {
             self.run.set_emit_error(
                 "an inlined break or continue names a loop that is not open here".to_string(),
             );
-            return;
+            return false;
         };
         if exit == LoopExit::FrameResult {
             let Some((value, ty)) = open
@@ -281,7 +282,7 @@ impl Emitter<'_> {
                 self.run.set_emit_error(
                     "a marked frame result names a loop that is not a return frame".to_string(),
                 );
-                return;
+                return false;
             };
             let slot = self.activate_inline_return_frame_result(value, ty);
             store(ty, slot, code);
@@ -291,7 +292,7 @@ impl Emitter<'_> {
             self.run.set_emit_error(
                 "a non-local break or continue leaves operands on the stack".to_string(),
             );
-            return;
+            return false;
         }
         let brk = exit != LoopExit::Continue;
         // The break names one open loop. Its target is that loop's exit, the one recorded for the
@@ -299,6 +300,7 @@ impl Emitter<'_> {
         // synthetic trailing break is emitted with the frame and is not a jump out of a nested
         // lambda; it alone falls through the closing brace.
         let target = if brk { open.end } else { open.cont };
+        let leaves_finally = self.return_finalizers.len() > open.finalizer_depth;
         let transfer = self.emit_transfer_finalizers(open.finalizer_depth, code);
         if transfer.survives {
             self.finish_loop_transfer(
@@ -312,5 +314,6 @@ impl Emitter<'_> {
         }
         transfer.finish(code);
         self.reopen_finally_segments(code);
+        leaves_finally
     }
 }

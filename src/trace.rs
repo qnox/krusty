@@ -37,6 +37,7 @@
 //! - `native` — native lowering decisions (`native/codegen/lower.rs`).
 //! - `class_tables` — the shared class dispatch tables (`backend/class_tables`).
 //! - `override` — inherited override status/visibility publication (`resolve/override_plans.rs`).
+//! - `phase` — wall time of each Native compile stage (`krusty-native/src/compiler_tool.rs`).
 
 /// The canonical trace categories (see the module docs). Listed here so the set is discoverable in one
 /// place; `KRUSTY_TRACE=all` enables every category regardless.
@@ -58,7 +59,36 @@ pub const CATEGORIES: &[&str] = &[
     "native",
     "class_tables",
     "override",
+    "phase",
 ];
+
+/// A wall-clock reading for the `phase` category. Without the `trace` feature it holds nothing and
+/// never reads the clock, so a timer costs nothing in a build that cannot print it.
+#[derive(Clone, Copy)]
+pub struct Stopwatch {
+    #[cfg(feature = "trace")]
+    started: std::time::Instant,
+}
+
+impl Stopwatch {
+    pub fn start() -> Self {
+        Self {
+            #[cfg(feature = "trace")]
+            started: std::time::Instant::now(),
+        }
+    }
+
+    pub fn elapsed(&self) -> std::time::Duration {
+        #[cfg(feature = "trace")]
+        {
+            self.started.elapsed()
+        }
+        #[cfg(not(feature = "trace"))]
+        {
+            std::time::Duration::ZERO
+        }
+    }
+}
 
 #[cfg(feature = "trace")]
 mod imp {

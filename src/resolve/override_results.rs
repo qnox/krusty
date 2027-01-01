@@ -207,6 +207,27 @@ impl Checker<'_> {
         super::access_control::owner_display(declaring)
     }
 
+    /// Whether a source member is an `override`: by its modifier, or by the status a compiler
+    /// plugin's transformer gave its declaration.
+    pub(super) fn declares_override(
+        &self,
+        (class, owner, method): (DeclId, Option<TypeName>, usize),
+        function: &FunDecl,
+    ) -> bool {
+        function.is_override()
+            || self
+                .member_declaration(class, owner, method)
+                .and_then(|declaration| self.resolved_index?.declaration_header(declaration))
+                .is_some_and(|header| {
+                    // An `expect` class and its actual share an owner name, so the owner's
+                    // member at this index can be the actual's. Only a header that agrees with
+                    // this function's own `actual` keyword describes it.
+                    header.flags.has(crate::fir::DeclarationFlags::OVERRIDE)
+                        && header.flags.has(crate::fir::DeclarationFlags::ACTUAL)
+                            == function.is_actual()
+                })
+    }
+
     pub(super) fn check_resolved_function_override(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -324,9 +345,8 @@ impl Checker<'_> {
             )
         };
         self.diags.report_finding(
-            method
-                .override_span
-                .expect("an override function must retain its modifier span"),
+            // A plugin-made override has no modifier, and kotlinc reports it on the name.
+            method.override_span.unwrap_or(method.name_span),
             crate::diag::Finding { name, message },
         );
     }

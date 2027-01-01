@@ -30,7 +30,8 @@ use crate::ast::{
     File, FunBody, FunDecl, LocalClassNameProvenance, PropDecl, Stmt, StmtId,
 };
 use crate::enclosing_declarations::EnclosingDeclaration::{
-    self, EnumEntry, Function, Getter, InstanceInitializer, Lambda, Setter, StaticInitializer,
+    self, EnumEntry, Function, Getter, InstanceInitializer, Lambda, MemberInitializer, Setter,
+    StaticInitializer,
 };
 
 /// The names one walk invents for a file's local nodes.
@@ -142,6 +143,8 @@ pub(crate) struct ReferenceNameRead {
 pub(crate) enum NameReadReceiver {
     /// The receiver expression written before `::`.
     Expression(ExprId),
+    /// The `this` a bare reference (`::member`) binds, named by the reference expression.
+    Implicit(ExprId),
     /// The singleton object the reference binds (`Object::member`).
     Singleton(crate::types::TypeName),
 }
@@ -539,14 +542,14 @@ impl Inventor<'_> {
         let initializer = if class.singleton && !anonymous {
             StaticInitializer
         } else {
-            InstanceInitializer
+            MemberInitializer
         };
         for entry in &class.enum_entries {
             // An entry with a body is an instance of its own class, whose constructor passes the
             // arguments on: they are numbered in that class's chain, not the enum's.
-            let has_body = !entry.methods.is_empty()
-                || !entry.props.is_empty()
-                || !entry.init_order.is_empty();
+            let has_body = !self.file.enum_entry_methods(entry).is_empty()
+                || !self.file.enum_entry_properties(entry).is_empty()
+                || !self.file.enum_entry_init_order(entry).is_empty();
             let entry_chain = if has_body {
                 chain.named(&entry.name)
             } else {
@@ -560,8 +563,12 @@ impl Inventor<'_> {
             }
             let entry_chain = entry_chain.inside(EnumEntry(entry.name.clone()));
             if has_body {
-                self.initializers(&entry.init_order, &entry.props, &entry_chain);
-                for method in &entry.methods {
+                self.initializers(
+                    self.file.enum_entry_init_order(entry),
+                    self.file.enum_entry_properties(entry),
+                    &entry_chain,
+                );
+                for method in self.file.enum_entry_methods(entry) {
                     self.function(method, &entry_chain, None);
                 }
             }
@@ -615,14 +622,14 @@ impl Inventor<'_> {
         for step in order {
             match step {
                 ClassInit::Block(block) => {
-                    self.expr(*block, &chain.clone().inside(InstanceInitializer))
+                    self.expr(*block, &chain.clone().inside(MemberInitializer))
                 }
                 ClassInit::PropInit(index) => {
-                    self.property(&properties[*index], chain, InstanceInitializer)
+                    self.property(&properties[*index], chain, MemberInitializer)
                 }
             }
         }
-        self.uninitialized_properties(order, properties, chain, InstanceInitializer);
+        self.uninitialized_properties(order, properties, chain, MemberInitializer);
     }
 
     /// An interface or computed member property initializes nothing in `order`, yet its accessor

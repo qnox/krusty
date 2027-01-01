@@ -373,7 +373,7 @@ fn tail_calls(ir: &IrFile, roots: &[ExprId], frame: &Frame, unit: bool) -> TailC
         fn returns_from_function(&self, returned: ExprId) -> bool {
             if self.in_inline_body {
                 // The lambda's template was prepared for the boundary it crosses into this body
-                // (`inline_returns::prepare_inline_template`): its own returns became exits of its
+                // (`inline_expansion::prepare_inline_template`): its own returns became exits of its
                 // frame, and a return of the function moved to depth zero. A `return` lowering
                 // generated there carries no depth and is the lambda's own.
                 self.ir.checked_return_depths.get(&returned) == Some(&0)

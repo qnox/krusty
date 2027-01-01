@@ -4,6 +4,8 @@
 //! table or the declaration index; entries are protobuf messages read field by field. This module
 //! owns that container format so declaration and body decoding read only message semantics.
 
+use std::sync::Arc;
+
 use crate::fx_hash::HashMap;
 
 use crate::klib::KlibArchive;
@@ -42,13 +44,13 @@ pub(super) fn current_operation(legacy: u64) -> Option<u64> {
 }
 
 pub(super) struct DeclarationTreeTables {
-    pub(super) files: Vec<Vec<u8>>,
-    pub(super) strings: Vec<Vec<u8>>,
-    pub(super) signatures: Vec<Vec<u8>>,
-    pub(super) declarations: Vec<Vec<u8>>,
-    pub(super) bodies: Vec<Vec<u8>>,
-    pub(super) types: Vec<Vec<u8>>,
-    pub(super) file_entries: Option<Vec<Vec<u8>>>,
+    pub(super) files: PerFileTable,
+    pub(super) strings: PerFileTable,
+    pub(super) signatures: PerFileTable,
+    pub(super) declarations: PerFileTable,
+    pub(super) bodies: PerFileTable,
+    pub(super) types: PerFileTable,
+    pub(super) file_entries: Option<PerFileTable>,
 }
 
 /// Read and count-check every parallel table used by one declaration-tree component.
@@ -105,7 +107,7 @@ pub(super) fn read_declaration_tree_tables(
             0,
             format!(
                 "per-file table counts disagree: files={expected}, tables={counts:?}, file entries={:?}",
-                tables.file_entries.as_ref().map(Vec::len)
+                tables.file_entries.as_ref().map(PerFileTable::len)
             ),
         ));
     }
@@ -166,75 +168,114 @@ fn wire_error(entry: &str, offset: usize, context: &str, expected: u64) -> KlibI
     )
 }
 
+/// The fields of one protobuf message. [`message`] checks the whole message once, and each walk
+/// decodes the fields from its bytes again, so reading a message allocates nothing.
+#[derive(Clone, Copy)]
+pub(super) struct Fields<'a> {
+    bytes: &'a [u8],
+    base: usize,
+}
+
+impl<'a> IntoIterator for Fields<'a> {
+    type Item = WireField<'a>;
+    type IntoIter = FieldIter<'a>;
+
+    fn into_iter(self) -> FieldIter<'a> {
+        FieldIter {
+            fields: self,
+            cursor: 0,
+        }
+    }
+}
+
+pub(super) struct FieldIter<'a> {
+    fields: Fields<'a>,
+    cursor: usize,
+}
+
+impl<'a> Iterator for FieldIter<'a> {
+    type Item = WireField<'a>;
+
+    fn next(&mut self) -> Option<WireField<'a>> {
+        let Fields { bytes, base } = self.fields;
+        (self.cursor < bytes.len()).then(|| {
+            // The entry only names an error, and `message` already rejected every malformed field.
+            field(bytes, &mut self.cursor, "", base).expect("the message was checked when read")
+        })
+    }
+}
+
 pub(super) fn message<'a>(
     bytes: &'a [u8],
     entry: &str,
     base: usize,
-) -> Result<Vec<WireField<'a>>, KlibIrDecodeError> {
+) -> Result<Fields<'a>, KlibIrDecodeError> {
     let mut cursor = 0usize;
-    let mut fields = Vec::new();
     while cursor < bytes.len() {
-        let offset = cursor;
-        let tag = varint(bytes, &mut cursor, entry, base, "field tag")?;
-        let number = tag >> 3;
-        let wire = tag & 7;
-        if number == 0 {
+        field(bytes, &mut cursor, entry, base)?;
+    }
+    Ok(Fields { bytes, base })
+}
+
+/// The field that starts at `cursor`, which is left after it.
+fn field<'a>(
+    bytes: &'a [u8],
+    cursor: &mut usize,
+    entry: &str,
+    base: usize,
+) -> Result<WireField<'a>, KlibIrDecodeError> {
+    let offset = *cursor;
+    let tag = varint(bytes, cursor, entry, base, "field tag")?;
+    let number = tag >> 3;
+    let wire = tag & 7;
+    if number == 0 {
+        return Err(KlibIrDecodeError::malformed(
+            entry,
+            base + offset,
+            "protobuf field number is zero",
+        ));
+    }
+    let mut value_offset = *cursor;
+    let value = match wire {
+        0 => WireValue::Varint(varint(bytes, cursor, entry, base, "varint field")?),
+        1 => {
+            let value = take(bytes, cursor, 8, entry, base, "fixed64 field")?;
+            WireValue::Fixed64(u64::from_le_bytes(
+                value.try_into().expect("eight bytes were read"),
+            ))
+        }
+        2 => {
+            let length = varint(bytes, cursor, entry, base, "field length")?;
+            let length = usize::try_from(length).map_err(|_| {
+                KlibIrDecodeError::malformed(
+                    entry,
+                    base + value_offset,
+                    "length-delimited field exceeds the host range",
+                )
+            })?;
+            value_offset = *cursor;
+            WireValue::Bytes(take(bytes, cursor, length, entry, base, "field payload")?)
+        }
+        5 => {
+            let value = take(bytes, cursor, 4, entry, base, "fixed32 field")?;
+            WireValue::Fixed32(u32::from_le_bytes(
+                value.try_into().expect("four bytes were read"),
+            ))
+        }
+        _ => {
             return Err(KlibIrDecodeError::malformed(
                 entry,
                 base + offset,
-                "protobuf field number is zero",
+                format!("unsupported protobuf wire type {wire}"),
             ));
         }
-        let value_offset = cursor;
-        let value = match wire {
-            0 => WireValue::Varint(varint(bytes, &mut cursor, entry, base, "varint field")?),
-            1 => {
-                let value = take(bytes, &mut cursor, 8, entry, base, "fixed64 field")?;
-                WireValue::Fixed64(u64::from_le_bytes(
-                    value.try_into().expect("eight bytes were read"),
-                ))
-            }
-            2 => {
-                let length = varint(bytes, &mut cursor, entry, base, "field length")?;
-                let length = usize::try_from(length).map_err(|_| {
-                    KlibIrDecodeError::malformed(
-                        entry,
-                        base + value_offset,
-                        "length-delimited field exceeds the host range",
-                    )
-                })?;
-                let payload_offset = cursor;
-                let value = take(bytes, &mut cursor, length, entry, base, "field payload")?;
-                fields.push(WireField {
-                    number,
-                    offset: base + offset,
-                    value_offset: base + payload_offset,
-                    value: WireValue::Bytes(value),
-                });
-                continue;
-            }
-            5 => {
-                let value = take(bytes, &mut cursor, 4, entry, base, "fixed32 field")?;
-                WireValue::Fixed32(u32::from_le_bytes(
-                    value.try_into().expect("four bytes were read"),
-                ))
-            }
-            _ => {
-                return Err(KlibIrDecodeError::malformed(
-                    entry,
-                    base + offset,
-                    format!("unsupported protobuf wire type {wire}"),
-                ));
-            }
-        };
-        fields.push(WireField {
-            number,
-            offset: base + offset,
-            value_offset: base + value_offset,
-            value,
-        });
-    }
-    Ok(fields)
+    };
+    Ok(WireField {
+        number,
+        offset: base + offset,
+        value_offset: base + value_offset,
+        value,
+    })
 }
 
 fn unique_bytes_field<'a>(
@@ -245,7 +286,7 @@ fn unique_bytes_field<'a>(
     context: &str,
 ) -> Result<Option<&'a [u8]>, KlibIrDecodeError> {
     let fields = message(bytes, entry, base)?;
-    Ok(unique_bytes(&fields, number, context, entry)?.map(|field| field.value))
+    Ok(unique_bytes(fields, number, context, entry)?.map(|field| field.value))
 }
 
 pub(super) fn required_bytes_field<'a>(
@@ -260,13 +301,13 @@ pub(super) fn required_bytes_field<'a>(
 }
 
 pub(super) fn unique_bytes<'a>(
-    fields: &[WireField<'a>],
+    fields: Fields<'a>,
     number: u64,
     context: &str,
     entry: &str,
 ) -> Result<Option<BytesField<'a>>, KlibIrDecodeError> {
     let mut found = None;
-    for field in fields.iter().filter(|field| field.number == number) {
+    for field in fields.into_iter().filter(|field| field.number == number) {
         let value = field.bytes(context, entry)?;
         if found
             .replace(BytesField {
@@ -292,13 +333,13 @@ pub(super) struct BytesField<'a> {
 }
 
 pub(super) fn unique_varint(
-    fields: &[WireField<'_>],
+    fields: Fields<'_>,
     number: u64,
     context: &str,
     entry: &str,
 ) -> Result<Option<u64>, KlibIrDecodeError> {
     let mut found = None;
-    for field in fields.iter().filter(|field| field.number == number) {
+    for field in fields.into_iter().filter(|field| field.number == number) {
         let value = field.varint(context, entry)?;
         if found.replace(value).is_some() {
             return Err(KlibIrDecodeError::malformed(
@@ -317,18 +358,26 @@ pub(super) fn packed_field(
     number: u64,
     context: &str,
 ) -> Result<Vec<u64>, KlibIrDecodeError> {
-    packed_values(&message(bytes, entry, 0)?, number, entry, context)
+    packed_values(message(bytes, entry, 0)?, number, entry, context)
 }
 
 /// Every value of a repeated scalar field, whether the serializer packed it or not.
 pub(super) fn packed_values(
-    fields: &[WireField<'_>],
+    fields: Fields<'_>,
     number: u64,
     entry: &str,
     context: &str,
 ) -> Result<Vec<u64>, KlibIrDecodeError> {
-    let mut values = Vec::new();
-    for field in fields.iter().filter(|field| field.number == number) {
+    let repeated = || fields.into_iter().filter(|field| field.number == number);
+    // One value per unpacked field, and per byte that ends a varint of a packed one.
+    let count = repeated()
+        .map(|field| match field.value {
+            WireValue::Bytes(packed) => packed.iter().filter(|byte| **byte < 0x80).count(),
+            _ => 1,
+        })
+        .sum();
+    let mut values = Vec::with_capacity(count);
+    for field in repeated() {
         match field.value {
             WireValue::Varint(value) => values.push(value),
             WireValue::Bytes(packed) => {
@@ -401,17 +450,64 @@ fn take<'a>(
     Ok(value)
 }
 
+/// One table of an IR component: the bytes the archive holds for it, and where each serialized
+/// file's blob lies in them.
+pub(super) struct PerFileTable {
+    bytes: Arc<[u8]>,
+    files: Vec<(usize, usize)>,
+}
+
+impl PerFileTable {
+    pub(super) fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The blob of the file at `index`, for an owner that outlives this table.
+    pub(super) fn blob(&self, index: usize) -> Blob {
+        let (start, end) = self.files[index];
+        Blob {
+            bytes: Arc::clone(&self.bytes),
+            start,
+            end,
+        }
+    }
+}
+
+impl std::ops::Index<usize> for PerFileTable {
+    type Output = [u8];
+
+    fn index(&self, index: usize) -> &[u8] {
+        let (start, end) = self.files[index];
+        &self.bytes[start..end]
+    }
+}
+
+/// One file's blob of a [`PerFileTable`], sharing the table's bytes.
+pub(super) struct Blob {
+    bytes: Arc<[u8]>,
+    start: usize,
+    end: usize,
+}
+
+impl std::ops::Deref for Blob {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes[self.start..self.end]
+    }
+}
+
 pub(super) fn read_per_file_table(
     archive: &KlibArchive,
     name: &str,
-) -> Result<Vec<Vec<u8>>, KlibIrDecodeError> {
+) -> Result<PerFileTable, KlibIrDecodeError> {
     read_per_file_table_at(archive, IR_PREFIX, name)
 }
 
 pub(super) fn read_inlinable_per_file_table(
     archive: &KlibArchive,
     name: &str,
-) -> Result<Vec<Vec<u8>>, KlibIrDecodeError> {
+) -> Result<PerFileTable, KlibIrDecodeError> {
     read_per_file_table_at(archive, INLINABLE_IR_PREFIX, name)
 }
 
@@ -419,7 +515,7 @@ fn read_per_file_table_at(
     archive: &KlibArchive,
     prefix: &str,
     name: &str,
-) -> Result<Vec<Vec<u8>>, KlibIrDecodeError> {
+) -> Result<PerFileTable, KlibIrDecodeError> {
     let entry = format!("{prefix}{name}");
     if !archive
         .entries()
@@ -428,12 +524,11 @@ fn read_per_file_table_at(
     {
         return Err(KlibIrDecodeError::Missing { entry });
     }
-    let bytes = archive.read(&entry)?;
-    per_file(&bytes, name)
+    per_file(archive.read_shared(&entry)?, name)
 }
 
-fn per_file(bytes: &[u8], entry: &str) -> Result<Vec<Vec<u8>>, KlibIrDecodeError> {
-    let count = usize::try_from(u32_at(bytes, 0, entry, "per-file count")?).expect("u32 fits");
+fn per_file(bytes: Arc<[u8]>, entry: &str) -> Result<PerFileTable, KlibIrDecodeError> {
+    let count = usize::try_from(u32_at(&bytes, 0, entry, "per-file count")?).expect("u32 fits");
     let header = 4usize
         .checked_add(count.checked_mul(4).ok_or_else(|| {
             KlibIrDecodeError::malformed(entry, 0, "per-file size table overflows")
@@ -447,25 +542,25 @@ fn per_file(bytes: &[u8], entry: &str) -> Result<Vec<Vec<u8>>, KlibIrDecodeError
         ));
     }
     let mut offset = header;
-    let mut output = Vec::with_capacity(count);
+    let mut files = Vec::with_capacity(count);
     for index in 0..count {
         let size =
-            usize::try_from(u32_at(bytes, 4 + index * 4, entry, "file size")?).expect("u32 fits");
+            usize::try_from(u32_at(&bytes, 4 + index * 4, entry, "file size")?).expect("u32 fits");
         let end = offset.checked_add(size).ok_or_else(|| {
             KlibIrDecodeError::malformed(entry, offset, format!("file {index} size overflows"))
         })?;
-        output.push(
-            bytes
-                .get(offset..end)
-                .ok_or_else(|| {
-                    KlibIrDecodeError::malformed(entry, offset, format!("truncated file {index}"))
-                })?
-                .to_vec(),
-        );
+        if end > bytes.len() {
+            return Err(KlibIrDecodeError::malformed(
+                entry,
+                offset,
+                format!("truncated file {index}"),
+            ));
+        }
+        files.push((offset, end));
         offset = end;
     }
-    require_end(bytes, offset, entry)?;
-    Ok(output)
+    require_end(&bytes, offset, entry)?;
+    Ok(PerFileTable { bytes, files })
 }
 
 pub(super) fn entries<'a>(
@@ -708,5 +803,40 @@ fn require_end(bytes: &[u8], offset: usize, entry: &str) -> Result<(), KlibIrDec
             offset,
             format!("{} trailing bytes", bytes.len() - offset),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn numbers(fields: Fields<'_>) -> Vec<(u64, usize, usize)> {
+        fields
+            .into_iter()
+            .map(|field| (field.number, field.offset, field.value_offset))
+            .collect()
+    }
+
+    #[test]
+    fn every_walk_of_a_message_reads_the_same_fields_at_their_offsets() {
+        // Field 1 is a varint, field 2 a two-byte payload, field 3 a fixed32.
+        let bytes = [0x08, 0x96, 0x01, 0x12, 0x02, 0xAA, 0xBB, 0x1D, 1, 0, 0, 0];
+        let fields = message(&bytes, "entry", 100).expect("a well-formed message");
+        let expected = vec![(1, 100, 101), (2, 103, 105), (3, 107, 108)];
+        assert_eq!(numbers(fields), expected);
+        assert_eq!(numbers(fields), expected);
+    }
+
+    #[test]
+    fn a_malformed_later_field_rejects_the_message_when_it_is_read() {
+        // Field 1 is complete; field 2 claims five bytes and has one.
+        let bytes = [0x08, 0x01, 0x12, 0x05, 0xAA];
+        let error = message(&bytes, "entry", 100)
+            .err()
+            .expect("a truncated payload");
+        assert_eq!(
+            error.to_string(),
+            KlibIrDecodeError::malformed("entry", 104, "truncated field payload").to_string()
+        );
     }
 }
