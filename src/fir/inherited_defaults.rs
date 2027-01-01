@@ -115,6 +115,11 @@ pub struct ResolvedInheritedDefault {
     pub parameters: Box<[Ty]>,
     pub parameter_identities: Box<[ResolvedParameterIdentity]>,
     pub result: Ty,
+    /// The results the module declarations' overridden members declare, before any substitution:
+    /// what a function or a getter overrides. A target whose representation of the result depends
+    /// on them (a scalar over a type parameter) reads them here. A setter and a dependency
+    /// declaration, whose provider publishes its physical shape, leave them empty.
+    pub overridden_results: Box<[Ty]>,
     /// The same parameters and result as the classifier sees them through its applied supertype
     /// (`f(value: String): String` for `I<String>`). A realization that specializes the inherited
     /// member declares these; a call to the inherited declaration still uses the declared shape.
