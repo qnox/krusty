@@ -233,21 +233,6 @@ fn delegated_function_key(
     }
 }
 
-/// Whether two properties occupy one override slot. A member-extension receiver compares as an
-/// override input does, so a common declaration's `expect` class and its `actual` typealias are
-/// one slot, as they are for a function's inputs.
-pub(super) fn implements_abstract_property(
-    source: &dyn SymbolSource,
-    implementation: &PropertyInfo,
-    declaration: &PropertyInfo,
-) -> bool {
-    property_slots_match(
-        source,
-        &property_key(implementation),
-        &property_key(declaration),
-    )
-}
-
 fn property_slots_match(
     source: &dyn SymbolSource,
     left: &PropertyKey,
@@ -988,7 +973,7 @@ fn declared_property(
 /// Whether the concrete `implementation` overrides the same-named abstract `declaration`. Both come
 /// from one applied hierarchy, so their parameter types are already substituted for the class
 /// being checked.
-pub(super) fn implements_abstract_function(
+fn implements_abstract_function(
     source: &dyn SymbolSource,
     platform: &dyn crate::libraries::SemanticPlatform,
     hierarchy_classifiers: &[TypeName],

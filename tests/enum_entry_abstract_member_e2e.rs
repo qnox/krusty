@@ -23,6 +23,9 @@ fn an_entry_reports_the_abstract_members_it_leaves_open() {
              enum class L : (Int) -> String { X }\n\
              enum class SuperCall : I {\n\
                  X { override fun f() = super.f(); override val p = 1 }\n\
+             }\n\
+             enum class UnmatchedOverride : G<String> {\n\
+                 X { override fun m(t: Int) = listOf(t); override val v = \"\" }\n\
              }\n",
         )],
         &["-Xrender-internal-diagnostic-names".to_string()],

@@ -475,13 +475,7 @@ impl Parser<'_> {
                             self.bump();
                             self.skip_semicolons();
                             let rhs = self.parse_unlabelled_expr();
-                            let lhs = self.file.add_expr(
-                                Expr::Index {
-                                    array,
-                                    indices: indices.clone(),
-                                },
-                                op_span,
-                            );
+                            let lhs = self.file.add_compound_assignment_read(e, op_span);
                             let value = self.file.add_expr(
                                 Expr::Binary {
                                     op,
@@ -546,6 +540,7 @@ impl Parser<'_> {
                 break;
             }
             stmts.push(self.parse_stmt());
+            self.require_statement_separator();
         }
         self.block_trailing_is_value = saved_block_value;
         self.lexical_type_parameters
