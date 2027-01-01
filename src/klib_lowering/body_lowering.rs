@@ -683,16 +683,16 @@ pub(super) trait CallLinker {
     ///
     /// Each record is a shared override: the declaring classifier, and the declared and applied
     /// signatures. A symbol naming a fake override yields one record for each declaration it
-    /// inherits. `supertypes` are the object's, `declared_supertypes` its serialized ones. `property` selects getter edges rather than
-    /// function edges. No record leaves the member without an edge.
+    /// inherits. `supertypes` are the object's, `declared_supertypes` its serialized ones. `accessor` selects the
+    /// edges of that accessor role rather than function edges. No record leaves the member without an edge.
     fn dependency_overrides(
         &self,
         symbol: &KlibIrSymbol,
         supertypes: &[Ty],
         declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
-        property: bool,
+        accessor: Option<crate::libraries::KlibAccessorRole>,
     ) -> Lowered<Vec<super::same_library_class::MemberOverride>> {
-        let _ = (symbol, supertypes, declared_supertypes, property);
+        let _ = (symbol, supertypes, declared_supertypes, accessor);
         Ok(Vec::new())
     }
 
@@ -980,6 +980,11 @@ pub(super) struct BodyLowering<'a> {
     frame_values_recorded: bool,
     /// Whether this body is a closure's own, lowered inside the body that declares it.
     nested_closure: bool,
+    /// The values this body and the declarations nested in it assign.
+    assigned: HashSet<&'a KlibIrSymbol>,
+    /// The closure parameters its function type proves non-null, which hold that proof while
+    /// the body assigns none of them.
+    proven_parameters: Vec<KlibIrSymbol>,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -1025,6 +1030,8 @@ impl<'a> BodyLowering<'a> {
             lowered_stores: HashSet::default(),
             frame_values_recorded: false,
             nested_closure: false,
+            assigned: HashSet::default(),
+            proven_parameters: Vec::new(),
         })
     }
 
@@ -1883,6 +1890,16 @@ impl<'a> BodyLowering<'a> {
             return self.deferred_variable(id, ty);
         };
         let init = self.operand(initializer, ty)?;
+        // A `var` that copies a read the body proves non-null, and no code assigns, keeps that
+        // proof: nothing can make it `null`.
+        let copies_proven_read = ty.is_nullable()
+            && !self.assigned.contains(&variable.base.symbol)
+            && NullProvenRead::from_read(self.arena, initializer)
+                .is_some_and(|proof| self.null_proven.contains(&proof));
+        if copies_proven_read {
+            self.null_proven
+                .insert(NullProvenRead::Value(variable.base.symbol.clone()));
+        }
         // Initializers can declare locals of their own. Allocate the enclosing declaration only
         // after those locals, as checked FIR does, and keep its symbol invisible until then.
         let local = self.shared_if_captured(variable, self.locals.slot(variable, ty)?);

@@ -13,7 +13,7 @@ use crate::ir::{
 use crate::metadata::klib_ir::tree::{
     KlibIrBody, KlibIrExprId, KlibIrFunction, KlibIrFunctionId, KlibIrStatement,
 };
-use crate::metadata::klib_ir::KlibIrSymbol;
+use crate::metadata::klib_ir::{KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::TyKind;
 
 /// The enclosing values a lifted closure or local function captures, as its capture parameters
@@ -147,6 +147,7 @@ impl<'a> BodyLowering<'a> {
                 "a closure's declaration disagrees with its function type",
             ));
         }
+        let proven_parameters = widened_parameters(function, declared, &signature.params);
         // A suspend lambda's invocation takes its continuation after its parameters; common CPS
         // lowering adds that parameter to the implementation it records as a suspend function.
         let arity = signature
@@ -194,6 +195,7 @@ impl<'a> BodyLowering<'a> {
             &header,
             statements,
             enclosing_returns,
+            proven_parameters,
         )?;
         self.ir.functions[implementation as usize].body = Some(body);
         let lambda = self.ir.add_expr(IrExpr::Lambda {
@@ -238,11 +240,7 @@ impl<'a> BodyLowering<'a> {
                 continue;
             }
             let ordinal = u32::try_from(inputs.captures.len()).expect("a capture list fits u32");
-            let cell = match self.locals.get(&symbol) {
-                Some(local) if local.shared => Some(local.ty),
-                Some(_) => None,
-                None => self.captured_cell(&symbol).map(|(_, element)| element),
-            };
+            let cell = self.cell_element(&symbol);
             let mut capture = if let Some(local) = self.locals.get(&symbol) {
                 if local.mutable && !local.shared {
                     return unsupported("a mutable closure capture");
@@ -285,6 +283,37 @@ impl<'a> BodyLowering<'a> {
                     ty,
                     identity: IrParameterIdentity::captured_receiver(0),
                     receiver: Some(receiver),
+                }
+            } else if let Some(field) = self.captures.get(&symbol).copied() {
+                let class = &self.ir.classes[field.class as usize];
+                let ty = class.fields[field.index as usize].ty;
+                // The object's capture fields and constructor capture prefix share an index.
+                let capture = class
+                    .ctor_args
+                    .get(field.index as usize)
+                    .filter(|argument| argument.field_index == Some(field.index))
+                    .and_then(|argument| argument.capture.as_ref())
+                    .ok_or_else(|| mismatch("an object's capture field has no declaration"))?;
+                let declaration = match symbol.kind {
+                    KlibIrSymbolKind::ValueParameter | KlibIrSymbolKind::ReceiverParameter => {
+                        IrCapturedDeclaration::Parameter
+                    }
+                    _ => IrCapturedDeclaration::Variable,
+                };
+                let identity = IrParameterIdentity::captured_value(
+                    Some(capture.source_name.to_string()),
+                    ordinal,
+                    IrValueCapture {
+                        declaration,
+                        capturer,
+                        crossinline_parameter: capture.crossinline_parameter,
+                    },
+                );
+                CaptureParameter {
+                    symbol: symbol.clone(),
+                    ty,
+                    identity,
+                    receiver: capture.receiver.clone(),
                 }
             } else if let Some((_, initializer)) = self.compiler_alias(&symbol) {
                 CaptureParameter {
@@ -395,6 +424,7 @@ impl<'a> BodyLowering<'a> {
         header: &FunctionHeader,
         statements: &[KlibIrStatement],
         enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
+        proven_parameters: Vec<KlibIrSymbol>,
     ) -> Lowered<ExprId> {
         let inherited = self.inherited_null_proofs();
         let mut lowering = BodyLowering::new(
@@ -419,6 +449,7 @@ impl<'a> BodyLowering<'a> {
             })
             .cloned();
         lowering.enclosing_returns = enclosing_returns;
+        lowering.proven_parameters = proven_parameters;
         lowering.null_proven = inherited;
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
@@ -430,7 +461,7 @@ impl<'a> BodyLowering<'a> {
     /// The declaration-owned formals the closure's function type `ty` names, closed over their
     /// bounds in first-use order, as checked FIR records a source lambda's. The enclosing
     /// declarations bound each of them with its declared bounds and variance.
-    fn closure_type_parameters(&mut self, ty: Ty) -> Lowered<Vec<IrTypeParameter>> {
+    pub(super) fn closure_type_parameters(&mut self, ty: Ty) -> Lowered<Vec<IrTypeParameter>> {
         let mut names = Vec::new();
         type_parameters_named_by(ty, &mut names);
         self.close_over_bounds(&mut names, true)
@@ -501,5 +532,64 @@ impl<'a> BodyLowering<'a> {
             });
         }
         Ok(parameters)
+    }
+}
+
+/// The parameters of the closure `function` that its function type states non-null although the
+/// closure declares them nullable: the function value is invoked only with the type's arguments.
+/// A type argument that admits `null` proves nothing.
+fn widened_parameters(
+    function: &KlibIrFunction,
+    declared: &[Ty],
+    expected: &[Ty],
+) -> Vec<KlibIrSymbol> {
+    if function.regular_parameters.len() != declared.len() || declared.len() != expected.len() {
+        return Vec::new();
+    }
+    function
+        .regular_parameters
+        .iter()
+        .zip(declared.iter().zip(expected))
+        .filter(|(_, (&declared, &expected))| widens_to_non_null(declared, expected))
+        .map(|(parameter, _)| parameter.base.symbol.clone())
+        .collect()
+}
+
+/// Whether a closure parameter declared `declared` is invoked non-null: the function type states
+/// its argument `expected`, which must not admit `null` itself.
+fn widens_to_non_null(declared: crate::types::Ty, expected: crate::types::Ty) -> bool {
+    declared != expected && declared.is_nullable() && !expected.is_nullable()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::widens_to_non_null;
+    use crate::types::Ty;
+
+    #[test]
+    fn a_nullable_declaration_over_a_non_null_argument_is_proven() {
+        assert!(widens_to_non_null(Ty::nullable(Ty::String), Ty::String));
+        assert!(widens_to_non_null(Ty::nullable(Ty::Int), Ty::Int));
+    }
+
+    #[test]
+    fn an_argument_that_admits_null_proves_nothing() {
+        assert!(!widens_to_non_null(
+            Ty::nullable(Ty::Int),
+            Ty::nullable(Ty::Int)
+        ));
+        assert!(!widens_to_non_null(
+            Ty::nullable(Ty::String),
+            Ty::nullable(Ty::Int)
+        ));
+        assert!(!widens_to_non_null(
+            Ty::nullable(Ty::String),
+            Ty::nullable(Ty::String)
+        ));
+    }
+
+    #[test]
+    fn a_non_null_declaration_is_not_a_widening() {
+        assert!(!widens_to_non_null(Ty::String, Ty::String));
     }
 }

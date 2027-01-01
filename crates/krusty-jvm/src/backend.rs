@@ -280,7 +280,6 @@ fn run_backend_passes_after_plugins(
     crate::lambda_offsets::patch(ir, &facts.property_realizations, &facts.lambda_methods);
     // Every later pass reads a type parameter's JVM carrier off its occurrences. Select it once,
     // from the declarations' complete bounds, before any of them runs.
-    crate::enclosing_capture_storage::realize(ir).map_err(SkipReason::CallArguments)?;
     crate::type_parameter_carriers::realize(ir);
     crate::intersection_carriers::realize(ir, classifiers);
     let module_value_classes = classifiers.module().source_value_classes();
@@ -303,6 +302,7 @@ fn run_backend_passes_after_plugins(
     // declaration that has no class-file form. Before the value-class pass, which renames a marker
     // together with its mangled getter.
     crate::property_annotations::synthesize_property_annotation_markers(ir);
+    crate::property_annotations::synthesize_type_alias_annotation_markers(ir);
     // A package property remains a semantic declaration plus a checked common-IR layout. Join the
     // stable identities here, where `@JvmField` becomes a JVM storage decision.
     crate::property_storage::realize_top_level_jvm_fields(ir);
@@ -465,6 +465,7 @@ fn run_backend_passes_after_plugins(
     ) {
         return Err(SkipReason::ValueClasses);
     }
+    crate::safe_cast_checks::realize(ir);
     crate::companion::finalize_hoisted_static_field_names(
         ir,
         &facts.property_reference_realizations.delegated_arrays,
@@ -1728,6 +1729,16 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
+        if !crate::value_classes::declaration_inventory::record_super_signatures(
+            &mut file.ir,
+            &file.classifiers,
+        ) {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                "internal error: cyclic value class in a super call".to_string(),
+            );
+            return Vec::new();
+        }
         if let Err(target) = crate::module_calls::realize(
             &mut file.ir,
             &file_classes,
@@ -1983,6 +1994,7 @@ pub fn facade_package_metadata_from_ir(
                         None => krusty::jvm::names::property_getter_name(&declaration.name),
                     }),
                     value_class_accessor_descriptor(ir, getter_function)
+                        .or_else(|| retyped_getter_descriptor(ir, getter_function, declaration.ty))
                         .unwrap_or_else(|| format!("({descriptor_parameters}){value_descriptor}")),
                 )
             });
@@ -2092,6 +2104,18 @@ fn value_class_accessor_descriptor(
         &function.params,
         &function.ret,
     ))
+}
+
+/// The descriptor of a getter whose result a plugin retyped: kotlinc records the getter it emits,
+/// not the one the declared property type would give.
+fn retyped_getter_descriptor(
+    ir: &krusty::ir::IrFile,
+    getter: Option<u32>,
+    declared: Ty,
+) -> Option<String> {
+    let function = &ir.functions[getter? as usize];
+    (function.ret != declared)
+        .then(|| krusty::jvm::method_descriptors::ir_method_desc(&function.params, &function.ret))
 }
 
 /// The physical name and descriptor of the static field holding a delegated package property's

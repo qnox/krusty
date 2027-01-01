@@ -30,6 +30,9 @@ pub(super) trait EmittedShape {
     /// A function value's invocation is written as its operands and one `invoke`: it is not a
     /// suspension point and no inline body replaces it.
     fn plain_function_invocation(&self, invocation: u32) -> bool;
+    /// A read of the method's own continuation local, the trailing operand of a suspension point:
+    /// one load, as kotlinc's `aload $completion`.
+    fn plain_continuation_read(&self, read: u32) -> bool;
 }
 
 impl EmittedShape for Emitter<'_> {
@@ -74,21 +77,44 @@ impl EmittedShape for Emitter<'_> {
             && self.transformed_result(invocation).is_none()
     }
 
+    fn plain_continuation_read(&self, read: u32) -> bool {
+        self.reads_continuation_local(read)
+    }
+
     fn plain_invoke(&self, call: u32) -> bool {
-        if self.ir.compiled_inline_call(call).is_some()
-            || self.machine_suspensions.contains_key(&call)
-            || self.ir.suspend_calls.contains_key(&call)
-        {
+        if self.ir.compiled_inline_call(call).is_some() {
             return false;
+        }
+        // A suspension point inside a method kotlinc's coroutine transformer rewrites is its
+        // operands, the `mark` stand-ins and one invoke: no local is stored until the transformer
+        // spills the stack, so kotlinc moves it with the argument like any other call.
+        if self.machine_suspensions.contains_key(&call)
+            || self.ir.suspend_calls.contains_key(&call)
+            || self.transformed_result(call).is_some()
+        {
+            return self.transformer_owns_method()
+                && match self.ir.expr(call) {
+                    IrExpr::MethodCall { .. } => true,
+                    IrExpr::Call { callee, .. } => matches!(
+                        &**callee,
+                        Callee::Local { .. }
+                            | Callee::ClassStatic { .. }
+                            | Callee::CrossFile { .. }
+                            | Callee::Virtual { .. }
+                            | Callee::Static {
+                                inline: InlineKind::None,
+                                ..
+                            }
+                    ),
+                    _ => false,
+                };
         }
         match self.ir.expr(call) {
             // A member of a class in this file: its receiver, arguments and one invoke. An omitted
-            // argument goes through the `$default` stub's operands and keeps the stored path.
-            IrExpr::MethodCall {
-                class, index, args, ..
-            } => {
+            // argument is the `$default` stub's zero, mask and marker constants.
+            IrExpr::MethodCall { class, index, .. } => {
                 let function = self.ir.classes[*class as usize].methods[*index as usize];
-                args.iter().all(Option::is_some) && !self.ir.suspend_funs.contains(&function)
+                !self.ir.suspend_funs.contains(&function)
             }
             IrExpr::Call {
                 callee,
@@ -96,9 +122,9 @@ impl EmittedShape for Emitter<'_> {
                 args,
                 ..
             } => match &**callee {
-                Callee::Local { function, .. } | Callee::ClassStatic { function, .. } => {
-                    !self.ir.suspend_funs.contains(function)
-                }
+                Callee::Local { function, .. }
+                | Callee::LocalDefault(function)
+                | Callee::ClassStatic { function, .. } => !self.ir.suspend_funs.contains(function),
                 Callee::Static {
                     inline: InlineKind::None,
                     ..
@@ -149,8 +175,9 @@ impl EmittedShape for Emitter<'_> {
                 }
                 // A sibling file's function is one `invokestatic`, and a member of a sibling-file
                 // or classpath class one `invokevirtual`/`invokeinterface` (or the `invokestatic`
-                // of a `@JvmStatic` or access bridge) over its sequenced operands.
-                Callee::CrossFile { .. } | Callee::Virtual { .. } => true,
+                // of a `@JvmStatic` or access bridge) over its sequenced operands. A `super` call is
+                // one `invokespecial`.
+                Callee::CrossFile { .. } | Callee::Virtual { .. } | Callee::Special { .. } => true,
                 Callee::Intrinsic { operation, .. } => straight_line_intrinsic(operation),
                 _ => false,
             },
@@ -179,7 +206,7 @@ fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
     matches!(
         operation,
         IrIntrinsic::ArrayGet { .. }
-            | IrIntrinsic::ArraySet
+            | IrIntrinsic::ArraySet { .. }
             | IrIntrinsic::ArraySize
             | IrIntrinsic::StringGet
             | IrIntrinsic::StringLength
@@ -224,7 +251,9 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         | IrExpr::EnumEntries { .. }
         | IrExpr::EnumSwitchKey { .. }
         | IrExpr::UnitInstance => true,
-        // `new; dup; <arguments>; invokespecial`: a direct construction stores nothing either.
+        IrExpr::CurrentContinuation => shape.plain_continuation_read(expression),
+        // `new; dup; <arguments>; invokespecial`: a direct construction stores nothing either, and an
+        // omitted argument is the `$default` constructor's zero, mask and marker constants.
         IrExpr::New { args, .. } if shape.plain_construction(expression) => {
             arguments_movable(ir, args, shape)
         }
@@ -250,7 +279,7 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
             evaluates_without_local_writes(ir, *receiver, shape)
                 && args.iter().all(|argument| {
                     argument
-                        .is_some_and(|argument| evaluates_without_local_writes(ir, argument, shape))
+                        .is_none_or(|argument| evaluates_without_local_writes(ir, argument, shape))
                 })
         }
         // A statement whose value is discarded before the block's value (`getC().x` of a `const`
@@ -537,6 +566,9 @@ mod tests {
         fn plain_function_invocation(&self, _: u32) -> bool {
             true
         }
+        fn plain_continuation_read(&self, _: u32) -> bool {
+            true
+        }
     }
 
     struct NonPlainInvoke;
@@ -555,6 +587,9 @@ mod tests {
             true
         }
         fn plain_function_invocation(&self, _: u32) -> bool {
+            false
+        }
+        fn plain_continuation_read(&self, _: u32) -> bool {
             false
         }
     }

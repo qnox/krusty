@@ -105,16 +105,6 @@ impl super::Checker<'_> {
         }
     }
 
-    /// The number of leading context parameters a lexical callable declares.
-    pub(super) fn lexical_context_count(&self, origin: super::LexicalCallableOrigin) -> usize {
-        match origin {
-            super::LexicalCallableOrigin::Local(declaration) => {
-                self.local_function_context_count(declaration)
-            }
-            super::LexicalCallableOrigin::Member { .. } => 0,
-        }
-    }
-
     /// Pick the scope values that fill a lexical callable's leading context parameters, whose
     /// declared types (as far as the value arguments fixed them) are `wanted`. For a generic
     /// callable the selected values' types are further inputs of the call's one inference
