@@ -17,7 +17,7 @@ use super::field_updaters::{accessor_name, member, publish, returned, LoweredUpd
 use super::source_facts::{ExtensionHandler, JvmAtomic, PACKAGE};
 use crate::ir::{Callee, ClassId, ExprId, IrExpr, IrFile};
 use crate::plugins::PluginSourceView;
-use crate::types::{type_name, Ty};
+use crate::types::{type_name, Ty, Visibility};
 
 /// The constructor's store of an atomic array's field, and the size the array is created with:
 /// `AtomicIntArray(size)`, `AtomicLongArray(size)`, `AtomicBooleanArray(size)` or
@@ -111,6 +111,7 @@ pub(super) fn lower_declaration(ir: &mut IrFile, atomic: &JvmAtomic) -> LoweredU
         ir.set_statement_line(size, line);
     }
 
+    let private_getter = declared.visibility == Visibility::Private;
     let getter = {
         let this = ir.add_expr(IrExpr::GetValue(0));
         let read = ir.add_expr(IrExpr::GetField {
@@ -146,6 +147,7 @@ pub(super) fn lower_declaration(ir: &mut IrFile, atomic: &JvmAtomic) -> LoweredU
     LoweredUpdater {
         class,
         getter,
+        private_getter,
         value: atomic.value,
         handler: ExtensionHandler::Array,
     }

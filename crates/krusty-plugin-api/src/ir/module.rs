@@ -20,6 +20,7 @@ pub struct FileIr {
     /// offsets are measured in it.
     pub text: String,
     pub functions: Vec<FunctionIr>,
+    pub properties: Vec<PropertyIr>,
     pub classes: Vec<ClassIr>,
 }
 
@@ -69,16 +70,73 @@ pub enum Modality {
     Abstract,
 }
 
-/// A top-level class, object, or interface declaration.
+/// A class, object, or interface declaration, top-level or nested in another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassIr {
     pub span: Span,
+    /// The simple name.
     pub name: String,
+    /// The index, among the file's classes, of the class this one is declared in. A file's classes
+    /// are in pre-order, so it is lower than this class's own.
+    pub outer: Option<u32>,
+    /// Whether this is its enclosing class's companion object.
+    pub companion: bool,
     pub kind: ClassKind,
     pub visibility: Visibility,
     pub modality: Modality,
     pub super_types: Vec<TypeIdentity>,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
+    /// The primary constructor, which a class or an object has whether or not it declares one.
+    pub constructor: Option<ConstructorIr>,
     pub functions: Vec<FunctionIr>,
+    pub properties: Vec<PropertyIr>,
+}
+
+/// An annotation of a declaration: its class and the arguments it wrote, by parameter name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationIr {
+    pub class: ClassName,
+    pub arguments: Vec<AnnotationArgumentIr>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationArgumentIr {
+    pub name: String,
+    pub value: ExpressionIr,
+}
+
+/// A primary constructor: it calls `Any`'s and runs the class's initializers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstructorIr {
+    pub span: Span,
+    pub visibility: Visibility,
+    pub parameters: Vec<ParameterIr>,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
+}
+
+/// A `val` or `var` with a backing field and the default accessors over it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyIr {
+    pub span: Span,
+    /// The declaration without its initializer, which kotlinc gives the default accessors.
+    pub accessors: Span,
+    pub name: String,
+    pub visibility: Visibility,
+    pub modality: Modality,
+    pub mutable: bool,
+    /// A `const val`.
+    pub constant: bool,
+    pub ty: TypeIdentity,
+    /// The backing field's initializer; `None` for an abstract property, which has no field.
+    pub initializer: Option<ExpressionIr>,
+    /// The annotations on the property, its backing field, its getter and its setter, each in
+    /// source order.
+    pub annotations: Vec<AnnotationIr>,
+    pub field_annotations: Vec<AnnotationIr>,
+    pub getter_annotations: Vec<AnnotationIr>,
+    pub setter_annotations: Vec<AnnotationIr>,
 }
 
 /// A top-level function with a body.
@@ -87,9 +145,15 @@ pub struct FunctionIr {
     pub span: Span,
     pub name: String,
     pub visibility: Visibility,
+    pub modality: Modality,
+    pub is_operator: bool,
+    pub is_infix: bool,
     pub parameters: Vec<ParameterIr>,
     pub return_type: TypeIdentity,
-    pub body: BodyIr,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
+    /// `None` for an abstract function.
+    pub body: Option<BodyIr>,
 }
 
 /// A regular value parameter.
@@ -98,6 +162,8 @@ pub struct ParameterIr {
     pub span: Span,
     pub name: String,
     pub ty: TypeIdentity,
+    /// In source order.
+    pub annotations: Vec<AnnotationIr>,
 }
 
 /// A block body: what kotlinc builds for an expression body too, its expression returned.
@@ -120,6 +186,8 @@ pub struct VariableIr {
     pub name: String,
     pub ty: TypeIdentity,
     pub mutable: bool,
+    /// A variable the compiler introduced, `IrDeclarationOrigin.IR_TEMPORARY_VARIABLE`.
+    pub temporary: bool,
     pub initializer: Option<ExpressionIr>,
 }
 
@@ -140,6 +208,8 @@ pub enum ExpressionKind {
     GetValue(ValueId),
     /// Implicit value read (`IrGetValue` with `IrStatementOrigin.IMPLICIT_ARGUMENT`), e.g. an implicit `<this>` dispatch receiver.
     GetImplicitArgument(ValueId),
+    /// A primary constructor's parameter as the initializer of the property it declares.
+    GetInitializerParameter(ValueId),
     /// A plain assignment, `value = to`.
     SetValue {
         value: ValueId,
@@ -156,12 +226,42 @@ pub enum ExpressionKind {
     Try(Box<TryIr>),
     /// singleton instance read (`IrGetObjectValue`), e.g. `Foo` for `object Foo`.
     GetObject(ClassName),
+    /// `is`, `!is`, `as`, `as?`, or the cast a smart cast inserts (`IrTypeOperatorCall`).
+    TypeOperator(Box<TypeOperatorIr>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeOperator {
+    InstanceOf,
+    NotInstanceOf,
+    Cast,
+    SafeCast,
+    ImplicitCast,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeOperatorIr {
+    pub operator: TypeOperator,
+    /// The type tested for or cast to.
+    pub type_operand: TypeIdentity,
+    /// What the whole expression is.
+    pub ty: TypeIdentity,
+    pub argument: ExpressionIr,
+}
+
+/// Which construct a block stands for, as kotlinc's IR records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockOrigin {
+    None,
+    /// A `when` with its subject's variable.
+    When,
 }
 
 /// A lexical block of statements whose final expression (when not `Unit`) produces the block value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockIr {
     pub ty: TypeIdentity,
+    pub origin: BlockOrigin,
     pub statements: Vec<StatementIr>,
 }
 
@@ -247,6 +347,10 @@ pub enum CallOrigin {
     Mul,
     Div,
     Perc,
+    /// The `contains` call `x in c` selected.
+    In,
+    /// The `contains` call `x !in c` selected, and the `not` over it.
+    NotIn,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,7 +375,23 @@ pub enum Callee {
         file: u32,
         class: u32,
         function: u32,
+        /// The file and class of the receiver when its class inherits the member: kotlinc's IR
+        /// calls that class's fake override.
+        inherited_by: Option<(u32, u32)>,
     },
+    /// The getter or setter of the module's own property: the `property`th of the `file`th file,
+    /// or of its `class`th top-level class.
+    ModuleAccessor {
+        file: u32,
+        class: Option<u32>,
+        property: u32,
+        setter: bool,
+        /// The file and class of the receiver when its class inherits the property: kotlinc's IR
+        /// calls that class's fake override.
+        inherited_by: Option<(u32, u32)>,
+    },
+    /// The primary constructor of the `class`th top-level class of the `file`th file.
+    ModuleConstructor { file: u32, class: u32 },
     /// A function on the session's classpath.
     External(Box<CallableIdentity>),
 }

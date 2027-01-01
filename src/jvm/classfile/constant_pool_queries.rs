@@ -305,6 +305,9 @@ impl ClassWriter {
         if code.code == builder.bytes && builder.has_copied_line_starts(code.lines) {
             builder.restore_copied_line_starts(&mut node, true)?;
         }
+        if same_code {
+            builder.restore_unnamed_labels(&mut node)?;
+        }
         Some(node)
     }
 }
@@ -458,9 +461,9 @@ mod tests {
         let mut lookup = PoolLookup::new(&writer.cp, &writer.bootstrap_methods);
         let bootstrap = Handle {
             kind: 6,
-            owner: "B".to_string(),
-            name: "bootstrap".to_string(),
-            desc: "()V".to_string(),
+            owner: "B".to_string().into(),
+            name: "bootstrap".to_string().into(),
+            desc: "()V".to_string().into(),
             interface: false,
         };
         assert_eq!(lookup.invoke_dynamic("run", "()V", &bootstrap, &[]), 0);

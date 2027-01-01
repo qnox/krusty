@@ -22,6 +22,7 @@ mod assemble;
 mod dead_lines;
 mod flow;
 mod nodes;
+mod operand;
 mod pool;
 mod read;
 mod stack_shape;
@@ -36,6 +37,7 @@ pub(crate) use dead_lines::{
 pub use flow::LabelPositions;
 pub(crate) use nodes::InlineLocalRange;
 pub use nodes::{Constant, Handle, Insn, LabelId, LocalVariable, MethodNode, Node, TryCatchBlock};
+pub use operand::Operand;
 pub use pool::{ConstantPoolView, PoolEntry};
 pub use read::{CodeAttribute, MalformedCode};
 pub use stack_shape::{is_terminal, stack_shapes, word_delta, Category, ShapeError};

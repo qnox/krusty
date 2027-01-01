@@ -490,7 +490,7 @@ fn checked_klib_property_facts_use_the_exact_property_name() {
     let realization = libraries.external_callable(identity).unwrap();
     let selected = realization.klib_body_callable().unwrap();
     let checked = super::checked_backend_klib_facts(
-        crate::resolve::for_checked_klib_bodies(
+        crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
             &libraries,
             libraries.declaration_bodies(),
             [selected],

@@ -728,8 +728,10 @@ abstract class KrustyClasspathFingerprintTask : DefaultTask() {
 
     /**
      * Where krusty keeps each jar's view by the digest of its bytes, shared by every build of this
-     * Gradle user home, so an unchanged library jar is parsed once. An entry is keyed by contents
-     * alone and never stale, so the directory is no input.
+     * Gradle user home, so an unchanged library jar is parsed once. It also keeps each file's
+     * digest there under the file's identity, so an unchanged jar is not read again. A view is
+     * keyed by contents and a digest is used only while its file is unchanged, so neither is ever
+     * stale and the directory is no input.
      */
     @get:Internal
     abstract val viewCache: Property<String>

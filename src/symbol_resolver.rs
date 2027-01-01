@@ -22,7 +22,7 @@ mod candidate_access;
 mod classifier_associated;
 mod classifier_reference;
 pub(crate) use classifier_reference::ClassifierReferenceStep;
-mod classifier_scope;
+pub(crate) mod classifier_scope;
 mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
 
@@ -31,7 +31,7 @@ pub(crate) use classifier_scope::{
     explicit_classifier_candidates, scoped_classifier_candidates_at_import_level,
     ClassifierImportLevel, ScopedClassifier,
 };
-mod declaration_specificity;
+pub(crate) mod declaration_specificity;
 mod default_call_shape;
 use default_call_shape::{default_literal_ty, record_default_vararg_slot};
 mod extension_specialization;
@@ -48,7 +48,7 @@ mod mapped_top_level_expectation;
 pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLevelSelection};
 mod member_hierarchy;
 mod member_property_selection;
-pub use member_property_selection::ShadowingKotlinProperty;
+pub use member_property_selection::{SelectedMemberProperty, ShadowingKotlinProperty};
 pub(crate) mod member_specialization;
 mod overload_selection;
 pub(super) use overload_selection::parameter_at_least_as_specific;
@@ -76,7 +76,7 @@ pub(crate) use scope_level_values::ScopedValue;
 mod selected_call_instantiation;
 mod separately_mapped_selection;
 pub(crate) use selected_call_instantiation::{
-    declaration_default_callable, has_bare_bounded_formal_parameter, selected_default_callable,
+    call_has_bare_bounded_candidate, declaration_default_callable, selected_default_callable,
 };
 pub(crate) mod selected_constructor;
 pub(crate) use selected_constructor::SelectedConstructorDeclaration;
@@ -150,8 +150,8 @@ use member_specialization::{
 use overload_selection::fun_return_compatible;
 pub(crate) use overload_selection::{
     best_by_args, callable_tower_rank, extension_tower_rank, generic_call_admission, hides_members,
-    site_tower_rank, CallAdmission, CandidateSelectionWithTies, ReceiverFunctionSelection,
-    SelectedReceiverFunction,
+    site_tower_rank, tower_receiver_rank, CallAdmission, CandidateSelectionWithTies,
+    ReceiverFunctionSelection, SelectedReceiverFunction,
 };
 use overload_selection::{
     generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
@@ -2399,37 +2399,6 @@ pub(crate) fn select_instance_reference_from_functions(
     }
     let ret = o.ret.apply(o.callable.ret);
     Some(o.member_with_return(ret))
-}
-
-pub struct SelectedMemberProperty {
-    pub owner: TypeName,
-    /// Declaring classifier with its own type parameters still symbolic. The applied receiver is
-    /// the lookup input, but later declaration-result publication must bind through this exact
-    /// selected declaration shape instead of reconstructing it from the applied result.
-    pub declaration_receiver: Option<Ty>,
-    pub ty: Ty,
-    pub interface: bool,
-    pub visibility: crate::types::Visibility,
-    /// The selected Kotlin declaration. Target storage realization remains opaque on its accessors.
-    pub property: Option<PropertyInfo>,
-    /// Synthetic accessor properties of the same classifier that tie with `property` through a
-    /// different getter method (`isX()` and `getIsX()`). Non-empty means the read is ambiguous.
-    pub competing_accessors: Vec<PropertyInfo>,
-    pub shadowing_kotlin_property: Option<ShadowingKotlinProperty>,
-}
-
-impl SelectedMemberProperty {
-    pub(crate) fn read(&self, receiver: Ty) -> Option<ResolvedMember> {
-        self.property
-            .as_ref()
-            .and_then(|property| member_property_read_from_declaration(receiver, property))
-    }
-
-    pub(crate) fn setter(&self) -> Option<ResolvedPropertySetter> {
-        self.property
-            .as_ref()
-            .and_then(member_property_write_from_declaration)
-    }
 }
 
 /// Resolve an instance member and carry the logical return selected for this call. Generic member

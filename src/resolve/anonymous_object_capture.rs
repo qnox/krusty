@@ -1511,7 +1511,6 @@ pub(super) fn record_anonymous_construction_captures(
                     candidate.function_local,
                 ) && (anonymous_descendant_uses_name(
                     file,
-                    declaration,
                     descendants(),
                     &candidate.name,
                     candidate.ty,
@@ -1524,7 +1523,6 @@ pub(super) fn record_anonymous_construction_captures(
                     selected_local_callables,
                 ) || anonymous_descendant_writes_name(
                     file,
-                    declaration,
                     descendants(),
                     &candidate.name,
                     candidate.function_local,
@@ -1654,6 +1652,7 @@ impl Checker<'_> {
                             scope,
                             &NarrowPath::root_only(PathRoot::Value(local.flow_identity)),
                         )
+                        .or_else(|| scope.local_narrowings().get(&capture.name).copied())
                         .unwrap_or(local.ty)
                     })
                 }

@@ -116,8 +116,10 @@ measurement and the stack folding.
 
 `checkout.sh` rewrites each project's Kotlin version pin (`<file>:<key>=<version>` in
 `projects.tsv`, naming a release in `kotlin-versions`) so upgrades to newer Kotlin releases happen
-per project rather than moving the whole corpus at once. These projects carry a patch for that
-pin:
+per project rather than moving the whole corpus at once. A patch for a project under a copyleft
+license (`mirai` and `element-x-android`, both AGPL-3.0) is recorded with `git diff -U0` and its
+hunk headings cut back to the line ranges, so this repository holds none of that project's source
+beyond the lines the patch replaces. These projects carry a patch for that pin:
 
 - `Maestro`: `JvmTarget` moved to `org.jetbrains.kotlin.gradle.dsl`, and the Android app module is
   left out of the build.

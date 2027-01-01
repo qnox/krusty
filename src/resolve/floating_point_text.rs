@@ -1,6 +1,6 @@
 //! The exact converter overloads in the selected Kotlin standard library.
 
-use crate::backend::FloatingPointText;
+use crate::libraries::FloatingPointText;
 use crate::libraries::{ExternalCallableRealization, FnKind, SemanticPlatform};
 use crate::types::{type_name, SemanticCallableOwner, Ty};
 
