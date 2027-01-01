@@ -1,5 +1,21 @@
 use super::*;
 
+/// The class an entry's body declares, which owns the entry's members.
+fn entry_class(index: &ResolvedModuleIndex, entry: DeclarationId) -> DeclarationId {
+    index
+        .owned_declarations(entry)
+        .iter()
+        .copied()
+        .find(|&owned| {
+            index.declaration_header(owned).is_some_and(|header| {
+                header
+                    .flags
+                    .has(crate::fir::DeclarationFlags::ENUM_ENTRY_CLASS)
+            })
+        })
+        .expect("the entry declares a class")
+}
+
 #[test]
 fn the_whole_spilled_write_program_captures_the_exact_entry_instance() {
     let (index, bodies) = checked_streamed_bodies(include_str!(
@@ -13,9 +29,10 @@ fn the_whole_spilled_write_program_captures_the_exact_entry_instance() {
         .owned_declaration(owner, DeclarationKind::EnumEntry, 0)
         .expect("selected entry declaration");
     let expected = crate::fir::EnclosingInstanceOwner {
-        declaration: entry,
-        kind: crate::fir::EnclosingInstanceKind::EnumEntry,
+        declaration: entry_class(&index, entry),
+        kind: crate::fir::EnclosingInstanceKind::Classifier,
     };
+    let classifier = crate::types::type_name("EntryWrites$X");
     let objects = bodies
         .iter()
         .flat_map(|body| {
@@ -60,7 +77,7 @@ fn the_whole_custom_setter_program_keeps_an_ordinary_property_write() {
         .owned_declaration(classifier, DeclarationKind::EnumEntry, 0)
         .expect("selected entry");
     let declaration = index
-        .owned_declaration(entry, DeclarationKind::Property, 0)
+        .owned_declaration(entry_class(&index, entry), DeclarationKind::Property, 0)
         .expect("selected mutable property");
     let property = index
         .property_for_declaration(declaration)
@@ -99,7 +116,11 @@ fn the_whole_function_property_program_publishes_its_selected_entry_reads() {
     let selected = (0..3)
         .map(|sibling| {
             let declaration = index
-                .owned_declaration(entry, DeclarationKind::Property, sibling)
+                .owned_declaration(
+                    entry_class(&index, entry),
+                    DeclarationKind::Property,
+                    sibling,
+                )
                 .expect("selected callable property declaration");
             index
                 .property_for_declaration(declaration)

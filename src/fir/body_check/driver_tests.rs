@@ -1604,8 +1604,8 @@ fn enum_entry_property_initializers_stream_with_the_entry_receiver() {
                     .index()
                     .declaration_anchor(work.declaration)
                     .and_then(|anchor| anchor.owner)
-                    .and_then(|owner| streamed.module.index().declaration_anchor(owner))
-                    .is_some_and(|owner| owner.kind == DeclarationKind::EnumEntry)
+                    .and_then(|owner| streamed.module.index().declaration_header(owner))
+                    .is_some_and(|owner| owner.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS))
         })
         .collect::<Vec<_>>();
     assert_eq!(property_initializers.len(), 3);
@@ -1667,10 +1667,10 @@ fn enum_entry_property_initializers_stream_with_the_entry_receiver() {
     else {
         panic!("the captured receiver must retain its declared entry owner")
     };
-    assert_eq!(*classifier, crate::types::type_name("Test"));
+    assert_eq!(*classifier, crate::types::type_name("Test$FOO"));
     assert_eq!(
         entry_owner.kind,
-        crate::fir::EnclosingInstanceKind::EnumEntry
+        crate::fir::EnclosingInstanceKind::Classifier
     );
     let selected_declaration = index
         .owned_declaration(entry_owner.declaration, DeclarationKind::Property, 0)
@@ -1802,7 +1802,7 @@ fn enum_entry_inner_class_reads_entry_property_through_outer_enum_receiver() {
         info.implicit_receiver_selections
             .get(&inner_call)
             .map(|receiver| receiver.ty),
-        Some(Ty::obj("A")),
+        Some(Ty::obj("A$X")),
         "the checked constructor must retain the selected enum-entry receiver",
     );
     let mut sink = RecordingSink::default();
@@ -1876,7 +1876,7 @@ fn enum_entry_inner_class_reads_entry_property_through_outer_enum_receiver() {
                 .classifier_header(owner)
                 .is_some_and(|header| header.classifier == crate::types::type_name("A$X$Inner"))
                 && call.outer_receiver.is_some()
-                && call.outer_parameter == Some(ResolvedTy::new(Ty::obj("A")).unwrap())
+                && call.outer_parameter == Some(ResolvedTy::new(Ty::obj("A$X")).unwrap())
         })
     }));
 }

@@ -40,35 +40,6 @@ fn checked_instance_owner(
 }
 
 impl BodyFirChecker<'_> {
-    /// Different lexical views of one field must agree about the instance it holds. Receiver
-    /// bindings and ordinary value bindings are parts of the same declaration-owned inventory.
-    pub(super) fn selected_storage_capture_binding(
-        &self,
-        owner: DeclarationId,
-        field: u32,
-        span: Span,
-    ) -> Result<Option<ClassCaptureBinding>, BodyCheckFailure> {
-        let mut selected: Option<ClassCaptureBinding> = None;
-        for binding in self
-            .class_capture_values
-            .iter()
-            .map(|(_, binding)| *binding)
-            .chain(self.class_receivers.iter().copied())
-            .filter(|binding| binding.owner == owner && binding.field == field)
-        {
-            if selected.is_some_and(|previous| {
-                previous.enclosing_instance_owner != binding.enclosing_instance_owner
-                    || previous.capture_identity != binding.capture_identity
-                    || previous.ty != binding.ty
-                    || previous.shared_cell != binding.shared_cell
-            }) {
-                return Err(self.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget));
-            }
-            selected.get_or_insert(binding);
-        }
-        Ok(selected)
-    }
-
     pub(super) fn checked_capture_receiver(
         &self,
         receiver: Option<&FirCapturedReceiver>,
