@@ -109,6 +109,9 @@ typedef struct {
 typedef struct KOsThread KOsThread;
 struct KOsThread {
     KOsThread *self;
+    /* The exception in flight on this thread when the program runs its threads in parallel
+       (`-Xnative-parallel`); compiled code reads it at `KT_OS_THREAD_PENDING_OFFSET`. */
+    void *pending;
     int error;
     /* Cleared by the kernel, and woken, when the thread ends: what `pthread_join` waits on. */
     uint32_t running;
@@ -123,10 +126,14 @@ struct KOsThread {
     void *argument;
     void *result;
     KOsThread *next_finished;
+    /* The runtime's record of the thread, from `pthread_create`'s start to the thread's end. */
+    KThread *lifetime;
     /* `strerror`'s answer for a number glibc has no message for: "Unknown error -2147483648" is the
        longest, with its terminator. */
     char error_text[KT_ERROR_TEXT_BYTES];
 };
+
+_Static_assert(offsetof(KOsThread, pending) == 8, "compiled code reads the pending exception at offset 8");
 
 #define KT_OS_THREAD_JOINABLE 0
 #define KT_OS_THREAD_DETACHED 1

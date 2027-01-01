@@ -77,6 +77,17 @@ impl SelectedGenericCall {
             .then_some(&self.arguments)
     }
 
+    /// Approximate the solver-local captures a substitution still mentions, by the rule the call's
+    /// own result follows (see `Checker::approximate_selected_call_results`): kotlinc records the
+    /// approximated type as the call's type argument, so the argument and the result agree.
+    pub(super) fn approximate_captures(&mut self, approximate: &dyn Fn(Ty) -> Ty) {
+        for argument in self.arguments.iter_mut().flatten() {
+            if argument.mentions_capture() {
+                *argument = approximate(*argument);
+            }
+        }
+    }
+
     pub(crate) fn materialized_arguments(&self) -> impl Iterator<Item = (usize, Ty)> + '_ {
         self.arguments
             .iter()
@@ -548,7 +559,7 @@ impl Checker<'_> {
         }
         drop(signature);
         CallableCandidateSelection::Selected(Box::new(SelectedCallable {
-            call_site_params: info.callable.params.clone(),
+            call_site_params: info.callable.params.to_vec(),
             info,
             bindings,
             intersection_bindings,

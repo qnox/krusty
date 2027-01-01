@@ -144,6 +144,12 @@ fun anyExpected(): Any {
     return x
 }
 
+fun anyIfAssignSmartCast(b: Boolean): Int {
+    val x: Any
+    x = if (b) "a" else "bb"
+    return x.length
+}
+
 fun box(): String {
     val h = Holder()
     propWrites(h)
@@ -157,7 +163,9 @@ fun box(): String {
         r5 != "OK" || elvisAssign(A()) !is A || r7 != "OK" ||
         valWhenDecl() !is A || retWhenDecl() !is A ||
         numbers() != 1 || nullableInt() != 1 || callArg() != "OK" ||
-        nestedIf() !is A || anyExpected() !is A || propI !is A || h.p !is A || vcIf() !is Inlined) {
+        nestedIf() !is A || anyExpected() !is A ||
+        anyIfAssignSmartCast(true) != 1 || anyIfAssignSmartCast(false) != 2 ||
+        propI !is A || h.p !is A || vcIf() !is Inlined) {
         return "FAIL"
     }
     return "OK"

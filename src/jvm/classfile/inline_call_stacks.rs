@@ -38,7 +38,6 @@ fn inline_call_markers(code: &[u8]) -> Option<Vec<usize>> {
                 CodegenMarker::from_operand(*code.get(pc + 1)?),
                 Some(
                     CodegenMarker::BeforeInlineCall
-                        | CodegenMarker::BeforeInlineCallWithReservedLocals
                         | CodegenMarker::AfterInlineCall
                         | CodegenMarker::SaveStackBeforeTry
                         | CodegenMarker::RestoreStackInTryCatch
