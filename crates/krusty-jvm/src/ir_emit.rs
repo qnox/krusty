@@ -4124,6 +4124,9 @@ struct Emitter<'a> {
     /// so each expansion keeps its own entry.
     copied_frames: block_scope::CopiedFrames,
     operand_lines: debug_lines::OperandLines,
+    /// The values an arithmetic operator converts to its own type. kotlinc's operator intrinsic
+    /// loads an operand at that type, where a comparison loads it at the operand's own first.
+    arithmetic_operand_values: std::collections::HashSet<ExprId>,
     /// Slot 0 remains the verifier's special uninitialized receiver until the constructor delegates.
     this_uninitialized: bool,
     /// Independent realization strategies for plain lambdas and SAM conversions.
@@ -4272,6 +4275,7 @@ impl<'a> Emitter<'a> {
             declared_assertion: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
+            arithmetic_operand_values: Default::default(),
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
             class_lambda_methods: env.class_lambda_methods,
