@@ -4,7 +4,7 @@ use super::ReceiverFunctionPropertyCallee;
 use super::*;
 use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind};
 
-fn resolved_call_declaration(call: &ResolvedCall) -> Option<DeclarationId> {
+pub(super) fn resolved_call_declaration(call: &ResolvedCall) -> Option<DeclarationId> {
     match call {
         ResolvedCall::Member(resolved) => resolved.member.stable_declaration,
         ResolvedCall::TopLevel(call) => call.stable_declaration,
@@ -155,8 +155,6 @@ fn record_expr_lowering_declarations(
         | ExprLowering::ExtensionFunctionBinding { .. }
         | ExprLowering::PluginExpression(_)
         | ExprLowering::ClassStorageRead(_)
-        | ExprLowering::EnumEntryStorageRead { .. }
-        | ExprLowering::EnumEntryPropertyRead { .. }
         | ExprLowering::BackingFieldRead { .. }
         | ExprLowering::LocalFunction { .. }
         | ExprLowering::AdaptedLocalFunctionRef { .. }
