@@ -280,7 +280,6 @@ fn run_backend_passes_after_plugins(
     crate::lambda_offsets::patch(ir, &facts.property_realizations, &facts.lambda_methods);
     // Every later pass reads a type parameter's JVM carrier off its occurrences. Select it once,
     // from the declarations' complete bounds, before any of them runs.
-    crate::enclosing_capture_storage::realize(ir).map_err(SkipReason::CallArguments)?;
     crate::type_parameter_carriers::realize(ir);
     crate::intersection_carriers::realize(ir, classifiers);
     let module_value_classes = classifiers.module().source_value_classes();
@@ -303,6 +302,7 @@ fn run_backend_passes_after_plugins(
     // declaration that has no class-file form. Before the value-class pass, which renames a marker
     // together with its mangled getter.
     crate::property_annotations::synthesize_property_annotation_markers(ir);
+    crate::property_annotations::synthesize_type_alias_annotation_markers(ir);
     // A package property remains a semantic declaration plus a checked common-IR layout. Join the
     // stable identities here, where `@JvmField` becomes a JVM storage decision.
     crate::property_storage::realize_top_level_jvm_fields(ir);
@@ -1726,6 +1726,16 @@ impl Backend for JvmBackend {
             diags.error(
                 krusty::diag::Span::new(0, 0),
                 format!("internal error: cannot realize local JVM property access for {target:?}"),
+            );
+            return Vec::new();
+        }
+        if !crate::value_classes::declaration_inventory::record_super_signatures(
+            &mut file.ir,
+            &file.classifiers,
+        ) {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                "internal error: cyclic value class in a super call".to_string(),
             );
             return Vec::new();
         }

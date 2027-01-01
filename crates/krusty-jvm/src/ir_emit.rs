@@ -93,6 +93,7 @@ use field_nullability::{
     declared_field_annotation, declared_property_annotation, declared_static_annotation,
     field_nullability_kind, is_nonnull_reference_field, nullability_annotation,
 };
+mod discarded_value_lines;
 mod discarding;
 use discarding::discard;
 mod diverging_value_type;
@@ -113,7 +114,7 @@ mod frame_map;
 mod function_annotations;
 mod function_debug;
 mod function_invocation;
-mod main_bridge;
+pub(crate) mod main_bridge;
 mod static_function_calls;
 use function_invocation::{
     is_high_arity_function, jvm_function_interface, jvm_function_invoke_descriptor,
@@ -178,7 +179,6 @@ use method_signatures::method_signature;
 use override_result_emission::{declared_method_desc, declared_method_signature};
 mod primary_constructor_parameters;
 mod property_access;
-use property_access::{accessor_receiver_ty, accessor_takes_receiver, AccessorInvoke};
 mod property_reference_class;
 mod property_reference_values;
 mod return_emission;
@@ -235,7 +235,7 @@ mod primary_super_call;
 mod secondary_constructor;
 mod static_accessors;
 mod static_fields;
-mod storage_kind;
+pub(crate) mod storage_kind;
 mod string_concatenation;
 mod supertype_markers;
 mod synth_debug_tables;
@@ -990,7 +990,7 @@ fn emit_pass(
         emitted.then_some(i)
     });
     let facade_functions: Vec<u32> = facade_functions.collect();
-    let mut main_bridge = main_bridge::PendingMainBridge::plan(ir, env, &facade_functions);
+    let mut main_bridge = main_bridge::PendingMainBridge::plan(ir, env, facade, &facade_functions);
     let mut overloaded = Vec::new();
     for member in member_schedule::facade_source_ordered_members(ir, facade_functions.into_iter()) {
         let i = match member {
@@ -1097,6 +1097,7 @@ fn emit_pass(
     if facade_has_method || facade_has_static || metadata.is_some() {
         crate::file_facades::write_header(&mut cw, ir, metadata, facade, env.multifile_facade);
         out.push((facade.to_string(), env.run.finish_class(cw)));
+        out.extend(main_bridge.launcher_class(ir, facade, env, opts));
         out.extend(drain_lambda_classes(env, opts));
         out.extend(env.run.machine_classes.borrow_mut().drain(..));
     }
@@ -2226,11 +2227,8 @@ fn emit_class(
     let post_primary =
         member_schedule::split_post_primary_members(ir, after_primary, env.super_accessors);
     let overload_sites = jvm_overloads::sites(&post_primary.declared);
-    for member in post_primary.declared {
-        emit_scheduled_member(&member_emission, member, &mut cw);
-    }
-    // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
+    let emit = |m, cw: &mut ClassWriter| emit_scheduled_member(&member_emission, m, cw);
+    member_schedule::emit_declared((ir, c, env), post_primary.declared, &mut cw, emit);
     jvm_overloads::emit_class_overloads(ir, c, ctor_access, &overload_sites, facade, &mut cw, env);
     // kotlinc writes the no-argument constructor an all-default primary constructor gets before
     // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
@@ -3966,6 +3964,9 @@ struct Emitter<'a> {
     /// The public facade a multifile part's non-private members are invoked through.
     multifile_facade: Option<String>,
     slots: HashMap<u32, (u16, Ty)>,
+    /// The locals of this body that hold a safe cast's temporary, by local index: the indexes of
+    /// one body only, so another function's temporaries never match a read here.
+    safe_cast_locals: HashSet<u32>,
     /// The slots the backend owns, leased and released by `backend_temporaries`. They are not
     /// semantic locals and deliberately do not live in `slots`, which is keyed by real value ids.
     temporaries: backend_temporaries::BackendTemporaries,
@@ -4122,6 +4123,9 @@ struct Emitter<'a> {
     /// so each expansion keeps its own entry.
     copied_frames: block_scope::CopiedFrames,
     operand_lines: debug_lines::OperandLines,
+    /// The values an arithmetic operator converts to its own type. kotlinc's operator intrinsic
+    /// loads an operand at that type, where a comparison loads it at the operand's own first.
+    arithmetic_operand_values: std::collections::HashSet<ExprId>,
     /// Slot 0 remains the verifier's special uninitialized receiver until the constructor delegates.
     this_uninitialized: bool,
     /// Independent realization strategies for plain lambdas and SAM conversions.
@@ -4210,6 +4214,7 @@ impl<'a> Emitter<'a> {
             facade: facade.to_string(),
             multifile_facade: env.multifile_facade.map(str::to_string),
             slots: HashMap::default(),
+            safe_cast_locals: HashSet::default(),
             temporaries: backend_temporaries::BackendTemporaries::default(),
             unassigned_values: HashSet::default(),
             label_unassigned_values: HashMap::default(),
@@ -4269,6 +4274,7 @@ impl<'a> Emitter<'a> {
             declared_assertion: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
+            arithmetic_operand_values: Default::default(),
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
             class_lambda_methods: env.class_lambda_methods,
@@ -4716,165 +4722,7 @@ impl<'a> Emitter<'a> {
             return;
         };
         let access = self.planned_overridden_write_realization(&operation, access);
-        let access_owner = match &access {
-            PropertyAccess::Field { owner, .. }
-            | PropertyAccess::Accessor { owner, .. }
-            | PropertyAccess::AccessBridge { owner, .. } => *owner,
-        };
-        let takes_receiver = accessor_takes_receiver(&access);
-        let writes_static_field = matches!(
-            &access,
-            PropertyAccess::Field {
-                is_static: true,
-                ..
-            }
-        );
-        let plan =
-            self.plan_property_write_operands(operation.receiver, takes_receiver, value, code);
-        let spilled = plan.spilled;
-        if let Some(temps) = &spilled {
-            let (slot, receiver_ty, _) = temps[0];
-            load(receiver_ty, slot, code);
-            self.narrow_on_stack(
-                receiver_ty,
-                accessor_receiver_ty(&access, access_owner),
-                code,
-            );
-        } else if let Some(receiver) = operation.receiver {
-            if writes_static_field {
-                let rule = self.static_field_receiver_rule(&operation, true);
-                self.emit_static_field_receiver(receiver, access_owner, rule, code);
-            } else {
-                let receiver_ty = accessor_receiver_ty(&access, access_owner);
-                self.emit_property_receiver(
-                    receiver,
-                    property_access::PropertyOwners {
-                        lookup: operation.owner,
-                        access: access_owner,
-                    },
-                    takes_receiver,
-                    &receiver_ty,
-                    property_access::PropertyReceiverUse::Write,
-                    code,
-                );
-            }
-        } else if takes_receiver {
-            self.run.set_emit_error(format!(
-                "receiver-less property realization requires an instance receiver: {}",
-                access_owner.render()
-            ));
-            return;
-        }
-        // The assigned value is bridged to what the realization stores, the mirror of the read's bridge.
-        let target = property_access::property_store_slot(&access, *operation.ty);
-        if let Some(temps) = &spilled {
-            if let Some(scalar) = plan.erased_scalar {
-                self.load_unboxed_invoke_result(*operation.ty, temps[1], scalar, code);
-            } else {
-                let (slot, value_ty, _) = temps[1];
-                load(value_ty, slot, code);
-            }
-            self.release_operand_spills(temps);
-        } else {
-            if plan.receiver_below {
-                self.operand_base = vec![accessor_receiver_ty(&access, access_owner)];
-            }
-            self.emit_value(value, code);
-            self.operand_base.clear();
-        }
-        let source = self.value_ty(value);
-        if source.is_jvm_scalar() && !target.is_jvm_scalar() && target.is_reference() {
-            // The property operation retains the substituted Kotlin type even when the selected
-            // field/accessor descriptor is erased. Use it to choose the wrapper before the carrier
-            // loses unsigned identity (`UInt` must enter an `Object` slot as `kotlin/UInt`).
-            box_prim_free(
-                self.cw,
-                code,
-                semantic_scalar_adapter(*operation.ty, source),
-            );
-        } else if !source.is_jvm_scalar() && target.is_jvm_scalar() {
-            unbox_prim_from(
-                self.cw,
-                code,
-                source,
-                semantic_scalar_adapter(*operation.ty, target),
-            );
-        } else {
-            self.coerce_reference_on_stack(source, target, code);
-        }
-        match access {
-            PropertyAccess::Field {
-                owner,
-                name,
-                descriptor,
-                is_static,
-            } => self.emit_realized_field_store(
-                operation.expression,
-                owner,
-                &name,
-                &descriptor,
-                is_static,
-                code,
-            ),
-            PropertyAccess::Accessor {
-                owner,
-                name,
-                descriptor,
-                is_static,
-                is_interface,
-                static_receiver: _,
-                is_private,
-            } => {
-                let owner = owner.render();
-                let words = krusty::jvm::names::parse_method_descriptor(&descriptor)
-                    .map(|(params, _)| {
-                        params
-                            .iter()
-                            .map(|parameter| {
-                                krusty::jvm::physical_type::field_slot(parameter).words()
-                            })
-                            .sum()
-                    })
-                    .unwrap_or_else(|| slot_words(target) as i32);
-                // A property assignment is `Unit`. A Java bean setter may return the receiver or
-                // any other value; that result is discarded, the same way a statement-position
-                // call drops its value. Kotlin setters are `void`, so they leave nothing to pop.
-                let ret_words = descriptor_ret_words(&descriptor);
-                let m = if is_interface {
-                    self.cw.interface_methodref(&owner, &name, &descriptor)
-                } else {
-                    self.cw.methodref(&owner, &name, &descriptor)
-                };
-                // The write through an ACCESSOR is a dispatch, so the assignment's own line returns
-                // here, after the value expression has marked its.
-                self.mark_dispatch_line(operation.expression, code);
-                AccessorInvoke::of(is_static, is_private, is_interface)
-                    .emit(code, m, words, ret_words);
-                if ret_words == 2 {
-                    code.pop2();
-                } else if ret_words == 1 {
-                    code.pop();
-                }
-            }
-            PropertyAccess::AccessBridge {
-                owner,
-                name,
-                descriptor,
-                ..
-            } => {
-                // The bridge's arguments are already on the stack.
-                let (parameters, _) = krusty::jvm::names::parse_method_descriptor(&descriptor)
-                    .expect("a planned property access bridge has a valid JVM descriptor");
-                let words = parameters
-                    .iter()
-                    .map(|parameter| krusty::jvm::physical_type::field_slot(parameter).words())
-                    .sum();
-                let owner = owner.render();
-                let m = self.cw.methodref(&owner, &name, &descriptor);
-                self.mark_dispatch_line(operation.expression, code);
-                code.invokestatic(m, words, 0);
-            }
-        }
+        self.emit_realized_property_write(&operation, access, value, code);
     }
 
     /// Whether emitting `e` introduces non-linear JVM control flow anywhere in its subtree. Operand
