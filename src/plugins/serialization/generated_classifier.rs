@@ -5,6 +5,7 @@ use crate::plugins::{
 };
 use crate::types::{type_name, GeneratedClassifierFact, GeneratedClassifierKind, Visibility};
 
+use super::serializer_factory::{FACTORY, SERIALIZER_FACTORY};
 use super::{KSERIALIZER_FQ, SERIALIZABLE_FQ};
 
 /// The Kotlin name of the generated serializer object. It begins with `$`, so the JVM spelling
@@ -16,6 +17,51 @@ pub(super) fn serializer_name(classifier: crate::types::TypeName) -> crate::type
     classifier.nested_child(SERIALIZER_OBJECT_NAME)
 }
 
+/// Declare `serializer(vararg typeParamsSerializers)` on the owner of `serializer()` where the
+/// runtime reaches a serializer through `SerializerFactory`: an object, an enum, a polymorphic or
+/// sealed base and a generic class, unless a custom serializer serializes it.
+pub(super) fn publish_serializer_factory_declaration(
+    ctx: &FrontendClassContext<'_>,
+    members: &mut Vec<FrontendCallable>,
+) {
+    let header = &ctx.header;
+    let through_owner = header.kind != crate::libraries::TypeKind::Class
+        || header.is_sealed
+        || header.is_abstract
+        || !ctx.type_parameters.type_params().is_empty();
+    if !through_owner
+        || !serializable_by_plugin(header.annotations, header.annotation_class_arguments)
+    {
+        return;
+    }
+    let any = crate::types::Ty::nullable(crate::types::Ty::obj("kotlin/Any"));
+    let serializer = type_name(KSERIALIZER_FQ);
+    let star = crate::types::Ty::star_projection(any);
+    let ret = crate::types::Ty::obj_args_name(serializer, &[star]);
+    members.push(FrontendCallable {
+        owner: accessor_owner(header.kind),
+        name: "serializer".to_string(),
+        params: vec![crate::types::Ty::obj_args("kotlin/Array", &[ret])],
+        param_names: vec!["typeParamsSerializers".to_string()],
+        ret,
+        generic_sig: None,
+        plugin_expression: Some(FACTORY),
+        is_override: true,
+        vararg_index: Some(0),
+        implements: Some(type_name(SERIALIZER_FACTORY)),
+    });
+}
+
+/// A named object is already the singleton value through which its generated accessors are
+/// called. Ordinary classes expose them through their companion value.
+fn accessor_owner(kind: crate::libraries::TypeKind) -> FrontendCallableOwner {
+    if kind == crate::libraries::TypeKind::Object {
+        FrontendCallableOwner::Classifier
+    } else {
+        FrontendCallableOwner::Companion
+    }
+}
+
 pub(super) fn publish_serializer_accessor_declaration(
     ctx: &FrontendClassContext<'_>,
     members: &mut Vec<FrontendCallable>,
@@ -23,6 +69,20 @@ pub(super) fn publish_serializer_accessor_declaration(
     if !ctx
         .header
         .annotations
+        .iter()
+        .any(|annotation| annotation.matches(SERIALIZABLE_FQ))
+    {
+        return;
+    }
+    // A `@Serializable` companion object declares its own `serializer()`. kotlinc allows one inside
+    // a serializable class only when both name the same custom serializer, and the companion's
+    // accessor is then the only one: it adds none for the class around it.
+    if !serializable_by_plugin(
+        ctx.header.annotations,
+        ctx.header.annotation_class_arguments,
+    ) && ctx
+        .header
+        .companion_annotations
         .iter()
         .any(|annotation| annotation.matches(SERIALIZABLE_FQ))
     {
@@ -56,13 +116,7 @@ pub(super) fn publish_serializer_accessor_declaration(
         return_policy: crate::libraries::GenericReturnPolicy::Exact,
     });
     members.push(FrontendCallable {
-        // A named object is already the singleton value through which its generated accessor is
-        // called. Ordinary classes expose the accessor through their companion value.
-        owner: if ctx.header.kind == crate::libraries::TypeKind::Object {
-            FrontendCallableOwner::Classifier
-        } else {
-            FrontendCallableOwner::Companion
-        },
+        owner: accessor_owner(ctx.header.kind),
         name: "serializer".to_string(),
         params,
         param_names,
@@ -73,6 +127,8 @@ pub(super) fn publish_serializer_accessor_declaration(
             operation: "serializer",
         }),
         is_override: false,
+        vararg_index: None,
+        implements: None,
     });
 }
 
@@ -171,6 +227,7 @@ mod tests {
                 header: FrontendClassifierHeader {
                     classifier,
                     companion: None,
+                    companion_annotations: &[],
                     kind: crate::libraries::TypeKind::Class,
                     is_sealed: false,
                     is_abstract: false,
@@ -226,6 +283,8 @@ mod tests {
                     operation: "serializer",
                 }),
                 is_override: false,
+                vararg_index: None,
+                implements: None,
             }]
         );
     }
@@ -239,6 +298,7 @@ mod tests {
                 header: FrontendClassifierHeader {
                     classifier: type_name("demo/Singleton"),
                     companion: None,
+                    companion_annotations: &[],
                     kind: crate::libraries::TypeKind::Object,
                     is_sealed: false,
                     is_abstract: false,
@@ -262,6 +322,7 @@ mod tests {
         let context = FrontendClassifierHeader {
             classifier,
             companion: None,
+            companion_annotations: &[],
             kind: crate::libraries::TypeKind::Class,
             is_sealed: false,
             is_abstract: false,
@@ -304,6 +365,7 @@ mod tests {
             let context = FrontendClassifierHeader {
                 classifier: type_name("demo/NotGenerated"),
                 companion: None,
+                companion_annotations: &[],
                 kind,
                 is_sealed,
                 is_abstract,

@@ -14,6 +14,7 @@ use crate::types::Visibility;
 
 mod annotation_classes;
 mod annotation_values;
+mod anonymous_classes;
 mod anonymous_functions;
 mod class_recovery;
 pub(crate) mod comment_binding;
@@ -54,6 +55,7 @@ mod trailing_lambda_prefix;
 pub(crate) mod type_alias_expansion;
 mod type_aliases;
 mod type_annotations;
+mod type_atoms;
 mod type_parameters;
 mod value_parameters;
 use class_recovery::error_class_decl;
@@ -326,9 +328,7 @@ fn hoist_local_classes(file: &mut File) {
                         );
                     }
                 }
-                // An enum entry's anonymous subclass is a real lexical classifier scope even though
-                // it has no standalone `Decl`. Preserve both its naming path and its exact classifier
-                // owner so a hoisted local class can see entry-local nested declarations.
+                // An entry's arguments are evaluated on its body classifier's lexical scope.
                 for entry in &c.enum_entries {
                     let entry_scope = format!("{}.{}", c.name, entry.name);
                     for expression in entry.args.iter().copied() {
@@ -340,52 +340,6 @@ fn hoist_local_classes(file: &mut File) {
                             Some(declaration),
                             &mut owners,
                         );
-                    }
-                    for method in &entry.methods {
-                        for default in method
-                            .params
-                            .iter()
-                            .filter_map(|parameter| parameter.default)
-                        {
-                            record(
-                                file,
-                                &FunBody::Expr(default),
-                                format!("{entry_scope}.{}", method.name),
-                                Some(entry_scope.clone()),
-                                Some(declaration),
-                                &mut owners,
-                            );
-                        }
-                        record(
-                            file,
-                            &method.body,
-                            format!("{entry_scope}.{}", method.name),
-                            Some(entry_scope.clone()),
-                            Some(declaration),
-                            &mut owners,
-                        );
-                    }
-                    for property in &entry.props {
-                        record_property(
-                            file,
-                            property,
-                            entry_scope.clone(),
-                            Some(entry_scope.clone()),
-                            Some(declaration),
-                            &mut owners,
-                        );
-                    }
-                    for step in &entry.init_order {
-                        if let crate::ast::ClassInit::Block(body) = step {
-                            record(
-                                file,
-                                &FunBody::Block(*body),
-                                entry_scope.clone(),
-                                Some(entry_scope.clone()),
-                                Some(declaration),
-                                &mut owners,
-                            );
-                        }
                     }
                 }
             }
@@ -585,6 +539,9 @@ struct Parser<'a> {
     /// direct, ordinary-expression args are kept (array/nested-annotation args record an empty vec), which
     /// is all an extension reading a value annotation (`@SerialName("x")`) needs.
     pending_annotation_args: Vec<Vec<ExprId>>,
+    /// The token index where each annotation or following modifier ends, to the `@` that opened
+    /// the modifier list it belongs to.
+    annotation_list_ends: crate::fx_hash::HashMap<usize, u32>,
     /// Context parameters parsed at a declaration prefix (`context(a: A)`), consumed by the next
     /// `parse_fun` (mirrors `pending_annotations`). Cleared when taken.
     pending_context_params: Vec<Param>,
@@ -739,6 +696,7 @@ impl<'a> Parser<'a> {
             lexical_type_parameters: LexicalTypeParameters::default(),
             pending_annotations: Vec::new(),
             pending_annotation_args: Vec::new(),
+            annotation_list_ends: Default::default(),
             pending_context_params: Vec::new(),
             in_expect_classifier: false,
             pending_context_span: None,
@@ -1794,7 +1752,7 @@ impl<'a> Parser<'a> {
             params = merged;
         }
         let ret = if self.eat(TokenKind::Colon) {
-            Some(self.parse_type())
+            Some(self.parse_declared_type())
         } else {
             None
         };
@@ -2119,7 +2077,7 @@ impl<'a> Parser<'a> {
         // one. Other classifier kinds ignore an inapplicable `inner` modifier rather than acquiring
         // class-only capture metadata.
         if is_inner && supports_inner && enclosing_instance_exists {
-            nested.inner_of = Some(outer.to_string());
+            self.attach_inner_class(&mut nested, outer);
         }
         self.register_hoisted_nested_classifier(outer, start, nested, modifiers);
         true
@@ -2425,10 +2383,10 @@ impl<'a> Parser<'a> {
                             // implicitly open when it has a default body. Publish that language
                             // modality in the declaration itself so every later phase—including
                             // dependency metadata—observes the same override semantics.
-                            f.flags = f
-                                .flags
-                                .with_is_open(true)
-                                .with_is_abstract(matches!(f.body, crate::ast::FunBody::None));
+                            f.flags = f.flags.with_is_open(true).with_is_abstract(
+                                matches!(f.body, crate::ast::FunBody::None)
+                                    && !self.is_expect_member_written_open(&imods),
+                            );
                         }
                         methods.push(f);
                     }
@@ -2444,7 +2402,7 @@ impl<'a> Parser<'a> {
                         );
                         Self::mark_inline_accessors(&mut p, &imods);
                         if p.init.is_none() && p.getter.is_none() {
-                            p.is_abstract = true;
+                            p.is_abstract = !self.is_expect_member_written_open(&imods);
                         }
                         p.visibility = visibility_of(&imods);
                         p.has_visibility_modifier = has_visibility_modifier(&imods);
@@ -2596,52 +2554,21 @@ impl<'a> Parser<'a> {
         let hoisted_from = self.file.decls.len();
         let (methods, body_props, init_order, type_aliases) = self.parse_object_body(&name);
         let end = self.t[self.i.saturating_sub(1)].span;
-        let synth = ClassDecl {
-            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
-            name: name.clone(),
-            name_span: span,
-            visibility: Visibility::Public,
-            annotations: Vec::new(),
-            annotation_args: Vec::new(),
-            type_parameters: crate::ast::ClassTypeParameters::default(),
-            context_params: Vec::new(),
-            rejected_context: None,
-            lexical_type_parameter_captures: self.current_lexical_type_params(),
-            props: Vec::new(),
-            methods,
-            companion: None,
-            body_props,
-            init_order,
-            is_data: false,
-            is_value: false,
-            value_modifier_span: None,
-            primary_constructor_parameters_span: None,
-            primary_constructor_signature_span: None,
-            kind: ClassKind::Class,
-            singleton: false,
-            enum_entries: Vec::new(),
-            is_fun_interface: false,
-            is_external: false,
-            modality: crate::ast::Modality::Final,
-            final_modifier: false,
-            inner_of: None,
-            supertypes,
-            interface_delegations,
-            base_class,
-            base_class_span,
-            base_type_args,
-            base_args,
-            secondary_ctors: Vec::new(),
-            type_aliases,
-            primary_ctor_annotations: Some(Vec::new()),
-            primary_ctor_annotation_args: Vec::new(),
-            span: Span::new(span.lo, end.hi),
-            primary_ctor_lines: PrimaryCtorLines::default(),
-            companion_block_members: Vec::new(),
-            decl_line: 0,
-            decl_start_line: 0,
-            decl_end_line: 0,
-        };
+        let synth = anonymous_classes::anonymous_class(
+            anonymous_classes::AnonymousClass {
+                name: name.clone(),
+                name_span: span,
+                span: Span::new(span.lo, end.hi),
+                supertypes,
+                interface_delegations,
+                base_class,
+                base_class_span,
+                base_type_args,
+                base_args,
+                lexical_type_parameter_captures: self.current_lexical_type_params(),
+            },
+            (methods, body_props, init_order, type_aliases),
+        );
         let did = self.file.add_decl(Decl::Class(synth));
         self.file.decls.push(did);
         let callee = self.file.add_expr(Expr::Name(name), span);
@@ -2855,136 +2782,6 @@ impl<'a> Parser<'a> {
             ty.set_definitely_non_null(true);
         }
         ty
-    }
-
-    fn parse_type_atom(&mut self) -> TypeRef {
-        let span = self.parse_leading_type_annotations();
-        // `suspend` modifier on a function type: `suspend (A) -> B` — consume and parse as function type.
-        let mut fun_suspend = false;
-        if self.at(TokenKind::Ident) && self.keyword_text("suspend") {
-            self.bump(); // 'suspend'
-            fun_suspend = true;
-        }
-        // Context-receiver function type (`+ContextParameters`): `context(A, B) (params) -> R`. A context
-        // receiver is modeled as a LEADING function-type parameter — identical to `(A, B, params) -> R`,
-        // matching how context parameters lower (and so a plain function type converts to a context one).
-        // Only recognized before a `(`-started function type; `context` stays a valid ordinary type name.
-        let mut context_types: Vec<TypeRef> = Vec::new();
-        if self.at(TokenKind::Ident)
-            && self.keyword_text("context")
-            && self
-                .t
-                .get(self.i + 1)
-                .is_some_and(|t| t.kind == TokenKind::LParen)
-        {
-            self.bump(); // 'context'
-            self.bump(); // '('
-            while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
-                // Optional `name: Type` — a named context receiver.
-                if self.at(TokenKind::Ident)
-                    && self
-                        .t
-                        .get(self.i + 1)
-                        .is_some_and(|t| t.kind == TokenKind::Colon)
-                {
-                    self.bump(); // name
-                    self.bump(); // ':'
-                }
-                context_types.push(self.parse_type());
-                if !self.eat(TokenKind::Comma) {
-                    break;
-                }
-            }
-            self.expect(TokenKind::RParen, "')'");
-            // A `(`-started plain function type absorbs the context receivers as leading params below. An
-            // EXTENSION function type (`context(O) K.(A) -> R`) folds them in ahead of its receiver — the
-            // `Ident`-started branch prepends `context_types` to `[receiver, params…]`. A context receiver
-            // on a NON-function type is invalid; the guard at that branch's tail rejects it (never a
-            // silently mis-arity function type).
-        }
-        // Function type: `(A, B) -> R` — starts with `(`.
-        if self.at(TokenKind::LParen) {
-            let params = self.parse_function_type_parameters();
-            if self.eat(TokenKind::Arrow) {
-                let ret = self.parse_type();
-                let nullable = self.eat_type_nullable();
-                let fun_context_count = context_types.len() as u32;
-                let mut fun_params = context_types;
-                fun_params.extend(params);
-                TypeRef {
-                    name: "<fun>".to_string(),
-                    flags: TrFlags::default()
-                        .with_nullable(nullable)
-                        .with_definitely_non_null(false)
-                        .with_fun_suspend(fun_suspend),
-                    arg: Some(Box::new(ret)),
-                    targs: Vec::new(),
-                    span,
-                    fun_params: fun_params.into_boxed_slice(),
-                    fun_context_count,
-                    qualifier_arguments: Default::default(),
-                }
-            } else if let [_] = params.as_slice() {
-                // A PARENTHESIZED type used for grouping (no `->` follows the `)`), most commonly to make
-                // a function type nullable: `(() -> Unit)?` ≡ `Function0<Unit>?`. The parens wrap a single
-                // type; an optional trailing `?` applies to it. (Kotlin permits redundant parens around any
-                // type — `(Int)`, `(String)?`.) A grouped type may be an extension function type's
-                // receiver: `context(C) (String).() -> R`.
-                let mut inner = params.into_iter().next().unwrap();
-                if self.eat_type_nullable() {
-                    inner.set_nullable(true);
-                }
-                if self.at_extension_function_type_tail() {
-                    self.parse_extension_function_type(inner, context_types, fun_suspend, span)
-                } else if fun_suspend || !context_types.is_empty() {
-                    self.report_function_type_arrow_expected(span);
-                    Self::error_type_ref(span)
-                } else {
-                    self.move_leading_type_annotations(span.lo, inner.span.lo);
-                    inner
-                }
-            } else {
-                // Parenthesized multi-element type (a tuple) — krusty doesn't support tuple types.
-                self.report_function_type_arrow_expected(span);
-                Self::error_type_ref(span)
-            }
-        } else if self.at(TokenKind::Ident) {
-            let (name, targs, qualifier_arguments) = self.parse_qualified_type_name(span);
-            let nullable = self.eat_type_nullable(); // `T?`
-            let base = TypeRef {
-                name,
-                flags: TrFlags::default()
-                    .with_nullable(nullable)
-                    .with_definitely_non_null(false),
-                arg: None,
-                targs,
-                span,
-                fun_params: Box::new([]),
-                fun_context_count: 0,
-                qualifier_arguments: qualifier_arguments.into(),
-            };
-            // Receiver (extension) function type `Recv.() -> R` ≡ `Function1<Recv, R>`, and
-            // `Recv.(A) -> R` ≡ `Function2<Recv, A, R>`. The receiver folds in as the first function
-            // parameter, exactly how Kotlin lowers an extension-function type to `FunctionN` — so the
-            // rest of the pipeline sees a plain `(Recv, …) -> R`. (The dotted-path loop above stops at
-            // `.` `(` since `(` is not an `Ident`, leaving us positioned here.)
-            if self.at_extension_function_type_tail() {
-                return self.parse_extension_function_type(base, context_types, fun_suspend, span);
-            }
-            // A `context(…)` receiver must precede a FUNCTION type; on a plain type it is invalid — reject
-            // rather than silently dropping the context receivers (which would mis-type the value).
-            if !context_types.is_empty() {
-                self.diags.error(
-                    span,
-                    "krusty: a context receiver is only valid on a function type".to_string(),
-                );
-                return Self::error_type_ref(span);
-            }
-            base
-        } else {
-            self.diags.syntax_error(span, "expected a type");
-            Self::error_type_ref(span)
-        }
     }
 
     fn skip_variance(&mut self) -> (bool, bool, Option<Span>) {

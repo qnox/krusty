@@ -319,8 +319,14 @@ impl Backend for FactRecorder {
                 .expect("the provider answers for its own callable identity");
             let declaration = realization.callable;
             assert_eq!(fact.name, declaration.name);
-            assert_eq!(fact.physical_name, declaration.physical_name);
-            assert_eq!(fact.reflection_name, declaration.reflection_name);
+            assert_eq!(
+                fact.physical_name.as_deref(),
+                declaration.physical_name.as_deref()
+            );
+            assert_eq!(
+                fact.reflection_name.as_deref(),
+                declaration.reflection_name.as_deref()
+            );
             assert_eq!(fact.physical_owner, declaration.owner);
             assert_eq!(fact.kind, realization.kind);
             assert_eq!(fact.owner_is_interface, declaration.owner_is_interface);
@@ -340,7 +346,10 @@ impl Backend for FactRecorder {
                 fact.nonvirtual_realization,
                 declaration.nonvirtual_realization
             );
-            assert_eq!(fact.generic_sig, declaration.generic_sig);
+            assert_eq!(
+                fact.generic_sig.as_deref(),
+                declaration.generic_sig.as_deref()
+            );
             assert_default_realization(
                 fact.default_realization.as_deref(),
                 declaration.default_realization.as_deref(),
@@ -970,6 +979,7 @@ fn a_plugin_added_dependency_super_call_is_frozen_once() {
             declaration: Some(krusty::fir::ResolvedFunctionOverrideTarget::External(
                 target,
             )),
+            delegated_results: None,
             defaults: Vec::new(),
             source_member: None,
         }),
@@ -985,8 +995,8 @@ fn a_plugin_added_dependency_super_call_is_frozen_once() {
         Ty::Int,
         "()I",
     );
-    declaration.physical_name = Some("value-platform".to_string());
-    declaration.reflection_name = Some("value-reflected".to_string());
+    declaration.physical_name = Some("value-platform".to_string().into());
+    declaration.reflection_name = Some("value-reflected".to_string().into());
     declaration.owner_is_interface = true;
     declaration.nonvirtual_realization = Some(Box::new(holder.clone()));
     let realization = krusty::libraries::ExternalCallableRealization {
