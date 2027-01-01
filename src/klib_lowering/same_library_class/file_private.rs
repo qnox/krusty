@@ -12,9 +12,7 @@ pub(crate) fn declared_supertypes(
     name: TypeName,
 ) -> Result<Option<Vec<TypeName>>, KlibBodyDeclineReason> {
     for module in bodies.module_names() {
-        let Some((arena, class)) = bodies.module_local_class_where(module, |signature| {
-            classifier_name(module, signature) == Some(name)
-        }) else {
+        let Some((arena, class)) = local_class_named(bodies, module, name) else {
             continue;
         };
         let resolve = |signature: &KlibIrSignature| classifier(bodies, module, signature);

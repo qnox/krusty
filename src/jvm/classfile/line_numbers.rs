@@ -237,7 +237,7 @@ impl CodeBuilder {
         let line = line.min(u32::from(u16::MAX)) as u16;
         if self.lines.mark(line) {
             self.line_marks.push((jump, line));
-            self.line_binds.entry(jump).or_insert(self.next_bind);
+            self.line_binds.insert(jump, self.next_bind);
         }
         true
     }
@@ -321,7 +321,7 @@ impl CodeBuilder {
         let pc = self.bytes.len() as u16;
         self.settle_dead_line(pc);
         self.line_marks.push((pc, line));
-        self.line_binds.entry(pc).or_insert(self.next_bind);
+        self.line_binds.insert(pc, self.next_bind);
         true
     }
 
@@ -498,6 +498,20 @@ impl CodeBuilder {
     /// Forget which line is in effect, so the next mark is written even for the same line: kotlinc
     /// resets its last line number after an inlined call (`markLineNumberAfterInlineIfNeeded`),
     /// whose code ran under the callee's lines rather than the caller's.
+    /// Write `line` again where a cast follows an inlined body that ended on it: kotlinc forgets
+    /// its last line after the body, so the cast writes the line even when the body's last entry
+    /// was that line, but an entry already standing at this very offset is the same one.
+    pub fn mark_line_at_cast(&mut self, line: u32) {
+        self.forget_line();
+        let at = self.bytes.len() as u16;
+        let capped = line.min(u32::from(u16::MAX)) as u16;
+        if self.line_marks.last() == Some(&(at, capped)) {
+            self.lines.mark(capped);
+        } else {
+            self.mark_line(line);
+        }
+    }
+
     pub fn forget_line(&mut self) {
         let _ = self.lines.after_inline(false);
     }

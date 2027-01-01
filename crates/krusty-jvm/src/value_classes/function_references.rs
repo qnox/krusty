@@ -14,6 +14,7 @@ pub(super) fn realize(
     callable_under: &Under,
     renamed_functions: &HashSet<u32>,
 ) {
+    let private_constructors = super::hidden_constructors::merely_private_signatures(ir);
     for c in &mut ir.classes {
         let owner_fq = c.fq_name();
         if let Some(lambda) = &mut c.lambda {
@@ -42,6 +43,7 @@ pub(super) fn realize(
                     &owner_fq,
                     callable_under,
                     renamed_functions,
+                    &private_constructors,
                 );
             }
             continue;
@@ -55,6 +57,7 @@ pub(super) fn realize(
             &owner_fq,
             callable_under,
             renamed_functions,
+            &private_constructors,
         );
     }
 }
@@ -67,6 +70,7 @@ fn realize_reference(
     owner_fq: &str,
     callable_under: &Under,
     renamed_functions: &HashSet<u32>,
+    private_constructors: &HashSet<(TypeName, Vec<Ty>)>,
 ) {
     // The carrier calls an exact generated common-IR adapter. Its signature has already gone
     // through the function erasure/boxing pass, so reuse that physical ABI verbatim instead of
@@ -153,6 +157,9 @@ fn realize_reference(
                 .non_null()
                 .obj_internal()
                 .is_some_and(|fq| callable_under.contains_key(&fq))
+        })
+        && !fr.owner_class.is_some_and(|owner| {
+            private_constructors.contains(&(owner, target_decl_params.clone()))
         });
     fr.reflection_name = (mangled_reflection_name != fr.fn_name).then_some(mangled_reflection_name);
     if let Some((name, _, _)) = &local_target {

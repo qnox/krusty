@@ -283,6 +283,14 @@ impl Body {
             .any(|bound| self.origins[bound] == origin)
     }
 
+    /// Whether a protected range ends or is handled in front of instruction `id`; one starting
+    /// there does not count.
+    pub(super) fn protected_end_or_handler(&self, id: NodeId) -> bool {
+        self.labels_before(id)
+            .iter()
+            .any(|label| self.protected_ends.contains(label) || self.handlers.contains(label))
+    }
+
     /// Whether the return in front of instruction `id` came out of an inlined body, so no `nop`
     /// of the code generator's stands between them.
     pub(super) fn follows_inlined_return(&self, id: NodeId) -> bool {

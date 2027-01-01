@@ -25,22 +25,26 @@ impl IrFile {
             let IrExpr::Block { stmts, .. } = self.expr(*body) else {
                 return None;
             };
-            let mut body = match self.expr(*stmts.first()?) {
+            let evaluated = match self.expr(*stmts.first()?) {
                 IrExpr::SetValue { value, .. } => *value,
                 _ => *stmts.first()?,
             };
-            // A result the lambda's declared type widens (`String` to `String?`) is coerced around
-            // the body's block, which is still the scope the lambda's locals belong to.
-            while let IrExpr::TypeOp {
-                op: IrTypeOp::ImplicitCoercion,
-                arg,
-                ..
-            } = self.expr(body)
-            {
-                body = *arg;
-            }
-            Some(body)
+            Some(self.without_implicit_coercions(evaluated))
         })
+    }
+
+    /// The expression under the `ImplicitCoercion`s that convert a body's value to the frame's
+    /// result type: they are no scope of their own.
+    fn without_implicit_coercions(&self, mut expression: ExprId) -> ExprId {
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.expr(expression)
+        {
+            expression = *arg;
+        }
+        expression
     }
 }
 

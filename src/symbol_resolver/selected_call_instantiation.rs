@@ -31,9 +31,10 @@ pub(crate) fn selected_default_callable(base: &FunctionInfo) -> Option<LibraryCa
     };
     let mut callable = base.callable.clone();
     callable.owner = realization.owner;
-    callable.physical_name = (realization.name != callable.name).then(|| realization.name.clone());
-    callable.descriptor = realization.descriptor.clone();
-    callable.physical_params = realization.real_params.clone();
+    callable.physical_name =
+        (realization.name != callable.name).then(|| realization.name.clone().into());
+    callable.descriptor = realization.descriptor.clone().into();
+    callable.physical_params = realization.real_params.clone().into();
     callable.physical_ret = realization.ret;
     callable.suspend = realization.suspend;
     callable.default_call = true;
@@ -481,13 +482,13 @@ impl<'a> SymbolResolver<'a> {
             };
             merge_specialized_return(provider, inferred)
         };
-        ReceiverFunctionSelection::Selected(SelectedReceiverFunction {
+        ReceiverFunctionSelection::Selected(Box::new(SelectedReceiverFunction {
             function: Box::new(selected),
             params,
             ret,
             applied_receiver,
             bindings,
-        })
+        }))
     }
 }
 
