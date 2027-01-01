@@ -224,6 +224,10 @@ impl SymbolResolver<'_> {
         {
             return None;
         }
+        // `*array` can only be applied in a vararg position.
+        if args.iter().any(CallArgKind::is_spread) && !candidate.call_sig.vararg {
+            return None;
+        }
         if !top_level_exact_parameters_admit(candidate, args, type_args) {
             return None;
         }
