@@ -227,19 +227,26 @@ impl<'a> Checker<'a> {
         expression: ExprId,
         function_type: Option<Ty>,
     ) -> bool {
-        matches!(
-            self.expr_lowers.get(&expression),
-            Some(
-                ExprLowering::CallableReference {
-                    target: CallableReferenceTarget::Classifier(_)
-                        | CallableReferenceTarget::Extension { .. }
-                        | CallableReferenceTarget::Member { .. },
-                    ..
-                } | ExprLowering::TopLevelFunctionRef(_)
-            )
-        ) && function_type.is_some_and(
-            |function| matches!(function.non_null().kind(), TyKind::Fun(shape) if !shape.suspend),
-        )
+        let unadapted = match self.expr_lowers.get(&expression) {
+            Some(ExprLowering::CallableReference { target, .. }) => match target {
+                CallableReferenceTarget::Classifier(_)
+                | CallableReferenceTarget::Extension { .. }
+                | CallableReferenceTarget::Member { .. }
+                | CallableReferenceTarget::TopLevelProperty(_) => true,
+                // A property reference passed on as a function value is retyped so an inline
+                // callee can splice its accessor. Only a lambda's result keeps the reflective object.
+                CallableReferenceTarget::Property(property) => {
+                    property.extension_facade.is_none()
+                        && self.lambda_returns.bounded_tails.contains(&expression)
+                }
+                CallableReferenceTarget::ClassifierProperty { .. } => false,
+            },
+            Some(ExprLowering::TopLevelFunctionRef(_)) => true,
+            _ => false,
+        };
+        unadapted
+            && function_type
+                .is_some_and(|function| matches!(function.non_null().kind(), TyKind::Fun(_)))
     }
 
     /// The type a reflective reference has where its reflection classifier is expected. Inference
