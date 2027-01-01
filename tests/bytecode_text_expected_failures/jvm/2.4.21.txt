@@ -25,7 +25,6 @@ inlineClasses/equalsIsCalledByInlineClass.kt
 inlineClasses/noManglingForFunctionsWithJvmName.kt
 inlineClasses/resultApiDoesntCallSpecializedEquals.kt
 inlineClasses/toStringOfReferenceInlineClassValue.kt
-innerClasses/kt27936.kt
 interfaces/noPrivateMemberInJavaInterface.kt
 intrinsics/javaObjectType.kt
 intrinsics/javaPrimitiveType.kt
@@ -36,8 +35,6 @@ isArrayOf.kt
 javaFields.kt
 javaStatics.kt
 kt82651_before.kt
-localInitializationLVT/inlineClass.kt
-localInitializationLVT/inlineClassVar.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt
