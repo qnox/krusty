@@ -11,6 +11,9 @@
 //! scope, and judged when its outermost statement completes, which is when the enclosing lambdas
 //! have their types.
 
+mod desugared_calls;
+
+use super::context_argument_selection::selected_context_binding;
 use super::*;
 
 /// Which value a receiver is.
@@ -42,7 +45,11 @@ pub(super) struct RestrictedUse {
 #[derive(Clone, Default)]
 pub(super) struct DeclaredReceivers {
     extension: Option<Span>,
-    context: Vec<(Span, String)>,
+    /// The context parameters, by the span of their type (their receiver role) and of their
+    /// declaration (what a binding of their value records).
+    context: Vec<(Span, Span)>,
+    /// Whether the function is a local one, which takes no dispatch receiver of its own.
+    local: bool,
 }
 
 impl DeclaredReceivers {
@@ -53,12 +60,20 @@ impl DeclaredReceivers {
                 .params
                 .iter()
                 .take(function.context_count)
-                .map(|parameter| (parameter.ty.span, parameter.name.clone()))
+                .map(|parameter| (parameter.ty.span, parameter.span))
                 .collect(),
+            local: false,
         }
     }
 
-    pub(super) fn context(&self) -> impl Iterator<Item = &(Span, String)> {
+    pub(super) fn local(function: &FunDecl) -> Self {
+        Self {
+            local: true,
+            ..Self::of(function)
+        }
+    }
+
+    pub(super) fn context(&self) -> impl Iterator<Item = &(Span, Span)> {
         self.context.iter()
     }
 
@@ -81,6 +96,16 @@ pub(super) enum SuspendBody<'a> {
     Lambda(Span),
 }
 
+/// The value a call names as its receiver.
+#[derive(Clone)]
+enum Operand {
+    /// The value an expression reads.
+    Written(ExprId),
+    /// A value the statement holds itself, which no declaration introduces: the target a compound
+    /// assignment or an increment saved, or a loop's iterator.
+    Held(Ty),
+}
+
 /// The receivers of a call, as the selection that resolved it recorded them.
 struct CalleeShape {
     /// Whether an explicit receiver is the extension receiver, and its declared type.
@@ -100,18 +125,65 @@ impl Checker<'_> {
         expression: ExprId,
     ) -> Option<RestrictedUse> {
         let explicit = match self.file.expr(expression) {
-            Expr::Call { callee, .. } => match self.file.expr(*callee) {
-                Expr::Member { receiver, .. } => Some(*receiver),
-                _ => None,
+            Expr::Call { callee, .. } => match self.expr_lowers.get(&expression) {
+                // `value()` calls `invoke` on the value, whatever the value is read through.
+                Some(ExprLowering::Invoke {
+                    receiver,
+                    kind: InvokeKind::Operator { .. },
+                    ..
+                }) => Some(*receiver),
+                _ => match self.file.expr(*callee) {
+                    Expr::Member { receiver, .. } => Some(*receiver),
+                    _ => None,
+                },
             },
             Expr::SafeCall {
                 receiver,
                 args: Some(_),
                 ..
             } => Some(*receiver),
+            // The receiver of an operator convention is the operand it is selected on.
+            Expr::Binary { lhs: operand, .. }
+            | Expr::RangeTo { lo: operand, .. }
+            | Expr::Unary { operand, .. }
+            | Expr::Index { array: operand, .. }
+            | Expr::IncDec {
+                target: operand, ..
+            } => Some(*operand),
             _ => return None,
         };
+        let explicit = explicit.map(|receiver| match self.file.expr(expression) {
+            // `a[i] += v` reads `get` on the array and indices it saved.
+            Expr::Index { .. }
+                if self
+                    .file
+                    .compound_assignment_read_spans
+                    .contains_key(&expression.0) =>
+            {
+                Operand::Held(self.expr_types[receiver.0 as usize])
+            }
+            _ => Operand::Written(receiver),
+        });
         let shape = self.suspend_callee_shape(expression)?;
+        let callee = match self.file.expr(expression) {
+            Expr::Call { callee, .. } => Some(*callee),
+            _ => None,
+        };
+        let implicit = std::iter::once(expression)
+            .chain(callee)
+            .find_map(|at| self.implicit_receiver_selections.get(&at))
+            .cloned();
+        Some(self.restricted_call(scope, explicit, implicit, shape))
+    }
+
+    /// The receivers in scope and the ones a call of `shape` takes.
+    fn restricted_call(
+        &self,
+        scope: &CheckerScope<'_>,
+        explicit: Option<Operand>,
+        implicit: Option<ImplicitReceiverSelection>,
+        shape: CalleeShape,
+    ) -> RestrictedUse {
         let tower = self.implicit_receivers(scope);
         let value = |selection: &ImplicitReceiverSelection| {
             tower
@@ -121,17 +193,33 @@ impl Checker<'_> {
                 })
         };
         let mut receivers = Vec::new();
-        if let Some(receiver) = explicit {
-            if let Some(&ty) = self.expr_types.get(receiver.0 as usize) {
-                let value = match self.implicit_receiver_selections.get(&receiver) {
-                    Some(selection) => value(selection),
-                    None => self.named_context_value(scope, receiver),
-                };
-                receivers.push(CallReceiver {
-                    value,
-                    ty,
-                    declared: shape.extension,
-                });
+        match explicit {
+            Some(Operand::Written(receiver)) => {
+                if let Some(&ty) = self.expr_types.get(receiver.0 as usize) {
+                    let value = match self.implicit_receiver_selections.get(&receiver) {
+                        Some(selection) => value(selection),
+                        None => self.named_context_value(scope, receiver),
+                    };
+                    receivers.push(CallReceiver {
+                        value,
+                        ty,
+                        declared: shape.extension,
+                    });
+                }
+            }
+            Some(Operand::Held(ty)) => receivers.push(CallReceiver {
+                value: ReceiverValue::Other,
+                ty,
+                declared: shape.extension,
+            }),
+            None => {
+                if let Some(selection) = &implicit {
+                    receivers.push(CallReceiver {
+                        value: value(selection),
+                        ty: selection.ty,
+                        declared: shape.extension,
+                    });
+                }
             }
         }
         if let Some(selection) = &shape.dispatch {
@@ -141,30 +229,22 @@ impl Checker<'_> {
                 declared: None,
             });
         }
-        let callee = match self.file.expr(expression) {
-            Expr::Call { callee, .. } => Some(*callee),
-            _ => None,
-        };
-        let implicit = std::iter::once(expression)
-            .chain(callee)
-            .find_map(|at| self.implicit_receiver_selections.get(&at));
-        if let (None, Some(selection)) = (explicit, implicit) {
-            receivers.push(CallReceiver {
-                value: value(selection),
-                ty: selection.ty,
-                declared: shape.extension,
-            });
-        }
         for (argument, declared) in &shape.context {
             let (value, ty) = match argument {
                 ResolvedContextArgument::ImplicitReceiver(selection) => {
                     (value(selection), selection.ty)
                 }
-                ResolvedContextArgument::Binding { name, .. } => {
-                    let Some(binding) = self.context_parameter(scope, name) else {
+                ResolvedContextArgument::Binding {
+                    name,
+                    flow_identity,
+                    ..
+                } => {
+                    let selected = flow_identity
+                        .and_then(|identity| selected_context_binding(scope, name, identity));
+                    let Some((binding, _)) = selected else {
                         continue;
                     };
-                    (self.context_parameter_value(name), binding.ty)
+                    (self.bound_value(&binding), binding.ty)
                 }
             };
             receivers.push(CallReceiver {
@@ -178,15 +258,15 @@ impl Checker<'_> {
             .map(|receiver| (self.receiver_value(receiver), receiver.ty))
             .collect::<Vec<_>>();
         // A named context parameter takes no receiver rung of its own.
-        for (span, name) in self.suspension_points.declared_context_parameters() {
-            let value = ReceiverValue::Declared(ReceiverDeclarationRole::ContextParameter(*span));
+        for (role, declaration) in self.suspension_points.declared_context_parameters() {
+            let value = ReceiverValue::Declared(ReceiverDeclarationRole::ContextParameter(*role));
             if tower.iter().all(|(listed, _)| *listed != value) {
-                if let Some(binding) = self.context_parameter(scope, name) {
-                    tower.push((value, binding.ty));
+                if let Some(ty) = self.context_parameter_type(scope, *declaration) {
+                    tower.push((value, ty));
                 }
             }
         }
-        Some(RestrictedUse { receivers, tower })
+        RestrictedUse { receivers, tower }
     }
 
     fn receiver_value(&self, receiver: &ImplicitReceiver) -> ReceiverValue {
@@ -203,99 +283,47 @@ impl Checker<'_> {
         }
     }
 
-    /// The context parameter `name` reaches, past any local that shadows its name.
-    fn context_parameter(&self, scope: &CheckerScope<'_>, name: &str) -> Option<Local> {
-        scope.ancestors().find_map(|rung| {
-            rung.own_binding(name, Ns::Value)?
-                .value()
-                .filter(|binding| binding.is_context_parameter)
-        })
-    }
-
-    /// The value of the context parameter declared as `name`.
-    fn context_parameter_value(&self, name: &str) -> ReceiverValue {
+    /// The value a binding holds, which is a context parameter only when it declares one.
+    fn bound_value(&self, binding: &Local) -> ReceiverValue {
+        let Some(declaration) = self.parameter_declaration(binding) else {
+            return ReceiverValue::Other;
+        };
         self.suspension_points
             .declared_context_parameters()
-            .find(|(_, declared)| declared == name)
-            .map_or(ReceiverValue::Other, |(span, _)| {
-                ReceiverValue::Declared(ReceiverDeclarationRole::ContextParameter(*span))
+            .find(|(_, declared)| *declared == declaration)
+            .map_or(ReceiverValue::Other, |(role, _)| {
+                ReceiverValue::Declared(ReceiverDeclarationRole::ContextParameter(*role))
             })
     }
 
-    /// The value a written receiver reads, which is a context parameter only when its name
-    /// binds to one here.
+    /// The value a written receiver reads.
     fn named_context_value(&self, scope: &CheckerScope<'_>, receiver: ExprId) -> ReceiverValue {
         match self.file.expr(receiver) {
-            Expr::Name(name)
-                if self
-                    .lookup(scope, name)
-                    .is_some_and(|binding| binding.is_context_parameter) =>
-            {
-                self.context_parameter_value(name)
-            }
+            Expr::Name(name) => self
+                .lookup(scope, name)
+                .map_or(ReceiverValue::Other, |binding| self.bound_value(&binding)),
             _ => ReceiverValue::Other,
         }
     }
 
     /// The receivers the selected callee declares, when `expression` suspends.
     fn suspend_callee_shape(&self, expression: ExprId) -> Option<CalleeShape> {
-        let filled = |context: &[Option<ResolvedContextArgument>], declared: &[Ty]| {
-            context
-                .iter()
-                .enumerate()
-                .filter_map(|(index, argument)| {
-                    let argument = argument.clone()?;
-                    Some((argument, declared.get(index).copied()))
-                })
-                .collect::<Vec<_>>()
-        };
+        if let Some(resolved) = self.resolved_calls.get(&expression) {
+            return self.resolved_callee_shape(Some(expression), resolved);
+        }
+        let operator = SyntheticOperatorCall::ALL.iter().find_map(|&convention| {
+            self.resolved_operator_calls
+                .get(&(expression, convention))
+                .filter(|selected| selected.suspends())
+        });
+        if let Some(selected) = operator {
+            return self.resolved_callee_shape(Some(expression), selected);
+        }
         let mut shape = CalleeShape {
             extension: None,
             context: Vec::new(),
             dispatch: None,
         };
-        if let Some(resolved) = self.resolved_calls.get(&expression) {
-            if !resolved.suspends() {
-                return None;
-            }
-            match resolved {
-                ResolvedCall::Member(_) | ResolvedCall::Companion(_) => {}
-                ResolvedCall::TopLevel(call) => {
-                    shape.context = filled(&call.context_args, &call.callable.params);
-                }
-                ResolvedCall::Extension(call) => {
-                    shape.extension = Some(call.receiver);
-                    shape.context = filled(&call.context_args, &call.callable.params);
-                }
-                ResolvedCall::MemberExtension {
-                    dispatch_receiver,
-                    extension_receiver,
-                    context_args,
-                    params,
-                    ..
-                } => {
-                    shape.dispatch = Some(dispatch_receiver.clone());
-                    shape.extension = Some(*extension_receiver);
-                    shape.context = filled(context_args, params);
-                }
-                // A local extension function declares the receiver it was selected with.
-                ResolvedCall::LocalFunction(local) => {
-                    if matches!(self.file.stmt(local.stmt_id), Stmt::LocalFun(f) if f.receiver.is_some())
-                    {
-                        shape.extension = match self.stmt_lowers.get(&local.stmt_id) {
-                            Some(StmtLowering::LocalFunction(info)) => info.receiver,
-                            _ => None,
-                        };
-                    }
-                }
-            }
-            if let Some(arguments) = self.context_args.get(&expression) {
-                shape
-                    .context
-                    .extend(arguments.iter().map(|argument| (argument.clone(), None)));
-            }
-            return Some(shape);
-        }
         match self.expr_lowers.get(&expression)? {
             ExprLowering::ReceiverFnInvoke {
                 suspend: true,
@@ -341,8 +369,75 @@ impl Checker<'_> {
                 }
                 Some(shape)
             }
+            ExprLowering::Invoke {
+                kind: InvokeKind::Operator { target, .. },
+                ..
+            } => self.resolved_callee_shape(Some(expression), target),
             _ => None,
         }
+    }
+
+    /// The receivers the already selected callee `resolved` declares, when it suspends.
+    fn resolved_callee_shape(
+        &self,
+        expression: Option<ExprId>,
+        resolved: &ResolvedCall,
+    ) -> Option<CalleeShape> {
+        let filled = |context: &[Option<ResolvedContextArgument>], declared: &[Ty]| {
+            context
+                .iter()
+                .enumerate()
+                .filter_map(|(index, argument)| {
+                    let argument = argument.clone()?;
+                    Some((argument, declared.get(index).copied()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut shape = CalleeShape {
+            extension: None,
+            context: Vec::new(),
+            dispatch: None,
+        };
+        if !resolved.suspends() {
+            return None;
+        }
+        match resolved {
+            ResolvedCall::Member(_) | ResolvedCall::Companion(_) => {}
+            ResolvedCall::TopLevel(call) => {
+                shape.context = filled(&call.context_args, &call.callable.params);
+            }
+            ResolvedCall::Extension(call) => {
+                shape.extension = Some(call.receiver);
+                shape.context = filled(&call.context_args, &call.callable.params);
+            }
+            ResolvedCall::MemberExtension {
+                dispatch_receiver,
+                extension_receiver,
+                context_args,
+                params,
+                ..
+            } => {
+                shape.dispatch = Some(dispatch_receiver.clone());
+                shape.extension = Some(*extension_receiver);
+                shape.context = filled(context_args, params);
+            }
+            // A local extension function declares the receiver it was selected with.
+            ResolvedCall::LocalFunction(local) => {
+                if matches!(self.file.stmt(local.stmt_id), Stmt::LocalFun(f) if f.receiver.is_some())
+                {
+                    shape.extension = match self.stmt_lowers.get(&local.stmt_id) {
+                        Some(StmtLowering::LocalFunction(info)) => info.receiver,
+                        _ => None,
+                    };
+                }
+            }
+        }
+        if let Some(arguments) = expression.and_then(|at| self.context_args.get(&at)) {
+            shape
+                .context
+                .extend(arguments.iter().map(|argument| (argument.clone(), None)));
+        }
+        Some(shape)
     }
 
     /// Whether a suspend call recorded as `used` is one a restricted scope forbids, given the
@@ -362,14 +457,14 @@ impl Checker<'_> {
             ) => expression == *lambda,
             _ => false,
         };
-        // The innermost class's `this` is a function's dispatch receiver.
+        // The innermost class's `this` is a member function's dispatch receiver.
         let dispatch = match body {
-            SuspendBody::Function(_) => used
+            SuspendBody::Function(declared) if !declared.local => used
                 .tower
                 .iter()
                 .map(|(value, _)| *value)
                 .find(|value| matches!(value, ReceiverValue::Class(_))),
-            SuspendBody::Lambda(_) => None,
+            SuspendBody::Function(_) | SuspendBody::Lambda(_) => None,
         };
         let foreign = used.receivers.iter().any(|receiver| {
             self.restricts_suspension(receiver.ty)
@@ -403,6 +498,12 @@ impl Checker<'_> {
         while let Some(ty) = pending.pop() {
             let ty = ty.non_null();
             if !seen.insert(ty) {
+                continue;
+            }
+            // The bounds of a type parameter are not among its projected supertypes.
+            if let TyKind::TyParam(name, bound) | TyKind::Var(name, bound) = ty.kind() {
+                pending.push(bound);
+                pending.extend(self.declared_tparam_bounds(&name));
                 continue;
             }
             if let TyKind::Obj(classifier, _) = ty.kind() {
