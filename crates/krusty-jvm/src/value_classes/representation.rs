@@ -274,7 +274,15 @@ pub(super) fn boxed_vc(t: &Ty, under: &Under) -> Option<TypeName> {
 pub(super) fn repr_of_ty(t: &Ty, under: &Under) -> super::Repr {
     // A type parameter bounded by a value class is that class's own occurrence.
     let t = super::member_names::value_class_bound_occurrence(*t, under);
-    if let Some(fq_name) = t.non_null().obj_internal() {
+    let value = t.non_null();
+    // A built-in unsigned type is a scalar to the frontend, and names its class only this way.
+    let class = value.obj_internal().or_else(|| {
+        value
+            .is_unsigned()
+            .then(|| value.kotlin_class_internal())
+            .flatten()
+    });
+    if let Some(fq_name) = class {
         let nullable = t.is_nullable();
         if under.contains_key(&fq_name) {
             return if nullable && nullable_is_boxed(fq_name, under) {
