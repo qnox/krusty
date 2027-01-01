@@ -3097,94 +3097,24 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         .into_iter()
                         .map(|(_, _, call_sig)| call_sig)
                         .collect();
-                    let primary_constructor_declaration = compact_headers.and_then(|headers| {
-                        streamed_constructor_declaration(headers, compact_classifier?.id, 0)
-                    });
-                    let secondary_constructor_declarations: Vec<Option<crate::fir::DeclarationId>> =
-                        c.secondary_ctors
-                            .iter()
-                            .enumerate()
-                            .map(|(index, _)| {
-                                compact_headers.and_then(|headers| {
-                                    streamed_constructor_declaration(
-                                        headers,
-                                        compact_classifier?.id,
-                                        u32::try_from(index + 1)
-                                            .expect("too many secondary constructors"),
-                                    )
-                                })
-                            })
-                            .collect();
-                    let primary_constructor_annotations =
-                        match (compact_headers, primary_constructor_declaration) {
-                            (Some(headers), Some(declaration)) => {
-                                streamed_resolved_declaration_annotations(
-                                    headers,
-                                    declaration,
-                                    &table.resolved_annotations,
-                                )
-                            }
-                            _ => c
-                                .primary_ctor_annotations
-                                .iter()
-                                .flatten()
-                                .filter_map(|annotation| {
-                                    table.resolved_annotation(i as u32, annotation)
-                                })
-                                .collect(),
-                        };
-                    let secondary_constructor_annotations = match compact_headers {
-                        Some(headers) => secondary_constructor_declarations
-                            .iter()
-                            .map(|declaration| {
-                                compact_declaration_annotation_identities(
-                                    headers,
-                                    *declaration,
-                                    &table.resolved_annotations,
-                                )
-                            })
-                            .collect(),
-                        None => c
-                            .secondary_ctors
-                            .iter()
-                            .map(|constructor| {
-                                constructor
-                                    .annotations
-                                    .iter()
-                                    .filter_map(|annotation| {
-                                        table.resolved_annotation(i as u32, annotation)
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
-                            .collect(),
-                    };
+                    let ClassConstructorMetadata {
+                        primary_declaration: primary_constructor_declaration,
+                        secondary_declarations: secondary_constructor_declarations,
+                        primary_annotations: primary_constructor_annotations,
+                        secondary_annotations: secondary_constructor_annotations,
+                        primary_implicit: primary_constructor_implicit,
+                        primary_visibility: primary_constructor_visibility,
+                        secondary_visibilities: secondary_constructor_visibilities,
+                    } = collect_class_constructor_metadata(
+                        c,
+                        i as u32,
+                        compact_headers,
+                        compact_classifier.map(|declaration| declaration.id),
+                        &table,
+                    );
                     // `inner_of` is the semantic enclosing receiver, not necessarily the lexical name
                     // prefix. They differ for an inner class declared in an enum-entry body:
                     // `E.ENTRY.Inner` is named `E$ENTRY$Inner` but captures an `E` value.
-                    let primary_constructor_implicit = c.primary_ctor_annotations.is_some()
-                        && c.primary_constructor_signature_span.is_none();
-                    let primary_constructor_visibility = if c.is_enum()
-                        && c.primary_ctor_modifiers.visibility_span.is_none()
-                    {
-                        Visibility::Private
-                    } else if c.is_sealed() && c.primary_ctor_modifiers.visibility_span.is_none() {
-                        Visibility::Protected
-                    } else {
-                        c.primary_ctor_modifiers.visibility
-                    };
-                    let secondary_constructor_visibilities = c
-                        .secondary_ctors
-                        .iter()
-                        .map(|constructor| {
-                            if c.is_enum() && !constructor.visibility_written {
-                                Visibility::Private
-                            } else if c.is_sealed() && !constructor.visibility_written {
-                                Visibility::Protected
-                            } else {
-                                constructor.visibility
-                            }
-                        })
-                        .collect();
                     let inner_of_ref = c.inner_of.as_deref().and_then(|outer| {
                         projected_enclosing_classifier_identity(
                             file,
