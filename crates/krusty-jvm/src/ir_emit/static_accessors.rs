@@ -768,6 +768,9 @@ pub(super) fn plan(
         .collect::<HashSet<_>>();
     let classes_in_lifted_lambdas = classes_declared_in_lifted_lambdas(ir);
     let mut lifted_uses: HashSet<usize> = HashSet::default();
+    // kotlinc moves a class's initializers into its constructor, and the classes they declare are
+    // lifted after the class's members, so their uses come after every use the members make.
+    let mut initializer_declared_uses: HashSet<usize> = HashSet::default();
     let lifted_order = {
         let mut lifted: Vec<u32> = ir.lifted_functions.keys().copied().collect();
         lifted.sort_unstable();
@@ -834,6 +837,14 @@ pub(super) fn plan(
                         body_exports_private_access(ir, &exporting_private_access, root),
                         &mut uses,
                     );
+                    if context.class.is_some_and(|class| {
+                        matches!(
+                            ir.classes[class].enclosure,
+                            Some(krusty::ir::IrEnclosure::ClassInitializer(_))
+                        )
+                    }) {
+                        initializer_declared_uses.extend(first_use..uses.len());
+                    }
                     if facade_context {
                         facade_functions.extend(first_use..uses.len());
                     }
@@ -915,6 +926,7 @@ pub(super) fn plan(
         (
             facade_functions.contains(index),
             lifted_uses.contains(index) || lifted_rank.contains_key(index),
+            initializer_declared_uses.contains(index),
             found.line,
             !leading.contains(index),
             lifted_rank.get(index).copied(),
@@ -1250,7 +1262,8 @@ impl Walk<'_> {
         uses: &mut Vec<Use>,
     ) {
         let ir = self.ir;
-        // Post-order: an operand's use precedes the use of the call or store consuming it.
+        // Pre-order: a call's use precedes the uses of its receiver and arguments; a store
+        // discovers its target after its receiver and before its value.
         let mut crossinline = crate::inline_parameters::CrossinlineBodies::default();
         let mut stack = vec![(root, line, false, export_private)];
         while let Some((expression, inherited, expanded, export_private)) = stack.pop() {
@@ -1281,7 +1294,9 @@ impl Walk<'_> {
                         stack.push((expression, inherited, true, export_private));
                     }
                     _ => {
-                        stack.push((expression, inherited, true, export_private));
+                        // kotlinc creates a call's accessor when it visits the call, before the
+                        // accessors of its receiver and arguments.
+                        let consumer = (expression, inherited, true, export_private);
                         // A lambda the callee does not inline becomes a method of its own, whose
                         // body is a root of the class: its uses are collected there, in the
                         // order kotlinc visits lifted lambdas, not where the literal is written.
@@ -1301,6 +1316,7 @@ impl Walk<'_> {
                                 .filter(|(child, _)| Some(*child) != lifted_body)
                                 .map(|(child, exports)| (child, line, false, exports)),
                         );
+                        stack.push(consumer);
                     }
                 }
                 continue;

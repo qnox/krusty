@@ -113,6 +113,25 @@ impl Emitter<'_> {
     /// where kotlinc places it, instead of once after the join: `expression` itself, or the value
     /// of the blocks that scope its temporaries (an elvis's checked receiver).
     pub(super) fn conditional_distributing_to(&self, expression: u32, target: Ty) -> Option<u32> {
+        self.distribution_candidate(expression, target, false)
+    }
+
+    /// [`Self::conditional_distributing_to`] for a conversion the flow proved at the conditional
+    /// itself (`val n: Number = if (c) 1 else 2L`), which kotlinc completes at the declared type:
+    /// a scalar join boxes in each branch, into the wrapper (`Int?`) or a supertype of it
+    /// (`Number`, `Comparable<Int>`), never into `Any`, which leaves the one box after the join.
+    /// A conversion that only consumes the conditional's joined value (a call argument) boxes it
+    /// once after the join.
+    pub(super) fn flow_cast_distributing_to(&self, expression: u32, target: Ty) -> Option<u32> {
+        self.distribution_candidate(expression, target, true)
+    }
+
+    fn distribution_candidate(
+        &self,
+        expression: u32,
+        target: Ty,
+        scalar_joins: bool,
+    ) -> Option<u32> {
         let mut conditional = expression;
         while let IrExpr::Block {
             value: Some(value), ..
@@ -129,9 +148,23 @@ impl Emitter<'_> {
         }
         (matches!(self.ir.expr(conditional), IrExpr::When { .. })
             && !self.erased_results.contains(&conditional)
-            && self.when_value_ty(conditional).is_reference()
-            && target.is_reference())
+            && target.is_reference()
+            && (self.when_value_ty(conditional).is_reference()
+                || (scalar_joins
+                    && self.when_value_ty(conditional).is_jvm_scalar()
+                    && !crate::ir_emit::declaration_types::jvm_is_erased_top(target))))
         .then_some(conditional)
+    }
+
+    /// The type a branch's value has when its conversion to the join's consumer is written: a
+    /// scalar branch was boxed into its wrapper, and any other keeps the join's type.
+    pub(super) fn distributed_branch_source(&self, body: u32, joined: Ty) -> Ty {
+        let value = self.value_ty(body);
+        if value.is_jvm_scalar() {
+            value.boxed_ref().unwrap_or(joined)
+        } else {
+            joined
+        }
     }
 
     /// Emit `expression` for a consumer that converts it to `expected`. A conditional's branches
@@ -477,7 +510,13 @@ impl Emitter<'_> {
             return;
         }
         // A no-`else` or `Unit` `when` is a statement, so nothing reaches the stack at `end`.
-        let result_ty = self.when_value_ty(expression);
+        let mut result_ty = self.when_value_ty(expression);
+        if result_ty.is_jvm_scalar() && !discarded {
+            if let Some(&target) = self.branch_casts.get(&expression) {
+                // The branches box into the consumer's reference type, so the join holds it.
+                result_ty = target;
+            }
+        }
         let is_stmt =
             (!has_else && exhaustive_result.is_none()) || result_ty == Ty::Unit || discarded;
         let enclosing_terminal_target = self.terminal_statement_target.take();
@@ -527,6 +566,11 @@ impl Emitter<'_> {
             if !has_else && exhaustive_result.is_some() {
                 plan.no_branch_matched = Some(self.ir.whens.source_lines.get(&expression).copied());
             }
+            let switch_cast = if is_stmt {
+                None
+            } else {
+                self.branch_casts.remove(&expression)
+            };
             self.emit_switch(
                 &plan,
                 coerces_to_unit,
@@ -537,13 +581,14 @@ impl Emitter<'_> {
                     end,
                     terminal_target,
                 )
-                .discarding_join(keeps_value),
+                .discarding_join(keeps_value)
+                .casting_branches(switch_cast),
                 code,
             );
             if terminal_target.is_none() {
                 land_joined_value(is_stmt, &entry_stack, result_ty, code);
             }
-            discard_joined_value(keeps_value, result_ty, code);
+            self.drop_joined_value(branches, keeps_value, result_ty, code);
             return;
         }
         // kotlinc's `visitWhen` marks a source `when`'s own line and writes a `nop` on it before
@@ -653,7 +698,42 @@ impl Emitter<'_> {
         }
         self.bind(end, code);
         land_joined_value(is_stmt, &entry_stack, result_ty, code);
+        self.drop_joined_value(branches, keeps_value, result_ty, code);
+    }
+
+    /// Pop a discarded `when`'s joined value. It is the last branch's value that reaches the join,
+    /// whose line is the one kotlinc gives a later block-result check.
+    fn drop_joined_value(
+        &mut self,
+        branches: &[(Option<u32>, u32)],
+        keeps_value: bool,
+        result_ty: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        if keeps_value && !code.is_dead() {
+            let last = branches
+                .iter()
+                .rev()
+                .find(|(_, body)| !self.diverges(*body));
+            if let Some((_, last)) = last {
+                let line = self
+                    .ir
+                    .source_line(*last)
+                    .filter(|&line| line != 0)
+                    .map(|line| self.mapped_expression_line(*last, line));
+                self.operand_lines.discarded_values.dropped(line);
+            }
+        }
         discard_joined_value(keeps_value, result_ty, code);
+    }
+
+    /// The value class an arm's non-null value is an instance of.
+    fn non_null_value_class_arm(&self, body: u32) -> Option<TypeName> {
+        let logical = self.ir.logical_type(body)?;
+        if logical.is_nullable() || !self.is_value_class_ty(&logical) {
+            return None;
+        }
+        logical.obj_internal()
     }
 
     /// Emit one arm at the `when`'s join, answering whether it diverges. Statement emission handles
@@ -667,11 +747,35 @@ impl Emitter<'_> {
         (result_ty, branch_cast, uncast_smart_casts): (Ty, Option<Ty>, bool),
         code: &mut CodeBuilder,
     ) -> bool {
+        // Only a join the arms meet at an erased `Object` (an arm that is not the value class): two arms
+        // of the same value class keep the carrier join and its own discard.
+        let value_class_owner = if discarded_join
+            && branch_cast.is_none()
+            && !is_stmt
+            && crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
+        {
+            self.non_null_value_class_arm(body)
+        } else {
+            None
+        };
         if is_stmt {
             self.emit(body, code);
             self.discarding_diverges(body)
         } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
             self.diverges(body)
+        } else if let Some(owner) = value_class_owner {
+            // A discarded conditional's branch is coerced to `Unit` where it is produced, which
+            // boxes a value class result before it is dropped.
+            self.emit_value(body, code);
+            let diverges = self.diverges(body);
+            let carrier = self.value_ty(body);
+            // An arm already at its value class (boxed into a sealed join) has nothing to box.
+            if !diverges && carrier.non_null().obj_internal() != Some(owner) {
+                super::value_class_adapters::emit_value_class_box_adapter(
+                    self.cw, code, owner, carrier, false,
+                );
+            }
+            diverges
         } else if let Some(target) = branch_cast.filter(|target| {
             matches!(
                 self.erased_reference_result(body),
@@ -760,13 +864,34 @@ impl Emitter<'_> {
                 self.adapt_physical_operand_for(body, source, target, code);
                 return self.diverges(body);
             }
-            self.adapt_physical_operand_for(body, source, result_ty, code);
+            // A branch whose conversion to the consumer is written here converts straight from its
+            // own type: kotlinc has no step to the join's type between a reference and its
+            // consumer's, whose cast would only name a supertype of both.
+            // A consumer at the erased top (a suspend body's result) is written no conversion: the
+            // arm still converts to the join.
+            let own_type = branch_cast.is_some_and(|target| {
+                !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&target))
+            }) && source.is_reference()
+                && result_ty.is_reference();
+            let arm_ty = if own_type { source } else { result_ty };
+            self.adapt_physical_operand_for(body, source, arm_ty, code);
             self.cast_reified_branch(body, result_ty, code);
             let diverges = self.diverges(body);
-            if let (Some(target), false) = (branch_cast, diverges) {
+            // From its own type a branch already is the consumer's where that type names it, as a
+            // value class's box does for an interface it implements.
+            if let (Some(target), false) = (
+                branch_cast.filter(|&target| {
+                    !own_type
+                        || matches!(
+                            self.reference_coercion(arm_ty, target),
+                            operand_representation::ReferenceCoercion::Cast(_)
+                        )
+                }),
+                diverges,
+            ) {
                 implicit_reference_coercion::emit(
                     self.ir.expr(body),
-                    result_ty,
+                    self.distributed_branch_source(body, arm_ty),
                     target,
                     None,
                     self.cw,

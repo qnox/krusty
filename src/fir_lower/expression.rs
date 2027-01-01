@@ -389,7 +389,7 @@ impl BodyLowering<'_> {
                 if self.body.is_enhanced_result(expression_id) {
                     self.ir.mark_enhanced_value(lowered);
                 }
-                let declared_result = if let Some(forwarder_id) = call.delegated_forwarder {
+                let declared_result = if let Some(forwarder_id) = call.dispatched_forwarder() {
                     self.index
                         .delegated_function(forwarder_id)
                         .map(|function| function.call.result.get())
@@ -1846,18 +1846,22 @@ impl BodyLowering<'_> {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
             | FirConversionKind::NumericClassConversion { to } => {
-                // A platform receiver is read as its own primitive first, so kotlinc unboxes a
-                // `Double!` with `doubleValue()` whatever it converts to.
+                // Unbox a platform receiver or scalar-bounded parameter to its scalar first.
                 let receiver = source_type.platform_lower_bound();
+                let scalar = source_type.through_scalar_bound();
                 let operand = if source_type.is_platform_nullable()
                     && receiver.is_jvm_scalar()
                     && receiver != to.get()
                 {
                     self.lower_numeric_conversion(expression, receiver)
                 } else {
-                    expression
+                    self.coerce_to_declared(expression, source_type, scalar)
                 };
-                self.lower_numeric_conversion(operand, to.get())
+                if scalar != source_type && scalar == to.get() {
+                    operand
+                } else {
+                    self.lower_numeric_conversion(operand, to.get())
+                }
             }
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit

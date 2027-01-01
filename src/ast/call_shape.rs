@@ -4,9 +4,19 @@ impl File {
     /// Function literals and callable references await a selected callable shape. Class literals
     /// are ordinary values; the parser records their syntax separately from backticked `class`.
     pub(crate) fn is_callable_syntax(&self, expression: ExprId) -> bool {
-        matches!(self.expr(expression), Expr::Lambda { .. })
+        self.yields_lambda_literal(expression)
             || (matches!(self.expr(expression), Expr::CallableRef { .. })
                 && !self.class_literal_references.contains(&expression.0))
+    }
+
+    /// Whether `expression` is a lambda literal or can produce one as the value of a conditional.
+    /// Its parameter has to shape it, so it contributes no input evidence before selection.
+    pub(crate) fn yields_lambda_literal(&self, expression: ExprId) -> bool {
+        let mut values = Vec::new();
+        terminal_value_expressions(self, expression, &|_| true, &mut values);
+        values
+            .into_iter()
+            .any(|value| matches!(self.expr(value), Expr::Lambda { .. }))
     }
 }
 

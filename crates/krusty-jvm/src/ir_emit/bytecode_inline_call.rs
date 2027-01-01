@@ -1228,6 +1228,7 @@ impl Emitter<'_> {
             .ir
             .inline_copy_provenance(call_expression)
             .map_or(0, <[_]>::len);
+        self.map_reified_argument_classes(reified);
         let mut lines = CallLines {
             emitter: self,
             body,
@@ -1816,7 +1817,7 @@ impl Emitter<'_> {
 
     /// Whether `argument` is the continuation this emission reads from its own local, rather than
     /// a fake continuation or one the CPS pass bound to a value.
-    fn reads_continuation_local(&self, argument: u32) -> bool {
+    pub(super) fn reads_continuation_local(&self, argument: u32) -> bool {
         matches!(self.ir.expr(argument), IrExpr::CurrentContinuation)
             && self.continuation_slot.is_some()
             && !self.is_fake_continuation(argument)
@@ -2199,6 +2200,24 @@ impl Emitter<'_> {
         for (start, _, length, slot, name, desc) in resumed {
             code.add_local_entry(start, length, slot, &name, &desc);
         }
+    }
+
+    /// kotlinc maps each reified type argument through its type mapper when it expands the call,
+    /// so a nested class an argument names gets its `InnerClasses` row even though the only
+    /// constant naming it is the copied body's specialized `ldc`.
+    fn map_reified_argument_classes(
+        &mut self,
+        reified: &krusty::jvm::reified_arguments::ReifiedArguments,
+    ) {
+        let outer = self.cw.set_copying(false);
+        for argument in reified.classes.values() {
+            if let krusty::jvm::reified_arguments::ReifiedArgument::Class { internal, .. } =
+                argument
+            {
+                self.cw.class_ref(internal);
+            }
+        }
+        self.cw.set_copying(outer);
     }
 
     fn write_inlined_instruction(&mut self, insn: &Insn, labels: &[Label], code: &mut CodeBuilder) {

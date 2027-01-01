@@ -688,7 +688,7 @@ impl<'a> super::Checker<'a> {
         let gm = GenericMethod {
             signature,
             params: member.params.clone(),
-            param_names: member.call_sig.param_names.clone(),
+            param_names: member.call_sig.param_names.to_vec(),
         };
         let has_symbolic_signature =
             gm.signature.params.iter().any(|parameter| {

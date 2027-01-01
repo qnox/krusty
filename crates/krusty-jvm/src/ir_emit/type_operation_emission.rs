@@ -45,6 +45,36 @@ struct TypeOperation<'a> {
     internal: &'a str,
 }
 impl Emitter<'_> {
+    /// The operand of a reified type operation and the marker a later expansion rewrites. The
+    /// marker and the operation take a reference: a scalar operand is boxed first, as kotlinc's
+    /// `-value as T` boxes the negated `Double`.
+    pub(super) fn emit_reified_operation_marker(
+        &mut self,
+        arg: ExprId,
+        mode: i32,
+        name: &str,
+        code: &mut CodeBuilder,
+    ) {
+        self.emit_value(arg, code);
+        let physical = self.value_ty(arg);
+        if physical.is_jvm_scalar() {
+            let semantic = self.ir.logical_type(arg).unwrap_or(physical);
+            super::box_prim_free(
+                self.cw,
+                code,
+                super::semantic_scalar_adapter(semantic, physical),
+            );
+        }
+        code.push_int(mode, self.cw);
+        code.push_string(name, self.cw);
+        let marker = self.cw.methodref(
+            "kotlin/jvm/internal/Intrinsics",
+            "reifiedOperationMarker",
+            "(ILjava/lang/String;)V",
+        );
+        code.invokestatic(marker, 2, 0);
+    }
+
     pub(super) fn emit_type_operation(
         &mut self,
         expression: ExprId,
@@ -184,11 +214,27 @@ impl Emitter<'_> {
         {
             return;
         }
-        let distributed_to = (op == IrTypeOp::ImplicitCoercion)
+        // A conditional's value that the flow proved to be its branches' common bound
+        // (`val n: Number = if (c) 1 else 2L`) is converted where each branch produces it, as an
+        // implicit coercion is. A written `as` is not.
+        let flow_cast = op == IrTypeOp::Cast
+            && !self.ir.written_casts.contains(&expression)
+            && matches!(
+                self.ir.expr(expression),
+                IrExpr::TypeOp {
+                    flow_proven: true,
+                    ..
+                }
+            );
+        let distributed_to = (op == IrTypeOp::ImplicitCoercion || flow_cast)
             .then(|| {
                 let target = ir_ty_to_jvm(&stored_value_ty(type_operand));
-                self.conditional_distributing_to(arg, target)
-                    .map(|conditional| (conditional, target))
+                if flow_cast {
+                    self.flow_cast_distributing_to(arg, target)
+                } else {
+                    self.conditional_distributing_to(arg, target)
+                }
+                .map(|conditional| (conditional, target))
             })
             .flatten();
         if let Some((conditional, target)) = distributed_to {
@@ -298,6 +344,10 @@ impl Emitter<'_> {
                 self.emit_instance_check(internal, type_operand, code);
                 self.emit_negated_instance_result(code);
             }
+            IrTypeOp::Cast
+                if distributed_to.is_some_and(|(conditional, _)| {
+                    self.branch_casts.remove(&conditional).is_none()
+                }) => {}
             IrTypeOp::Cast => {
                 // kotlinc writes a `checkcast` for every cast and then deletes the ones whose
                 // operand already has exactly the target's JVM type (an erasure-narrowing tag
