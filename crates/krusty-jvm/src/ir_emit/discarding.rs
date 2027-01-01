@@ -143,7 +143,7 @@ impl Emitter<'_> {
                         // returns by, ahead of the `nop` the return owes it.
                         let on_jump = owned
                             && self
-                                .expression_start_line(expression, code)
+                                .expression_start_line(expression)
                                 .is_some_and(|line| code.mark_line_on_trailing_jump(line));
                         if !on_jump {
                             self.mark_expression_start(expression, code);
@@ -332,6 +332,18 @@ impl Emitter<'_> {
                     self.emit_discarded_comparison(expression, code);
                     return;
                 }
+                // A smart cast is kotlinc's implicit cast, which a discarded value never
+                // materializes: only the operand's own effects remain.
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::Cast,
+                    flow_proven: true,
+                    ..
+                } if self.implicit_reference_cast_operand(expression).is_some() => {
+                    if let Some(operand) = self.implicit_reference_cast_operand(expression) {
+                        self.emit_discarding(operand, code);
+                    }
+                    return;
+                }
                 IrExpr::TypeOp {
                     op: krusty::ir::IrTypeOp::NotInstanceOf,
                     arg,
@@ -370,6 +382,9 @@ impl Emitter<'_> {
                 }
                 _ => {}
             }
+        }
+        if self.emit_discarded_reference_read(expression, node, code) {
+            return;
         }
         if self.emit_discarded_boxed_call(expression, node, code) {
             return;
@@ -527,6 +542,67 @@ impl Emitter<'_> {
             return;
         }
         self.emit_discarding(operand, code);
+    }
+
+    /// A value the JVM holds as a reference is dropped as that reference: an unboxing exists only
+    /// for a consumer. An array element stays its wrapper, `!!` checks a generic call's erased
+    /// result, and a cast checks and casts without unboxing. `false`, having emitted nothing, for
+    /// anything else.
+    fn emit_discarded_reference_read(
+        &mut self,
+        expression: u32,
+        node: &IrExpr,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        if self.machine_suspensions.contains_key(&expression)
+            || self.transformed_result(expression).is_some()
+        {
+            return false;
+        }
+        if self.emit_retained_array_element(expression, code).is_some() {
+            code.pop();
+            return true;
+        }
+        match node {
+            IrExpr::NotNullAssert {
+                operand,
+                check: krusty::ir::NullCheck::Source,
+            } => {
+                let Some(call) = self.scalar_read_of_erased_call(*operand) else {
+                    return false;
+                };
+                self.emit_value(call, code);
+                code.dup();
+                let check = self.cw.methodref(
+                    "kotlin/jvm/internal/Intrinsics",
+                    "checkNotNull",
+                    "(Ljava/lang/Object;)V",
+                );
+                code.invokestatic(check, 1, 0);
+                code.pop();
+                true
+            }
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::CastNonNull,
+                ..
+            } if self.value_ty(expression).is_jvm_scalar() => {
+                let before = code.stack_height();
+                let inserted = self.erased_results.insert(expression);
+                self.emit_value(expression, code);
+                if inserted {
+                    self.erased_results.remove(&expression);
+                }
+                if !self.diverges(expression) && !code.is_dead() {
+                    match code.stack_height() - before {
+                        2 => code.pop2(),
+                        1 => code.pop(),
+                        _ => {}
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Kotlin's polymorphic signature lowering propagates a discarded result through its

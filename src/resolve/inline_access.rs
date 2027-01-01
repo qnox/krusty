@@ -108,6 +108,9 @@ impl Checker<'_> {
             let Some(class) = self.resolver().classifier(enclosing) else {
                 return false;
             };
+            if self.is_enum_entry_class(class.stable_declaration) {
+                return false;
+            }
             match class.access {
                 crate::libraries::ClassifierAccess::Public
                 | crate::libraries::ClassifierAccess::Protected => true,
@@ -124,14 +127,6 @@ impl Checker<'_> {
     /// Whether the class whose body is being checked is public API: not anonymous, not an enum
     /// entry body, and not private or package-private.
     fn innermost_class_is_public_api(&self) -> bool {
-        // An enum entry body is an anonymous subclass; its label sits above the enum's own.
-        if self
-            .this_labels
-            .last()
-            .is_some_and(|(_, ty, _, _)| self.enum_entry_supertype(*ty).is_some())
-        {
-            return false;
-        }
         let Some(internal) = self
             .this_labels
             .iter()
@@ -147,6 +142,9 @@ impl Checker<'_> {
         let Some(class) = self.resolver().classifier(internal) else {
             return false;
         };
+        if self.is_enum_entry_class(class.stable_declaration) {
+            return false;
+        }
         match class.access {
             crate::libraries::ClassifierAccess::Public
             | crate::libraries::ClassifierAccess::Protected => true,
@@ -157,6 +155,17 @@ impl Checker<'_> {
             crate::libraries::ClassifierAccess::Private
             | crate::libraries::ClassifierAccess::PackagePrivate => false,
         }
+    }
+
+    /// An enum entry body is an anonymous class, though it is declared under the entry's name.
+    fn is_enum_entry_class(&self, declaration: Option<crate::fir::DeclarationId>) -> bool {
+        declaration
+            .and_then(|declaration| self.resolved_index?.declaration_header(declaration))
+            .is_some_and(|header| {
+                header
+                    .flags
+                    .has(crate::fir::DeclarationFlags::ENUM_ENTRY_CLASS)
+            })
     }
 
     fn enter_inline_body_with(
@@ -281,7 +290,9 @@ impl Checker<'_> {
     /// kotlinc does not yet support a function declared inside an `inline` body. The report spans
     /// the `fun` keyword, which starts the declaration's span.
     pub(super) fn reject_local_function_in_inline_body(&mut self, function: &FunDecl) {
-        if !self.in_inline_body() {
+        if !self.in_inline_body()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
             return;
         }
         let keyword = Span {
@@ -292,6 +303,32 @@ impl Checker<'_> {
             keyword,
             crate::diagnostic_wording::local_function_in_inline(),
         );
+    }
+
+    /// kotlinc does not yet support a class declared inside an `inline` body, nor the member
+    /// functions of that class. Like kotlinc's `CLASS_KEYWORD` locator, a `class` spans its
+    /// `class` keyword while an `interface` (no `class` keyword) spans the whole declaration; each
+    /// member function is reported like a local function.
+    pub(super) fn reject_local_class_in_inline_body(&mut self, class: &ClassDecl) {
+        if !self.in_inline_body()
+            || class.is_singleton()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
+            return;
+        }
+        let span = match class.kind {
+            ClassKind::Class => Span {
+                lo: class.span.lo,
+                hi: class.span.lo + "class".len() as u32,
+            },
+            ClassKind::Interface => class.span,
+            ClassKind::Enum | ClassKind::Annotation => return,
+        };
+        self.diags
+            .report_error(span, crate::diagnostic_wording::local_class_in_inline());
+        for method in &class.methods {
+            self.reject_local_function_in_inline_body(method);
+        }
     }
 
     pub(super) fn in_effective_public_api_inline(&self) -> bool {
