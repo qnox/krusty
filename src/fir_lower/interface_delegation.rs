@@ -634,15 +634,15 @@ pub(super) fn add_function_forwarder(
         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
     let annotations = overridden_annotations(index, overridden)
         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+    let mut hidden = member.hidden;
     if !annotations.is_empty() {
-        ir.function_annotations.insert(
-            function,
-            crate::ir::DeclarationAnnotations::from_resolved(
-                annotations
-                    .iter()
-                    .map(|(application, retention)| (*application, *retention)),
-            ),
+        let forwarded = crate::ir::DeclarationAnnotations::from_resolved(
+            annotations
+                .iter()
+                .map(|(application, retention)| (*application, *retention)),
         );
+        hidden |= forwarded.deprecated_hidden();
+        ir.function_annotations.insert(function, forwarded);
     }
     // The forwarder's status is the shared override rule over the declarations it
     // overrides, read from the published index.
@@ -694,6 +694,9 @@ pub(super) fn add_function_forwarder(
         ));
     if member.call.suspend {
         ir.suspend_funs.push(function);
+    }
+    if hidden {
+        ir.synthetic_methods.insert(function);
     }
     Ok(())
 }
