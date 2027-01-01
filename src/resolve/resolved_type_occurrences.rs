@@ -189,17 +189,7 @@ impl Checker<'_> {
                 )
             })
             .collect::<crate::types::TyParamBindings>();
-        let corrected = checked
-            .iter()
-            .map(|bounds| {
-                bounds
-                    .iter()
-                    .map(|&bound| {
-                        crate::types::ty_with_transitive_param_bounds(bound, &semantic_bounds)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
+        let corrected = super::resolved_bound_view::unfold_declared_bounds(&identities, &checked);
         let mut bound_ordinals = vec![0usize; source_names.len()];
         for (owner, reference) in source_bounds {
             let Some(parameter) = source_names.iter().position(|source| source == owner) else {

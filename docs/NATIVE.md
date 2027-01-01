@@ -83,6 +83,17 @@ every runtime global safe: at most one thread mutates the heap, and every other 
 a recorded point. The aim is Kotlin code running on several cores. That cannot be one change, so the
 runtime is made ready first, and what new runtime code does must not make that harder.
 
+A thread can also leave the lock behind and keep running: an unlocked window (`kt_window_open`,
+`kt_window_poll`, `kt_window_close`). In a window a thread allocates from the chunks it leases
+(`kt_gc_allocate_in_window`) and polls; it never blocks or calls foreign code, and a thread that needs
+either closes the window first. A collection holds the lock, so no thread can open a window during
+it, sets a stop flag and sleeps until every open window has parked at its next poll (or closed). Only a
+poll or a close parks a thread, and neither lies inside an allocation, so every object is complete
+when the world is stopped; the parked thread's stack pointer is recorded and its callee-saved registers
+spilled, which makes its roots those of a thread in a foreign call. Nothing in generated code opens a
+window yet: `tests/native_runtime/unlocked_windows.c` drives it from C threads, since Kotlin code cannot
+run unlocked until the runtime entries it reaches are safe without the lock (`entries.tsv`).
+
 `crates/krusty-native/runtime/state.tsv` lists every mutable global the runtime defines, read from the
 compiled objects (a test fails on a global without a row and on a row without a global). The tag says
 how the global is kept consistent:
@@ -93,6 +104,19 @@ how the global is kept consistent:
 - `world-stopped`: touched only by the collecting thread while every other thread is stopped.
 - `init-once`: written before a second thread exists, constant afterwards.
 - `atomic`: accessed with C11 atomics, the memory order stated where it is used.
+
+A thread that calls foreign code does not unlock the mutator lock: it marks the lock as held by a
+thread that is away. A thread that waits for the lock takes it from an away holder with one
+compare-and-swap, and the holder takes it back on return if nobody did. A waiter also looks for the
+lock for a few microseconds before it sleeps, and the holder wakes no sleeper while one looks. Without
+this every short foreign call (a socket read or write) sleeps and wakes a thread across cores.
+
+A thread inside an initializer that publishes state before it has built it (a singleton, a file's
+properties, a class's statics, enum entries) does not yield the lock at a poll. A foreign call in it
+does release the lock, since the call may wait for another thread. A thread that reads that state
+while the initializer's thread is away waits for the initializer to end, as in Kotlin/Native, where
+only the threads that touch the same declaration wait; the thread inside it reads its own half-built
+state. A read of built state pays one load of `kt_blocked_inits`.
 
 Rules for new runtime code:
 
@@ -111,6 +135,24 @@ Rules for new runtime code:
 7. Nothing waits for a lock while holding a reference the collector must see: wait only where the
    thread has recorded its registers and stack.
 8. Do not rely on "only one thread runs" except through a global tagged `lock`.
+
+### Runtime entries that touch shared state
+
+`crates/krusty-native/runtime/entries.tsv` lists, for every function the runtime exports, how it
+reaches state tagged `lock` or `world-stopped`, directly or through the functions it calls:
+`yields` when it can hand the mutator lock to another thread (it reaches `kt_mutator_lock`) or
+reaches shared state and also calls back into compiled code, as a comparator, `equals`, `toString`
+or a `forEach` lambda does, and that code polls for safepoints; `locked` when it reads or writes
+shared state and does neither; and `allocates` when the only shared state it reaches is the
+allocator (`kt_gc_allocate`), which a program running its threads in parallel
+(`-Xnative-parallel`) protects on its own. Boxing, string and collection operations, and every path
+that raises an exception, are `allocates`: the boxed-value caches are filled once at start, and the
+exception in flight lives in the thread's own block, so neither needs a lock. Such a program takes
+a runtime lock around a `locked` entry and releases it around a callback or a hand-over. The list
+is derived from the compiled objects and `state.tsv`, and a test fails for a function that is
+missing from it or listed with the wrong kind, so a new runtime function cannot be forgotten. Calls
+back are found by disassembling the x86-64 objects (`objdump`) for calls through a pointer; a
+`switch` jump table looks the same, so the list errs towards `yields`.
 
 ## The linker
 
@@ -252,6 +294,14 @@ Which programs depend on a C library at run time follows Go and its cgo mode:
   cgo does. Its threads must then start through `pthread_create`, so that libc has per-thread
   state for C code on every thread. The runtime's thread-start entry is the one switch between the
   two modes.
+- **Loading a library at run time** (`dlopen`, `dlsym`, `dlclose`) is a call only a dynamic loader
+  can serve, so a program that reaches one is dynamic too. The trigger is reachability, as for
+  every C library call: the target's C library facts carry `libc.so.6`, `libpthread.so.0` and
+  `libdl.so.2` (glibc 2.19, the oldest the target supports, keeps `dlopen` and `dlsym` in the last
+  two; newer releases keep them as stubs of the same symbols), and the link imports a name from
+  them only when nothing else defines it. A program that never calls them stays static, and
+  `-ldl` alone changes nothing. The library it loads is the program's own business: it is
+  found by the loader at run time.
 - **macOS and Windows** have no stable system-call ABI, so programs there always import
   `libSystem` or `kernel32` dynamically, as Go programs do.
 

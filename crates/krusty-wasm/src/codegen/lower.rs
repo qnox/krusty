@@ -23,6 +23,7 @@ mod accessor_property_entries;
 pub(super) mod any_members;
 pub(super) mod array_storage;
 mod arrays;
+pub(super) mod associated_objects;
 mod binary_operations;
 use binary_operations::{opcode, Opcode};
 mod boxing;
@@ -30,6 +31,7 @@ mod callable_reference_identity;
 mod char_array_text;
 mod class_literals;
 mod class_statics;
+mod coercions;
 pub(in crate::codegen) use class_statics::FileInitialization;
 mod dependency_exports;
 mod enums;
@@ -403,6 +405,13 @@ pub(super) fn lower_file(
             }
             continue;
         };
+        module.name_function(
+            index,
+            match function.dispatch_receiver {
+                Some(owner) => format!("{}.{}", owner.render(), function.name),
+                None => function.name.to_string(),
+            },
+        );
         if let Some(external) = ir.js_externals.get(&(id as FunId)) {
             if ir.host_imports.contains_key(&(id as FunId)) {
                 return Err("a JavaScript external with a second host declaration".into());
@@ -547,6 +556,7 @@ pub(super) fn lower_file(
     }
     if let Some(classes) = &classes {
         objects::define_class_functions(&context, classes, module, runtime)?;
+        associated_objects::register(&context, module, runtime)?;
         objects::define_module_property_functions(
             &context,
             classes,
@@ -798,6 +808,10 @@ fn expression_type(
         | IrExpr::PropertyWrite { .. }
         | IrExpr::While { .. }
         | IrExpr::InlineFrameMarker
+        // The node leaves nothing on the stack whatever type is recorded beside it, as when an
+        // expanded dependency body records the erased `T` its value stands for; a use that wants
+        // the `Unit` object converts from `Unit`.
+        | IrExpr::UnitInstance
         | IrExpr::Block { value: None, .. } => Ty::Unit,
         IrExpr::Block {
             value: Some(value), ..
@@ -1503,57 +1517,6 @@ impl<'a> Body<'a> {
             .expr_diverges_by(id, &|leaf, _| self.ir.loop_never_exits(leaf))
     }
 
-    /// Convert the value already on the Wasm stack from its emitted declaration type to the type
-    /// the checked use selected. Dependency bodies in particular retain a declaration type
-    /// parameter while an independently analyzed caller sees its concrete substitution.
-    fn coerce_emitted_value(&mut self, source_ty: Ty, target_ty: Ty) -> Result<(), Unsupported> {
-        let source = source_ty;
-        let target = target_ty;
-        let Some(target) = carrier(target)? else {
-            if carrier(source)?.is_some() {
-                self.code.drop_();
-            }
-            return Ok(());
-        };
-        let Some(source) = carrier(source)? else {
-            if source == Ty::Unit && target == REFERENCE {
-                let unit = self.runtime.unit_object(self.module);
-                self.code.global_get(unit);
-                return Ok(());
-            }
-            return Err("a `Unit` value where a value is expected".to_string());
-        };
-        if source == target {
-            // An `Int` stored where a `Byte`, `Short` or `Char` is declared (`b++` on a `Byte`)
-            // wraps to that width. `UByte` and `UShort` keep their low bits on the same carrier.
-            numeric_conversions::fit(&mut self.code, source_ty, target_ty);
-            return Ok(());
-        }
-        if let (ValType::Ref { .. }, ValType::Ref { heap, .. }) = (source, target) {
-            // The frontend checked the value is of the target type: a `String` read as `Any`
-            // needs nothing, and one read back from an `Any` (a smart cast, a type parameter's
-            // value) is cast to the runtime's string.
-            if target != REFERENCE {
-                self.code.ref_cast(true, heap);
-            }
-            return Ok(());
-        }
-        match (source, target) {
-            (ValType::Ref { .. }, _) => return self.unbox(target_ty),
-            (_, ValType::Ref { .. }) if target == REFERENCE => return self.box_value(source_ty),
-            _ => {}
-        }
-        match (rank(source), rank(target)) {
-            (Some(from), Some(to)) if from < to => {
-                numeric_conversions::widen(&mut self.code, source, target);
-                Ok(())
-            }
-            _ => Err(format!(
-                "a value carried as {source:?} where {target:?} is expected"
-            )),
-        }
-    }
-
     /// Emit `id`, leaving its value on the stack when it has one.
     fn expression(&mut self, id: u32) -> Result<(), Unsupported> {
         // The checker recorded the runtime target of a cast to a type parameter. Use it for both
@@ -1568,6 +1531,9 @@ impl<'a> Body<'a> {
             node => node,
         };
         if let Some(result) = self.class_is_instance_expression(&node) {
+            return result;
+        }
+        if let Some(result) = self.associated_object_expression(&node) {
             return result;
         }
         if let Some(result) = self.library_member_expression(id, &node) {
@@ -2291,7 +2257,7 @@ impl<'a> Body<'a> {
                         .type_of(id)?
                         .ok_or("a not-null assertion without a result type")?;
                     self.assert_nonnull_reference(operand, reference)?;
-                    self.unbox(result_ty.non_null())?;
+                    self.unbox_tested(result_ty.non_null())?;
                 } else if let Some(reference @ ValType::Ref { .. }) = operand_carrier {
                     self.assert_nonnull_reference(operand, reference)?;
                 } else {
@@ -2976,6 +2942,7 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::PropertyReference { .. } => "PropertyReference",
         IrCheckedOperation::ForeignStructCall { .. } => "ForeignStructCall",
         IrCheckedOperation::StaticCStructEntry { .. } => "StaticCStructEntry",
+        IrCheckedOperation::IndirectCCall { .. } => "IndirectCCall",
     }
 }
 
