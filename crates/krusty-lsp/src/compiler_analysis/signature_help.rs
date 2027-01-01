@@ -444,7 +444,7 @@ impl SignatureHelpSymbols {
                 {
                     let base = &self.groups[target.0].candidates[target.1];
                     if !base.type_parameters.is_empty() {
-                        Some((resolved.callable.params.clone(), resolved.callable.ret))
+                        Some((resolved.callable.params.to_vec(), resolved.callable.ret))
                     } else {
                         None
                     }

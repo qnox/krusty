@@ -26,6 +26,8 @@ use super::constant_pool_queries::{PoolLookup, Wanted};
 use super::pool_layout::RelaidMethod;
 use super::stack_maps;
 use super::{ClassWriter, CodeBuilder, LvtEntry, MethodInfo, VerifType};
+use crate::jvm::bytecode_passes::coroutines::process_uninitialized_stores;
+use crate::jvm::bytecode_passes::insn_list::EditableMethod;
 use crate::jvm::bytecode_passes::pipeline::{self, Outcome, PassContext};
 use crate::jvm::inline::Insn;
 use crate::jvm::method_node::{ConstantSink, LabelId, MethodNode};
@@ -481,6 +483,20 @@ impl ClassWriter {
             post_coroutine: stage == BodyStage::Transformed,
             kept_for_inlining: stage == BodyStage::KeptForInlining,
         };
+        // kotlinc's mandatory normalization moves a stacked `new`/`dup` down to its constructor
+        // call in every method, after everything that saved a stack; a coroutine state machine has
+        // had it done already.
+        if stage != BodyStage::Transformed {
+            let mut editable = EditableMethod::new(node);
+            if process_uninitialized_stores(&mut editable).is_err() {
+                self.trace_as_emitted(
+                    source,
+                    format_args!("its uninitialized stores cannot be moved"),
+                );
+                return None;
+            }
+            node = editable.finish();
+        }
         let removed_locals = match pipeline::optimize(&mut node, &context) {
             Outcome::Changed { removed_locals } => removed_locals,
             Outcome::Unchanged => return None,

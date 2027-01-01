@@ -917,6 +917,16 @@ impl Backend for CraneliftBackend {
             diags.error(krusty::diag::Span::new(0, 0), message.to_string());
             return Vec::new();
         }
+        if file.kind == krusty::backend::CheckedIrUnitKind::Source
+            && self
+                .entry
+                .for_module(file.module_name)
+                .is_some_and(|entry| entry.selects_suspend_function(&file.ir))
+        {
+            // kotlinc-native has no launcher that could start a coroutine for the program.
+            diags.module_error("entry point can not be a suspend function.");
+            return Vec::new();
+        }
         let plan = match state.planned_units.remove(file.module_name) {
             Some(plan) => plan,
             None => match self.plan_unit(&mut file, state, diags) {
@@ -1068,6 +1078,11 @@ impl Backend for CraneliftBackend {
         }
         for (class, record) in lowered.laid_out {
             state.laid_out.insert(class, record);
+        }
+        for (interface, defaults) in lowered.interface_defaults {
+            state
+                .laid_out
+                .insert_interface_defaults(interface, defaults);
         }
         vec![(format!("{object_stem}.o"), lowered.object)]
     }

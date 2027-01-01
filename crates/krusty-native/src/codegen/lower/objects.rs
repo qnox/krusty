@@ -66,7 +66,9 @@ pub(super) mod ktype {
     /// Nonzero on a descriptor that names a dependency class by identity alone; see the note on
     /// `KType`.
     pub const NOMINAL: u32 = 188;
-    pub const SIZE: usize = 192;
+    /// The `order_kind` word at 192 is the runtime's own to set and stays zero in every descriptor
+    /// emitted here, which is why it has no named offset.
+    pub const SIZE: usize = 200;
 }
 
 const CLASS_NAMES_MEMBER: u32 = 1;
@@ -309,7 +311,7 @@ impl<'a> FileLowering<'a> {
             let published_descriptor =
                 published_descriptor.map(|(symbol, identity)| (identity, symbol));
             // A `Unit` parameter is passed the `Unit` instance in a reference slot.
-            let params: Vec<Ty> = std::iter::once(any())
+            let params: Vec<Ty> = std::iter::once(self.constructor_receiver(class))
                 .chain(
                     constructor_parameters(self.ir, class)
                         .into_iter()
@@ -1055,13 +1057,19 @@ impl<'a> FileLowering<'a> {
                     .ok_or_else(|| "a function bridge slot outside the class table".to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let walk = self.define_walk_members(class, &base)?;
-        let (qualified_name, simple_name, class_names) = self.reflection_names(class);
+        let mut implementations = Vec::new();
         if instantiable {
-            self.record_dependency_implementations(descriptor, &base, class, (&vtable, &itable))?;
+            implementations = self.record_dependency_implementations(
+                descriptor,
+                &base,
+                class,
+                (&vtable, &itable),
+            )?;
         } else if self.exported.contains(&class) {
             self.publish_dependency_bridges(class)?;
         }
+        let walk = self.define_walk_members(class, &base, &implementations)?;
+        let (qualified_name, simple_name, class_names) = self.reflection_names(class);
         self.define_type_descriptor(
             descriptor,
             &base,
@@ -1273,7 +1281,15 @@ impl<'a> FileLowering<'a> {
                                 })?
                             }
                         };
-                        (Some(target), target_params.clone())
+                        // What the parent's constructor carries, as the primary's `super(…)`
+                        // passes it: a captured `var` crosses as its cell.
+                        let parameters = match sibling {
+                            Some(sibling) => {
+                                secondary_constructor_parameters(self.ir, parent, sibling)
+                            }
+                            None => constructor_parameters(self.ir, parent),
+                        };
+                        (Some(target), parameters)
                     }
                     // `kotlin.Any` is the root and declares no state, so `super()` reaching it has
                     // nothing to run — the same reason `define_constructor` calls no parent for a class
@@ -1661,7 +1677,8 @@ impl<'a> FileLowering<'a> {
         let id = self.classes[class as usize]
             .constructor
             .expect("a primary constructor is defined only where one was declared");
-        let mut slots = vec![self.object_type(class)];
+        let on_its_value = self.constructs_on_its_value(class);
+        let mut slots = vec![self.constructor_receiver(class)];
         slots.extend(constructor_parameters(self.ir, class));
         let mut semantic_slots = vec![Ty::obj_name(declaration.fq_name)];
         semantic_slots.extend(declaration.ctor_args.iter().map(|argument| argument.ty));
@@ -1874,7 +1891,7 @@ impl<'a> FileLowering<'a> {
                 };
                 body.write_throwable_base(this, message, cause)?;
             }
-            if !declaration.explicit_param_stores {
+            if !declaration.explicit_param_stores && !on_its_value {
                 let mut next_field = 0;
                 for (index, argument) in declaration.ctor_args.iter().enumerate() {
                     if !argument.is_field {
@@ -2178,24 +2195,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.load_field(object, class, index, ty)
     }
 
-    /// Whether `receiver` is the unboxed occurrence of the selected value class.
-    ///
-    /// Common IR keeps both facts needed here: the node shape gives the physical carrier and the
-    /// checked logical type says whose carrier it is. A constructor is the deliberate exception:
-    /// its `this` is a box being filled and `object_type` records that slot as physical `Any`, so
-    /// it must continue through object storage even when the checked expression names the class.
-    fn unboxed_value_receiver(&self, receiver: u32, classifier: TypeName) -> bool {
-        if !self.file.values.is_value_class(classifier) {
-            return false;
-        }
-        if self.physical_type(receiver) == Some(any()) {
-            return false;
-        }
-        self.checked_type(receiver)
-            .and_then(|ty| self.file.values.unboxed(ty))
-            == Some(classifier)
-    }
-
     /// Load a field, with the throw-if-null a `lateinit` one carries.
     ///
     /// Every path that reads a field goes through here, and there are three: the `GetField` node,
@@ -2332,6 +2331,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: u32,
         value: u32,
     ) -> Result<(), Unsupported> {
+        if self.drops_value_field_store(receiver, class, index, value)? {
+            return Ok(());
+        }
         let Some(object) = self.receiver(receiver)? else {
             return Ok(());
         };
@@ -2481,8 +2483,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        if self.constructs_as_its_value(class, ordinal, enum_base.is_some()) {
-            return self.value_of_construction(class, &arguments, params[0], &name);
+        if ordinal == 0 && enum_base.is_none() {
+            if let Some(value) =
+                self.value_class_construction(class, constructor, &arguments, &params)?
+            {
+                return Ok(value);
+            }
         }
         let object = match (&enum_base, placement) {
             // A constant published before its construction is constructed in place.
