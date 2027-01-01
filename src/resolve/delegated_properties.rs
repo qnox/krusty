@@ -2106,6 +2106,7 @@ impl Checker<'_> {
                                 sam_signatures: vec![None; slots.args.len()],
                                 lambda_result_fits: true,
                                 unreachable_result: false,
+                                context_name_unresolved: false,
                                 discards_reference_result: false,
                             })
                         },

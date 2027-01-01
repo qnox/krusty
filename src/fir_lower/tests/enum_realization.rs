@@ -134,12 +134,12 @@ fn every_use_of_an_enum_of_this_file_is_realized() {
     let color = class(&ir, "Color");
     let shade = class(&ir, "Shade");
     assert_eq!(
-        ir.enum_initializers.get(&color),
-        Some(&function(&ir, "Color$initEntries"))
+        ir.enum_initializers[&color].function,
+        function(&ir, "Color$initEntries")
     );
     assert_eq!(
-        ir.enum_initializers.get(&shade),
-        Some(&function(&ir, "Shade$initEntries"))
+        ir.enum_initializers[&shade].function,
+        function(&ir, "Shade$initEntries")
     );
 }
 

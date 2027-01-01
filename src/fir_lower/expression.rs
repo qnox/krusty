@@ -1291,7 +1291,8 @@ impl BodyLowering<'_> {
                 source,
             } => self.captured_value(*enclosing_depth, *source)?,
             FirExprKind::ClassStorageRead { owner, field } => {
-                self.class_storage_read(*owner, *field)?
+                let read = self.class_storage_read(*owner, *field)?;
+                self.capture_read_at_narrowed_type(read, expression.ty.get())
             }
             FirExprKind::ConstructorCaptureRead {
                 owner,
@@ -1306,7 +1307,12 @@ impl BodyLowering<'_> {
                         holder,
                     })
                 } else {
-                    holder
+                    self.constructor_capture_read_at_narrowed_type(
+                        holder,
+                        *owner,
+                        *field,
+                        expression.ty.get(),
+                    )?
                 }
             }
             FirExprKind::ClassStorageCaptureRead {
@@ -2444,7 +2450,7 @@ impl BodyLowering<'_> {
         Ok(block)
     }
 
-    fn storage_class(
+    pub(super) fn storage_class(
         &self,
         owner: crate::fir::DeclarationId,
     ) -> Result<crate::ir::ClassId, FirLoweringFailure> {
