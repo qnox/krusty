@@ -889,8 +889,9 @@ impl Emitter<'_> {
             let class = self.cast_class_ref(expression, internal);
             code.checkcast(class);
         }
-        // A successful non-null cast to a Kotlin scalar produces its value representation.
-        if jvm_ty.is_jvm_scalar() {
+        // A successful non-null cast to a Kotlin scalar produces its value representation, which
+        // a discarded cast has no consumer for.
+        if jvm_ty.is_jvm_scalar() && !self.erased_results.contains(&expression) {
             unbox_prim_from(
                 self.cw,
                 code,
@@ -1606,11 +1607,14 @@ impl Emitter<'_> {
     }
 
     /// The reference operand beneath every smart cast of `expression` when a consumer materializes
-    /// it into a reference `slot`: [`Self::uncast_for_declared_consumer`] when it is a reference.
-    /// The consumer then emits the single `checkcast` required by `slot` (or none for
-    /// `java/lang/Object` or an identical descriptor).
+    /// it into a reference `slot` of another JVM descriptor: [`Self::uncast_for_declared_consumer`]
+    /// when it is a reference. The consumer then emits the single `checkcast` required by `slot`
+    /// (or none for `java/lang/Object`), while a value already at `slot`'s descriptor keeps its own
+    /// type-operation handling (such as `emit_object_block_result`).
     pub(super) fn reference_slot_operand(&self, expression: ExprId, slot: Ty) -> Option<ExprId> {
-        if !slot.is_reference() {
+        if !slot.is_reference()
+            || krusty::jvm::names::same_type_descriptor(self.value_ty(expression), slot)
+        {
             return None;
         }
         self.uncast_for_declared_consumer(expression)
@@ -1626,6 +1630,9 @@ impl Emitter<'_> {
     /// target: only the cast's `checkcast` is written.
     fn emit_cast_operand(&mut self, operand: ExprId, code: &mut CodeBuilder) -> (Ty, Ty) {
         let operand = self.slot_operand(operand);
+        // A cast checks a generic call's erased result itself, whatever scalar the call was
+        // typed as.
+        let operand = self.scalar_read_of_erased_call(operand).unwrap_or(operand);
         let IrExpr::InvokeFunction { ret, .. } = *self.ir.expr(operand) else {
             return self.emit_type_op_operand(operand, code);
         };
@@ -1657,6 +1664,7 @@ impl Emitter<'_> {
             Some(
                 super::operand_representation::ErasedResult::Suspension
                     | super::operand_representation::ErasedResult::CopiedSuspension { .. }
+                    | super::operand_representation::ErasedResult::BlockSuspension { .. }
                     | super::operand_representation::ErasedResult::BlockValue { .. }
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }
