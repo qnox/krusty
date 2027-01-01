@@ -79,6 +79,15 @@ impl super::Parser<'_> {
         self.lexical_type_parameters.names()
     }
 
+    /// Make `nested` an inner class of `outer`. Hoisting detaches the declaration from the scope
+    /// it was written in. An inner class of a local class still names that scope's type
+    /// parameters, its outer class's among them, so it carries them on its own header as a local
+    /// or anonymous classifier does.
+    pub(super) fn attach_inner_class(&mut self, nested: &mut crate::ast::ClassDecl, outer: &str) {
+        nested.inner_of = Some(outer.to_string());
+        nested.lexical_type_parameter_captures = self.current_lexical_type_params();
+    }
+
     pub(super) fn cut_lexical_type_parameter_scope(&mut self) -> LexicalTypeParameters {
         std::mem::take(&mut self.lexical_type_parameters)
     }

@@ -606,10 +606,8 @@ impl Checker<'_> {
             .args
             .iter()
             .map(|argument| {
-                (!matches!(
-                    self.file.expr(*argument),
-                    Expr::Lambda { .. } | Expr::CallableRef { .. }
-                ))
+                (!(matches!(self.file.expr(*argument), Expr::CallableRef { .. })
+                    || self.file.yields_lambda_literal(*argument)))
                 .then_some(self.expr_types[argument.0 as usize])
             })
             .collect::<Vec<_>>();
@@ -915,7 +913,7 @@ impl Checker<'_> {
             .get(slot)
             .copied()
             .unwrap_or_else(|| constructor_parameter_constraint(expected));
-        let lambda_literal = matches!(self.file.expr(argument), Expr::Lambda { .. });
+        let lambda_literal = self.file.yields_lambda_literal(argument);
         let fits = self.constructor_argument_fits(scope, argument, expected, actual, constraint);
         let mismatch = if (lambda_literal || actual != Ty::Error) && !fits {
             let implicit_integer_coercion = self.implicit_integer_coercion_applies(
@@ -957,6 +955,37 @@ impl Checker<'_> {
         Some(CheckedConstructorArgument { expected, mismatch })
     }
 
+    /// A generic class-typed constructor parameter admits an argument whose owner is a subtype of
+    /// the parameter owner. A Java collection is published as the mutable face under platform
+    /// nullability (`MutableCollection<E>!`); the argument may be the read-only face (`List`
+    /// reaches `Collection`, the platform upper bound). A Kotlin `MutableCollection<T>` parameter
+    /// has no platform mark and does not accept that read-only face.
+    pub(super) fn generic_constructed_argument_reaches(
+        &self,
+        parameter: Ty,
+        actual_owner: TypeName,
+        expected_owner: TypeName,
+    ) -> bool {
+        if self.obj_name_is_subtype(actual_owner, expected_owner) {
+            return true;
+        }
+        // `@NotNull List<T>` is `(Mutable)List<T!>`: flexible in mutability alone.
+        let mutability_flexible = matches!(
+            parameter.non_null_keeping_mutability().kind(),
+            TyKind::MutabilityFlexible(_)
+        );
+        if !parameter.is_platform_nullable() && !mutability_flexible {
+            return false;
+        }
+        let upper = <Self as crate::assignable::TypeOracle>::platform_flexible_upper_bound(
+            self,
+            parameter.non_null(),
+        );
+        upper.obj_internal().is_some_and(|upper_owner| {
+            upper_owner != expected_owner && self.obj_name_is_subtype(actual_owner, upper_owner)
+        })
+    }
+
     /// Whether one mapped constructor argument fits its parameter. The success path and an excess
     /// call that still mapped a prefix share this predicate.
     fn constructor_argument_fits(
@@ -967,7 +996,7 @@ impl Checker<'_> {
         actual: Ty,
         constraint: ConstructorParameterConstraint,
     ) -> bool {
-        let lambda_literal = matches!(self.file.expr(argument), Expr::Lambda { .. });
+        let lambda_literal = self.file.yields_lambda_literal(argument);
         self.sam_argument_fits(scope, expected, actual, argument)
             || match constraint {
                 // A lambda literal must first land in a FUNCTION slot; its actual type is contextual
@@ -975,7 +1004,7 @@ impl Checker<'_> {
                 // constructor matcher, makes primary/secondary and file/module/classpath delegation
                 // agree instead of teaching the class-header path a private lambda exception.
                 ConstructorParameterConstraint::Concrete if lambda_literal => {
-                    expected.non_null().is_fun() || self.semantic_sam_signature(expected).is_some()
+                    self.parameter_admits_function_value(expected)
                 }
                 // A numeric argument reaches another primitive slot the same way it does at a function
                 // call (`L(b: Long)` accepts `L(1)`): the emit site inserts the conversion. Subtyping

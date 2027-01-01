@@ -50,20 +50,23 @@ pub(super) fn normalize_classifier_property_generic_signature(
             .getter
             .generic_sig
             .take()
-            .map(|signature| *signature),
+            .map(crate::shared::Shared::into_owned),
         None,
         &property.getter.params,
         property.getter.ret,
     )
-    .map(Box::new);
+    .map(Into::into);
     if let Some(setter) = &mut property.setter {
         setter.generic_sig = classifier_member_generic_signature(
             class,
-            setter.generic_sig.take().map(|signature| *signature),
+            setter
+                .generic_sig
+                .take()
+                .map(crate::shared::Shared::into_owned),
             None,
             &setter.params,
             setter.ret,
         )
-        .map(Box::new);
+        .map(Into::into);
     }
 }
