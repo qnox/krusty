@@ -511,7 +511,18 @@ impl Emitter<'_> {
         } else {
             self.emit_value(body, code);
             self.adapt_physical_operand_for(body, self.value_ty(body), emission.result_ty, code);
-            !self.diverges(body)
+            let diverges = self.diverges(body);
+            if let (Some(target), false) = (emission.branch_cast, diverges) {
+                super::super::implicit_reference_coercion::emit(
+                    self.ir.expr(body),
+                    self.distributed_branch_source(body, emission.result_ty),
+                    target,
+                    None,
+                    self.cw,
+                    code,
+                );
+            }
+            !diverges
         }
     }
 
