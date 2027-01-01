@@ -25,6 +25,9 @@ mod constructor_result_seed;
 mod postponed_result;
 mod receiver_constraints;
 pub(crate) use receiver_constraints::unify_receiver_from_symbols;
+mod result_classifier_reachability;
+pub(crate) use result_classifier_reachability::result_classifier_reaches;
+use result_classifier_reachability::{matched_result_shapes, return_shape_at_expected_owner};
 
 use bound_relations::complete_dependent_bound_bindings;
 pub(crate) use bound_relations::{
@@ -32,7 +35,7 @@ pub(crate) use bound_relations::{
     complete_return_only_captured_receiver_bindings, enclosing_bound_is_satisfiable,
     generic_binding_bound_violation, generic_bindings_admit_expected_return_intersection,
     generic_bindings_satisfy_bounds, generic_bound_failures_wait_on,
-    resolve_bound_violating_bindings, unsolved_formal_bound,
+    generic_witnesses_satisfy_bounds, resolve_bound_violating_bindings, unsolved_formal_bound,
 };
 pub(crate) use call_constraints::{
     collect_assignability_constraints_from_symbols, infer_generic_call_constraints_from_symbols,
@@ -40,7 +43,7 @@ pub(crate) use call_constraints::{
     infer_generic_call_constraints_with_receiver_from_symbols,
     integer_literal_adapts_to_existing_bindings, publish_denotable_upper_bindings,
     seed_denotable_upper_placeholders, update_preliminary_argument_bindings,
-    AssignabilityConstraints, GenericBoundViolation,
+    AssignabilityConstraints, GenericBoundViolation, InferredCallBindings,
 };
 pub(crate) use call_site_variables::{CallSiteVariableMap, CallSiteVariables};
 pub(crate) use conditional_result::{
@@ -1800,94 +1803,6 @@ pub(crate) fn infer_generic_call_bindings_with_receiver_from_symbols(
     inferred.bindings
 }
 
-/// Specialize a fully typed call against one semantic declaration signature.
-///
-/// Signature-graph evaluation reaches this operation after postponed arguments have acquired their
-/// semantic types. It must use the same constraint solver and source hierarchy as ordinary overload
-/// selection: comparing an argument directly with a `TyParam` only checks its erased inline bound,
-/// loses the inferred substitution, and can reject a source subtype such as `Token : Marker`.
-pub(crate) fn specialize_typed_call_signature(
-    source: &dyn SymbolSource,
-    signature: &GenericSig,
-    arguments: &[Ty],
-    type_arguments: &[Ty],
-    expected: Option<Ty>,
-) -> Option<(Vec<Ty>, Ty)> {
-    if arguments.len() != signature.params.len() || type_arguments.len() > signature.formals.len() {
-        return None;
-    }
-
-    let mut bindings = seeded_gsig_binds(signature, type_arguments);
-    let inferred = infer_generic_call_bindings_from_symbols(
-        source,
-        signature,
-        arguments
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(parameter, actual)| (parameter, actual, true)),
-        None,
-    );
-    merge_call_argument_bindings(
-        source,
-        signature,
-        type_arguments,
-        &GSigBinds::default(),
-        &mut bindings,
-        inferred,
-    );
-    if let Some(expected) = expected {
-        if let Some(inferred) = infer_generic_return_bindings_from_symbols(
-            source,
-            signature,
-            expected,
-            |actual, bound| resolution_subtype(source, actual, bound),
-        ) {
-            for (formal, actual) in inferred {
-                bindings.entry(formal).or_insert(actual);
-            }
-        }
-    }
-    if !generic_bindings_satisfy_bounds(signature, &bindings, |actual, bound| {
-        resolution_subtype(source, actual, bound)
-    }) {
-        return None;
-    }
-
-    let parameters = signature
-        .params
-        .iter()
-        .map(|parameter| {
-            super::instantiate_slot(
-                source,
-                Some(signature),
-                *parameter,
-                &bindings,
-                super::TypePosition::In,
-                super::UnboundSpecialization::Preserve,
-            )
-        })
-        .collect::<Vec<_>>();
-    if !parameters
-        .iter()
-        .zip(arguments)
-        .all(|(parameter, actual)| resolution_subtype(source, *actual, *parameter))
-    {
-        return None;
-    }
-    Some((
-        parameters,
-        super::instantiate_slot(
-            source,
-            Some(signature),
-            signature.ret,
-            &bindings,
-            super::TypePosition::Out,
-            super::UnboundSpecialization::Preserve,
-        ),
-    ))
-}
-
 /// One call's `@OnlyInputTypes` evidence: the declaration signature, its receiver, each mapped
 /// value argument, and the expected result. These occurrences travel together into the search that
 /// keeps a solution only when every input admits it.
@@ -2556,66 +2471,6 @@ fn platform_flexible_upper_bound(source: Option<&dyn SymbolSource>, ty: Ty) -> O
         lower,
     );
     (upper != lower).then(|| wrap(upper))
-}
-
-/// Pair the declared result with the face of the expectation it reaches. Binding and occurrence
-/// classification use the same pair so a real constraint from a Java collection's read-only
-/// face does not disappear when the selected call commits its result.
-fn matched_result_shapes(
-    source: &dyn SymbolSource,
-    declared: Ty,
-    expected: Ty,
-) -> Option<(Ty, Ty)> {
-    if let Some(declared) = return_shape_at_expected_owner(source, declared, expected) {
-        return Some((declared, expected));
-    }
-    let upper = platform_flexible_upper_bound(Some(source), expected)?;
-    Some((
-        return_shape_at_expected_owner(source, declared, upper)?,
-        upper,
-    ))
-}
-
-/// The declared return restated at the expected type's own constructor. `MutableReply<T>` used where
-/// `Reply<Any>` is expected relates through the applied supertype `Reply<T>`; equal constructors are
-/// already comparable, and an unrelated constructor has no relation to report.
-fn return_shape_at_expected_owner(
-    source: &dyn SymbolSource,
-    declared: Ty,
-    expected: Ty,
-) -> Option<Ty> {
-    match (declared.non_null().kind(), expected.non_null().kind()) {
-        (TyKind::Obj(declared_owner, _), TyKind::Obj(expected_owner, _))
-            if declared_owner != expected_owner =>
-        {
-            receiver_hierarchy(source, declared.non_null())
-                .into_iter()
-                .map(|(ty, _)| ty)
-                .find(|ty| {
-                    ty.obj_internal()
-                        .is_some_and(|owner| owner == expected_owner)
-                })
-        }
-        // A functional interface produced where its function type is expected (a signature-stage
-        // expectation for a SAM parameter) relates through its single abstract method's shape:
-        // `Comparator<T>` against `(J, J) -> Int` binds `T`.
-        (TyKind::Obj(..), TyKind::Fun(_)) => Some(
-            super::sam::semantic_sam_signature(source, declared.non_null())
-                .map_or(declared, |signature| signature.function_shape()),
-        ),
-        _ => Some(declared),
-    }
-}
-
-/// Whether the declared result `declared` is, or is a subtype of, the classifier `expected` names.
-/// A result or expectation that is not a plain classifier (a type variable, a function type) is
-/// not decided here and reaches.
-pub(crate) fn result_classifier_reaches(
-    source: &dyn SymbolSource,
-    declared: Ty,
-    expected: Ty,
-) -> bool {
-    return_shape_at_expected_owner(source, declared, expected).is_some()
 }
 
 /// What a call's expected result asks of its formals: the bindings the expected type spells for

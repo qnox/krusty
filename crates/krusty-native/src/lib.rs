@@ -37,6 +37,8 @@ mod linker;
 mod platform_libraries;
 mod prebuilt;
 mod runtime;
+#[cfg(test)]
+mod runtime_entries;
 mod runtime_quirks;
 #[cfg(test)]
 mod runtime_state;
@@ -55,7 +57,9 @@ pub use linker::{
     can_link, link_program, link_program_with_libraries, runtime_symbols, runtime_weak_symbols,
     Export, ExportKind, ImportLibrary, ProgramLinkError,
 };
-pub use platform_libraries::{PlatformLibraries, PlatformLibrariesError, PlatformLibraryMismatch};
+pub use platform_libraries::{
+    PlatformLibraries, PlatformLibrariesError, PlatformLibraryMismatch, GENERATOR,
+};
 pub use prebuilt::{prebuilt_available, runtime_objects};
 #[cfg(feature = "test-support")]
 pub use runtime_quirks::library_quirks;
