@@ -116,7 +116,13 @@ impl Checker<'_> {
                         .and_then(|argument| c.file.base_arg_names.get(&argument.0))
                         .cloned()
                         .unwrap_or_else(|| vec![None; cl.base_args.len()]);
-                    let arguments = CtorDelegationCall::new(cl.base_args.clone(), names, false);
+                    let mut arguments = CtorDelegationCall::new(cl.base_args.clone(), names, false);
+                    arguments.name_spans = cl
+                        .base_args
+                        .first()
+                        .and_then(|argument| c.file.base_arg_name_spans.get(&argument.0))
+                        .cloned()
+                        .unwrap_or_default();
                     let candidates = c.super_ctor_delegation_candidates(current_owner);
                     crate::trace_compiler!(
                         "fir",
@@ -148,7 +154,7 @@ impl Checker<'_> {
                                         keyword,
                                         &cl.name,
                                         &arguments,
-                                        &[],
+                                        &arguments.name_spans,
                                         &candidates,
                                     )
                                     && candidates.len() >= 2

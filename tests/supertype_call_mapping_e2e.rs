@@ -49,3 +49,8 @@ fn an_object_overloaded_supertype_call_reports_candidates_like_kotlinc() {
         "open class M(a: Int) { constructor(a: String, b: Int) : this(b) }\nobject O : M()\n",
     );
 }
+
+#[test]
+fn a_supertype_call_with_an_unknown_named_argument_reports_at_the_name() {
+    assert_reported_like_kotlinc("open class B(val i: Int)\nclass A : B(j = 1)\n");
+}
