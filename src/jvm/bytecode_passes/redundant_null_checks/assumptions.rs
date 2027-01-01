@@ -243,7 +243,7 @@ fn goto(target: LabelId) -> Node {
 
 /// `injectNullabilityAssumptions`: a copy of `method` with every assumption written in.
 pub(super) fn inject(listing: &Listing, method: &MethodNode) -> Assumed {
-    let mut assumed = method.clone();
+    let mut assumed = method.with_nodes(Vec::new());
     let mut injection = Injection::default();
     let nodes = &method.nodes;
     for (slot, checks) in checks_by_local(listing, method) {

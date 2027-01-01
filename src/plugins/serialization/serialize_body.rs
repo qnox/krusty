@@ -1,10 +1,9 @@
 //! Generation of a serializer method and its serialized-class write helper.
 
 use super::constructed_standard_serializers::constructed_standard_serializer;
-use super::synthesized_accessor::GetterReference;
 use super::{
-    build_field_serializer_instance, class_ty, contextual_serializer_for, declare_runtime_call,
-    declared_serializer_of, encode_element_method, is_nullable, property_is_contextual,
+    build_field_serializer_instance, class_ty, declare_runtime_call, declared_serializer_of,
+    encode_element_method, is_nullable, property_is_contextual,
 };
 use crate::ir::{Callee, ClassId, ExprId, IrConst, IrExpr, IrFile};
 use crate::libraries::InlineKind;
@@ -32,19 +31,6 @@ fn record_serialize_lines(
 /// `output.<method>(descriptor, index, serializer, value)`, one of `CompositeEncoder`'s
 /// serializable-element writes. Their `value` is declared `T`, a reference slot, so a value class
 /// reaches it as its box whatever its carrier, as it does at a source call of the same method.
-/// The target descriptor of an overridable property's getter, which `write$Self` must call.
-/// The getter is chosen by the property's modality, so a target that cannot describe its result
-/// is an unsupported representation, never a reason to read the field instead.
-fn overridable_getter_reference(ctx: &PluginContext, property: &str, ty: &Ty) -> GetterReference {
-    // A target that names the getter by its property spells no descriptor for it.
-    if ctx.property_bound_getters() {
-        return GetterReference::BoundToProperty;
-    }
-    GetterReference::Described(super::ty_descriptor(ctx, ty).unwrap_or_else(|| {
-        panic!("the target describes no getter result for overridable serialized property `{property}`")
-    }))
-}
-
 /// The parameters of a serializable class's `write$Self`: the instance, the composite encoder and
 /// descriptor it writes through, and a serializer for each type parameter.
 fn declare_write_self(
@@ -214,28 +200,28 @@ impl SerializeBody<'_> {
             let overridable = ir.classes[foo_id as usize]
                 .properties
                 .iter()
-                .find(|property| property.backing_field == Some(field))
+                .position(|property| property.backing_field == Some(field))
                 // kotlinc reads a non-private `lateinit` element through its getter too, which
                 // throws for an uninitialized one. A private one has no getter: its field read is
                 // checked where it is used.
-                .filter(|property| {
+                .filter(|&property| {
+                    let property = &ir.classes[foo_id as usize].properties[property];
                     property.is_open
                         || (!property.is_private
                             && ir.classes[foo_id as usize].fields[field_index].is_lateinit())
-                })
-                .map(|property| (property.name.clone(), property.getter));
+                });
             let read = match overridable {
-                Some((name, declared_getter)) => {
-                    let reference = overridable_getter_reference(ctx, &name, ty);
-                    super::synthesized_accessor::getter(
-                        ir,
-                        receiver,
-                        serialized_name,
-                        &name,
-                        reference,
-                        (foo_id, field),
-                        declared_getter,
-                    )
+                Some(property) => {
+                    let name = &ir.classes[foo_id as usize].properties[property].name;
+                    let name = crate::names::property_getter_name(name);
+                    let property =
+                        u32::try_from(property).expect("a class's properties fit a packed index");
+                    let callee = ir.member_getter_call(serialized_name, name, foo_id, property);
+                    ir.add_expr(IrExpr::Call {
+                        callee: Box::new(callee),
+                        dispatch_receiver: Some(receiver),
+                        args: vec![],
+                    })
                 }
                 None => ir.add_expr(IrExpr::GetField {
                     receiver,
@@ -302,6 +288,7 @@ impl SerializeBody<'_> {
                 dispatch_receiver: None,
                 args,
             });
+            ir.set_logical_type(write_self, Ty::Unit);
             declare_write_self(
                 ir,
                 write_self,
@@ -330,7 +317,25 @@ impl SerializeBody<'_> {
                     wire_len,
                     "kotlinx/serialization/SerializationStrategy",
                 )
-                .or_else(|| contextual_serializer_for(ir, true, ty))
+                // An uncached one mentions a class type parameter, so it is built here
+                // from the serializers this function is handed.
+                .or_else(|| {
+                    let annotated = super::type_argument_serializers::declared_type_spelling(
+                        ctx, ir, class_id, pname,
+                    );
+                    Some(
+                        super::element_serializer::contextual_property_serializer(
+                            ir,
+                            ctx,
+                            ty,
+                            element_scope,
+                            &annotated,
+                        )
+                        .unwrap_or_else(|| {
+                            super::element_serializer::unsupported_element_serializer(ir, *ty)
+                        }),
+                    )
+                })
             } else {
                 None
             };
@@ -710,24 +715,6 @@ mod tests {
     use crate::ir::{IrField, IrFunction};
     use crate::plugins::synthetic_class;
     use crate::types::type_name;
-
-    #[test]
-    #[should_panic(
-        expected = "the target describes no getter result for overridable serialized property `name`"
-    )]
-    fn an_overridable_property_without_a_getter_descriptor_is_not_read_from_its_field() {
-        // The default context's target describes no type, as an unsupported representation would.
-        overridable_getter_reference(&PluginContext::default(), "name", &Ty::String);
-    }
-
-    #[test]
-    fn a_property_bound_target_names_the_getter_by_its_property() {
-        let ctx = PluginContext::default().with_property_bound_getters();
-        assert!(matches!(
-            overridable_getter_reference(&ctx, "name", &Ty::String),
-            GetterReference::BoundToProperty
-        ));
-    }
 
     #[test]
     fn an_unsupported_field_preserves_a_residual_instead_of_becoming_a_no_op() {
