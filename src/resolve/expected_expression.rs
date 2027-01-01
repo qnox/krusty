@@ -145,6 +145,7 @@ impl Checker<'_> {
         // a declaration fixes the conditional to that function type.
         if self.reflective_callable_references.contains(&expression)
             && !self
+                .conditional_flow
                 .expectation_frames
                 .last()
                 .is_some_and(|frame| frame.is_declared())
