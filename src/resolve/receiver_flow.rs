@@ -249,6 +249,7 @@ impl Checker<'_> {
         }
         // `this@label` names its receiver explicitly, so `@DslMarker` scope control never applies.
         receiver.dsl_shadowed = false;
+        self.note_labelled_lambda_receiver(scope, read, receiver);
         self.mark_implicit_receiver_selection(read, receiver);
         narrowed
     }

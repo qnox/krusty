@@ -665,6 +665,9 @@ impl JvmLibraries {
             &argument_qualifiers.result,
             scope,
         );
+        if !generic.ret.is_platform_nullable() {
+            generic.return_policy = GenericReturnPolicy::Exact;
+        }
         generic = self.semanticize_jvm_generic_sig(generic);
         if let Some(JavaGenericMethod {
             class,

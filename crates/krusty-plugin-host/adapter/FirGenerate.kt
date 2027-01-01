@@ -6,6 +6,7 @@
 
 package krusty.pluginhost
 
+import org.jetbrains.kotlin.GeneratedDeclarationKey
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Visibilities
 import org.jetbrains.kotlin.descriptors.Visibility
@@ -458,7 +459,7 @@ private class Generation(
     private fun generator(declaration: FirDeclaration): String {
         val origin = declaration.origin as? FirDeclarationOrigin.Plugin
             ?: throw Refused("a generated declaration has no plugin")
-        return origin.key.javaClass.name
+        return DeclarationKeys.token(origin.key)
     }
 
     private fun bytes(write: DataOutputStream.() -> Unit): ByteArray {
@@ -473,4 +474,22 @@ internal fun DataOutputStream.writeClassId(id: ClassId) {
     val names = id.relativeClassName.pathSegments()
     writeInt(names.size)
     for (name in names) writeString(name.asString())
+}
+
+/**
+ * The declaration keys of the loaded plugins' generated declarations. krusty names a key by its
+ * token, so an IR extension sees the key instance its FIR generator used. Equal keys share a token.
+ */
+internal object DeclarationKeys {
+    private val keys = mutableListOf<GeneratedDeclarationKey>()
+
+    fun token(key: GeneratedDeclarationKey): String {
+        val index = keys.indexOf(key).takeIf { it >= 0 } ?: keys.size.also { keys.add(key) }
+        return "${key.javaClass.name}#$index"
+    }
+
+    fun key(token: String): GeneratedDeclarationKey =
+        keys.getOrNull(token.substringAfterLast('#').toInt()) ?: throw Refused("no declaration key $token")
+
+    fun clear() = keys.clear()
 }

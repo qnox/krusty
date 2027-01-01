@@ -54,6 +54,11 @@ static inline int64_t kt_os_monotonic_ns(void) {
     return (int64_t)clock_gettime_nsec_np(6 /* CLOCK_MONOTONIC */);
 }
 
+/* CLOCK_REALTIME in nanoseconds since the Unix epoch. */
+static inline int64_t kt_os_realtime_ns(void) {
+    return (int64_t)clock_gettime_nsec_np(0 /* CLOCK_REALTIME */);
+}
+
 /* Sleep while `*word` still holds `expected`, and wake sleepers on `word`: libSystem's address wait,
    the primitive its own locks sleep on. A wait can return early, so a caller re-checks its
    condition. A negative count waits without limit; a count past the 32-bit microsecond timeout waits

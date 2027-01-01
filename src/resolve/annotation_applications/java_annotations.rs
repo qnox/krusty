@@ -7,6 +7,7 @@ use crate::diag::names::{
 use crate::kotlin_version::KotlinVersion;
 use crate::types::{AnnotationValue, AppliedAnnotation, KotlinTarget, JAVA_ELEMENT_TYPES};
 
+pub(super) const JAVA_REPEATABLE: &str = "java/lang/annotation/Repeatable";
 pub(super) const JAVA_TARGET: &str = "java/lang/annotation/Target";
 pub(super) const KOTLIN_TARGET: &str = "kotlin/annotation/Target";
 const JAVA_DEPRECATED: &str = "java/lang/Deprecated";
