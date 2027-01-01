@@ -455,8 +455,10 @@ impl<'a> Evaluator<'a> {
             Expr::Binary { op, lhs, rhs, .. } => {
                 let left = self.evaluate_library(*lhs, None)?;
                 let right = self.evaluate_library(*rhs, None)?;
-                self.evaluate_binary(expression, *op, left, right, ty)
-                    .map(EvaluatedConst::Value)
+                fold_integer_operation(&left.clone(), &right.clone(), ty, |ty| {
+                    self.evaluate_binary(expression, *op, left, right, ty)
+                })
+                .map(EvaluatedConst::Value)
             }
             Expr::Template(parts) => {
                 let mut output = KtStringBuf::new();
@@ -669,8 +671,13 @@ impl<'a> Evaluator<'a> {
                             }
                             let receiver = self.evaluate_library(*receiver, None)?;
                             let argument = self.evaluate_library(args[0], None)?;
-                            return evaluate_const_numeric_call(operation, receiver, argument, ty)
-                                .map(EvaluatedConst::Value);
+                            return fold_integer_operation(
+                                &receiver.clone(),
+                                &argument.clone(),
+                                ty,
+                                |ty| evaluate_const_numeric_call(operation, receiver, argument, ty),
+                            )
+                            .map(EvaluatedConst::Value);
                         }
                         SemanticCallRole::KotlinUnsignedCompareTo if intrinsic_const => {
                             if !self.context.file.language.intrinsic_const_evaluation {
@@ -725,7 +732,9 @@ impl<'a> Evaluator<'a> {
                     let argument = self.evaluate_library(args[0], None)?;
                     return match operation {
                         ScalarMemberOperation::Binary(operation) => {
-                            arithmetic_numeric(operation, receiver, argument, ty)
+                            fold_integer_operation(&receiver.clone(), &argument.clone(), ty, |ty| {
+                                arithmetic_numeric(operation, receiver, argument, ty)
+                            })
                         }
                         ScalarMemberOperation::Compare | ScalarMemberOperation::StringCompare => {
                             evaluate_compare_to(&receiver, &argument, ty)
@@ -749,7 +758,9 @@ impl<'a> Evaluator<'a> {
                 let argument = self.evaluate_library(args[0], None)?;
                 match intrinsic {
                     Some(intrinsic) => {
-                        evaluate_primitive_intrinsic(intrinsic, receiver, argument, ty)
+                        fold_integer_operation(&receiver.clone(), &argument.clone(), ty, |ty| {
+                            evaluate_primitive_intrinsic(intrinsic, receiver, argument, ty)
+                        })
                     }
                     None => self.string_index(expression, receiver, argument, ty),
                 }
@@ -1218,6 +1229,31 @@ fn evaluate_bit_not(operand: LibraryConst, ty: Ty) -> Option<LibraryConst> {
         _ => return None,
     };
     Some(LibraryConst { ty, value })
+}
+
+/// Fold a binary integer operation whose result is wanted as `ty`. Two `Int` operands produce an
+/// `Int` even where the whole expression is declared `Long`: kotlinc computes `100000 * 100000` at
+/// `Int` width, overflow included, and widens the result.
+fn fold_integer_operation(
+    left: &LibraryConst,
+    right: &LibraryConst,
+    ty: Ty,
+    fold: impl FnOnce(Ty) -> Option<LibraryConst>,
+) -> Option<LibraryConst> {
+    let int_operands = [left, right].iter().all(|operand| {
+        matches!(operand.value, LibConst::Int(_)) && operand.ty.non_null() == Ty::Int
+    });
+    if ty.non_null() != Ty::Long || !int_operands {
+        return fold(ty);
+    }
+    let result = fold(Ty::Int)?;
+    let LibConst::Int(value) = result.value else {
+        return None;
+    };
+    Some(LibraryConst {
+        ty,
+        value: LibConst::Long(i64::from(value)),
+    })
 }
 
 fn retype_constant(mut constant: LibraryConst, ty: Ty) -> Option<LibraryConst> {
