@@ -195,6 +195,27 @@ fn supplier(ancestors: &[usize], enclosing_depth: u32) -> Option<usize> {
     Some(ancestors[supplier])
 }
 
+/// The captured class values `body` passes on to local functions.
+fn class_storage_call_operands(body: &FirBody) -> impl Iterator<Item = FirExprId> + '_ {
+    body.expressions
+        .iter()
+        .filter_map(|expression| match &expression.kind {
+            FirExprKind::LocalCall { target, .. }
+            | FirExprKind::LocalCallableReference { target, .. } => {
+                target.external_capture_arguments.as_deref()
+            }
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .filter(|argument| {
+            matches!(
+                body.expressions[argument.raw() as usize].kind,
+                FirExprKind::ClassStorageCaptureRead { .. }
+            )
+        })
+}
+
 /// The direct reads and met closures of the lifted `body`, the last of `ancestors`; `scopes` ends
 /// with the scope of `body`'s own nested callables.
 fn closure_of(
@@ -235,10 +256,30 @@ fn closure_of(
             depth: *depth,
             path: path.clone(),
         }),
+        // A lambda in a local class member captures the class's captured value, not the instance.
+        FirExprKind::ClassStorageCaptureRead {
+            owner,
+            field,
+            enclosing_depth,
+            ..
+        }
+        | FirExprKind::ClassStorageCaptureSharedWrite {
+            owner,
+            field,
+            enclosing_depth,
+            ..
+        } => Some(CaptureKey::Value {
+            supplier: supplier(*enclosing_depth)?,
+            source: FirCaptureSource::ClassStorage {
+                owner: *owner,
+                field: *field,
+            },
+        }),
         _ => None,
     };
     // A local class declared outside this body takes its captures as operands of the
-    // construction: those reads are the class's closure, not ones the source writes here.
+    // construction: those reads are the class's closure, not ones the source writes here. So are
+    // the captured class values a call passes to a local function declared outside the class.
     let operands = body
         .expressions
         .iter()
@@ -248,6 +289,7 @@ fn closure_of(
         })
         .flatten()
         .map(|argument| argument.value)
+        .chain(class_storage_call_operands(body))
         .collect::<HashSet<_>>();
     let mut reads = Vec::new();
     let mut includes = Vec::new();

@@ -110,12 +110,16 @@ pub(in crate::resolve) fn resolve_declaration_type_parameter_annotations(
 /// Each owner's companion object contributes its own static classifier scope directly after the
 /// owner's (kotlinc's `companionStaticScope` tower element): `Edge` declared in `companion object`
 /// is visible unqualified in the containing class, and an owner's own `Edge` shadows it.
+///
+/// `identities` are the semantic identities of the file's parser declarations. A member class of a
+/// body-local or anonymous classifier has one that no source path spells.
 pub(in crate::resolve) fn extend_lexical_nested_classifier_names(
     file: &File,
+    identities: Option<&HashMap<DeclId, TypeName>>,
     lexical_owner_ranks: &HashMap<TypeName, usize>,
     class_names: &mut ClassNames,
 ) {
-    extend_static_rung_classifier_names(file, lexical_owner_ranks, None, class_names);
+    extend_static_rung_classifier_names(file, identities, lexical_owner_ranks, None, class_names);
 }
 
 /// [`extend_lexical_nested_classifier_names`] for the header of `header_owner`, which contributes
@@ -123,10 +127,17 @@ pub(in crate::resolve) fn extend_lexical_nested_classifier_names(
 /// class Edge }` does not see its own `Edge`.
 pub(in crate::resolve) fn extend_header_lexical_nested_classifier_names(
     file: &File,
+    identities: Option<&HashMap<DeclId, TypeName>>,
     (lexical_owner_ranks, header_owner): (&HashMap<TypeName, usize>, TypeName),
     class_names: &mut ClassNames,
 ) {
-    extend_static_rung_classifier_names(file, lexical_owner_ranks, Some(header_owner), class_names);
+    extend_static_rung_classifier_names(
+        file,
+        identities,
+        lexical_owner_ranks,
+        Some(header_owner),
+        class_names,
+    );
 }
 
 /// Classifiers visible while a nested typealias's right-hand side is typed.
@@ -160,18 +171,20 @@ pub(in crate::resolve) fn install_nested_alias_classifier_scope(
         .enumerate()
         .map(|(rank, name)| (name, rank))
         .collect::<HashMap<_, _>>();
-    extend_lexical_nested_classifier_names(file, &ranks, names);
+    extend_lexical_nested_classifier_names(file, None, &ranks, names);
 }
 
 fn extend_static_rung_classifier_names(
     file: &File,
+    identities: Option<&HashMap<DeclId, TypeName>>,
     lexical_owner_ranks: &HashMap<TypeName, usize>,
     header_owner: Option<TypeName>,
     class_names: &mut ClassNames,
 ) {
-    let declaration_internal = |class: &ClassDecl| {
-        class_names
-            .get(&class.name)
+    let identity = |declaration: DeclId| identities?.get(&declaration).copied();
+    let declaration_internal = |declaration: DeclId, class: &ClassDecl| {
+        identity(declaration)
+            .or_else(|| class_names.get(&class.name))
             .unwrap_or_else(|| type_name(&class_internal(file, &class.name)))
     };
     let mut static_rungs = lexical_owner_ranks
@@ -182,15 +195,17 @@ fn extend_static_rung_classifier_names(
         let Decl::Class(class) = file.decl(declaration) else {
             continue;
         };
-        let Some(&rank) = lexical_owner_ranks.get(&declaration_internal(class)) else {
+        let Some(&rank) = lexical_owner_ranks.get(&declaration_internal(declaration, class)) else {
             continue;
         };
-        let Some(Decl::Class(companion)) = class.companion.map(|companion| file.decl(companion))
-        else {
+        let Some(companion_declaration) = class.companion else {
+            continue;
+        };
+        let Decl::Class(companion) = file.decl(companion_declaration) else {
             continue;
         };
         // A companion that is itself a lexical owner keeps its own (nearer) rank.
-        let companion = declaration_internal(companion);
+        let companion = declaration_internal(companion_declaration, companion);
         if Some(companion) == header_owner || lexical_owner_ranks.contains_key(&companion) {
             continue;
         }
@@ -201,16 +216,20 @@ fn extend_static_rung_classifier_names(
         let Decl::Class(nested) = file.decl(declaration) else {
             continue;
         };
+        // An entry's body is named by its entry, a value, never by a classifier name.
+        if file.enum_entry_classes.contains(&declaration) {
+            continue;
+        }
         let Some((owner, simple)) = nested.name.rsplit_once('.') else {
             continue;
         };
-        let owner = type_name(&class_internal(file, owner));
+        let owner = identity(declaration)
+            .and_then(TypeName::nested_owner)
+            .unwrap_or_else(|| type_name(&class_internal(file, owner)));
         let Some(&rank) = static_rungs.get(&owner) else {
             continue;
         };
-        let internal = class_names
-            .get(&nested.name)
-            .unwrap_or_else(|| type_name(&class_internal(file, &nested.name)));
+        let internal = declaration_internal(declaration, nested);
         match lexical_nested.entry(simple.to_string()) {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert((rank, internal));
@@ -352,21 +371,34 @@ pub(in crate::resolve) fn resolve_class_body_annotation_references(
     }
 }
 
-fn enum_entry_expression_roots(
-    entry: &crate::ast::AstEnumEntry,
-) -> impl Iterator<Item = ExprId> + '_ {
+fn enum_entry_expression_roots<'a>(
+    file: &'a File,
+    entry: &'a crate::ast::AstEnumEntry,
+) -> impl Iterator<Item = ExprId> + 'a {
     entry
         .annotation_args
         .iter()
         .flatten()
         .copied()
         .chain(entry.args.iter().copied())
-        .chain(entry.methods.iter().flat_map(fun_expression_roots))
-        .chain(entry.props.iter().flat_map(property_expression_roots))
-        .chain(entry.init_order.iter().filter_map(|step| match step {
-            ClassInit::Block(body) => Some(*body),
-            ClassInit::PropInit(_) => None,
-        }))
+        .chain(
+            file.enum_entry_methods(entry)
+                .iter()
+                .flat_map(fun_expression_roots),
+        )
+        .chain(
+            file.enum_entry_properties(entry)
+                .iter()
+                .flat_map(property_expression_roots),
+        )
+        .chain(
+            file.enum_entry_init_order(entry)
+                .iter()
+                .filter_map(|step| match step {
+                    ClassInit::Block(body) => Some(*body),
+                    ClassInit::PropInit(_) => None,
+                }),
+        )
 }
 
 /// Resolve every local function reachable below the supplied expression roots. Local classes are
@@ -484,7 +516,7 @@ pub(in crate::resolve) fn resolve_declaration_type_parameter_annotation_inventor
         let entry_roots = class
             .enum_entries
             .iter()
-            .flat_map(enum_entry_expression_roots)
+            .flat_map(|entry| enum_entry_expression_roots(file, entry))
             .collect::<crate::fx_hash::HashSet<_>>();
         roots.retain(|root| !entry_roots.contains(root));
     }
@@ -522,14 +554,19 @@ pub(in crate::resolve) fn resolve_enum_entry_type_parameter_annotation_inventory
     ));
     extend_lexical_nested_classifier_names(
         file,
+        None,
         &HashMap::from_iter([(entry_owner, 0)]),
         &mut entry_class_names,
     );
-    for declaration_start in entry
-        .methods
+    for declaration_start in file
+        .enum_entry_methods(entry)
         .iter()
         .map(|function| function.signature_span.lo)
-        .chain(entry.props.iter().map(|property| property.span.lo))
+        .chain(
+            file.enum_entry_properties(entry)
+                .iter()
+                .map(|property| property.span.lo),
+        )
     {
         resolve_declaration_type_parameter_annotations(
             file,
@@ -543,7 +580,7 @@ pub(in crate::resolve) fn resolve_enum_entry_type_parameter_annotation_inventory
     if include_local_bodies {
         resolve_local_type_parameter_annotation_inventory(
             file,
-            enum_entry_expression_roots(entry),
+            enum_entry_expression_roots(file, entry),
             &entry_class_names,
             resolved,
             resolution,

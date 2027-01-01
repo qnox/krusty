@@ -369,6 +369,17 @@ impl Body<'_> {
             self.code.global_get(instance);
             return Ok(());
         }
+        let getter = self.singleton_getter(classifier)?;
+        self.code.call(getter);
+        Ok(())
+    }
+
+    /// The function answering the instance of the `object` declaration `classifier`: its own
+    /// getter when this file declares it, the entry another file realizes otherwise.
+    pub(super) fn singleton_getter(
+        &self,
+        classifier: krusty::types::TypeName,
+    ) -> Result<u32, Unsupported> {
         if self.ir.class_id_by_name(classifier).is_none() {
             if let Some(entry) =
                 self.calls
@@ -376,23 +387,20 @@ impl Body<'_> {
                         classifier,
                     ))
             {
-                self.code.call(entry);
-                return Ok(());
+                return Ok(entry);
             }
         }
-        let singleton = self
-            .classes
+        self.classes
             .and(self.ir.class_id_by_name(classifier))
             .and_then(|class| self.classes?.forms[class as usize].singleton)
+            .map(|singleton| singleton.getter)
             .ok_or_else(|| {
                 // Boundary conversion for a diagnostic.
                 format!(
                     "the library object `{}`",
                     classifier.render().replace('/', ".")
                 )
-            })?;
-        self.code.call(singleton.getter);
-        Ok(())
+            })
     }
 
     /// `receiver.f(args)` through the slot of `class`'s method `index`.
@@ -792,6 +800,20 @@ impl Body<'_> {
         }))
     }
 
+    /// The value a call through `member` left on the stack as the `result` the caller declares,
+    /// read out of the reference the member answers where the two are carried differently.
+    fn answer_as(&mut self, member: MemberRef, result: Ty) -> Result<(), Unsupported> {
+        let ty = self.runtime.objects.interfaces.ty(member);
+        let (_, answered) = self
+            .module
+            .func_signature(ty)
+            .ok_or("an interface member with no signature")?;
+        match answered[..] {
+            [REFERENCE] => self.coerce_emitted_value(any(), result),
+            _ => Ok(()),
+        }
+    }
+
     /// `receiver.f(args)` through the stub of an interface member.
     fn interface_call(
         &mut self,
@@ -1019,7 +1041,18 @@ impl Body<'_> {
                     _ => None,
                 };
                 if let Some(call) = call {
-                    return self.interface_call(call, receiver, args);
+                    let member = call.member;
+                    self.interface_call(call, receiver, args)?;
+                    // The overridden interface member answers for a delegating class's forwarder:
+                    // `Channel<Int>`'s declares the `Int` where `Channel<E>` answers a box.
+                    return match (target, params) {
+                        (
+                            IrVirtualTarget::DelegatedFunction { .. }
+                            | IrVirtualTarget::DelegatedPropertyGetter { .. },
+                            Some((_, result)),
+                        ) => self.answer_as(member, *result),
+                        _ => Ok(()),
+                    };
                 }
                 if let (
                     None,
@@ -1106,7 +1139,7 @@ impl Body<'_> {
             } => match self.ir.checked_callable_functions.get(callable) {
                 Some(&function) => {
                     let function = self.super_target(callee, function)?;
-                    self.direct_member_call(function, receiver, args)
+                    self.super_method(function, *ret, receiver, args)
                 }
                 None => self.laid_out_super_call(*callable, (params, *ret), receiver, args),
             },
@@ -1128,13 +1161,15 @@ impl Body<'_> {
             Callee::Super {
                 owner,
                 kind: IrSuperCallKind::PropertyGetter(property),
+                ret,
                 ..
-            } => self.super_property(*owner, *property, false, receiver, args),
+            } => self.super_property((*owner, *ret), *property, false, receiver, args),
             Callee::Super {
                 owner,
                 kind: IrSuperCallKind::PropertySetter(property),
+                ret,
                 ..
-            } => self.super_property(*owner, *property, true, receiver, args),
+            } => self.super_property((*owner, *ret), *property, true, receiver, args),
             Callee::Super { .. } => Err("a `super` call to a library member".to_string()),
             _ => Err("a member call through this calling convention".to_string()),
         }
@@ -1547,7 +1582,8 @@ impl Body<'_> {
 
     /// An access to an extension or context property another file of the module declares: a call
     /// of its getter or setter entry with the dispatch receiver of a member, then `declared` (its
-    /// context arguments, then its extension receiver), then a written value, in that order.
+    /// context arguments, then its extension receiver), then a written value, in that order. A
+    /// member of an interface has no entry of its own: its accessors are the interface's members.
     pub(super) fn module_receiver_property(
         &mut self,
         target: PropertyId,
@@ -1557,6 +1593,12 @@ impl Body<'_> {
     ) -> Result<(), Unsupported> {
         if self.ir.local_property_layouts.contains_key(&target) {
             return Err("an extension or context property access left unrealized".to_string());
+        }
+        if let Some(receiver) = dispatch_receiver {
+            if let Some(call) = self.interface_accessor(target, value.is_some())? {
+                let operands = declared.iter().copied().chain(value).collect::<Vec<_>>();
+                return self.interface_call(call, receiver, &operands);
+            }
         }
         let (getter, setter, ty, parameters) = match dispatch_receiver {
             Some(receiver) => {
@@ -1751,8 +1793,8 @@ impl Body<'_> {
     /// interface or an array type of the program or of a library, `String` and `Any` included.
     /// The checker decided the cast is checked and against which type; the test itself is this
     /// generator's, and a classifier it cannot test declines the cast rather than reading the
-    /// value unchecked. A number, a value class and `Unit` are carried as scalars or unboxed
-    /// values, which their own casts read.
+    /// value unchecked. A number, a value class carried as its number and `Unit` are read by their
+    /// own casts; any other value class travels as an object of its class and is tested as one.
     pub(super) fn is_classifier_cast(&self, target: Ty) -> bool {
         let tested = target.non_null();
         if tested.is_array() {
@@ -1764,11 +1806,22 @@ impl Body<'_> {
         matches!(carrier(tested), Ok(Some(ValType::Ref { .. })))
             && tested != Ty::Unit
             && self.classifiers.classifier(name).is_none_or(|fact| {
-                fact.value_declaration.is_none()
-                    && fact.value_underlying.is_none()
-                    // The host owns an external interface's values: `as` leaves them unchecked.
-                    && fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
+                // The host owns an external interface's values: `as` leaves them unchecked.
+                fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
             })
+    }
+
+    /// The structure of `ty`, a value class of this program, whose instances are objects of its
+    /// own class.
+    pub(super) fn boxed_value_class_structure(&self, ty: Ty) -> Option<u32> {
+        let TyKind::Obj(name, _) = ty.non_null().kind() else {
+            return None;
+        };
+        self.classifiers
+            .classifier(name)
+            .is_some_and(|fact| fact.source && fact.value_underlying.is_some())
+            .then(|| self.class_structure(ty.non_null()).ok().flatten())
+            .flatten()
     }
 
     /// The library classifier `ty` names, which no file of the program declares and which has no

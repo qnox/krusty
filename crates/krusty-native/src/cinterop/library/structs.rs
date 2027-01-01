@@ -48,7 +48,7 @@ pub(super) fn record_classes(
             vec![("spelling", Value::String(spelling))],
         ));
     }
-    class.annotations.push(Annotation::experimental());
+    class.annotations.extend(mapper.experimental());
 
     let mut companion = Class::new(name.nested_child("Companion"), Some(flags::COMPANION));
     companion.supertypes = vec![cinterop_class("CStructVar.Type")];

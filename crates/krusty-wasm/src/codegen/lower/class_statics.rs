@@ -592,7 +592,7 @@ impl Body<'_> {
         let Some(initializer) = self.ir.enum_initializers().get(&class) else {
             return Ok(false);
         };
-        let function = self.functions[*initializer as usize]
+        let function = self.functions[initializer.function as usize]
             .ok_or("an enum initializer without an emitted body")?;
         self.code.call(function);
         Ok(true)

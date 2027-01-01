@@ -57,16 +57,30 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     /// The instance in `slot`, else what `getter` answers.
+    ///
+    /// Skip calling `getter` only when the instance pointer at offset 0 is non-null AND the
+    /// activity byte at `SINGLETON_ACTIVITY_BYTE` is 0 (neither `ACTIVATING` nor `FAILED`).
+    /// Reading a half-initialized object while another thread is inside `init` (and may have
+    /// yielded the mutator lock in a foreign call) or reading a failed object must go through
+    /// `getter` so `settled_initializer` / failure checks run.
     fn published_or_get(&mut self, slot: DataId, getter: FuncId) -> Result<Value, Unsupported> {
         let address = self.data_address(slot);
         let current = self.builder.ins().load(types::I64, trusted(), address, 0);
+        let state = self.builder.ins().load(
+            types::I8,
+            trusted(),
+            address,
+            super::SINGLETON_ACTIVITY_BYTE,
+        );
         let absent = self.is_null(current);
+        let active = self.builder.ins().icmp_imm_u(IntCC::NotEqual, state, 0);
+        let ask_getter = self.builder.ins().bor(absent, active);
         let ask = self.builder.create_block();
         let done = self.builder.create_block();
         self.builder.append_block_param(done, types::I64);
         self.builder
             .ins()
-            .brif(absent, ask, &[], done, &[current.into()]);
+            .brif(ask_getter, ask, &[], done, &[current.into()]);
         self.continue_in(ask);
         let func_ref = self.func_ref(getter);
         let call = self.emit_call(func_ref, &[])?;

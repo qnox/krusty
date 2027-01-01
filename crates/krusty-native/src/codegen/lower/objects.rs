@@ -23,6 +23,8 @@ mod singleton_reads;
 mod walking;
 pub(super) use walking::WalkMembers;
 
+pub(super) const SINGLETON_ACTIVITY_BYTE: i32 = 8;
+
 /// The `KType` struct of `krusty_rt.h`, as byte offsets. Every supported target is LP64 with
 /// natural alignment, so one layout serves all three.
 pub(super) mod ktype {
@@ -67,7 +69,9 @@ pub(super) mod ktype {
     /// Nonzero on a descriptor that names a dependency class by identity alone; see the note on
     /// `KType`.
     pub const NOMINAL: u32 = 188;
-    pub const SIZE: usize = 192;
+    /// The `order_kind` word at 192 is the runtime's own to set and stays zero in every descriptor
+    /// emitted here, which is why it has no named offset.
+    pub const SIZE: usize = 200;
 }
 
 const CLASS_NAMES_MEMBER: u32 = 1;
@@ -309,17 +313,14 @@ impl<'a> FileLowering<'a> {
                 linkable_symbol.zip(self.dependency_signatures.classifier(class).cloned());
             let published_descriptor =
                 published_descriptor.map(|(symbol, identity)| (identity, symbol));
-            let params: Vec<Ty> = std::iter::once(any())
-                .chain(constructor_parameters(self.ir, class))
+            // A `Unit` parameter is passed the `Unit` instance in a reference slot.
+            let params: Vec<Ty> = std::iter::once(self.constructor_receiver(class))
+                .chain(
+                    constructor_parameters(self.ir, class)
+                        .into_iter()
+                        .map(super::parameter_slot),
+                )
                 .collect();
-            for argument in &params[1..] {
-                if self.carrier(*argument) == Carrier::Void {
-                    return Err(declined!(
-                        "a `Unit` constructor parameter of `{}`",
-                        self.ir.classes[class as usize].fq_name()
-                    ));
-                }
-            }
             let constructor = self.ir.classes[class as usize]
                 .has_primary_ctor
                 .then(|| {
@@ -1068,13 +1069,19 @@ impl<'a> FileLowering<'a> {
                     .ok_or_else(|| "a function bridge slot outside the class table".to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let walk = self.define_walk_members(class, &base)?;
-        let (qualified_name, simple_name, class_names) = self.reflection_names(class);
+        let mut implementations = Vec::new();
         if instantiable {
-            self.record_dependency_implementations(descriptor, &base, class, (&vtable, &itable))?;
+            implementations = self.record_dependency_implementations(
+                descriptor,
+                &base,
+                class,
+                (&vtable, &itable),
+            )?;
         } else if self.exported.contains(&class) {
             self.publish_dependency_bridges(class)?;
         }
+        let walk = self.define_walk_members(class, &base, &implementations)?;
+        let (qualified_name, simple_name, class_names) = self.reflection_names(class);
         self.define_type_descriptor(
             descriptor,
             &base,
@@ -1674,7 +1681,8 @@ impl<'a> FileLowering<'a> {
         let id = self.classes[class as usize]
             .constructor
             .expect("a primary constructor is defined only where one was declared");
-        let mut slots = vec![self.object_type(class)];
+        let on_its_value = self.constructs_on_its_value(class);
+        let mut slots = vec![self.constructor_receiver(class)];
         slots.extend(constructor_parameters(self.ir, class));
         let mut semantic_slots = vec![Ty::obj_name(declaration.fq_name)];
         semantic_slots.extend(declaration.ctor_args.iter().map(|argument| argument.ty));
@@ -1887,7 +1895,7 @@ impl<'a> FileLowering<'a> {
                 };
                 body.write_throwable_base(this, message, cause)?;
             }
-            if !declaration.explicit_param_stores {
+            if !declaration.explicit_param_stores && !on_its_value {
                 let mut next_field = 0;
                 for (index, argument) in declaration.ctor_args.iter().enumerate() {
                     if !argument.is_field {
@@ -1928,7 +1936,7 @@ impl<'a> FileLowering<'a> {
     /// anything the constructor allocates.
     fn define_singleton_getter(&mut self, class: ClassId) -> Result<(), Unsupported> {
         // The activation byte follows the reference in both a global and kt_thread_object_slot.
-        const ACTIVITY_BYTE: i32 = 8;
+        const ACTIVITY_BYTE: i32 = SINGLETON_ACTIVITY_BYTE;
         const ACTIVATING: i64 = 1;
         const FAILED: i64 = 2;
         let (slot, getter) = self.classes[class as usize]
@@ -1961,7 +1969,7 @@ impl<'a> FileLowering<'a> {
         // and its own flag keeps that second call from starting the enum again.
         let enclosing_enum = owner
             .and_then(|owner| self.ir.enum_initializers().get(&owner))
-            .and_then(|&initializer| self.functions[initializer as usize]);
+            .and_then(|initializer| self.functions[initializer.function as usize]);
         let activate_owner = owner.filter(|&owner| {
             let declaration = &self.ir.classes[owner as usize];
             !model::is_enum(declaration)
@@ -1977,6 +1985,7 @@ impl<'a> FileLowering<'a> {
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            let retry = body.retry_point();
             if let Some(owner) = owner {
                 body.check_failed_class_initialization(owner)?;
             }
@@ -2005,73 +2014,85 @@ impl<'a> FileLowering<'a> {
                 .ins()
                 .load(types::I64, trusted(), slot_address, 0);
             let mut can_construct = body.is_null(current);
-            if activate_owner.is_some() {
-                let idle = body
-                    .builder
-                    .ins()
-                    .icmp_imm_s(IntCC::NotEqual, state, ACTIVATING);
-                can_construct = body.builder.ins().band(can_construct, idle);
-            }
+            let idle = body
+                .builder
+                .ins()
+                .icmp_imm_s(IntCC::NotEqual, state, ACTIVATING);
+            can_construct = body.builder.ins().band(can_construct, idle);
             if let Some(ready) = owner.and_then(|owner| body.companion_statics_idle(owner)) {
                 can_construct = body.builder.ins().band(can_construct, ready);
             }
             let construct = body.builder.create_block();
             let done = body.builder.create_block();
-            body.builder
-                .ins()
-                .brif(can_construct, construct, &[], done, &[]);
-
+            let key = (!per_thread).then_some(slot_address);
+            body.construct_or_settle(can_construct, construct, key, done, retry)?;
             body.continue_in(construct);
-            // An owner initializer can reach this getter before the slot is published.
-            // Its recursive read sees the same slot while the outer activation proceeds.
-            if let Some(owner) = activate_owner {
-                let activating = body.builder.ins().iconst(types::I8, ACTIVATING);
+            // Another thread that reads the slot while this initializer runs would see a
+            // half-built object, so no thread hands over the lock until it is done.
+            let mut initialize = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
+                // Hold `ACTIVATING` across the whole initialization — owner pre-companion statics,
+                // constructor, and post-companion statics — so `published_or_get` cannot take the
+                // fast path while the instance is only half-built.
+                body.set_singleton_activity(slot_address, ACTIVATING);
+                // An owner initializer can reach this getter before the slot is published.
+                // Its recursive read sees the same slot while the outer activation proceeds.
+                if let Some(owner) = activate_owner {
+                    body.undone_on_failure(
+                        &mut |body| {
+                            body.activate_class(owner, |triggers| &triggers.before_companion)
+                        },
+                        &mut |body| {
+                            body.set_singleton_activity(slot_address, 0);
+                            body.record_class_initialization_failure(owner)
+                        },
+                    )?;
+                }
+                if !per_thread {
+                    body.runtime_call(
+                        "kt_gc_add_global_root",
+                        &[any()],
+                        Ty::Unit,
+                        &[slot_address],
+                    )?;
+                }
+                let instance = body.allocate(descriptor, size)?;
                 body.builder
                     .ins()
-                    .store(trusted(), activating, slot_address, ACTIVITY_BYTE);
-                let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
-                    let zero = body.builder.ins().iconst(types::I8, 0);
-                    body.builder
-                        .ins()
-                        .store(trusted(), zero, slot_address, ACTIVITY_BYTE);
-                    Ok(())
-                };
+                    .store(trusted(), instance, slot_address, 0);
+                let func_ref = body.func_ref(constructor);
                 body.undone_on_failure(
-                    &mut |body| body.activate_class(owner, |triggers| &triggers.before_companion),
+                    &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
                     &mut |body| {
-                        clear(body)?;
-                        body.record_class_initialization_failure(owner)
+                        let null = body.builder.ins().iconst(types::I64, 0);
+                        body.builder.ins().store(trusted(), null, slot_address, 0);
+                        if own_failure_state {
+                            body.set_singleton_activity(slot_address, FAILED);
+                            body.wrap_pending_class_initialization_failure()?;
+                        } else if let Some(owner) = owner {
+                            body.set_singleton_activity(slot_address, 0);
+                            body.record_class_initialization_failure(owner)?;
+                        }
+                        Ok(())
                     },
                 )?;
-                clear(body)?;
-            }
-            if !per_thread {
-                body.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[slot_address])?;
-            }
-            let instance = body.allocate(descriptor, size)?;
-            body.builder
-                .ins()
-                .store(trusted(), instance, slot_address, 0);
-            let func_ref = body.func_ref(constructor);
-            body.undone_on_failure(
-                &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
-                &mut |body| {
-                    let null = body.builder.ins().iconst(types::I64, 0);
-                    body.builder.ins().store(trusted(), null, slot_address, 0);
-                    if own_failure_state {
-                        let failed = body.builder.ins().iconst(types::I8, FAILED);
-                        body.builder
-                            .ins()
-                            .store(trusted(), failed, slot_address, ACTIVITY_BYTE);
-                        body.wrap_pending_class_initialization_failure()?;
-                    } else if let Some(owner) = owner {
-                        body.record_class_initialization_failure(owner)?;
-                    }
-                    Ok(())
-                },
-            )?;
-            if let Some(owner) = owner {
-                body.initialize_statics_after_companion_of(owner)?;
+                if let Some(owner) = owner {
+                    body.undone_on_failure(
+                        &mut |body| body.initialize_statics_after_companion_of(owner),
+                        &mut |body| {
+                            body.set_singleton_activity(slot_address, 0);
+                            Ok(())
+                        },
+                    )?;
+                }
+                if !body.terminated {
+                    body.set_singleton_activity(slot_address, 0);
+                }
+                Ok(())
+            };
+            if per_thread {
+                initialize(body)?;
+            } else {
+                body.initializing_under_the_lock(slot_address, &mut initialize)?;
             }
             body.builder.ins().jump(done, &[]);
 
@@ -2088,6 +2109,13 @@ impl<'a> FileLowering<'a> {
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
+    fn set_singleton_activity(&mut self, slot_address: Value, state: i64) {
+        let value = self.builder.ins().iconst(types::I8, state);
+        self.builder
+            .ins()
+            .store(trusted(), value, slot_address, SINGLETON_ACTIVITY_BYTE);
+    }
+
     /// A fresh, zeroed instance of the class `descriptor` describes.
     pub(super) fn allocate(&mut self, descriptor: DataId, size: u32) -> Result<Value, Unsupported> {
         let descriptor = self.data_address(descriptor);
@@ -2099,6 +2127,29 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             &[descriptor, size],
         )?;
         Ok(object.expect("`kt_gc_allocate` returns the object"))
+    }
+
+    /// An object of `size` bytes in a stack slot of this frame: zeroed, and stamped with its type
+    /// as `kt_gc_allocate` stamps a heap object. The slot is the object's alone, so each pass over
+    /// a loop body reuses it only once the previous object is dead.
+    fn allocate_in_frame(&mut self, descriptor: DataId, size: u32) -> Value {
+        let size = size.max(8).next_multiple_of(16);
+        let slot = self
+            .builder
+            .create_sized_stack_slot(super::StackSlotData::new(
+                super::StackSlotKind::ExplicitSlot,
+                size,
+                4,
+            ));
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        for offset in (8..size).step_by(8) {
+            self.builder
+                .ins()
+                .stack_store(types::I64, zero, slot, offset as i32);
+        }
+        let header = self.data_address(descriptor);
+        self.builder.ins().stack_store(types::I64, header, slot, 0);
+        self.builder.ins().stack_addr(types::I64, slot, 0)
     }
 
     pub(super) fn field_read(
@@ -2147,24 +2198,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         };
         self.load_field(object, class, index, ty)
-    }
-
-    /// Whether `receiver` is the unboxed occurrence of the selected value class.
-    ///
-    /// Common IR keeps both facts needed here: the node shape gives the physical carrier and the
-    /// checked logical type says whose carrier it is. A constructor is the deliberate exception:
-    /// its `this` is a box being filled and `object_type` records that slot as physical `Any`, so
-    /// it must continue through object storage even when the checked expression names the class.
-    fn unboxed_value_receiver(&self, receiver: u32, classifier: TypeName) -> bool {
-        if !self.file.values.is_value_class(classifier) {
-            return false;
-        }
-        if self.physical_type(receiver) == Some(any()) {
-            return false;
-        }
-        self.checked_type(receiver)
-            .and_then(|ty| self.file.values.unboxed(ty))
-            == Some(classifier)
     }
 
     /// Load a field, with the throw-if-null a `lateinit` one carries.
@@ -2303,6 +2336,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: u32,
         value: u32,
     ) -> Result<(), Unsupported> {
+        if self.drops_value_field_store(receiver, class, index, value)? {
+            return Ok(());
+        }
         let Some(object) = self.receiver(receiver)? else {
             return Ok(());
         };
@@ -2452,8 +2488,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if self.terminated {
             return Ok(None);
         }
-        if self.constructs_as_its_value(class, ordinal, enum_base.is_some()) {
-            return self.value_of_construction(class, &arguments, params[0], &name);
+        if ordinal == 0 && enum_base.is_none() {
+            if let Some(value) =
+                self.value_class_construction(class, constructor, &arguments, &params)?
+            {
+                return Ok(value);
+            }
         }
         let object = match (&enum_base, placement) {
             // A constant published before its construction is constructed in place.
@@ -2465,6 +2505,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 _,
             ) => self.published_enum_constant(*slot)?,
             (_, super::frame_objects::Placement::Heap) => self.allocate(descriptor, size)?,
+            (_, super::frame_objects::Placement::Stack) => self.allocate_in_frame(descriptor, size),
             (_, super::frame_objects::Placement::Frame { local }) => {
                 return self.frame_object(class, local, &arguments, &params);
             }

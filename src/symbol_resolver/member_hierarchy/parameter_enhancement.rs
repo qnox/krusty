@@ -129,7 +129,9 @@ fn rigid_argument(argument: Ty) -> Ty {
 
 /// The enhanced form of the flexible Java `parameter` that the not-null `inherited` parameter
 /// fixes. The overridden head replaces the Java one, so a flexible collection takes the overridden
-/// mutability; the Java arguments stay flexible unless the overridden occurrence is rigid.
+/// mutability; a Java argument stays flexible unless the overridden occurrence is rigid. An
+/// argument the receiver itself bound flexibly (`HashMap<K!, V!>`) is flexible in the overridden
+/// declaration too, so it stays.
 fn enhanced_parameter(parameter: Ty, inherited: Ty, rigid: bool) -> Ty {
     // A variable the receiver bound the overridden owner's own variable to is the parameter's type
     // as it stands: it carries the variable's nullability, not a not-null one.
@@ -138,12 +140,20 @@ fn enhanced_parameter(parameter: Ty, inherited: Ty, rigid: bool) -> Ty {
     }
     let lower = parameter.platform_lower_bound();
     match (lower.kind(), inherited.non_null().kind()) {
-        (TyKind::Obj(_, arguments), TyKind::Obj(head, _)) => {
-            let arguments = if rigid {
-                arguments.iter().copied().map(rigid_argument).collect()
-            } else {
-                arguments.to_vec()
-            };
+        (TyKind::Obj(_, arguments), TyKind::Obj(head, stated)) => {
+            let arguments = arguments
+                .iter()
+                .enumerate()
+                .map(|(index, &argument)| {
+                    let receiver_flexible =
+                        stated.get(index).copied().is_some_and(argument_is_flexible);
+                    if rigid && !receiver_flexible {
+                        rigid_argument(argument)
+                    } else {
+                        argument
+                    }
+                })
+                .collect::<Vec<_>>();
             Ty::obj_args_name(head, &arguments)
         }
         _ => lower,
