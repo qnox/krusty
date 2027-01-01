@@ -1,4 +1,4 @@
-//! Projection shapes preserved by the official KLIB producer.
+//! Projection and omitted-default shapes preserved by the official KLIB producer.
 
 use super::run_native_against_official_producer;
 
@@ -34,6 +34,18 @@ fn native_official_dependency_calls_a_generic_member_inherited_through_a_private
     );
 }
 
+/// A library function returns a bound reference to a member a file-private class inherits from a
+/// public class: the reference stands for the inherited member.
+#[test]
+fn native_official_dependency_references_a_member_inherited_through_a_private_class() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyReferencesAMemberInheritedThroughAPrivateClass.kt"
+        ),
+        "DependencyReferencesAMemberInheritedThroughAPrivateClass",
+    );
+}
+
 /// A library body passes a star-projected class value where its own unchecked cast named the
 /// class with an argument.
 #[test]
@@ -62,6 +74,14 @@ fn native_official_dependency_constructor_literal_returns_early_runs() {
     run_native_against_official_producer(
         include_str!("../box_regressions/multimodule/DependencyConstructorLiteralReturns.kt"),
         "DependencyConstructorLiteralReturns",
+    );
+}
+
+#[test]
+fn native_official_dependency_suspend_interface_member_omits_its_default() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/OmittedDefaultOfSuspendInterfaceMember.kt"),
+        "OmittedDefaultOfSuspendInterfaceMember",
     );
 }
 

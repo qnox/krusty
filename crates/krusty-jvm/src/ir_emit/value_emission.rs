@@ -66,6 +66,9 @@ impl super::Emitter<'_> {
         node: &IrExpr,
         code: &mut CodeBuilder,
     ) {
+        if self.emit_box_inside_inline_result(node, code) {
+            return;
+        }
         // A `Companion` field this class may not read is read through the accessor the plan
         // placed for it.
         if let (Some(context), Some(read)) = (
@@ -111,7 +114,9 @@ impl super::Emitter<'_> {
         match node {
             IrExpr::BottomValue { producer, .. } => {
                 let baseline = code.stack_height();
+                let started_live = code.can_fall_through();
                 self.emit_value(*producer, code);
+                self.mark_dead_bottom_completion(*producer, started_live, code);
                 if self.completes_bottom_value(e) {
                     bottom_values::finish(self.cw, code, baseline, true);
                 }
@@ -933,7 +938,7 @@ impl super::Emitter<'_> {
                         let result = self.array_get_result(e, array);
                         self.emit_array_get(array, args[0], result, code)
                     }
-                    krusty::ir::IrIntrinsic::ArraySet => {
+                    krusty::ir::IrIntrinsic::ArraySet { .. } => {
                         self.emit_array_set(dispatch_receiver.unwrap(), args[0], args[1], code)
                     }
                     op @ (krusty::ir::IrIntrinsic::ArraySize
@@ -1025,9 +1030,6 @@ impl super::Emitter<'_> {
                     krusty::ir::IrIntrinsic::GeneratedPropertyEquals { ty } => {
                         let left = args[0];
                         let right = args[1];
-                        if self.emit_value_class_property_equals(*ty, left, right, code) {
-                            return;
-                        }
                         let scalar = ty.non_null();
                         if !ty.is_nullable() && matches!(scalar, Ty::Float | Ty::Double) {
                             // The total order of a generated `equals`: `<Box>.compare(a, b) == 0`,
@@ -1279,8 +1281,19 @@ impl super::Emitter<'_> {
                         leading_non_argument_operands,
                     );
                     self.mark_call_start(e, code);
+                    self.mark_boxed_operand(e, code);
                     code.invokestatic(m, aw, slot_words(ret) as i32);
                     self.guard_private_lateinit_read(e, &descriptor, code);
+                }
+                // `Object.getClass()` is the class of its receiver, which `T.javaClass` also
+                // reads from a primitive: the same token a bound class literal loads.
+                Callee::Virtual {
+                    owner,
+                    name,
+                    params: None,
+                    ..
+                } if *owner == krusty::types::wk::java_object() && name == "getClass" => {
+                    self.emit_java_class_token(None, *dispatch_receiver, false, false, code);
                 }
                 Callee::Virtual { .. } => {
                     self.emit_virtual_call(e, callee, *dispatch_receiver, args, code);
@@ -1463,32 +1476,13 @@ impl super::Emitter<'_> {
                 name,
                 erased,
             } => {
-                self.emit_value(*arg, code);
-                // The marker and its type operation take a reference: a scalar operand is boxed
-                // first, as kotlinc's `-value as T` boxes the negated `Double`.
-                let physical = self.value_ty(*arg);
-                if physical.is_jvm_scalar() {
-                    let semantic = self.ir.logical_type(*arg).unwrap_or(physical);
-                    super::box_prim_free(
-                        self.cw,
-                        code,
-                        super::semantic_scalar_adapter(semantic, physical),
-                    );
-                }
                 let mode = match op {
                     IrTypeOp::Cast | IrTypeOp::CastNonNull => 1,
                     IrTypeOp::SafeCast => 2,
                     IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => 3,
                     IrTypeOp::ImplicitCoercion => unreachable!("coercions cannot be reified"),
                 };
-                code.push_int(mode, self.cw);
-                code.push_string(name, self.cw);
-                let m = self.cw.methodref(
-                    "kotlin/jvm/internal/Intrinsics",
-                    "reifiedOperationMarker",
-                    "(ILjava/lang/String;)V",
-                );
-                code.invokestatic(m, 2, 0);
+                self.emit_reified_operation_marker(*arg, mode, name, code);
                 let ci = self.cw.class_ref(&erased.render());
                 if mode == 3 {
                     code.instance_of(ci);
@@ -1817,6 +1811,13 @@ impl super::Emitter<'_> {
                 // value afterwards: a captured `var`'s `ObjectRef.element` is checked as `Object`
                 // and only then cast to the variable's type (`getfield; dup; checkNotNull;
                 // checkcast`), and so is an erased result, such as a suspension point's `Object`.
+                // An unread assertion checks the reference the call left, so no read of it at the
+                // substituted type is emitted.
+                let operand = &if self.erased_results.contains(&e) {
+                    self.unread_call_result(*operand)
+                } else {
+                    *operand
+                };
                 let mut erased = None;
                 let shared_cell = match *self.ir.expr(*operand) {
                     IrExpr::RefGet { holder, elem } if ir_ty_to_jvm(&elem).is_reference() => {

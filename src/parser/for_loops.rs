@@ -51,7 +51,9 @@ impl Parser<'_> {
                 self.hold_destructuring_entry_annotations(name_span, annotations);
                 let entry_span = if had_kw { kw_span } else { name_span };
                 let mut property_span = name_span;
-                let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
+                let mut entry_type = self
+                    .eat(TokenKind::Colon)
+                    .then(|| self.parse_declared_type());
                 let implicit =
                     close == TokenKind::RParen && (self.syntax.short_form_destructuring || had_kw);
                 let source = self.destructure_property(
@@ -98,7 +100,9 @@ impl Parser<'_> {
             None => {
                 let n = self.ident_or_error("loop variable");
                 let name_span = self.declaration_name_span;
-                let ty = self.eat(TokenKind::Colon).then(|| self.parse_type());
+                let ty = self
+                    .eat(TokenKind::Colon)
+                    .then(|| self.parse_declared_type());
                 (n, name_span, ty)
             }
         };

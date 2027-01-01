@@ -354,7 +354,7 @@ impl Emitter<'_> {
     }
 
     /// The expression under any implicit coercions wrapped around it.
-    fn without_implicit_coercions(&self, mut expression: u32) -> u32 {
+    pub(super) fn without_implicit_coercions(&self, mut expression: u32) -> u32 {
         while let IrExpr::TypeOp {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
@@ -480,6 +480,7 @@ impl Emitter<'_> {
         } else {
             self.diverges(body)
         };
+        let exceptions_before = code.exception_count();
         self.protected_regions.push(ProtectedRegion {
             finalizer: finally,
             first_body_frame: self.next_inline_frame_identity,
@@ -490,7 +491,7 @@ impl Emitter<'_> {
         if let Some(finalizer) = finally {
             self.return_finalizers.push(finalizer);
             if inline_cleanup_result {
-                if let Some(line) = self.expression_start_line(expression, code) {
+                if let Some(line) = self.expression_start_line(expression) {
                     self.inlined_finalizer_lines.insert(finalizer, line);
                 }
             }
@@ -539,7 +540,7 @@ impl Emitter<'_> {
             // every line to. A lambda whose value closes on that line already left it on the
             // `nop` that anchors its frame's end, which the cleanup removes onto this store.
             if inline_cleanup_result {
-                if let Some(line) = self.expression_start_line(expression, code) {
+                if let Some(line) = self.expression_start_line(expression) {
                     let line = line.min(u32::from(u16::MAX)) as u16;
                     if !code.line_anchored_by_trailing_nop(line)
                         && !code.line_marked_at_cursor(line)
@@ -820,6 +821,13 @@ impl Emitter<'_> {
             // keyword — mark it before the store so both copies open on the same line.
             self.mark_finalizer_handler_entry(f, code);
             store(thr_ty, tslot, code);
+            if saves_stack && self.transformer_owns_method() {
+                // In a method with a coroutine machine the saved operands come back before the
+                // finalizer copy as they do in a typed catch; they stay beneath the rethrown
+                // exception.
+                code.restore_stack_in_try_catch();
+                code.restore_stack(&entry_stack);
+            }
             // kotlinc protects the handler's own entry — everything ahead of the copy of the
             // finalizer it introduces — with a range of its own.
             let handler_protected_end = code.new_label();
@@ -847,6 +855,11 @@ impl Emitter<'_> {
             for (rs, re) in fin_ranges {
                 code.add_exception(rs, re, fin_handler, 0);
             }
+        }
+        if finally.is_some()
+            && (inline_cleanup_result || self.ir.inline_copy_provenance(expression).is_some())
+        {
+            code.sort_exceptions_from(exceptions_before);
         }
 
         if after_reachable {
@@ -877,6 +890,11 @@ impl Emitter<'_> {
             // Every path diverges — `after` is dead; bind it so any stray reference resolves, but emit
             // no frame (nothing reaches it) and leave no value (the `try` is `Nothing`-typed).
             self.bind(after, code);
+            // The call an inlined cleanup belongs to ends under its own line, even where nothing
+            // follows it.
+            if let Some(&line) = finally.and_then(|f| self.inlined_finalizer_lines.get(&f)) {
+                code.mark_line_ending_dead_code(line);
+            }
         }
         // kotlinc leaves the result temporary when the `try`'s value is read (or discarded).
         if let Some(temp) = result_temp {
@@ -927,18 +945,24 @@ impl Emitter<'_> {
         // A `Unit` labeled return (`return@let`, `return@outer`) breaks to the loop exit of the
         // frame the return names. That exit is already `end`. Only the frame's synthetic trailing
         // break falls through its closing brace instead of taking the exit.
-        let target = if brk {
+        let brace_fallthrough = if brk {
             label
                 .as_deref()
                 .and_then(|frame| self.unit_return_fallthrough(transfer, frame))
-                .unwrap_or(open.end)
+        } else {
+            None
+        };
+        let target = if brk {
+            brace_fallthrough.unwrap_or(open.end)
         } else {
             open.cont
         };
         self.write_start_site(transfer, crate::line_numbers::visit_break_continue, code);
         let transfer_line = inline_return.then(|| code.current_line()).flatten();
         let cleanup = self.emit_transfer_finalizers(open.finalizer_depth, code);
-        if cleanup.survives {
+        // The synthetic trailing break enters the closing brace that is bound right after it:
+        // kotlinc writes no jump there, the lambda's empty tail just falls into its return.
+        if cleanup.survives && brace_fallthrough.is_none() {
             self.finish_loop_transfer(
                 label,
                 target,

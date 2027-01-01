@@ -239,7 +239,8 @@ pub struct Modifiers {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeneratedCallable {
     pub header: MemberHeader,
-    /// The class of the plugin's declaration key, which marks what the declaration is generated for.
+    /// The host's token for the plugin's declaration key, which marks what the declaration is
+    /// generated for: the key's class name, `#`, and the host's number for the instance.
     pub generated_by: String,
 }
 
