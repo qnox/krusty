@@ -2,8 +2,7 @@
 //! constructor initializes a delegate that has a field, and leaves nothing for one the JVM keeps no
 //! field for, or keeps only a bound receiver for, as kotlinc does.
 
-use super::common;
-use super::compiler_plugin_fixture::{assert_same_classes_and_box, classes_in, PluginFixture};
+use super::compiler_plugin_fixture::{assert_same_classes_and_box, PluginFixture};
 use super::serialization_companion_byte_parity_e2e::plugin_and_runtime;
 
 const SOURCE: &str = "import kotlinx.serialization.Serializable\n\
@@ -81,8 +80,6 @@ fn a_copied_delegate_names_its_nested_lambda_as_the_initializer() {
 }
 
 /// Under `-Xlambdas=class` the constructor's copy of a delegate writes lambda classes of its own.
-/// `H.class` itself is left out of the byte comparison: its `InnerClasses` rows, which share one
-/// sort name, are not yet in kotlinc's order.
 #[test]
 fn a_copied_delegate_writes_lambda_classes_of_its_own() {
     let (plugin, runtime) = plugin_and_runtime()
@@ -95,25 +92,7 @@ fn a_copied_delegate_writes_lambda_classes_of_its_own() {
     let sources = [("Main.kt", NESTED)];
     let reference = fixture.kotlinc("main", &sources, &runtime, &switches);
     let krusty = fixture.krusty("main", &sources, &runtime, &switches);
-    let expected = classes_in(&reference);
-    let actual = classes_in(&krusty);
-    let names = |classes: &[(String, Vec<u8>)]| {
-        classes
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(names(&actual), names(&expected));
-    for ((name, actual), (_, expected)) in actual.iter().zip(&expected) {
-        if name != "H" {
-            assert!(actual == expected, "{name}.class differs from kotlinc's");
-        }
-    }
-    let box_class = common::find_box_class(&actual).expect("a class declaring box()");
-    assert_eq!(
-        common::run_box(&actual, &box_class, &runtime).as_deref(),
-        Some("OK")
-    );
+    assert_same_classes_and_box(&reference, &krusty, &runtime);
 }
 
 /// The elements are chosen in shared code, so the program runs on every backend.
