@@ -114,6 +114,7 @@ kt_box_ubyte	allocates
 kt_box_uint	allocates
 kt_box_ulong	allocates
 kt_box_ushort	allocates
+kt_builtin_hash_code	yields
 kt_bytes_new	yields
 kt_callback_enter	yields
 kt_callback_leave	yields
@@ -401,6 +402,7 @@ kt_string_from_char_array	yields
 kt_string_get	yields
 kt_string_index_of_char	yields
 kt_string_index_of_string	yields
+kt_string_keep_long_hash	yields
 kt_string_last	yields
 kt_string_last_index_of_char	yields
 kt_string_literal	yields
