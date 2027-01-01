@@ -1,5 +1,6 @@
 //! Backend-neutral local-class naming contracts retained by common IR.
 
+mod delegate_reference;
 mod reachable;
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -582,6 +583,9 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             return;
         }
         IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        }
+        | IrCheckedOperation::IndirectCCall {
             parameters, result, ..
         } => {
             tys(parameters, names);
@@ -2825,6 +2829,7 @@ mod tests {
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
                 deep_copy: false,
             },
@@ -2899,6 +2904,7 @@ mod tests {
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
                 deep_copy: false,
             },

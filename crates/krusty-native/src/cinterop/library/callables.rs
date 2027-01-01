@@ -28,6 +28,7 @@ pub(super) fn function_stubs(
     mapper: &Mapper<'_>,
     function: &CFunction,
     definition: Option<Definition>,
+    def_code_exported: Option<&str>,
 ) -> Result<Vec<Function>, Unsupported> {
     let declarations = mapper.declarations;
     let Type::Function(signature) = declarations.ty(function.ty) else {
@@ -86,10 +87,13 @@ pub(super) fn function_stubs(
             "{} unsupported: function is defined in a header file",
             function.name
         ),
-        Some(Definition::DefFile) => format!(
-            "{} unsupported: function is defined in the .def file",
-            function.name
-        ),
+        Some(Definition::DefFile) => match def_code_exported {
+            Some(library) => super::def_exports::exported_name(library, &function.name),
+            None => format!(
+                "{} unsupported: function is defined in the .def file",
+                function.name
+            ),
+        },
     };
     let flags = if stable_names {
         flags::EXTERNAL_FUNCTION
@@ -104,7 +108,12 @@ pub(super) fn function_stubs(
                 Vec::new(),
             ));
         }
-        annotations.push(Annotation::experimental());
+        // The overload for a pointer in place of a string keeps the annotation in a platform library.
+        if low_priority {
+            annotations.push(Annotation::experimental());
+        } else {
+            annotations.extend(mapper.experimental());
+        }
         Function {
             name: function.name.to_string(),
             flags,
@@ -163,7 +172,7 @@ pub(super) fn global_property(
         ty,
         getter_flags: flags::ANNOTATED_ACCESSOR,
         setter_flags: var.then_some(flags::ANNOTATED_ACCESSOR),
-        annotations: vec![Annotation::experimental()],
+        annotations: mapper.experimental(),
         getter_annotations,
         setter_annotations: if var { vec![access] } else { Vec::new() },
         constant: None,

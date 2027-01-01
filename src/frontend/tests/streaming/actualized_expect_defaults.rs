@@ -20,7 +20,7 @@ fn same_file_actual_keeps_expect_default_after_expect_removal_changes_sibling_or
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -42,7 +42,7 @@ fn same_file_suspend_actual_keeps_expect_default_in_production_stream() {
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some(), "signatures must finalize");
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -79,7 +79,7 @@ fn actualized_declarations_keep_callable_reference_and_lambda_expect_defaults() 
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -114,7 +114,7 @@ fn actualized_function_keeps_defaults_that_reference_prior_parameters() {
     );
 
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -169,7 +169,7 @@ fn nested_actualized_generic_member_inherits_expect_default_by_stable_ownership(
         !inner.constructors.is_empty(),
         "inner constructors must be projected without ClassSig"
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }

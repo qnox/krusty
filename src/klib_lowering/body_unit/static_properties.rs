@@ -426,6 +426,30 @@ impl Linker<'_, '_> {
                 initializer.property.name
             ));
             let function = super::super::function_lowering::declare_function(ir, &header);
+            if let Some(declaration) =
+                super::super::js_externals::authenticate_js_property_initializer(
+                    self.sources.declarations,
+                    self.sources.bodies,
+                    (&file.0, file.1),
+                    initializer.arena,
+                    (&initializer.property.name, initializer.field),
+                    field.ty,
+                    initializer.initializer,
+                )?
+            {
+                // The call is the property's own host function; its result is the stored value.
+                let host = super::js_externals::declare_js_external(ir, &declaration);
+                let value = ir.add_expr(IrExpr::Call {
+                    callee: Box::new(Callee::local(host)),
+                    dispatch_receiver: None,
+                    args: Vec::new(),
+                });
+                ir.set_logical_type(value, field.ty);
+                let body = super::super::body_lowering::static_store_body(ir, field, value);
+                ir.functions[function as usize].body = Some(body);
+                steps.push(initialization_call(ir, function));
+                continue;
+            }
             self.pending.push_back(PendingBody {
                 identity: KlibDependencyCallable {
                     module: file.0.clone(),

@@ -280,7 +280,6 @@ fn run_backend_passes_after_plugins(
     crate::lambda_offsets::patch(ir, &facts.property_realizations, &facts.lambda_methods);
     // Every later pass reads a type parameter's JVM carrier off its occurrences. Select it once,
     // from the declarations' complete bounds, before any of them runs.
-    crate::enclosing_capture_storage::realize(ir).map_err(SkipReason::CallArguments)?;
     crate::type_parameter_carriers::realize(ir);
     crate::intersection_carriers::realize(ir, classifiers);
     let module_value_classes = classifiers.module().source_value_classes();
@@ -346,6 +345,7 @@ fn run_backend_passes_after_plugins(
     // Common IR retains source type-parameter identities and complete intersections. Select the JVM
     // class-bound erasure here, once, before any descriptor-sensitive backend pass runs.
     crate::reified_operations::realize(ir, &facts.lambda_methods);
+    crate::anonymous_spread_parameters::erase_forwarded_spreads(ir);
     // A null check over an erased call result reads the call's own slot, ahead of the coercion
     // that narrows it; erasure and call-result boundaries below rewrite that coercion.
     crate::result_null_checks::check_before_result_coercion(ir);
@@ -464,6 +464,7 @@ fn run_backend_passes_after_plugins(
     ) {
         return Err(SkipReason::ValueClasses);
     }
+    crate::safe_cast_checks::realize(ir);
     crate::companion::finalize_hoisted_static_field_names(
         ir,
         &facts.property_reference_realizations.delegated_arrays,
@@ -1282,6 +1283,7 @@ impl JvmBackend {
         if let Some(omitted) = omitted_null_assertions {
             crate::implicit_null_assertions::omit(&mut ir, omitted);
         }
+        crate::barrier_argument_checks::omit(&mut ir, &dependency_callables);
         // Suspend lowering can move a catch onto a fresh `try`. Rebuild the marker plan from the
         // declaration parameters so emission names the handler that is actually written.
         crate::reified_operations::record_catch_markers(&mut ir, &pass_facts.lambda_methods);
@@ -1981,6 +1983,7 @@ pub fn facade_package_metadata_from_ir(
                         None => krusty::jvm::names::property_getter_name(&declaration.name),
                     }),
                     value_class_accessor_descriptor(ir, getter_function)
+                        .or_else(|| retyped_getter_descriptor(ir, getter_function, declaration.ty))
                         .unwrap_or_else(|| format!("({descriptor_parameters}){value_descriptor}")),
                 )
             });
@@ -2090,6 +2093,18 @@ fn value_class_accessor_descriptor(
         &function.params,
         &function.ret,
     ))
+}
+
+/// The descriptor of a getter whose result a plugin retyped: kotlinc records the getter it emits,
+/// not the one the declared property type would give.
+fn retyped_getter_descriptor(
+    ir: &krusty::ir::IrFile,
+    getter: Option<u32>,
+    declared: Ty,
+) -> Option<String> {
+    let function = &ir.functions[getter? as usize];
+    (function.ret != declared)
+        .then(|| krusty::jvm::method_descriptors::ir_method_desc(&function.params, &function.ret))
 }
 
 /// The physical name and descriptor of the static field holding a delegated package property's

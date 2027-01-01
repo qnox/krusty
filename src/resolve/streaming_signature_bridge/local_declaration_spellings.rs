@@ -60,7 +60,7 @@ fn classifier_spellings(info: &TypeInfo, class: &ClassDecl) -> Option<DeclaredSp
     })
 }
 
-fn function_spellings(info: &TypeInfo, function: &FunDecl) -> Option<DeclaredSpellings> {
+fn result_spellings(info: &TypeInfo, function: &FunDecl) -> Option<DeclaredSpellings> {
     let ret = match function.ret.as_ref() {
         Some(result) => spelling(info, result)?,
         None => Spelled::default(),
@@ -215,7 +215,7 @@ pub(super) fn publish_checked_local_declaration_spellings(
                 .and_then(|(_, class)| classifier_spellings(info, class)),
             DeclarationKind::Function => active
                 .function(file, declaration)
-                .and_then(|function| function_spellings(info, function)),
+                .and_then(|function| result_spellings(info, function)),
             DeclarationKind::Property => {
                 if let Some(parameter) = active.constructor_parameter(file, declaration) {
                     spelling(info, &parameter.ty).map(|ret| DeclaredSpellings {

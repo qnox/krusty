@@ -41,6 +41,9 @@ pub(in crate::codegen) fn target_owns_call(
         || super::js_references::call_of(fact).is_some()
         || fact
             .declared_signature()
+            .is_some_and(super::associated_objects::recognize)
+        || fact
+            .declared_signature()
             .and_then(krusty::backend::throwable_storage::SuppressionAccessor::from_declaration)
             .is_some()
         || fact
@@ -124,11 +127,14 @@ pub(in crate::codegen) fn dispatches_through_library_member(
     expression: u32,
     fact: &BackendCallableFact,
     published: bool,
+    host_realized: bool,
 ) -> bool {
     // A published body is the one a call reaches directly, except an interface's default: the
     // receiver's class may override it, and a class that inherits it reaches the body from its
     // own record.
-    (!published || fact.owner_is_interface)
+    // A member the host realizes as JavaScript has no implementing class: its import is the call.
+    !host_realized
+        && (!published || fact.owner_is_interface)
         && fact.kind == ExternalCallableKind::Member
         && fact.member_realization == MemberRealization::Dispatch
         && fact.compiler_operation().is_none()
@@ -308,8 +314,14 @@ impl Body<'_> {
             );
         }
         let published = self.calls.external(target).is_some();
-        let dispatches =
-            dispatches_through_library_member(self.ir, self.callables, id, fact, published);
+        let dispatches = dispatches_through_library_member(
+            self.ir,
+            self.callables,
+            id,
+            fact,
+            published,
+            self.calls.is_host_realized(target),
+        );
         if !dispatches {
             return None;
         }
