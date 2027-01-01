@@ -45,6 +45,7 @@ pub(crate) fn publish_checked_declaration_annotations(
             })
             .collect::<Vec<_>>();
         let top_level = top_level_annotated_declarations(table, file_index as u32, file);
+        let aliases = annotated_type_aliases(table, file_index as u32, file);
         let selected = declarations
             .iter()
             .filter_map(|(_, _, declaration)| match file.decl(*declaration) {
@@ -52,6 +53,7 @@ pub(crate) fn publish_checked_declaration_annotations(
                 _ => None,
             })
             .chain(top_level.iter().map(|&(_, _, span)| span))
+            .chain(aliases.iter().map(|&(_, span)| span))
             .collect::<crate::fx_hash::HashSet<_>>();
         if selected.is_empty() {
             continue;
@@ -227,6 +229,30 @@ pub(crate) fn publish_checked_declaration_annotations(
                 Decl::Class(_) => {}
             }
         }
+        for &(ordinal, span) in &aliases {
+            let Some(alias) = file.type_alias_decls.get(ordinal as usize) else {
+                continue;
+            };
+            debug_assert_eq!(alias.span, span);
+            let Some(stable) = index
+                .source_inventory(source)
+                .iter()
+                .copied()
+                .find(|stable| {
+                    index.declaration_anchor(*stable).is_some_and(|anchor| {
+                        anchor.owner.is_none()
+                            && anchor.kind == DeclarationKind::TypeAlias
+                            && anchor.sibling == ordinal
+                    })
+                })
+            else {
+                continue;
+            };
+            index.publish_declaration_applied_annotations(
+                stable,
+                checked_applications(&info, &alias.annotations),
+            );
+        }
     }
     // An application's source annotation class may be declared in this file or a later one.
     // Its checked policy replaces the header's provisional default only after that file is read.
@@ -318,6 +344,22 @@ fn top_level_annotated_declarations(
             };
             Some((u32::try_from(ordinal).ok()?, declaration, span))
         })
+        .collect()
+}
+
+/// The top-level typealiases of `file` whose annotations Pass 1 bound, each with its position
+/// among the file's aliases, the sibling ordinal of its stable identity, and its span.
+fn annotated_type_aliases(table: &SymbolTable, file_index: u32, file: &File) -> Vec<(u32, Span)> {
+    file.type_alias_decls
+        .iter()
+        .enumerate()
+        .filter(|(_, alias)| {
+            alias
+                .annotations
+                .iter()
+                .any(|annotation| table.resolved_annotation(file_index, annotation).is_some())
+        })
+        .filter_map(|(ordinal, alias)| Some((u32::try_from(ordinal).ok()?, alias.span)))
         .collect()
 }
 
@@ -1043,6 +1085,53 @@ impl Checker<'_> {
         }
         self.applied_annotations
             .record_element_defaults(owner, defaults);
+    }
+
+    /// Validate file-scope typealias declaration type-parameter annotations and fold selected
+    /// typealias annotation applications, since a typealias has no `Decl` node.
+    pub(super) fn check_type_alias_file_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        selected_declarations: Option<&crate::fx_hash::HashSet<Span>>,
+    ) {
+        if self.discover_anonymous_captures {
+            return;
+        }
+        let file = self.file;
+        if !self.fragment.publishes_annotation_metadata() {
+            for &declaration_start in &file.type_alias_declaration_starts {
+                self.check_declaration_type_parameter_annotations(scope, declaration_start);
+            }
+        }
+        if self.fragment.is_declaration_annotations() {
+            for alias in &file.type_alias_decls {
+                if selected_declarations.is_some_and(|selected| selected.contains(&alias.span)) {
+                    self.fold_type_alias_annotations(scope, alias);
+                }
+            }
+        }
+    }
+
+    /// Fold a typealias's bound annotations. The diagnostics wait for the alias's own check, once
+    /// every annotation classifier has published its target policy.
+    fn fold_type_alias_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        alias: &crate::ast::TypeAliasDecl,
+    ) {
+        if !alias
+            .annotations
+            .iter()
+            .any(|annotation| self.has_bound_annotation(annotation))
+        {
+            return;
+        }
+        let diagnostics_before = self.diags.diags.len();
+        let depth =
+            self.push_declaration_policies(scope, &alias.annotations, &alias.annotation_args);
+        self.check_type_alias_annotation_applications(scope, alias);
+        self.active_lexical_policies.truncate(depth);
+        self.diags.diags.truncate(diagnostics_before);
     }
 
     /// Fold a top-level function's or property's annotations for the declaration-annotation

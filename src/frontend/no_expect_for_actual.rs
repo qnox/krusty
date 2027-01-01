@@ -76,6 +76,14 @@ pub(in crate::frontend) struct Counterparts<'a> {
     /// Each paired `actual` that differs from its `expect` in a way checked after pairing.
     pub(in crate::frontend) weak_incompatibilities:
         &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::WeakIncompatibilities>,
+    /// Each non-`actual` `override` member of an `actual` classifier that differs from an
+    /// inherited `expect` member from a supertype of its `expect` classifier.
+    pub(in crate::frontend) inherited_weak_incompatibilities:
+        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::WeakIncompatibilities>,
+    /// Non-`actual` `override` members of an `actual` classifier that disagree with an inherited
+    /// `expect` member only in the names of their type parameters.
+    pub(in crate::frontend) inherited_incompatible_members:
+        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
     /// The type-parameter list and supertypes of each incompatible `expect` classifier.
     pub(in crate::frontend) expect_headers: &'a crate::fx_hash::HashMap<
         crate::fir::DeclarationId,
@@ -544,8 +552,8 @@ pub(in crate::frontend) fn expect_members(
             else {
                 continue;
             };
-            let class = match file.decl(expectation.declaration) {
-                Decl::Class(class) => class,
+            match file.decl(expectation.declaration) {
+                Decl::Class(_) => continue,
                 // A top-level callable has no owner to take a modality from: it is `final`.
                 Decl::Fun(function) => {
                     rendered.insert(
@@ -556,7 +564,6 @@ pub(in crate::frontend) fn expect_members(
                             expected::written_function(function, "expect"),
                         ),
                     );
-                    continue;
                 }
                 Decl::Property(property) => {
                     if let Some(written) = expected::written_property(property, "expect") {
@@ -565,8 +572,29 @@ pub(in crate::frontend) fn expect_members(
                             format!("{} final {written}", visibility(property.visibility)),
                         );
                     }
-                    continue;
                 }
+            }
+        }
+        for (slot, &declaration) in file.decls.iter().enumerate() {
+            let Decl::Class(class) = file.decl(declaration) else {
+                continue;
+            };
+            let Some(owner) = identities.get(slot).copied() else {
+                continue;
+            };
+            if headers
+                .stub(owner)
+                .is_some_and(|stub| stub.flags.has(crate::fir::DeclarationFlags::ACTUAL))
+            {
+                continue;
+            }
+            let keyword = if headers
+                .stub(owner)
+                .is_some_and(|stub| stub.flags.has(crate::fir::DeclarationFlags::EXPECT))
+            {
+                "expect"
+            } else {
+                ""
             };
             let interface =
                 class.kind == crate::ast::ClassKind::Interface || class.is_fun_interface;
@@ -596,7 +624,7 @@ pub(in crate::frontend) fn expect_members(
                                 interface,
                                 !matches!(function.body, crate::ast::FunBody::None),
                             ),
-                            expected::written_function(function, "expect"),
+                            expected::written_function(function, keyword),
                         ),
                     );
                 }
@@ -608,7 +636,7 @@ pub(in crate::frontend) fn expect_members(
                         crate::fir::DeclarationKind::Property,
                         sibling,
                     ),
-                    expected::written_property(property, "expect"),
+                    expected::written_property(property, keyword),
                 ) {
                     rendered.insert(
                         stable,
@@ -1008,7 +1036,7 @@ impl UnmatchedActual {
                 Ok((expect, actual)) => diags.error_named(
                     self.name,
                     name,
-                    crate::diagnostic_wording::expect_actual_incompatible(expect, actual, text),
+                    crate::diagnostic_wording::expect_actual_incompatible(expect, actual, &text),
                 ),
                 Err(unreachable) => diags.internal_error(
                     self.name,
@@ -1147,6 +1175,7 @@ fn callable_modifiers(function: &crate::ast::FunDecl) -> String {
 fn property_modifiers(property: &crate::ast::PropDecl) -> String {
     [
         ("external", property.is_external),
+        ("override", property.is_override),
         ("const", property.is_const),
         ("lateinit", property.is_lateinit),
     ]
@@ -1285,8 +1314,13 @@ fn render_callable(
         .collect::<Option<Vec<_>>>()?
         .join(", ");
     let formals = type_parameters(formals, &|index| declared_formal_bound(signature, index));
+    let keyword = if keyword.is_empty() {
+        String::new()
+    } else {
+        format!("{keyword} ")
+    };
     Some(format!(
-        "{} {modality} {keyword} {modifiers}fun {formals}{receiver}{name}({rendered}): {}",
+        "{} {modality} {keyword}{modifiers}fun {formals}{receiver}{name}({rendered}): {}",
         visibility(signature.visibility),
         result.source_name()
     ))
