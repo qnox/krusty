@@ -1399,6 +1399,7 @@ impl JvmLibraries {
                                 name: &m.name,
                                 descriptor: &m.descriptor,
                                 parameter_nullability: &m.parameter_nullability,
+                                return_nullability: m.return_nullability,
                             },
                             &mut member,
                         )

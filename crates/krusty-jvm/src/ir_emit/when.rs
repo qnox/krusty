@@ -311,7 +311,7 @@ impl Emitter<'_> {
         let selector_boundary = super::safe_calls::safe_call_selector_boundary(self.ir, selector);
         let non_null_local = match self.ir.expr(expression) {
             IrExpr::When {
-                origin: krusty::ir::IrWhenOrigin::SafeCallGuard { guarded_local },
+                origin: krusty::ir::IrWhenOrigin::SafeCallGuard { guarded_local, .. },
                 ..
             } => Some(*guarded_local),
             _ => None,
@@ -363,9 +363,19 @@ impl Emitter<'_> {
             self.unassigned_values.extend(temporaries);
         }
         code.restore_stack(&emission.entry_stack);
-        if self.ir.elvis_safe_call_guards.contains(&expression) {
+        let next_link = self.is_elvis_chain_link(null_result);
+        let chain_end =
+            Some(self.folded_chain_line(expression)).filter(|&line| line != 0 && !next_link);
+        if let Some(line) = chain_end {
+            // The chain's last link, folded into its safe call's guard, marks the line the chain
+            // starts on at the fold's condition, as an elvis of its own would.
+            self.mark_expression_line(expression, line, code);
+            code.nop();
+        } else if self.ir.elvis_safe_call_guards.contains(&expression) && !next_link {
             // kotlinc emits the folded Elvis condition before the fallback's line. Keep that
-            // boundary so folding the null test puts its pop before the fallback line mark.
+            // boundary so folding the null test puts its pop before the fallback line mark. A
+            // link whose fallback is the chain's next link has no such condition: the pop stands
+            // after the link's own line row.
             code.nop();
         }
         // A folded chain's shared null exit is the innermost guard's `null`.
@@ -646,6 +656,15 @@ impl Emitter<'_> {
         discard_joined_value(keeps_value, result_ty, code);
     }
 
+    /// The value class an arm's non-null value is an instance of.
+    fn non_null_value_class_arm(&self, body: u32) -> Option<TypeName> {
+        let logical = self.ir.logical_type(body)?;
+        if logical.is_nullable() || !self.is_value_class_ty(&logical) {
+            return None;
+        }
+        logical.obj_internal()
+    }
+
     /// Emit one arm at the `when`'s join, answering whether it diverges. Statement emission handles
     /// both physical-void operations and explicit `Unit.INSTANCE`; semantic `Ty::Unit` alone cannot
     /// distinguish them.
@@ -657,11 +676,35 @@ impl Emitter<'_> {
         (result_ty, branch_cast, uncast_smart_casts): (Ty, Option<Ty>, bool),
         code: &mut CodeBuilder,
     ) -> bool {
+        // Only a join the arms meet at an erased `Object` (an arm that is not the value class): two arms
+        // of the same value class keep the carrier join and its own discard.
+        let value_class_owner = if discarded_join
+            && branch_cast.is_none()
+            && !is_stmt
+            && crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
+        {
+            self.non_null_value_class_arm(body)
+        } else {
+            None
+        };
         if is_stmt {
             self.emit(body, code);
             self.discarding_diverges(body)
         } else if discarded_join && self.emit_local_update_as_arm_value(body, result_ty, code) {
             self.diverges(body)
+        } else if let Some(owner) = value_class_owner {
+            // A discarded conditional's branch is coerced to `Unit` where it is produced, which
+            // boxes a value class result before it is dropped.
+            self.emit_value(body, code);
+            let diverges = self.diverges(body);
+            let carrier = self.value_ty(body);
+            // An arm already at its value class (boxed into a sealed join) has nothing to box.
+            if !diverges && carrier.non_null().obj_internal() != Some(owner) {
+                super::value_class_adapters::emit_value_class_box_adapter(
+                    self.cw, code, owner, carrier, false,
+                );
+            }
+            diverges
         } else if let Some(target) = branch_cast.filter(|target| {
             matches!(
                 self.erased_reference_result(body),
@@ -689,13 +732,17 @@ impl Emitter<'_> {
             }
             diverges
         } else if let Some((target, operand)) = branch_cast.and_then(|target| {
-            // Only where the smart cast's own type is not what the consumer asks for: the cast
-            // to it would be followed by a second one.
-            (uncast_smart_casts
-                && !krusty::jvm::names::same_type_descriptor(self.value_ty(body), target))
-            .then(|| self.uncast_for_declared_consumer(body))
-            .flatten()
-            .map(|operand| (target, operand))
+            // A consumer at the erased top writes no cast of its own, so the arm's smart cast is
+            // materialized at the conditional's own type.
+            let target = if crate::ir_emit::declaration_types::jvm_is_erased_top(target) {
+                result_ty
+            } else {
+                target
+            };
+            uncast_smart_casts
+                .then(|| self.reference_slot_operand(body, target))
+                .flatten()
+                .map(|operand| (target, operand))
         }) {
             // A smart cast is kotlinc's implicit cast, which its consumer materializes at its own
             // type: the arm's value is cast once, to what the conditional's consumer needs.
@@ -735,6 +782,12 @@ impl Emitter<'_> {
                     // type the consumer of the join asks for.
                     kept_box = true;
                     self.emit_consumed_operand(boxed, code)
+                } else if let Some(uncast) = uncast_smart_casts
+                    .then(|| self.reference_slot_operand(body, ir_ty_to_jvm(&result_ty)))
+                    .flatten()
+                {
+                    kept_box = true;
+                    self.emit_consumed_operand(uncast, code)
                 } else {
                     self.emit_value(body, code);
                     self.value_ty(body)
@@ -769,6 +822,37 @@ impl Emitter<'_> {
     /// The right side's branch is the fold's `irTrue` condition at the elvis's own position, which
     /// `visitConst` marks on a `nop` as every Boolean constant: the right side's line therefore
     /// starts after the `pop` the temporary's elimination puts at the null target, never on it.
+    /// The line the elvis chain starts on when `expression` is the safe-call guard its last link
+    /// folded into, else `0`.
+    fn folded_chain_line(&self, expression: u32) -> u32 {
+        match self.ir.expr(expression) {
+            IrExpr::When {
+                origin: krusty::ir::IrWhenOrigin::SafeCallGuard { chain_line, .. },
+                ..
+            } => *chain_line,
+            _ => 0,
+        }
+    }
+
+    /// Whether `value` is the next link of an elvis chain, through the conversions and the block
+    /// that declares its temporary.
+    fn is_elvis_chain_link(&self, mut value: u32) -> bool {
+        loop {
+            if self.ir.whens.elvis_chain_links.contains(&value)
+                || self.folded_chain_line(value) != 0
+            {
+                return true;
+            }
+            match self.ir.expr(value) {
+                IrExpr::TypeOp { arg, .. } => value = *arg,
+                IrExpr::Block {
+                    value: Some(inner), ..
+                } => value = *inner,
+                _ => return false,
+            }
+        }
+    }
+
     fn emit_folded_elvis(
         &mut self,
         expression: u32,

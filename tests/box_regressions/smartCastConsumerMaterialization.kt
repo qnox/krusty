@@ -100,6 +100,10 @@ inline fun <reified T> reifiedLocal(x: Any): Any? {
     return null
 }
 
+fun ifBoxedAsAny(x: Any): Any = if (x is BoxedId) x else 0
+
+fun ifBoxedAsSuper(x: Any): Mid = if (x is BoxedId) x else Concrete("c")
+
 fun box(): String {
     val v = BoxedId(42)
     if (safeCastValueClass(v) != v || safeCastValueClass("no") != null) return "Fail 1"
@@ -117,5 +121,7 @@ fun box(): String {
     writeTopLevel(v)
     if (holder.anyField != v || (holder.midField as Concrete).label != "C" || topAny != v) return "Fail 8"
     if (reifiedReturn<String>("ok") != "ok" || reifiedLocal<String>("ok") != "ok") return "Fail 9"
+    if (ifBoxedAsAny(v) != v || ifBoxedAsAny("no") != 0) return "Fail 10"
+    if (ifBoxedAsSuper(v) != v || (ifBoxedAsSuper("no") as Concrete).label != "c") return "Fail 11"
     return "OK"
 }

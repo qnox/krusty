@@ -1665,6 +1665,7 @@ impl Emitter<'_> {
             .then_some(statement_line)
             .flatten();
         let jt = jvm_declared_ty(&s.ty);
+        let value = self.stored_operand(value, jt);
         let name = s.name.clone();
         let directly_writable_lateinit = matches!(
             hoisted_lateinit_field_visibility(self.ir, index),
@@ -1779,12 +1780,11 @@ impl Emitter<'_> {
             );
             code.getstatic(companion_field, 1);
         }
-        let emitted_value = self.reference_slot_operand(value, jt).unwrap_or(value);
-        self.emit_value(emitted_value, code);
+        self.emit_value(value, code);
         if self.diverges(value) {
             return;
         }
-        self.coerce_reference_on_stack(self.value_ty(emitted_value), jt, code);
+        self.coerce_reference_on_stack(self.value_ty(value), jt, code);
         super::debug_lines::restore_initializer_store_line(initializer_line, code);
         let words = slot_words(jt) as i32;
         match &target {

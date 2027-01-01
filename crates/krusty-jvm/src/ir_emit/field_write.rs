@@ -97,6 +97,7 @@ impl Emitter<'_> {
         let name = instance_field_jvm_name(self.ir, self.run, class_decl, index as usize);
         let field_ty = jvm_value_ty(&field.ty);
         let owner = class_decl.fq_name();
+        let value = self.stored_operand(value, field_ty);
         let reader = (!self.export_private_calls)
             .then_some(self.static_owner)
             .flatten();
@@ -151,11 +152,8 @@ impl Emitter<'_> {
         // Receiver, then value, as Kotlin evaluates them. A value that cannot carry the operand
         // stack has both evaluated into temporaries in that order and reloaded; every other value,
         // branchy or not, runs with the receiver left on the stack, as kotlinc does.
-        let emitted_value = self
-            .reference_slot_operand(value, field_ty)
-            .unwrap_or(value);
-        self.emit_operands(&[receiver, emitted_value], code);
-        self.coerce_reference_on_stack(self.value_ty(emitted_value), field_ty, code);
+        self.emit_operands(&[receiver, value], code);
+        self.coerce_reference_on_stack(self.value_ty(value), field_ty, code);
         // kotlinc's `visitFieldAccess` marks the store's line again at the `putfield`, so a value
         // that ran on another line hands the line back to the statement.
         // A property initializer whose value was inlined forgot the line in effect
@@ -217,14 +215,11 @@ impl Emitter<'_> {
                 code.mark_line(line);
             }
         }
-        let emitted_value = self
-            .reference_slot_operand(value, field_ty)
-            .unwrap_or(value);
-        self.emit_value(emitted_value, code);
+        self.emit_value(value, code);
         if self.diverges(value) {
             return;
         }
-        self.coerce_reference_on_stack(self.value_ty(emitted_value), field_ty, code);
+        self.coerce_reference_on_stack(self.value_ty(value), field_ty, code);
         if let Some((accessor_owner, shape)) = accessor {
             let method = super::static_accessors::static_methodref(
                 self.cw,
