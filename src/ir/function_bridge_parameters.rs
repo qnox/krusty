@@ -342,6 +342,7 @@ mod tests {
         let contains_barrier = CollectionBarrier {
             checked_parameters: &[0],
             outcome: CollectionBarrierOutcome::False,
+            inherited: false,
         };
 
         let narrowed_non_null = override_edge(
