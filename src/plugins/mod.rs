@@ -152,6 +152,9 @@ pub struct FrontendSelectedCall {
     pub generic_sig: Option<crate::libraries::GenericSig>,
     pub inline: crate::libraries::InlineKind,
     pub implementation: Option<crate::libraries::PluginExpressionDeclaration>,
+    /// Whether another file of this module declares the selected callable. Such a call links like
+    /// any other member call; nothing in this file realizes it.
+    pub declared_in_another_file: bool,
     pub type_arguments: Vec<Option<Ty>>,
     pub argument_slots: Vec<Option<crate::ast::ExprId>>,
 }
