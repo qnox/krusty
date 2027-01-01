@@ -152,27 +152,35 @@ impl Checker<'_> {
     }
 
     /// The bound of the result formal a unit-coerced tail call leaves open: the formal its type
-    /// still is, or the bare result formal its lambda arguments only completed from an
-    /// unconstrained producer (`run { run { m() } }`, whose inner result is the `Nothing`
-    /// completion of `m()`'s variable).
+    /// still is, or the bare result formal one of its lambda arguments returns an unconstrained
+    /// producer for (`run { run { m() } }`, whose inner result is the `Nothing` completion of
+    /// `m()`'s variable; or `my x@{ if (c) return@x m(); "s" }`, where `Unit` still reaches `m()`
+    /// although another value gives the result a type).
     fn unit_coerced_open_result_bound(&self, call: ExprId, ty: Ty) -> Option<Ty> {
         if self.unbound_call_result_signature(call).is_some() {
             return ty.ty_param_bound();
         }
-        let signature = self.lambda_completed_result_signature(call)?;
+        let Expr::Call { args, .. } = self.file.expr(call) else {
+            return None;
+        };
+        let signature = self.selected_result_signature(call)?;
         let formal = signature.ret.non_null().ty_param_name()?;
         let index = signature
             .formals
             .iter()
             .position(|candidate| candidate.as_str() == formal)?;
-        Some(
+        self.selected_call_type_arguments(call)?
+            .get(index)
+            .copied()
+            .flatten()?;
+        self.lambda_values_include_open_producer(args).then(|| {
             signature
                 .formal_bounds
                 .get(index)
                 .and_then(|bounds| bounds.first())
                 .copied()
-                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any"))),
-        )
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
+        })
     }
 
     /// The signature of `call` when its bare result formal was only completed from the
