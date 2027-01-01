@@ -147,10 +147,35 @@ impl MissingContextParameter {
     }
 }
 
+/// Every context parameter of one callable that no value fills, in declaration order. kotlinc
+/// reports each as its own `NO_CONTEXT_ARGUMENT`.
+#[derive(Clone, Debug)]
+pub(crate) struct MissingContextParameters(pub(super) Vec<MissingContextParameter>);
+
+impl MissingContextParameters {
+    pub(super) fn displays<'a>(&'a self, names: &'a [String]) -> impl Iterator<Item = String> + 'a {
+        self.0.iter().map(|missing| missing.display(names))
+    }
+
+    /// The missing parameters re-indexed through `indices`, for a caller that selected only the
+    /// subset of a callable's context parameters those indices name.
+    pub(super) fn reindexed(self, indices: &[usize]) -> Self {
+        Self(
+            self.0
+                .into_iter()
+                .map(|missing| MissingContextParameter {
+                    index: indices[missing.index],
+                    ty: missing.ty,
+                })
+                .collect(),
+        )
+    }
+}
+
 pub(super) enum TopLevelPropertySelection {
     None,
     Selected(Box<ResolvedPropertyAccess>),
-    MissingContext(MissingContextParameter, Vec<String>),
+    MissingContext(MissingContextParameters, Vec<String>),
     Ambiguous,
 }
 
@@ -197,7 +222,32 @@ impl VisibilitySuppressions {
     }
 }
 
+#[derive(Default)]
+pub(super) struct PluginSupertypes {
+    by_classifier: HashMap<TypeName, Vec<TypeName>>,
+}
+
+impl PluginSupertypes {
+    /// Give `classifier`, whose collected supertypes are `interfaces`, the ones it `implements`.
+    pub(super) fn add(
+        &mut self,
+        classifier: TypeName,
+        implements: Vec<TypeName>,
+        interfaces: &mut crate::types::TypeNameList,
+    ) {
+        if implements.is_empty() {
+            return;
+        }
+        for &interface in &implements {
+            interfaces.push_name(interface);
+        }
+        self.by_classifier.insert(classifier, implements);
+    }
+}
+
 pub struct SymbolTable {
+    /// The supertypes compiler plugins give source classifiers beside the written ones.
+    pub(super) plugin_supertypes: PluginSupertypes,
     /// Opaque identity of this compilation. Declaration-owned generic variables include it so two
     /// concurrent modules with identical file offsets cannot alias in the process-wide type interner.
     pub(super) compilation_id: u64,
@@ -385,6 +435,22 @@ pub struct SymbolTable {
     /// lowers to `invokestatic <facade>.getX()` (the field is private), a write to `setX(v)`. Empty for
     /// single-file callers; a property in the file being lowered is resolved locally (its static) first.
     pub prop_facades: HashMap<String, (TypeName, Ty, bool, bool)>,
+}
+
+impl SymbolTable {
+    /// `written`, the supertypes `classifier`'s header lists, followed by its plugin ones.
+    pub(super) fn header_supertypes(
+        &self,
+        classifier: TypeName,
+        written: impl IntoIterator<Item = crate::types::Ty>,
+    ) -> Vec<crate::types::Ty> {
+        let added = self.plugin_supertypes.by_classifier.get(&classifier);
+        let added = added.into_iter().flatten();
+        written
+            .into_iter()
+            .chain(added.map(|&interface| crate::types::Ty::obj_name(interface)))
+            .collect()
+    }
 }
 
 /// The complete semantic environment that is allowed to survive the Pass-1/Pass-2 boundary.
@@ -650,6 +716,7 @@ impl Default for SymbolTable {
             source_generic_value_operand_slots: HashMap::default(),
             source_generic_member_value_operand_slots: HashMap::default(),
             source_projected_return_hazards: crate::fx_hash::HashSet::default(),
+            plugin_supertypes: PluginSupertypes::default(),
             ext_prop_facades_by_decl: HashMap::default(),
             prop_facades_by_decl: HashMap::default(),
             prop_facades: HashMap::default(),

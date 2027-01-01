@@ -107,6 +107,10 @@ pub struct ResolvedInheritedDefault {
     pub annotation_origin: Option<InheritedDefaultAnnotationOrigin>,
     /// The interface that declares the selected member.
     pub declaring_interface: TypeName,
+    /// The first declared direct superinterface of the classifier whose hierarchy carries this
+    /// override slot, or `None` when the superclass's member scope already carries it. Forwarder
+    /// ordering uses this supertype position while dispatch continues to name `dispatch_interface`.
+    pub first_superinterface: Option<TypeName>,
     /// The first declared direct superinterface of the classifier through which the member is
     /// inherited (the declaring interface itself when the classifier lists it).
     pub dispatch_interface: TypeName,
@@ -115,6 +119,15 @@ pub struct ResolvedInheritedDefault {
     pub parameters: Box<[Ty]>,
     pub parameter_identities: Box<[ResolvedParameterIdentity]>,
     pub result: Ty,
+    /// The results the module declarations' overridden members declare, before any substitution:
+    /// what a function or a getter overrides. A target whose representation of the result depends
+    /// on them (a scalar over a type parameter) reads them here. A setter and a dependency
+    /// declaration, whose provider publishes its physical shape, leave them empty.
+    pub overridden_results: Box<[Ty]>,
+    /// The type-safe role of the collection declaration a function overrides (`contains` below
+    /// `Collection`), as override selection found it in the declaring interface's closure. A
+    /// realization that republishes the member checks the argument the way that declaration does.
+    pub collection_barrier: Option<crate::libraries::CollectionBarrier>,
     /// The same parameters and result as the classifier sees them through its applied supertype
     /// (`f(value: String): String` for `I<String>`). A realization that specializes the inherited
     /// member declares these; a call to the inherited declaration still uses the declared shape.

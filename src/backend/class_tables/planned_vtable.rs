@@ -202,14 +202,27 @@ pub(super) fn planned_class_table(
                 arity,
                 target_slot,
                 target,
-            } => match lowered(target) {
-                None if elsewhere(slot) => Slot::Inherited { slot: slot as u32 },
-                _ => Slot::FunctionBridge {
-                    arity,
-                    target_slot,
-                    target: function(target)?,
-                },
-            },
+            } => {
+                let implementation = match target {
+                    PlanKey::Callable(callable) => lowered(callable),
+                    PlanKey::Forwarder { class, ordinal } => forwarder(ir, class, ordinal),
+                    _ => None,
+                };
+                match implementation {
+                    Some(target) => Slot::FunctionBridge {
+                        arity,
+                        target_slot,
+                        target,
+                    },
+                    None if elsewhere(slot) => Slot::Inherited { slot: slot as u32 },
+                    None => {
+                        return Err(format!(
+                            "a function-type bridge to a member this file did not lower \
+                             (`{qualified}`)"
+                        ))
+                    }
+                }
+            }
             PlannedSlot::AccessorBridge {
                 declared,
                 implemented,
@@ -334,6 +347,12 @@ pub(super) fn planned_class_table(
                 Some(&slot) => slot,
                 // A support unit's non-dispatched dependency functions are called directly.
                 None if planned.dependency && !dispatched_dependency_members.contains(&fid) => {
+                    direct_methods.insert(fid);
+                    continue;
+                }
+                // A private member is never overridden, so it owns no dispatch slot: a method a
+                // plugin adds to the class is called directly.
+                None if ir.method_visibility(fid) == crate::types::Visibility::Private => {
                     direct_methods.insert(fid);
                     continue;
                 }

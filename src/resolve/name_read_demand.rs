@@ -35,10 +35,18 @@ pub(super) fn rejected_name(
     scope: &CheckerScope<'_>,
     expression: ExprId,
     name: &str,
+    unavailable: &[ImplicitReceiver],
 ) -> Ty {
-    if !receiver_tower::reject_unavailable_member(checker, scope, expression, name)
-        && !receiver_tower::reject_unsafe_implicit_receiver_member(checker, scope, expression, name)
-    {
+    if let Some(ty) = receiver_tower::read_unavailable_receiver_name(
+        checker,
+        scope,
+        expression,
+        name,
+        unavailable,
+    ) {
+        return ty;
+    }
+    if !receiver_tower::reject_unsafe_implicit_receiver_member(checker, scope, expression, name) {
         let _ = checker.demand_name.and_then(|demand| demand(name));
         checker.diags.report_error(
             checker.span(expression),
@@ -53,10 +61,19 @@ pub(super) fn unresolved_name(
     scope: &CheckerScope<'_>,
     expression: ExprId,
     name: &str,
+    unavailable: &[ImplicitReceiver],
 ) -> Option<Ty> {
-    if receiver_tower::reject_unavailable_member(checker, scope, expression, name)
-        || receiver_tower::reject_unsafe_implicit_receiver_member(checker, scope, expression, name)
-    {
+    if let Some(ty) = receiver_tower::read_unavailable_receiver_name(
+        checker,
+        scope,
+        expression,
+        name,
+        unavailable,
+    ) {
+        Some(ty)
+    } else if receiver_tower::reject_unsafe_implicit_receiver_member(
+        checker, scope, expression, name,
+    ) {
         Some(Ty::Error)
     } else {
         checker.demand_name.and_then(|demand| demand(name))

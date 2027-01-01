@@ -5,6 +5,7 @@
 //! call, and the RETURN adapter — lives here rather than in the emitter facade, so the physical
 //! boxing and carrier decisions stay in one JVM-owned place.
 
+use super::type_operation_emission::emit_instance_test;
 use super::{
     box_prim_free, emit_num_conv, emit_return, emit_value_class_box_adapter,
     emit_value_class_unbox_adapter, jvm_declared_ty, jvm_function_params, jvm_tys, jvm_value_ty,
@@ -57,6 +58,9 @@ fn finish_bridge(
         ) {
             cw.set_method_parameters(name, desc, &entry.reflected);
         }
+    } else if erased_copy && owner_is_interface {
+        // The erased half of an interface's special bridge stays overridable.
+        run.finish_code::<{ 0x0001 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
     } else if packs_arguments || erased_copy {
         run.finish_code::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
     } else if owner_is_interface && (bridge.special || bridge.barrier_plan.is_some()) {
@@ -85,6 +89,7 @@ fn barrier_instanceof_name(semantic: Ty, jvm: Ty) -> String {
 /// the type admits `null`, or a presence test for a type that erases to `Object`, which a type
 /// admitting `null` reduces to a branch to the next instruction.
 pub(super) fn emit_barrier_check(
+    ir: &IrFile,
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
     slot: u16,
@@ -95,8 +100,11 @@ pub(super) fn emit_barrier_check(
     let next = code.new_label();
     code.aload(slot);
     match check {
-        krusty::ir::CollectionBarrierCheck::Instance { admits_null } => {
-            let class = cw.class_ref(class);
+        krusty::ir::CollectionBarrierCheck::Instance {
+            admits_null,
+            tested: tested_ty,
+        } => {
+            let role = ir.type_check_role(tested_ty);
             if admits_null {
                 let present = code.new_label();
                 let tested = code.new_label();
@@ -106,10 +114,10 @@ pub(super) fn emit_barrier_check(
                 code.push_int(1, cw);
                 code.goto(tested);
                 code.bind(present);
-                code.instance_of(class);
+                emit_instance_test(cw, code, role, class);
                 code.bind(tested);
             } else {
-                code.instance_of(class);
+                emit_instance_test(cw, code, role, class);
             }
             code.ifne(next);
             emit_barrier_outcome(outcome, cw, code);
@@ -481,9 +489,11 @@ fn emit_planned_bridge(
             }
         }
     }
-    let narrower_result = b.special
+    // A type-safe bridge publishes a special signature. An interface's cannot be final, so it is
+    // not marked special, but kotlinc writes its erased and narrower methods all the same.
+    let publishes_special = b.special || (class.class.is_interface && b.barrier_plan.is_some());
+    let narrower_result = publishes_special
         && !adapted
-        && !class.class.is_interface
         && jvm_declared_ty(&b.concrete_ret).is_reference()
         && jvm_declared_ty(&b.erased_ret).is_reference()
         && jvm_declared_ty(&b.concrete_ret) != jvm_declared_ty(&b.erased_ret)
@@ -509,7 +519,7 @@ fn emit_planned_bridge(
             None,
             BridgeRealization::Planned,
         );
-    } else if narrower_result && b.kind == krusty::ir::BridgeKind::PropertyGetter {
+    } else if narrower_result && b.special && b.kind == krusty::ir::BridgeKind::PropertyGetter {
         emit_bridge(
             class,
             cw,
@@ -614,25 +624,26 @@ fn emit_bridge(
     let erased_desc = method_descriptor(&ep, er);
     // A special bridge carries its result's generic signature (unless its JVM return is scalar,
     // such as `final int size()` or `final int remove(int)`).
-    let signature =
-        (realization != BridgeRealization::ErasedCopy && b.special && !er.is_jvm_scalar())
-            .then(|| {
-                let formatter = JvmSignatureFormatter::with_symbols(ir, signature_symbols, run);
-                if b.concrete_ret.mentions_ty_param()
-                    || b.erased_params.iter().any(|ty| ty.mentions_ty_param())
-                {
-                    formatter.method_positions(&b.erased_params, &b.concrete_ret)
-                } else {
-                    super::method_signatures::method_parameterized_sig(
-                        &formatter,
-                        &b.erased_params,
-                        &b.concrete_ret,
-                        None,
-                    )
-                }
-            })
-            .flatten()
-            .filter(|signature| signature != &erased_desc);
+    let signature = (realization != BridgeRealization::ErasedCopy
+        && (b.special || (class.class.is_interface && b.barrier_plan.is_some()))
+        && !er.is_jvm_scalar())
+    .then(|| {
+        let formatter = JvmSignatureFormatter::with_symbols(ir, signature_symbols, run);
+        if b.concrete_ret.mentions_ty_param()
+            || b.erased_params.iter().any(|ty| ty.mentions_ty_param())
+        {
+            formatter.method_positions(&b.erased_params, &b.concrete_ret)
+        } else {
+            super::method_signatures::method_parameterized_sig(
+                &formatter,
+                &b.erased_params,
+                &b.concrete_ret,
+                None,
+            )
+        }
+    })
+    .flatten()
+    .filter(|signature| signature != &erased_desc);
     // A bridge whose (name, descriptor) already names a REAL method on this class would be a
     // duplicate (`ClassFormatError`) — e.g. an interface getter `getX()T` overridden with the SAME
     // type differs from the impl only by a spurious nullability/representation detail. Skip it; the
@@ -743,7 +754,15 @@ fn emit_bridge(
                 .unwrap_or_else(|| {
                     barrier_instanceof_name(b.concrete_params[parameter], cp[parameter])
                 });
-            emit_barrier_check(cw, &mut code, slot, checked.check, &class, barrier.outcome);
+            emit_barrier_check(
+                ir,
+                cw,
+                &mut code,
+                slot,
+                checked.check,
+                &class,
+                barrier.outcome,
+            );
         }
         // The erased parameters' classes enter the pool here, as kotlinc's frames intern them.
         for ty in &ep {
@@ -1288,7 +1307,21 @@ fn emit_inherited_collection_bridge(
                     continue;
                 }
                 code.aload(slot);
-                if check.nullable {
+                if check.nullable && check.jumps_past_type_test {
+                    // kotlinc's null shortcut: a null argument passes before the type test.
+                    let tested = code.new_label();
+                    code.dup();
+                    code.ifnonnull(tested);
+                    code.pop();
+                    code.goto(pass);
+                    code.bind(tested);
+                    emit_instance_test(
+                        cw,
+                        &mut code,
+                        ir.type_check_role(check.tested),
+                        &check.class_name,
+                    );
+                } else if check.nullable {
                     // kotlinc's `null || is T` test: a null argument yields `true` where the type
                     // test would, and both reach the one branch on that value.
                     let tested = code.new_label();
@@ -1299,10 +1332,20 @@ fn emit_inherited_collection_bridge(
                     code.push_int(1, cw);
                     code.goto(joined);
                     code.bind(tested);
-                    code.instance_of(cw.class_ref(&check.class_name));
+                    emit_instance_test(
+                        cw,
+                        &mut code,
+                        ir.type_check_role(check.tested),
+                        &check.class_name,
+                    );
                     code.bind(joined);
                 } else {
-                    code.instance_of(cw.class_ref(&check.class_name));
+                    emit_instance_test(
+                        cw,
+                        &mut code,
+                        ir.type_check_role(check.tested),
+                        &check.class_name,
+                    );
                 }
                 code.ifne(pass);
                 emit_inherited_failure(
