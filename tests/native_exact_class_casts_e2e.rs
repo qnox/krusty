@@ -9,11 +9,7 @@ use super::native_frame_objects_e2e::native_object;
 const CASTS: &str = include_str!("box_regressions/CastsOfExactAndOtherClasses.kt");
 
 /// Two `!!` in one frame: one raiser between them, and no call on the path that passes.
-const TWO_ASSERTIONS: &str = r#"
-fun joined(left: String?, right: String?): String = left!! + right!!
-
-fun box(): String = joined("O", "K")
-"#;
+const TWO_ASSERTIONS: &str = include_str!("box_regressions/TwoNotNullAssertions.kt");
 
 #[test]
 fn casts_and_checks_answer_as_kotlin_does_for_every_class() {
@@ -22,6 +18,8 @@ fn casts_and_checks_answer_as_kotlin_does_for_every_class() {
 }
 
 /// `null as T` is a `NullPointerException` here and on the JVM, raised on the cast's cold path.
+/// PLATFORM-SPECIFIC: kotlinc-wasm raises `ClassCastException`, so the shared program
+/// `CastsOfExactAndOtherClasses.kt` asks only that the cast fails.
 const NULL_CASTS: &str = r#"
 class Base
 
@@ -43,6 +41,31 @@ fun box(): String {
 fn a_cast_of_null_raises_the_platform_failure() {
     expect_box_ok_with_stdlib(NULL_CASTS, "NullCasts");
     expect_native_box(NULL_CASTS, "NullCasts", "OK");
+}
+
+/// A cast to a plain type parameter is unchecked, so naming `Nothing?` for it lets a value through,
+/// inlined or not. `as? Nothing` answers `null` for every value.
+/// PLATFORM-SPECIFIC: kotlinc-wasm answers `null` for the inlined cast and raises
+/// `ClassCastException` for the erased one, so the shared program
+/// `CastToNothingAdmitsOnlyNull.kt` asks only about checked casts.
+const UNCHECKED_NOTHING_CASTS: &str = r#"
+inline fun <T> inlined(value: Any?): T = value as T
+
+fun <T> erased(value: Any?): T = value as T
+
+fun box(): String {
+    val one: Any? = 1
+    val kept: Any? = inlined<Nothing?>(one)
+    val passed: Any? = erased<Nothing?>(one)
+    val refused: Any? = one as? Nothing
+    return if (kept == 1 && passed == 1 && refused == null) "OK" else "$kept $passed $refused"
+}
+"#;
+
+#[test]
+fn an_unchecked_cast_to_nothing_passes_the_value() {
+    expect_box_ok_with_stdlib(UNCHECKED_NOTHING_CASTS, "UncheckedNothingCasts");
+    expect_native_box(UNCHECKED_NOTHING_CASTS, "UncheckedNothingCasts", "OK");
 }
 
 #[test]

@@ -38,6 +38,9 @@ pub(super) fn branch_on_exact_class(
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// Whether an object can wear the descriptor of `target` itself.
     fn has_exact_instances(&self, target: Ty) -> bool {
+        if target.non_null() == Ty::Nothing {
+            return false;
+        }
         let Some(name) = target.non_null().obj_internal() else {
             return true;
         };
