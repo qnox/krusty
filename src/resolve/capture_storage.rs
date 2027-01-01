@@ -20,6 +20,7 @@
 
 use super::*;
 use crate::types::TyKind;
+use capture_analysis::class_used_names;
 
 /// What the checker knows about a binding when it decides how a capture of it is represented.
 ///
@@ -672,25 +673,32 @@ impl Checker<'_> {
         let mut captured: Vec<String> = Vec::new();
         let mut needs_outer = false;
         let mut record_construction_uses =
-            |body: ExprId,
+            |read: CaptureRead<'_>,
              visible: &crate::fx_hash::HashSet<String>,
              anonymous_super_argument: bool| {
-                let body = if anonymous_super_argument {
-                    // The forwarded expression runs outside this constructor. A bare captured name
-                    // still does not: it is read here, after the value has been passed in.
-                    let Some(observed) = anonymous_super_argument_constructor_use(
-                        self.file,
-                        declaration,
-                        body,
-                        ConstructorArgumentUses::Candidates,
-                    ) else {
-                        return;
-                    };
-                    observed
-                } else {
-                    body
+                let names = match read {
+                    CaptureRead::Body(body) => {
+                        let body = if anonymous_super_argument {
+                            // The forwarded expression runs outside this constructor. A bare
+                            // captured name still does not: it is read here, after the value has
+                            // been passed in.
+                            let Some(observed) = anonymous_super_argument_constructor_use(
+                                self.file,
+                                declaration,
+                                body,
+                                ConstructorArgumentUses::Candidates,
+                            ) else {
+                                return;
+                            };
+                            observed
+                        } else {
+                            body
+                        };
+                        used_names(self.file, body, visible)
+                    }
+                    CaptureRead::Class(class) => class_used_names(self.file, class, visible),
                 };
-                for name in used_names(self.file, body, visible) {
+                for name in names {
                     if unsupported.contains(&name) {
                         result.unsupported.get_or_insert(name);
                     } else if through_outer.contains(&name) {
@@ -711,7 +719,11 @@ impl Checker<'_> {
         }
         for parameter in &cl.props {
             if let Some(default) = parameter.default {
-                record_construction_uses(default, &primary_default_visible, false);
+                record_construction_uses(
+                    CaptureRead::Body(default),
+                    &primary_default_visible,
+                    false,
+                );
             }
             primary_default_visible.remove(&parameter.name);
         }
@@ -719,7 +731,7 @@ impl Checker<'_> {
             let mut visible = everything.clone();
             for p in &ctor.params {
                 if let Some(default) = p.default {
-                    record_construction_uses(default, &visible, false);
+                    record_construction_uses(CaptureRead::Body(default), &visible, false);
                 }
                 visible.remove(&p.name);
             }
@@ -728,7 +740,7 @@ impl Checker<'_> {
                 CtorDelegation::This(call) | CtorDelegation::Super(call) => call.args.as_slice(),
             };
             for body in ctor.body.into_iter().chain(delegation_args.iter().copied()) {
-                record_construction_uses(body, &visible, false);
+                record_construction_uses(CaptureRead::Body(body), &visible, false);
             }
         }
         let anonymous_targets = self
@@ -739,7 +751,7 @@ impl Checker<'_> {
             .collect::<crate::fx_hash::HashSet<_>>();
         for &body in &construction_bodies {
             record_construction_uses(
-                body,
+                CaptureRead::Body(body),
                 &everything,
                 anonymous_object && cl.base_args.contains(&body),
             );
@@ -758,7 +770,7 @@ impl Checker<'_> {
                     anonymous,
                     ConstructorArgumentUses::Candidates,
                 ) {
-                    record_construction_uses(nested_body, &visible, false);
+                    record_construction_uses(CaptureRead::Body(nested_body), &visible, false);
                 }
             }
         }
@@ -785,45 +797,13 @@ impl Checker<'_> {
                 let Decl::Class(nested) = self.file.decl(*declaration) else {
                     continue;
                 };
-                let bodies =
-                    nested
-                        .base_args
-                        .iter()
-                        .copied()
-                        .chain(
-                            nested
-                                .interface_delegations
-                                .iter()
-                                .map(|delegation| delegation.value),
-                        )
-                        .chain(nested.props.iter().filter_map(|property| property.default))
-                        .chain(
-                            nested
-                                .methods
-                                .iter()
-                                .filter_map(|method| match method.body {
-                                    FunBody::Expr(body) | FunBody::Block(body) => Some(body),
-                                    FunBody::None => None,
-                                }),
-                        )
-                        .chain(
-                            nested
-                                .body_props
-                                .iter()
-                                .filter_map(|property| property.init),
-                        )
-                        .chain(nested.body_props.iter().filter_map(
-                            |property| match property.getter {
-                                Some(FunBody::Expr(body) | FunBody::Block(body)) => Some(body),
-                                Some(FunBody::None) | None => None,
-                            },
-                        ))
-                        .chain(nested.init_order.iter().filter_map(|step| match step {
-                            ClassInit::Block(body) => Some(*body),
-                            ClassInit::PropInit(_) => None,
-                        }));
-                for body in bodies {
-                    record_construction_uses(body, &everything, false);
+                record_construction_uses(CaptureRead::Class(nested), &everything, false);
+                for delegation in &nested.interface_delegations {
+                    record_construction_uses(
+                        CaptureRead::Body(delegation.value),
+                        &everything,
+                        false,
+                    );
                 }
             }
         }
@@ -839,17 +819,17 @@ impl Checker<'_> {
             let mut visible = everything.clone();
             for parameter in &m.params {
                 if let Some(default) = parameter.default {
-                    record_construction_uses(default, &visible, false);
+                    record_construction_uses(CaptureRead::Body(default), &visible, false);
                 }
                 visible.remove(&parameter.name);
             }
             if let FunBody::Expr(e) | FunBody::Block(e) = m.body {
-                record_construction_uses(e, &visible, false);
+                record_construction_uses(CaptureRead::Body(e), &visible, false);
             }
         }
         for p in &cl.body_props {
             if let Some(FunBody::Expr(e) | FunBody::Block(e)) = p.getter {
-                record_construction_uses(e, &everything, false);
+                record_construction_uses(CaptureRead::Body(e), &everything, false);
             }
         }
         if anonymous_object {
@@ -1106,6 +1086,13 @@ impl Checker<'_> {
         });
         names
     }
+}
+
+/// What one capture read of a local class is taken from: an expression that runs in the class
+/// itself, or a whole classifier nested in it, whose parameters shadow enclosing names.
+enum CaptureRead<'a> {
+    Body(ExprId),
+    Class(&'a ClassDecl),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
