@@ -56,7 +56,7 @@ use descriptor_mentions::DescriptorMentionCache;
 
 pub use coroutine_markers::{markers_in, CoroutineMarker, MARKER_LEN};
 pub use coroutine_transform::{CoroutineOutcome, CoroutineRequest, TransformedCoroutine};
-pub use inner_classes::{InnerClassDetails, InnerClassResolver, InnerClassSpec};
+pub use inner_classes::{InnerClassDetails, InnerClassResolver, InnerClassSpec, LeadingRows};
 pub use {
     copied_class::CopyError,
     inner_classes::{DeclarationPaths, TableOrders},

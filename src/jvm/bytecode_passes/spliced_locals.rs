@@ -326,11 +326,10 @@ fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
                 _ => None,
             })
             .collect();
-        let mut body = method.clone();
+        let mut body = method.with_nodes(method.nodes[region.clone()].to_vec());
         body.inline_local_ranges.clear();
         body.marker_ends.clear();
         body.dead_arrival_labels.clear();
-        body.nodes = method.nodes[region.clone()].to_vec();
         body.try_catch_blocks = method
             .try_catch_blocks
             .iter()
@@ -381,13 +380,17 @@ fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
                 open.name == local.name && open.desc == local.desc && open.start == local.start
             })
         });
-        let mut folded = method.clone();
+        let body_labels = body.label_count();
+        let mut nodes = Vec::with_capacity(method.nodes.len());
+        nodes.extend_from_slice(&method.nodes[..region.start]);
+        nodes.extend(body.nodes);
+        nodes.extend_from_slice(&method.nodes[region.end..]);
+        let mut folded = method.with_nodes(nodes);
         // Folding the standalone copy may have allocated labels of its own; they come back with
         // its nodes, so the method has to count them too.
-        while folded.label_count() < body.label_count() {
+        while folded.label_count() < body_labels {
             folded.new_label();
         }
-        folded.nodes.splice(region, body.nodes);
         // Entries of the standalone copy replace the originals it was built from, where the
         // first of them stood.
         folded.local_variables = replace_in_place(

@@ -15,7 +15,6 @@ use krusty::fx_hash::HashMap;
 mod accessor_definitions;
 mod arithmetic;
 mod arrays;
-use arrays::IndexCheck;
 mod boxed;
 mod builtin_overrides;
 mod c_abi;
@@ -29,8 +28,10 @@ mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
 mod conditions;
+mod constant_divisor;
 mod declared_capabilities;
 mod unsupported;
+mod value_construction;
 pub use unsupported::Unsupported;
 mod construct_names;
 mod dispatch;
@@ -103,8 +104,8 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use krusty::ir::{
-    Callee, ClassId, FunId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrIntrinsic,
-    IrLocalPropertyLayout, IrTypeOp, MainEntryParameters,
+    Callee, ClassId, FunId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrIndexCheck,
+    IrIntrinsic, IrLocalPropertyLayout, IrTypeOp, MainEntryParameters,
 };
 use krusty::types::{Ty, TypeName};
 
@@ -1528,8 +1529,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Variable {
                 index, ty, init, ..
             } => {
-                let ty = match init {
-                    Some(init) if self.file.ir.shared_cell_element(init).is_some() => any(),
+                let ty = match init.and_then(|init| self.file.ir.shared_cell_element(init)) {
+                    Some(_) => any(),
                     _ => self
                         .file
                         .ir
@@ -1574,7 +1575,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     let Some(value) = value else {
                         return Err("a local initialized from a `Unit` value".into());
                     };
-                    self.builder.def_var(variable, value);
+                    self.bind_declaration(variable, value);
                 } else {
                     // Kotlin forbids reading an unassigned local, so any definition will do; zero
                     // keeps the SSA construction total.
@@ -1599,7 +1600,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let Some(value) = value else {
                     return Err("an assignment of a `Unit` value".into());
                 };
-                self.builder.def_var(variable, value);
+                self.bind_declaration(variable, value);
             }
             // A debug-frame boundary has no native machine effect. This backend does not emit a
             // debug-local table yet, so it consumes the marker exactly as the JavaScript backend

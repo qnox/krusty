@@ -24,7 +24,7 @@ pub(crate) enum CandidateSelectionWithTies<T> {
 
 pub(crate) enum ReceiverFunctionSelection {
     None,
-    Selected(SelectedReceiverFunction),
+    Selected(Box<SelectedReceiverFunction>),
     Ambiguous(Vec<FunctionInfo>),
 }
 

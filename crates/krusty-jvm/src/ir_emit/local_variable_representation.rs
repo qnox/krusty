@@ -403,6 +403,22 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
+        let before = self.operand_lines.discarded_values.enter_initializer();
+        self.emit_local_variable_body(declaration, index, semantic_ty, initializer, named, code);
+        self.operand_lines
+            .discarded_values
+            .leave_initializer(index, named, before);
+    }
+
+    fn emit_local_variable_body(
+        &mut self,
+        declaration: ExprId,
+        index: u32,
+        semantic_ty: Ty,
+        initializer: Option<ExprId>,
+        named: bool,
+        code: &mut CodeBuilder,
+    ) {
         if self.ir.safe_cast_temporaries.contains(&declaration) {
             self.safe_cast_locals.insert(index);
         }

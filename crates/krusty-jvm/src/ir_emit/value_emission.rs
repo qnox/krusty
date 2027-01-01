@@ -938,7 +938,7 @@ impl super::Emitter<'_> {
                         let result = self.array_get_result(e, array);
                         self.emit_array_get(array, args[0], result, code)
                     }
-                    krusty::ir::IrIntrinsic::ArraySet => {
+                    krusty::ir::IrIntrinsic::ArraySet { .. } => {
                         self.emit_array_set(dispatch_receiver.unwrap(), args[0], args[1], code)
                     }
                     op @ (krusty::ir::IrIntrinsic::ArraySize
@@ -1030,9 +1030,6 @@ impl super::Emitter<'_> {
                     krusty::ir::IrIntrinsic::GeneratedPropertyEquals { ty } => {
                         let left = args[0];
                         let right = args[1];
-                        if self.emit_value_class_property_equals(*ty, left, right, code) {
-                            return;
-                        }
                         let scalar = ty.non_null();
                         if !ty.is_nullable() && matches!(scalar, Ty::Float | Ty::Double) {
                             // The total order of a generated `equals`: `<Box>.compare(a, b) == 0`,

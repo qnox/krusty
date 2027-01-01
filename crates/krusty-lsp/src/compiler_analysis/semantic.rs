@@ -2447,7 +2447,7 @@ impl<'a> SemanticClassifier<'a> {
             .map(|call| &call.callable)
             .or_else(|| types.resolved_extension(expression))
         {
-            (callable.name.clone(), callable.descriptor.clone())
+            (callable.name.to_string(), callable.descriptor.to_string())
         } else if let Some(resolved) = types.resolved_member(expression) {
             (
                 resolved.member.name.clone(),
