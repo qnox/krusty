@@ -350,8 +350,8 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
         let mut lambda_receiver_params = vec![false; value_params.len()];
         *lambda_receiver_params.last_mut().unwrap() = true;
         function.call_sig = CallSig {
-            lambda_param_types,
-            lambda_receivers,
+            lambda_param_types: lambda_param_types.into(),
+            lambda_receivers: lambda_receivers.into(),
             lambda_receiver_params: lambda_receiver_params.into(),
             required: value_params.len(),
             ..CallSig::default()
