@@ -449,9 +449,7 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
-        if self.ir.safe_cast_temporaries.contains(&declaration) {
-            self.safe_cast_locals.insert(index);
-        }
+        self.record_suspension_result_temporary(index, named, initializer);
         // The checked value is the initializer itself, or the same value under the declared
         // type's coercion.
         self.declared_assertion = initializer.and_then(|initializer| {
@@ -763,6 +761,7 @@ impl Emitter<'_> {
         }
         let mut stored = Vec::with_capacity(operands.len());
         for &(declaration, index, semantic_ty, initializer, named) in &operands {
+            self.record_suspension_result_temporary(index, named, Some(initializer));
             // The body's own table restates a line before this operand, and the inliner copies it.
             if !stored.is_empty() {
                 if let Some(frame) = self

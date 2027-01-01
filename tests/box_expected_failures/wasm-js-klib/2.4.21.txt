@@ -92,7 +92,6 @@ sam/samWithAbstractToString3.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/innerClasses.kt
 secondaryConstructors/innerClassesInheritance.kt
-secondaryConstructors/localClasses.kt
 size/add.kt
 size/helloWorldPromise.kt
 specialBuiltins/enumAsOrdinaled.kt
