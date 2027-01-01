@@ -22,6 +22,10 @@ use crate::types::{any_member::AnyMember, SemanticCallRole, Ty, TypeName};
 #[path = "module_classes/forwarder_tests.rs"]
 mod forwarder_tests;
 
+#[cfg(test)]
+#[path = "module_classes/transformed_signature_tests.rs"]
+mod transformed_signature_tests;
+
 /// The named classes of one module, by identity.
 #[derive(Debug, Default)]
 pub struct ModuleClasses {
@@ -248,6 +252,54 @@ impl ModuleClasses {
                 .collect(),
             interfaces: Vec::new(),
             inline_template_superclasses: HashSet::default(),
+        }
+    }
+
+    /// Give the member `callable` the parameters and result a compiler plugin's transform left its
+    /// function with, so a slot is typed by what the emitted body takes: a plugin appends
+    /// parameters the declaration's header never listed.
+    pub(crate) fn set_transformed_signature(
+        &mut self,
+        callable: CallableId,
+        parameters: &[Ty],
+        result: Ty,
+    ) {
+        let members = self
+            .classes
+            .values_mut()
+            .filter(|class| !class.dependency)
+            .flat_map(|class| class.members.iter_mut());
+        for member in members {
+            if let ModuleMember::Function {
+                callable: ResolvedFunctionOverrideTarget::Module(own),
+                parameters: carried,
+                result: answered,
+                ..
+            } = member
+            {
+                if *own == callable {
+                    *carried = parameters.into();
+                    *answered = result;
+                }
+            }
+        }
+        let members = self
+            .interfaces
+            .iter_mut()
+            .flat_map(|(_, interface)| interface.members.iter_mut());
+        for member in members {
+            if let ModuleInterfaceMember::Function {
+                callable: own,
+                parameters: carried,
+                result: answered,
+                ..
+            } = member
+            {
+                if *own == callable {
+                    *carried = parameters.into();
+                    *answered = result;
+                }
+            }
         }
     }
 

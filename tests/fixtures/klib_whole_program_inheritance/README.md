@@ -2,7 +2,7 @@
 
 Kotlin/Wasm 2.5.0 compiled the two owners and the caller. The initializer of `Holder` captures the inherited `ChildCounter.count` member signature in an anonymous function. `ChildCounter` has no serialized declaration for `count`. The two producer archives deliberately publish the same class signature with different direct supertypes. `caller_with_manifest.klib` adds a manifest edge to the original owner. It shares the caller’s Kotlin-produced metadata and IR with `caller.klib`.
 
-The Kotlin/Wasm archives are not committed. The tests build them from the sources here with the newest supported kotlinc-wasm (`krusty_test_support::fixture_klib`, which also removes the caller's `depends` entry on the owner and writes `caller_with_manifest`). The commands below are what that producer runs; the Native archives under `native/` are still committed.
+The Kotlin/Wasm archives are not committed. The tests build them from the sources here with the newest supported kotlinc-wasm (`krusty_test_support::fixture_klib`, which also removes the caller's `depends` entry on the owner and writes `caller_with_manifest`). The commands below are what that producer runs; the Native archives are built the same way by kotlinc-native of the oldest supported release.
 
 
 
@@ -28,7 +28,7 @@ The program prints `OK`.
 
 ## Kotlin/Native
 
-`native/owner.klib` and `native/caller.klib` are `Owner.kt` and `Caller.kt` compiled by kotlinc-native 2.4.21, the oldest supported release, so every supported kotlinc-native reads them. The caller's manifest drops the `depends` entry for the owner. kotlinc-native links the program and prints `OK`.
+The Native `owner` and `caller` archives are not committed; the e2e test builds them. They are `Owner.kt` and `Caller.kt` compiled by kotlinc-native 2.4.21, the oldest supported release, so every supported kotlinc-native reads them. The caller's manifest drops the `depends` entry for the owner. kotlinc-native links the program and prints `OK`.
 
 ```sh
 work=$(mktemp -d)

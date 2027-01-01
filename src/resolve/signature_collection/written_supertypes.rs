@@ -28,6 +28,50 @@ pub(in crate::resolve) fn split_written<'a>(
 }
 
 impl<'a> WrittenSupertypes<'a> {
+    /// The written interfaces' names, each resolved through `resolve`, in written order.
+    pub(in crate::resolve) fn interface_names(
+        &self,
+        resolve: &mut impl FnMut(&str) -> String,
+    ) -> Vec<String> {
+        self.interfaces
+            .iter()
+            .map(|written| resolve(&written.name))
+            .collect()
+    }
+
+    /// Drops the written entries that denote a function type (a typealias to `(A) -> B`). Such an
+    /// entry is a callable shape like a written `(A) -> B`: the shape carries its `FunctionN` edge
+    /// with the arguments the alias expands to, so it adds no nominal interface of its own. The
+    /// superclass keeps its written slot among the interfaces that remain.
+    pub(in crate::resolve) fn without_function_shaped(
+        self,
+        mut is_function: impl FnMut(&TypeRef) -> bool,
+    ) -> Self {
+        let function_shaped = self
+            .interfaces
+            .iter()
+            .map(|written| is_function(written))
+            .collect::<Vec<_>>();
+        let before_superclass = function_shaped
+            .iter()
+            .take(self.interfaces_before_superclass as usize)
+            .filter(|function| !**function)
+            .count();
+        Self {
+            // A function type called as a superclass names no class either; the checker reports
+            // the call.
+            superclass: self.superclass.filter(|written| !is_function(written)),
+            interfaces: self
+                .interfaces
+                .into_iter()
+                .zip(function_shaped)
+                .filter_map(|(written, function)| (!function).then_some(written))
+                .collect(),
+            interfaces_before_superclass: u32::try_from(before_superclass)
+                .expect("a classifier's interface count fits u32"),
+        }
+    }
+
     /// Splits `header`'s supertypes. `is_class` classifies a written entry that may be a parenless
     /// base; it is asked only when the declaration has no primary constructor call to its base and
     /// a secondary constructor delegates to `super`.

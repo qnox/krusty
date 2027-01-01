@@ -7,14 +7,15 @@ val first: String = label(1)
 internal var second = 2
 
 fun check(expected: String) {
-    require(label(3) == expected)
+    second = second + 1
+    require(first + label(second) == expected)
 }
 
 fun box(): String {
     var result = ""
     try {
-        check("n=3")
-        check("n=4")
+        check("n=1n=3")
+        check("unset")
     } catch (e: Throwable) {
         result = "${e.message}"
     }
