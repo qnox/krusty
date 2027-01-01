@@ -135,6 +135,30 @@ fn a_nullable_input_is_rejected_where_the_vararg_takes_the_whole_array() {
     common::assert_error_blocks_match_kotlinc(&[("Nullable.kt", NULLABLE)], &[]);
 }
 
+/// An input that is a receiver type argument an enclosing function's type parameter replaced is not
+/// one of the call's own type variables, so no release binds the reference's vararg as one element
+/// and the program has no error: `flatten` is `List<T>`, not `List<Any?>`.
+#[test]
+fn an_enclosing_type_parameter_input_is_not_a_variable_of_the_call() {
+    const PROGRAM: &str = "\
+class Option<out T> {
+    fun <R> fold(ifEmpty: () -> R, ifSome: (T) -> R): R = TODO()
+}
+
+fun <T> List<Option<T>>.flatten(): List<T> = flatMap { it.fold(::emptyList, ::listOf) }
+";
+    let result = common::compiler_diagnostics_with_reference_args(
+        &[("Flatten.kt", PROGRAM)],
+        &[common::stdlib_jar()],
+        &[],
+    );
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let krusty = common::compiler_errors(&krusty_output);
+    let kotlinc = common::compiler_errors(&result.reference_stderr);
+    assert_eq!(kotlinc, [], "kotlinc");
+    assert_eq!(krusty, kotlinc, "krusty output:\n{krusty_output}");
+}
+
 fn assert_reference_binding(program: &str, nullable: bool) {
     let element = krusty::kotlin_version::ReferenceProfile::of_release(
         krusty::kotlin_version::environment_release(),
