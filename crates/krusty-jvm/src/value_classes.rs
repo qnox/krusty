@@ -87,9 +87,7 @@ use krusty::jvm::names::{method_descriptor, property_getter_name, type_descripto
 use krusty::jvm::physical_type::ir_ty_to_jvm;
 use krusty::libraries::InlineKind;
 use krusty::types::{type_name, SemanticCallRole, Ty, TyKind, TypeName};
-use lambda_slots::{
-    boxed_lambda_own_params_from, lambda_sam_params, lambda_slot_is_boxed, sam_declares_vc_return,
-};
+use lambda_slots::{boxed_lambda_own_params_from, lambda_sam_params, lambda_slot_is_boxed};
 pub(crate) use member_names::{member_signature_is_mangled, suspend_lambda_invoke_name};
 use member_names::{vc_mangle, vc_mangle_once, vc_member_entry_name, vc_member_impl_name};
 pub(crate) use module_members::*;
