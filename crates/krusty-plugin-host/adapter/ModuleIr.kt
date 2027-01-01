@@ -25,6 +25,13 @@ import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrVariable
+import org.jetbrains.kotlin.ir.expressions.impl.IrClassReferenceImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrGetEnumValueImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrVarargImpl
+import org.jetbrains.kotlin.ir.declarations.IrEnumEntry
+import org.jetbrains.kotlin.ir.util.getArrayElementType
+import org.jetbrains.kotlin.ir.types.typeWith
+import org.jetbrains.kotlin.ir.util.render
 import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.expressions.impl.IrAnnotationImpl
 import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
@@ -197,7 +204,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             endOffset = pending.end
             name = Name.identifier(pending.name)
             visibility = pending.visibility
-            origin = IrDeclarationOrigin.DEFINED
+            origin = pending.generatedBy?.let { IrDeclarationOrigin.GeneratedByPlugin(DeclarationKeys.key(it)) }
+                ?: IrDeclarationOrigin.DEFINED
             modality = pending.modality
             isOperator = pending.isOperator
             isInfix = pending.isInfix
@@ -470,10 +478,12 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val modality: Modality,
         val isOperator: Boolean,
         val isInfix: Boolean,
+        /** The token of the declaration key a FIR generator declared the function with. */
+        val generatedBy: String?,
         val parameters: List<Parameter>,
         val returnType: (IrSimpleFunction?) -> IrType,
         val annotations: List<() -> IrAnnotation>,
-        /** Null for an abstract function. */
+        /** Null for an abstract function, and for a generated one no extension has filled. */
         val body: BodyReader?,
     )
 
@@ -564,12 +574,13 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val modality = readModality()
         val isOperator = readBoolean()
         val isInfix = readBoolean()
+        val generatedBy = if (readBoolean()) readString() else null
         val parameters = readParameters()
         val returnType = readTypeNode()
         val annotations = readList { readAnnotation(start, end) }
         val body = if (readBoolean()) BodyReader(readBody()) else null
         return PendingFunction(
-            start, end, name, visibility, modality, isOperator, isInfix, parameters, returnType, annotations, body,
+            start, end, name, visibility, modality, isOperator, isInfix, generatedBy, parameters, returnType, annotations, body,
         )
     }
 
@@ -977,6 +988,26 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             val value = Double.fromBits(readLong())
             built { _ -> IrConstImpl.double(start, end, builtIns.doubleType, value) }
         }
+        10 -> {
+            val value = readByte()
+            val type = unsignedType("UByte")
+            built { _ -> IrConstImpl.byte(start, end, type, value) }
+        }
+        11 -> {
+            val value = readShort()
+            val type = unsignedType("UShort")
+            built { _ -> IrConstImpl.short(start, end, type, value) }
+        }
+        12 -> {
+            val value = readInt()
+            val type = unsignedType("UInt")
+            built { _ -> IrConstImpl.int(start, end, type, value) }
+        }
+        13 -> {
+            val value = readLong()
+            val type = unsignedType("ULong")
+            built { _ -> IrConstImpl.long(start, end, type, value) }
+        }
         else -> throw Refused("unknown constant kind $tag")
     }
 
@@ -1072,14 +1103,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     /** An annotation: the call of its class's one constructor with the arguments it names. */
     private fun DataInputStream.readAnnotation(start: Int, end: Int): () -> IrAnnotation {
         val name = readClassName()
-        val arguments = readList {
-            val parameter = readString()
-            val argumentStart = readInt()
-            val argumentEnd = readInt()
-            val kind = readByte().toInt()
-            if (kind != 0) throw Refused("an annotation argument of expression kind $kind")
-            parameter to readConstant(argumentStart, argumentEnd)
-        }
+        val arguments = readList { readString() to readAnnotationValue() }
         return {
             val annotationClass = ir.pluginContext.referenceClass(name.classId)
                 ?: throw Refused("the annotation $name names no class on the session's classpath")
@@ -1089,9 +1113,57 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             for ((parameter, value) in arguments) {
                 val index = symbol.owner.parameters.indexOfFirst { it.name.asString() == parameter }
                 if (index < 0) throw Refused("the annotation $name has no parameter $parameter")
-                call.arguments[index] = value(null)
+                val declared = symbol.owner.parameters[index]
+                call.arguments[index] = value(declared.type, declared.varargElementType)
             }
             call
+        }
+    }
+
+    /**
+     * An annotation argument, built once the parameter or array that takes it gives its type, and
+     * its element type when it is a vararg.
+     */
+    private fun DataInputStream.readAnnotationValue(): (IrType, IrType?) -> IrExpression {
+        val start = readInt()
+        val end = readInt()
+        return when (val kind = readByte().toInt()) {
+            0 -> {
+                val constant = readConstant(start, end)
+                return { _, _ -> constant(null) }
+            }
+            1 -> {
+                val named = readTypeNode()
+                return { _, _ ->
+                    val type = named(null)
+                    val classifier = type.classOrNull ?: throw Refused("a class literal of ${type.render()}")
+                    IrClassReferenceImpl(start, end, builtIns.kClassClass.typeWith(type), classifier, type)
+                }
+            }
+            2 -> {
+                val name = readClassName()
+                val entry = readString()
+                return { _, _ ->
+                    val enum = ir.pluginContext.referenceClass(name.classId)
+                        ?: throw Refused("the enum $name names no class on the session's classpath")
+                    val symbol = enum.owner.declarations.filterIsInstance<IrEnumEntry>()
+                        .singleOrNull { it.name.asString() == entry }?.symbol
+                        ?: throw Refused("the enum $name has no entry $entry")
+                    IrGetEnumValueImpl(start, end, enum.defaultType, symbol)
+                }
+            }
+            3 -> {
+                val annotation = readAnnotation(start, end)
+                return { _, _ -> annotation() }
+            }
+            4 -> {
+                val elements = readList { readAnnotationValue() }
+                return { type, varargElement ->
+                    val element = varargElement ?: type.getArrayElementType(builtIns)
+                    IrVarargImpl(start, end, type, element, elements.map { it(element, null) })
+                }
+            }
+            else -> throw Refused("an annotation argument of kind $kind")
         }
     }
 
@@ -1113,6 +1185,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         14 -> IrStatementOrigin.PERC
         15 -> IrStatementOrigin.IN
         16 -> IrStatementOrigin.NOT_IN
+        17 -> IrStatementOrigin.RANGE
+        18 -> IrStatementOrigin.RANGE_UNTIL
         else -> throw Refused("unknown call origin $tag")
     }
 
@@ -1125,6 +1199,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     private fun resolveClassSymbol(className: ClassName): IrClassSymbol =
         classesById[className.classId]
             ?: resolveClass(className.classId) { "$className" }
+
+    private fun unsignedType(name: String): IrType {
+        val requested = ClassId(FqName("kotlin"), Name.identifier(name))
+        return resolveClass(requested) { "kotlin.$name" }.owner.defaultType
+    }
 
     private fun resolveClass(requested: ClassId, describe: () -> String): IrClassSymbol {
         val symbol = ir.pluginContext.referenceClass(requested)

@@ -180,6 +180,7 @@ mod tests {
             generic_sig: None,
             inline: crate::libraries::InlineKind::MustInline,
             implementation: None,
+            declared_in_another_file: false,
             type_arguments: vec![Some(list_of_projected_item)],
             argument_slots: Vec::new(),
         }];
