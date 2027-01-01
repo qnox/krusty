@@ -85,6 +85,15 @@ impl BodyLowering<'_> {
         self.elvis_chain_start = None;
         let fallback = self.coerce_result(fallback?, elvis_ty);
         let selector = self.coerce_result(selector, elvis_ty);
+        let origin = match origin {
+            crate::ir::IrWhenOrigin::SafeCallGuard { guarded_local, .. } => {
+                crate::ir::IrWhenOrigin::SafeCallGuard {
+                    guarded_local,
+                    chain_line: chain_start,
+                }
+            }
+            other => other,
+        };
         self.ir.exprs[guard as usize] = IrExpr::When {
             branches: vec![(Some(condition), fallback), (None, selector)],
             origin,

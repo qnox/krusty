@@ -1,15 +1,21 @@
+// An anonymous object in a property initializer of a local class extends that class's inner class
+// and passes another property of the local class to the inner constructor.
 fun box(): String {
-    class Local {
-        open inner class Inner(val s: String) {
-            open fun result() = "Fail"
+    class Shelf {
+        val size = 2
+
+        open inner class Label(val text: String) {
+            open fun render() = "Fail: the base label rendered"
+
+            fun shelfSize(): Int = size
         }
 
-        val realResult = "OK"
+        val title = "OK"
 
-        val obj = object : Inner(realResult) {
-            override fun result() = s
+        val printed = object : Label(title) {
+            override fun render() = if (shelfSize() == 2) text else "Fail size: ${shelfSize()}"
         }
     }
 
-    return Local().obj.result()
+    return Shelf().printed.render()
 }

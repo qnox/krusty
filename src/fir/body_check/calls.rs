@@ -92,9 +92,19 @@ impl BodyFirChecker<'_> {
             return None;
         };
         crate::libraries::builtin_member_realization::primitive_compare_operand(
-            selected.receiver,
+            Self::compare_declaring_receiver(selected),
             *parameter,
         )
+    }
+
+    /// The builtin scalar a `compareTo` is declared on. A receiver typed by a type parameter
+    /// bounded by that scalar (`x: T` with `T : Int`) selects the same declaration, which compares
+    /// as the declaring scalar.
+    fn compare_declaring_receiver(selected: &crate::symbol_resolver::ResolvedMember) -> Ty {
+        match selected.member.declaration_owner {
+            Some(crate::types::SemanticCallableOwner::Classifier(owner)) => Ty::obj_name(owner),
+            _ => selected.receiver,
+        }
     }
 
     fn primitive_compare_call(
@@ -135,13 +145,31 @@ impl BodyFirChecker<'_> {
             Ty::Int,
         )?;
         let cause = self.expression_origin(expression)?;
+        // `Char` compares as `Int`, but a boxed `Char` (a platform-typed lambda parameter, an
+        // element of a generic list) unboxes as `Character.charValue`, never as `Number.intValue`:
+        // the operands are brought to the primitive they have and only then compared.
+        let carrier = if operand.get() == Ty::Int
+            && Self::compare_declaring_receiver(selected)
+                .canonical_semantic()
+                .non_null()
+                == Ty::Char
+        {
+            self.resolved_type(
+                self.file
+                    .expr_span(expression)
+                    .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?,
+                Ty::Char,
+            )?
+        } else {
+            operand
+        };
         let receiver = FirReceiver {
             value: receiver.value,
             conversion: self.receiver_conversion(
                 expression,
                 cause,
                 receiver,
-                Some(operand.get()),
+                Some(carrier.get()),
             )?,
         };
         Ok(FirExprKind::Call(FirCall {
@@ -160,7 +188,7 @@ impl BodyFirChecker<'_> {
             arguments: self.call_arguments_with_context(
                 expression,
                 &[*argument],
-                &[operand.get()],
+                &[carrier.get()],
                 std::iter::empty(),
                 None,
             )?,

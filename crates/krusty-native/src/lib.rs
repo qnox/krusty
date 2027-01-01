@@ -27,14 +27,18 @@ mod classes;
 mod codegen;
 mod compiler_tool;
 mod dependency_references;
+mod included_archives;
 mod interface_calls;
 mod interop_libraries;
+mod interop_stubs;
 mod intrinsics;
 mod laid_out_classes;
 mod linker;
 mod platform_libraries;
 mod prebuilt;
 mod runtime;
+#[cfg(test)]
+mod runtime_entries;
 mod runtime_quirks;
 #[cfg(test)]
 mod runtime_state;
@@ -42,17 +46,20 @@ mod symbols;
 
 #[cfg(feature = "test-support")]
 pub use codegen::DriverEntry;
-pub use codegen::{CraneliftBackend, Entry, BOX_RESULT_FRAME};
+pub use codegen::{CraneliftBackend, DependencyOperations, Entry, BOX_RESULT_FRAME};
 pub use compiler_tool::{
     compile_native, NativeCompileError, NativeCompileOptions, NativeCompiled, NativeProduct,
     NativeSource,
 };
 pub use interop_libraries::{signature_link, NativeKlibInputs, NativeKlibInputsOpenError};
+pub use interop_stubs::BitcodeStubs;
 pub use linker::{
     can_link, link_program, link_program_with_libraries, runtime_symbols, runtime_weak_symbols,
     Export, ExportKind, ImportLibrary, ProgramLinkError,
 };
-pub use platform_libraries::{PlatformLibraries, PlatformLibrariesError, PlatformLibraryMismatch};
+pub use platform_libraries::{
+    PlatformLibraries, PlatformLibrariesError, PlatformLibraryMismatch, GENERATOR,
+};
 pub use prebuilt::{prebuilt_available, runtime_objects};
 #[cfg(feature = "test-support")]
 pub use runtime_quirks::library_quirks;

@@ -634,17 +634,6 @@ fn publish_default_source(
             .checked_parameters
             .record(source, info.checked_parameter_types(file));
     }
-    if let Err(identity) = store.record_builtin_implementations(&info.builtin_implementations) {
-        crate::trace_compiler!(
-            "fir",
-            "Pass 1 inconsistent builtin implementation facts for {identity:?}",
-        );
-        return Err(DefaultPreparationFailure::at_selected(
-            headers,
-            selected_bodies,
-            "the builtin implementation facts of an external member it uses are inconsistent",
-        ));
-    }
     let provider_declarations = items.iter().map(|item| item.provider).collect::<Vec<_>>();
     if let Err(declarations) = crate::resolve::publish_checked_default_local_signatures(
         file,
@@ -671,6 +660,24 @@ fn publish_default_source(
                 "its local declarations could not be published",
             )
         });
+    }
+    if let Err(identity) = crate::resolve::interface_delegate_calls::complete_local_delegates(
+        &mut info,
+        index,
+        &*symbols.libraries,
+        raw_source as u32,
+    )
+    .and_then(|()| store.record_builtin_implementations(&info.builtin_implementations))
+    {
+        crate::trace_compiler!(
+            "fir",
+            "Pass 1 inconsistent builtin implementation facts for {identity:?}",
+        );
+        return Err(DefaultPreparationFailure::at_selected(
+            headers,
+            selected_bodies,
+            "the builtin implementation facts of an external member it uses are inconsistent",
+        ));
     }
     let sources = &mut headers.sources;
     for item in items {
@@ -734,7 +741,7 @@ pub(super) fn from_checked_analysis(
     bodies: crate::fir::BodyPartition,
     default_arguments: crate::fir::DefaultArgumentStore,
     files: &[File],
-    types: &[Option<FrontendTypeInfo>],
+    types: &mut [Option<FrontendTypeInfo>],
     symbols: &mut FrontendSymbols,
 ) -> Option<StreamedPassState> {
     // An inline function in a source whose bodies this analysis does not check has no checked FIR
@@ -788,7 +795,7 @@ pub(super) fn from_checked_analysis(
             crate::trace_compiler!("fir", "Pass 1 inline-local source {raw_source} is absent",);
             return None;
         };
-        let info = types.get(raw_source).and_then(Option::as_ref)?;
+        let info = types.get_mut(raw_source).and_then(Option::as_mut)?;
         if !symbols.native_plugins().is_empty() {
             inline_bodies
                 .checked_parameters
@@ -824,7 +831,7 @@ pub(super) fn from_checked_analysis(
             return None;
         }
         if let Err(identity) =
-            record_published_override_facts(&mut inline_bodies, &index, symbols, raw_source)
+            record_published_local_facts(&mut inline_bodies, info, &index, symbols, raw_source)
         {
             crate::trace_compiler!(
                 "fir",
@@ -1040,10 +1047,16 @@ pub(super) fn streaming(
                     let info = if selection.host_bodies[raw_source].is_empty() {
                         check_inline(&mut diags)
                     } else {
-                        let mut diagnostic_ranges = inline_owners[raw_source]
-                            .iter()
-                            .filter_map(|&owner| index.declaration_range(owner))
-                            .collect::<Vec<_>>();
+                        let mut diagnostic_ranges = Vec::new();
+                        for &owner in &inline_owners[raw_source] {
+                            extend_inline_diagnostic_ranges(
+                                &files[raw_source],
+                                &active,
+                                index,
+                                owner,
+                                &mut diagnostic_ranges,
+                            );
+                        }
                         diagnostic_ranges.sort_by_key(|range| (range.lo, range.hi));
                         diagnostic_ranges.dedup();
                         diags.with_authoritative_ranges(&diagnostic_ranges, check_inline)
@@ -1105,9 +1118,13 @@ pub(super) fn streaming(
                 );
                 return None;
             }
-            if let Err(identity) =
-                record_published_override_facts(&mut inline_bodies, &index, symbols, raw_source)
-            {
+            if let Err(identity) = record_published_local_facts(
+                &mut inline_bodies,
+                &mut info,
+                &index,
+                symbols,
+                raw_source,
+            ) {
                 diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!(
@@ -1210,16 +1227,54 @@ pub(super) fn streaming(
     finish(index, inline_bodies, sources, default_arguments, unexpected)
 }
 
+/// Inline declarations own diagnostics on their context clause and declaration prefix as well
+/// as their body range; include those spans so enclosing host-body filtering keeps them.
+fn extend_inline_diagnostic_ranges(
+    file: &File,
+    active: &crate::fir::ActiveSourceDeclarations,
+    index: &crate::fir::ResolvedModuleIndex,
+    owner: crate::fir::DeclarationId,
+    ranges: &mut Vec<crate::diag::Span>,
+) {
+    if let Some(range) = index.declaration_range(owner) {
+        ranges.push(range);
+    }
+    if let Some(function) = active.function(file, owner) {
+        ranges.push(function.declaration_span);
+        if let Some(span) = function.context_span {
+            ranges.push(span);
+        }
+        for parameter in &function.params[..function.context_count.min(function.params.len())] {
+            ranges.push(parameter.span);
+        }
+    } else if let Some(property) = active.property(file, owner) {
+        for parameter in &property.context_params {
+            ranges.push(parameter.span);
+        }
+    }
+}
+
 /// A body-local classifier of an inline body has its override plan only once its checked
 /// signatures are published, so the external declarations its overrides name get their builtin
 /// implementation facts then, beside the ones its checked body selected. A caller that splices
 /// the body, and the object with it, carries them from the inline store.
-fn record_published_override_facts(
+///
+/// The unit's body-local delegates are completed from the same signatures first, and the facts
+/// their calls name are retained with these.
+fn record_published_local_facts(
     inline_bodies: &mut crate::fir::InlineBodyStore,
+    info: &mut FrontendTypeInfo,
     index: &crate::fir::ResolvedModuleIndex,
     symbols: &FrontendSymbols,
     raw_source: usize,
 ) -> Result<(), crate::fir::ExternalCallableId> {
+    crate::resolve::interface_delegate_calls::complete_local_delegates(
+        info,
+        index,
+        &*symbols.libraries,
+        raw_source as u32,
+    )?;
+    inline_bodies.record_builtin_implementations(&info.builtin_implementations)?;
     let facts = crate::resolve::published_override_facts(index, symbols, raw_source as u32)?;
     inline_bodies.record_builtin_implementations(&facts)
 }
