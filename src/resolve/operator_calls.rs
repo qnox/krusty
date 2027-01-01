@@ -706,7 +706,7 @@ impl<'a> Checker<'a> {
                     actualized_expect_member: false,
                     receiver,
                     declaring_receiver: None,
-                    physical_params: selected.callable.physical_params.clone(),
+                    physical_params: selected.callable.physical_params.to_vec(),
                     context_args: context_args.into_iter().map(Some).collect(),
                     ret,
                     member,
@@ -891,7 +891,7 @@ impl<'a> Checker<'a> {
             &callables,
             expected_result,
         ) {
-            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => selected,
+            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => *selected,
             crate::symbol_resolver::ReceiverFunctionSelection::Ambiguous(candidates)
                 if matches!(self.file.expr(site), Expr::Binary { .. }) =>
             {
@@ -1189,7 +1189,7 @@ fn selected_member_call(
         actualized_expect_member: false,
         receiver,
         declaring_receiver: None,
-        physical_params: selected.callable.physical_params.clone(),
+        physical_params: selected.callable.physical_params.to_vec(),
         context_args: Vec::new(),
         ret,
         member,
@@ -1322,7 +1322,7 @@ impl Checker<'_> {
             bindings,
             ..
         } = match selected {
-            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => selected,
+            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => *selected,
             crate::symbol_resolver::ReceiverFunctionSelection::None => return Ok(None),
             crate::symbol_resolver::ReceiverFunctionSelection::Ambiguous(_) => {
                 if let Some((span, _)) = diagnostic_spans {

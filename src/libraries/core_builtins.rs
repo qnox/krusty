@@ -111,7 +111,7 @@ pub(crate) fn add_core_builtin_declarations(classifier: &mut LibraryType, owner:
         getter.declaration_owner = Some(crate::types::SemanticCallableOwner::Classifier(owner));
         getter.compiler_intrinsic = Some(intrinsic);
         getter.semantic_role = role;
-        getter.annotations = annotations.to_vec();
+        getter.annotations = annotations.to_vec().into();
         let property = PropertyInfo {
             stores_backing_field: false,
             return_value_status: None,

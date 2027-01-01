@@ -1026,6 +1026,7 @@ impl BodyLowering<'_> {
             declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::External(
                 declaration,
             )),
+            delegated_results: None,
             defaults: Vec::new(),
             source_member: None,
         }))
@@ -1063,6 +1064,7 @@ impl BodyLowering<'_> {
             realization: crate::libraries::MemberRealization::Dispatch,
             descriptor: String::new(),
             declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::External(target)),
+            delegated_results: None,
             defaults: Vec::new(),
             source_member: None,
         })
@@ -1419,7 +1421,7 @@ impl BodyLowering<'_> {
             }),
         };
         if let (Some((function, bound)), Some(access)) = (expanded, access) {
-            self.record_inline_type_arguments(call, function, access, &bound)?;
+            self.record_inline_type_arguments(call, function, access, &bound, dispatch_receiver)?;
         }
         if let Some(result) = suspend_result {
             self.ir.suspend_calls.insert(call, result);
@@ -1915,7 +1917,9 @@ impl BodyLowering<'_> {
                 )
             })?)
         };
-        // An accessor captures no projection: its arguments are bound as serialized.
+        // An accessor captures a projected receiver as a function does (`KSerializer<out Any>`
+        // handed to `val <T : Any> KSerializer<T>.nullable`), and binds the rest as serialized.
+        let captured = self.captured_type_arguments(CaptureShape::of_accessor(&linked), access)?;
         let TypeArgumentBindings {
             values: _,
             bindings,
@@ -1923,7 +1927,7 @@ impl BodyLowering<'_> {
         } = self.bind_type_arguments(
             &linked.type_parameters,
             access,
-            &crate::fx_hash::HashMap::default(),
+            &captured,
             &crate::fx_hash::HashMap::default(),
             target,
         )?;
@@ -2407,8 +2411,15 @@ impl BodyLowering<'_> {
         function: crate::ir::FunId,
         access: &KlibIrMemberAccess,
         bound_values: &[Ty],
+        receiver: Option<ExprId>,
     ) -> Lowered<()> {
+        let class_arguments = self.inline_class_type_arguments(function, receiver)?;
         let Some(signature) = self.ir.signatures.get(&function) else {
+            if !class_arguments.is_empty() {
+                self.ir
+                    .inline_call_type_arguments
+                    .insert(call, class_arguments);
+            }
             return Ok(());
         };
         if signature.type_params.len() != access.type_arguments.len() {
@@ -2421,7 +2432,7 @@ impl BodyLowering<'_> {
             .iter()
             .map(|formal| (formal.semantic_name.clone(), formal.reified))
             .collect::<Vec<_>>();
-        let mut bound = Vec::with_capacity(formals.len());
+        let mut bound = Vec::with_capacity(formals.len() + class_arguments.len());
         let mut reified = Vec::new();
         for (ordinal, ((name, is_reified), argument)) in
             formals.into_iter().zip(&access.type_arguments).enumerate()
@@ -2444,8 +2455,56 @@ impl BodyLowering<'_> {
         if !reified.is_empty() {
             self.ir.reified_call_subst.insert(call, reified);
         }
+        bound.extend(class_arguments);
         self.ir.inline_call_type_arguments.insert(call, bound);
         Ok(())
+    }
+
+    /// The type arguments the receiver of an inline member call applies to the formals of the
+    /// member's class, under the identities the expanded body's types name them by. A member of
+    /// a generic class called through an outer instance, as an inner class does, is bound to the
+    /// receiver's own application, not to the formals the call site's scope declares.
+    fn inline_class_type_arguments(
+        &self,
+        function: crate::ir::FunId,
+        receiver: Option<ExprId>,
+    ) -> Lowered<Vec<(String, Ty)>> {
+        let (Some(owner), Some(receiver)) = (
+            self.ir.functions[function as usize].dispatch_receiver,
+            receiver,
+        ) else {
+            return Ok(Vec::new());
+        };
+        let Some(class) = self
+            .ir
+            .classes
+            .iter()
+            .find(|class| class.fq_name_id() == owner)
+            .filter(|class| !class.type_params.is_empty())
+        else {
+            return Ok(Vec::new());
+        };
+        let actual = self.lowered_type(receiver);
+        if actual.is_nullable() {
+            return Err(KlibBodyDeclineReason::ImplicitConversion);
+        }
+        let applied = self
+            .applied_supertype(actual, owner)
+            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        if applied.type_args().len() != class.type_params.len() {
+            return Err(mismatch(
+                "an inline member's receiver applies another number of type arguments",
+            ));
+        }
+        Ok(class
+            .type_params
+            .iter()
+            .zip(applied.type_args())
+            .filter(|(formal, argument)| {
+                !matches!(argument.kind(), TyKind::TyParam(name, _) if name.as_str() == formal.as_str())
+            })
+            .map(|(formal, argument)| (formal.clone(), *argument))
+            .collect())
     }
 
     /// Binds each type argument the access leaves unset that no result names to its formal's
@@ -2507,7 +2566,7 @@ impl BodyLowering<'_> {
         if linked.type_parameters.is_empty() {
             return Ok(linked);
         }
-        let captured = self.captured_type_arguments(&linked, access)?;
+        let captured = self.captured_type_arguments(CaptureShape::of_callee(&linked), access)?;
         let mut unset = crate::fx_hash::HashMap::default();
         if access.type_arguments.iter().any(Option::is_none) {
             // The serialized result type binds a formal it names; a result that leaves a formal
@@ -2699,7 +2758,7 @@ impl BodyLowering<'_> {
     /// parameter, used or not. Any other shape declines; nothing is bound.
     fn captured_type_arguments(
         &self,
-        linked: &LinkedCallee,
+        linked: CaptureShape<'_>,
         access: &KlibIrMemberAccess,
     ) -> Lowered<crate::fx_hash::HashMap<crate::types::TyParamName, Ty>> {
         let values = arguments(access)
@@ -2708,7 +2767,9 @@ impl BodyLowering<'_> {
         let mut operands = Vec::with_capacity(linked.params.len());
         for (&declared, argument) in linked.params.iter().zip(values) {
             let actual = match argument.and_then(|argument| self.arena.expr(argument).ty) {
-                Some(serialized) => Some(self.semantic(serialized)?),
+                // A nullable operand reaches a non-null parameter only where a null proof
+                // narrows it, so the capture reads the type the proof leaves.
+                Some(serialized) => Some(self.semantic(serialized)?.non_null()),
                 None => None,
             };
             operands.push((declared, actual));
@@ -2800,7 +2861,7 @@ impl BodyLowering<'_> {
     /// ledger is no proof.
     fn bounds_admit_capture(
         &self,
-        linked: &LinkedCallee,
+        linked: CaptureShape<'_>,
         access: &KlibIrMemberAccess,
         name: crate::types::TyParamName,
         projection: Ty,
@@ -2825,7 +2886,6 @@ impl BodyLowering<'_> {
         own.insert(name, capture);
         let Some(ledger) = linked
             .type_parameter_bounds
-            .as_ref()
             .filter(|ledger| ledger.len() == linked.type_parameters.len())
         else {
             return false;
@@ -2889,6 +2949,36 @@ pub(super) fn names(ty: Ty, name: crate::types::TyParamName) -> bool {
         }
     }
     walk(ty, name, &mut Vec::new())
+}
+
+/// What a call's projection capture reads of its callee: the receiver and parameter types its
+/// operands are matched against and the type parameters with their declared bounds.
+#[derive(Clone, Copy)]
+struct CaptureShape<'a> {
+    receiver: Option<Ty>,
+    params: &'a [Ty],
+    type_parameters: &'a [crate::types::TyParamName],
+    type_parameter_bounds: Option<&'a [Vec<Ty>]>,
+}
+
+impl<'a> CaptureShape<'a> {
+    fn of_callee(linked: &'a LinkedCallee) -> Self {
+        Self {
+            receiver: linked.receiver,
+            params: &linked.params,
+            type_parameters: &linked.type_parameters,
+            type_parameter_bounds: linked.type_parameter_bounds.as_deref(),
+        }
+    }
+
+    fn of_accessor(linked: &'a LinkedAccessor) -> Self {
+        Self {
+            receiver: linked.receiver,
+            params: &linked.params,
+            type_parameters: &linked.type_parameters,
+            type_parameter_bounds: Some(&linked.type_parameter_bounds),
+        }
+    }
 }
 
 /// The declared signature a call's operands are read at.

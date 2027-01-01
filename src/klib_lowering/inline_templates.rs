@@ -961,7 +961,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
         symbol: &crate::metadata::klib_ir::KlibIrSymbol,
         supertypes: &[crate::types::Ty],
         declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
-        property: bool,
+        accessor: Option<crate::libraries::KlibAccessorRole>,
     ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         use crate::metadata::id_signature::KlibDeclarationSignature;
         use crate::metadata::klib_ir::KlibIrSignature;
@@ -1006,7 +1006,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
                 self.callees.source,
                 self.bodies,
                 supertypes,
-                property,
+                accessor,
                 &|sub, owner| self.applied_supertype(sub, owner),
             )? {
                 overrides.push(record);
@@ -1121,11 +1121,16 @@ impl CallLinker for TemplateCalls<'_, '_> {
         let KlibDeclarationSignature::Public(callee) = signature else {
             return Ok(None);
         };
-        // A prepared body can retain a numeric conversion even on a builtin whose physical
-        // declaration is virtual. Its exact scalar contract is the same as in an ordinary KLIB.
+        // A prepared body can retain a numeric conversion or comparison even on a builtin whose
+        // physical declaration is virtual. Its exact scalar contract is the same as in an ordinary
+        // KLIB. A range construction is not read here: whether it is a common operation depends on
+        // the range classes the target lays out, which a template does not know.
+        use crate::libraries::CompilerIntrinsic::{NumericConversion, PrimitiveCompare};
         self.provider_fact(signature, callee, |callable| {
-            (callable.compiler_intrinsic()
-                == Some(crate::libraries::CompilerIntrinsic::NumericConversion))
+            matches!(
+                callable.compiler_intrinsic(),
+                Some(NumericConversion | PrimitiveCompare)
+            )
             .then(|| super::primitive_calls::authenticate(callable, self.callees.declarations))
         })?
         .transpose()
@@ -1457,7 +1462,7 @@ fn generic_call(
             delegated_forwarder: None,
             target,
             default_provider: None,
-            params: params.clone(),
+            params: params.to_vec(),
             ret,
             substitutions: Vec::new(),
             defaults: Vec::new(),
@@ -1465,7 +1470,7 @@ fn generic_call(
             operator: None,
         },
         receiver: None,
-        params,
+        params: params.to_vec(),
         ret,
         context_count,
         singleton_dispatch: None,
@@ -1550,7 +1555,7 @@ fn member_call(
             delegated_forwarder: None,
             target,
             default_provider: None,
-            params: params.clone(),
+            params: params.to_vec(),
             ret,
             substitutions: Vec::new(),
             defaults: Vec::new(),
@@ -1558,7 +1563,7 @@ fn member_call(
             operator: None,
         },
         receiver: Some(receiver),
-        params,
+        params: params.to_vec(),
         ret,
         context_count: realization.callable.context_count,
         singleton_dispatch: None,
