@@ -2,10 +2,16 @@
 // is stored into a generic position, even when it was just read out of a box; krusty's Native
 // runtime hands back the box it read. Only a scalar a primitive-typed declaration held is boxed
 // again: a generic result handed straight to a generic position keeps its box on both.
+//
+// Each comparison is made in a function of `Any?` parameters. On two local variables whose number
+// the compiler knows, 2.4.21's `===` compares the numbers and not the boxes, so it says nothing about
+// which box they are.
+fun same(a: Any?, b: Any?): String = if (a === b) "same box" else "new box"
+
 fun sameBoxAfterRead(original: Any): String {
     val number: Int = original as Int
     val again: Any = number
-    return if (again === original) "same box" else "new box"
+    return same(again, original)
 }
 
 // The box travels between two holders of `Any`, not through a list: a runtime list of `Int`s may keep
@@ -16,14 +22,12 @@ fun sameBoxThroughHolders(): String {
     val source = Holder(1000)
     val number = source.value as Int
     val sink = Holder(number)
-    return if (sink.value === source.value) "same box" else "new box"
+    return same(sink.value, source.value)
 }
 
 // A generic result handed straight to a generic position: no declaration of a primitive type held the
 // number in between, so its box travels on.
 class Held<T>(val value: T)
-
-fun same(a: Any?, b: Any?): String = if (a === b) "same box" else "new box"
 
 fun straightFromAProperty(): String {
     val held = Held(1000L)
