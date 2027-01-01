@@ -22,7 +22,11 @@ fn enum_receiver_slots(ir: &IrFile) -> Vec<(ClassId, u32)> {
                     else {
                         return None;
                     };
-                    (owner.kind == krusty::fir::EnclosingInstanceKind::EnumEntry)
+                    // An entry with a body is its own classifier, so the enclosing instance a
+                    // nested declaration captures is an instance of that class.
+                    let &entry = ir.checked_classifier_classes.get(owner)?;
+                    ir.classes[entry as usize]
+                        .is_enum_entry
                         .then_some((class as ClassId, parameter as u32))
                 })
         })
@@ -69,49 +73,22 @@ fn whole_entry_property_programs_keep_their_checked_enclosing_receiver_transport
 fn entry_receiver_roles_require_the_exact_declaration_enum_and_subclass() {
     type Mutation = fn(&mut IrFile, ClassId, u32, krusty::fir::DeclarationId);
     let mutations: &[(&str, Mutation)] = &[
-        ("missing entry registry", |ir, _, _, owner| {
-            ir.checked_enum_entry_classes.remove(&owner);
-        }),
-        ("missing checked entry body", |ir, _, _, owner| {
-            ir.checked_enum_entry_bodies.remove(&owner);
+        ("missing classifier registry", |ir, _, _, owner| {
+            ir.checked_classifier_classes.remove(&owner);
         }),
         ("conflicting declaration role", |ir, _, _, owner| {
-            ir.checked_classifier_classes
-                .insert(owner, ir.checked_enum_entry_classes[&owner]);
+            ir.checked_enum_entry_classes
+                .insert(owner, ir.checked_classifier_classes[&owner]);
         }),
         ("ambiguous entry class", |ir, _, _, owner| {
-            ir.checked_enum_entry_classes.insert(
+            ir.checked_classifier_classes.insert(
                 krusty::fir::DeclarationId::from_raw(u32::MAX),
-                ir.checked_enum_entry_classes[&owner],
+                ir.checked_classifier_classes[&owner],
             );
         }),
-        ("wrong entry declaration", |ir, _, _, owner| {
-            ir.checked_enum_entry_bodies
-                .get_mut(&owner)
-                .unwrap()
-                .declaration = krusty::fir::DeclarationId::from_raw(u32::MAX);
-        }),
-        ("wrong enum role", |ir, _, _, owner| {
-            let enumeration = ir.checked_enum_entry_bodies[&owner].class;
-            ir.classes[enumeration as usize].is_enum = false;
-        }),
-        ("wrong entry role", |ir, _, _, owner| {
-            let entry = ir.checked_enum_entry_classes[&owner];
-            ir.classes[entry as usize].is_enum_entry = false;
-        }),
-        ("wrong entry ordinal", |ir, _, _, owner| {
-            ir.checked_enum_entry_bodies
-                .get_mut(&owner)
-                .unwrap()
-                .ordinal = u32::MAX;
-        }),
-        ("missing selected subclass", |ir, _, _, owner| {
-            let entry = &ir.checked_enum_entry_bodies[&owner];
-            ir.classes[entry.class as usize].enum_entries[entry.ordinal as usize].subclass = None;
-        }),
-        ("wrong superclass", |ir, _, _, owner| {
-            let entry = ir.checked_enum_entry_classes[&owner];
-            ir.classes[entry as usize].superclass = type_name("kotlin/Any");
+        ("wrong entry class identity", |ir, _, _, owner| {
+            let entry = ir.checked_classifier_classes[&owner];
+            ir.classes[entry as usize].fq_name = type_name("Elsewhere");
         }),
         ("wrong semantic capture type", |ir, class, parameter, _| {
             ir.classes[class as usize].ctor_args[parameter as usize].ty = Ty::Int;
@@ -152,7 +129,7 @@ fn entry_receiver_roles_require_the_exact_declaration_enum_and_subclass() {
     ));
     for (label, mutation) in mutations {
         let mut ir = copy_transport(&original);
-        mutation(&mut ir, class, parameter, owner.declaration);
+        mutation(&mut ir, class, parameter, *owner);
         assert_eq!(check_supported(&ir, class), expected, "{label}");
     }
 }
@@ -962,8 +939,7 @@ fn enclosing_receiver_owner_type_and_identity_must_agree() {
             else {
                 panic!("source enclosing capture")
             };
-            ir.checked_classifier_classes
-                .insert(owner.declaration, class);
+            ir.checked_classifier_classes.insert(*owner, class);
         }),
         ("ambiguous declaring class", |ir, class, parameter| {
             let Some(IrCapturedReceiver::Enclosing {
@@ -977,7 +953,7 @@ fn enclosing_receiver_owner_type_and_identity_must_agree() {
             else {
                 panic!("source enclosing capture")
             };
-            let declaration = owner.declaration;
+            let declaration = *owner;
             let selected = ir.checked_classifier_classes[&declaration];
             let other = *ir
                 .checked_classifier_classes
@@ -985,20 +961,6 @@ fn enclosing_receiver_owner_type_and_identity_must_agree() {
                 .find(|&&other| other != declaration)
                 .unwrap();
             ir.checked_classifier_classes.insert(other, selected);
-        }),
-        ("wrong owner role", |ir, class, parameter| {
-            let Some(IrCapturedReceiver::Enclosing {
-                owner: Some(owner), ..
-            }) = ir.classes[class as usize].ctor_args[parameter as usize]
-                .capture
-                .as_mut()
-                .unwrap()
-                .receiver
-                .as_mut()
-            else {
-                panic!("source enclosing capture")
-            };
-            owner.kind = krusty::fir::EnclosingInstanceKind::EnumEntry;
         }),
         ("wrong semantic capture type", |ir, class, parameter| {
             ir.classes[class as usize].ctor_args[parameter as usize].ty = Ty::Int;
