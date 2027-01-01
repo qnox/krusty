@@ -61,6 +61,8 @@ strict_t use_strict(strict_t s, enum named_strict n, myint2 m, handle_t h, voidf
 unsigned long widths(signed char a, unsigned char b, short c, unsigned short d, unsigned int e, _Bool f, float g, long h, unsigned long i, signed char j, unsigned char k);
 void excluded_one(void);
 static inline int inline_helper(int x) { return x; }
+extern int extern_inline_helper(int x);
+extern inline int extern_inline_helper(int x) { return x; }
 void *alloc(unsigned long size);
 void with_fnptr_param(int (*cmp)(const void *, const void *));
 long double ldfn(long double x);

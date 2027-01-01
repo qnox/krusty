@@ -90,14 +90,14 @@ impl Checker<'_> {
         if copied != it {
             return copied;
         }
+        if !is_var {
+            return self.smart_cast_initializer_declared_ty(scope, init, it);
+        }
         // A stored type cannot name a capture made while checking the initializer.
         let inferred = it.approximate_captures();
         let Expr::Name(name) = self.file.expr(init) else {
             return inferred;
         };
-        if !is_var {
-            return inferred;
-        }
         self.lookup(scope, name)
             .map(|local| local.declared_ty)
             .filter(|declared| {

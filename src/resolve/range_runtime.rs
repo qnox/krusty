@@ -82,7 +82,7 @@ pub(super) fn range_bounds(
 }
 
 /// The member conversions a membership widens a narrower unsigned operand with.
-pub(super) fn unsigned_widenings(source: &dyn SymbolSource) -> Vec<crate::ir::UnsignedWidening> {
+pub(crate) fn unsigned_widenings(source: &dyn SymbolSource) -> Vec<crate::ir::UnsignedWidening> {
     [
         (Ty::UByte, Ty::Int),
         (Ty::UByte, Ty::UInt),
@@ -163,7 +163,7 @@ fn member_property(
 /// The member `kotlin.Comparable.compareTo(other: T): Int` kotlinc's `RangeContainsLowering`
 /// calls for a `ComparableRangeInfo` header: the one member function of `Comparable` with that
 /// name, one value parameter and an `Int` result.
-pub(super) fn comparable_compare_to(source: &dyn SymbolSource) -> Option<IrRuntimeFunction> {
+pub(crate) fn comparable_compare_to(source: &dyn SymbolSource) -> Option<IrRuntimeFunction> {
     let comparable = source.classifier(crate::types::wk::comparable())?;
     let declared = comparable.declared_callables.get("compareTo")?;
     let mut candidates = declared.functions().iter().filter(|function| {
@@ -176,7 +176,7 @@ pub(super) fn comparable_compare_to(source: &dyn SymbolSource) -> Option<IrRunti
     };
     Some(IrRuntimeFunction {
         function: selected.callable.external_identity?,
-        parameters: selected.callable.params.clone(),
+        parameters: selected.callable.params.to_vec(),
         result: selected.callable.ret,
     })
 }
@@ -200,14 +200,14 @@ pub(super) fn unsigned_compare(
         .value_underlying?;
     let symbols = source.symbols(SymbolNamespace::Package(type_name("kotlin")), name);
     let mut candidates = symbols.callables.functions().iter().filter(|function| {
-        function.callable.params == [carrier, carrier] && function.callable.ret == Ty::Int
+        function.callable.params == vec![carrier, carrier] && function.callable.ret == Ty::Int
     });
     let (Some(selected), None) = (candidates.next(), candidates.next()) else {
         return None;
     };
     Some(IrRuntimeFunction {
         function: selected.callable.external_identity?,
-        parameters: selected.callable.params.clone(),
+        parameters: selected.callable.params.to_vec(),
         result: selected.callable.ret,
     })
 }

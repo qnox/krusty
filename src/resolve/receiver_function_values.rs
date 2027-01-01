@@ -27,13 +27,13 @@ pub(super) struct ReceiverFunctionParts {
 }
 
 /// A selected property operand, including safe calls without a parser callee expression.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum ReceiverFunctionPropertyCallee {
     Expression(ExprId),
-    EnumEntry {
-        property: EnumEntryProperty,
+    /// A safe call has no callee expression to carry the read, so the selection travels here.
+    Selected {
+        property: Box<super::ExprLowering>,
         declared_ty: Ty,
-        receiver: Box<ImplicitReceiverSelection>,
     },
 }
 
@@ -51,43 +51,32 @@ impl Checker<'_> {
                             owner,
                             receiver_identity,
                             declared_ty,
-                            enum_entry_property,
                             owner_storage,
                         } => {
-                            let receiver_identity = if enum_entry_property.is_some() {
-                                // The selected entry instance is not identified by assignability to
-                                // its physical subclass owner; keep the recorded semantic receiver.
+                            let receivers = self.implicit_receivers(scope);
+                            let recorded_is_owner = receivers.iter().any(|receiver| {
+                                receiver.identity == receiver_identity
+                                    && self.receiver_is_assignable(receiver.ty, Ty::obj_name(owner))
+                            });
+                            let receiver_identity = if recorded_is_owner {
                                 receiver_identity
                             } else {
-                                let receivers = self.implicit_receivers(scope);
-                                let recorded_is_owner = receivers.iter().any(|receiver| {
-                                    receiver.identity == receiver_identity
-                                        && self.receiver_is_assignable(
-                                            receiver.ty,
-                                            Ty::obj_name(owner),
-                                        )
-                                });
-                                if recorded_is_owner {
-                                    receiver_identity
-                                } else {
-                                    receivers
-                                        .into_iter()
-                                        .find(|receiver| {
-                                            receiver.extension_receiver.is_none()
-                                                && self.receiver_is_assignable(
-                                                    receiver.ty,
-                                                    Ty::obj_name(owner),
-                                                )
-                                        })
-                                        .map(|receiver| receiver.identity)
-                                        .unwrap_or(receiver_identity)
-                                }
+                                receivers
+                                    .into_iter()
+                                    .find(|receiver| {
+                                        receiver.extension_receiver.is_none()
+                                            && self.receiver_is_assignable(
+                                                receiver.ty,
+                                                Ty::obj_name(owner),
+                                            )
+                                    })
+                                    .map(|receiver| receiver.identity)
+                                    .unwrap_or(receiver_identity)
                             };
                             ReceiverFnValueOrigin::DispatchProperty {
                                 owner,
                                 receiver_identity,
                                 declared_ty,
-                                enum_entry_property,
                                 owner_storage,
                             }
                         }
@@ -108,21 +97,13 @@ impl Checker<'_> {
                 .rev()
                 .find(|property| property.name == name)
             {
-                let receiver_identity = if property.enum_entry_property.is_some() {
-                    property.dispatch_receiver_identity?
-                } else {
-                    receiver.identity
-                };
                 return match property.ty.kind() {
                     TyKind::Fun(signature) if signature.has_receiver => Some((
                         signature,
                         ReceiverFnValueOrigin::DispatchProperty {
                             owner: property.owner,
-                            receiver_identity,
+                            receiver_identity: receiver.identity,
                             declared_ty: property.ty,
-                            enum_entry_property: property
-                                .enum_entry_property
-                                .map(|(selected, _)| selected),
                             owner_storage: false,
                         },
                     )),
@@ -356,49 +337,28 @@ impl Checker<'_> {
         };
         let property_callee = match origin {
             ReceiverFnValueOrigin::TopLevelProperty => {
-                let Expr::Call { callee, .. } = self.file.expr(call) else {
-                    return None;
-                };
                 let TopLevelPropertySelection::Selected(access) =
                     self.select_top_level_property(scope, name)
                 else {
                     return None;
                 };
-                self.set(*callee, access.property.ty);
-                self.expr_lowers
-                    .insert(*callee, ExprLowering::TopLevelPropertyGet(access));
-                Some(ReceiverFunctionPropertyCallee::Expression(*callee))
+                let declared_ty = access.property.ty;
+                let read = ExprLowering::TopLevelPropertyGet(access);
+                match self.file.expr(call) {
+                    Expr::Call { callee, .. } => {
+                        self.set(*callee, declared_ty);
+                        self.expr_lowers.insert(*callee, read);
+                        Some(ReceiverFunctionPropertyCallee::Expression(*callee))
+                    }
+                    _ => Some(ReceiverFunctionPropertyCallee::Selected {
+                        property: Box::new(read),
+                        declared_ty,
+                    }),
+                }
             }
             ReceiverFnValueOrigin::DispatchProperty {
-                owner,
-                receiver_identity,
-                declared_ty,
-                enum_entry_property: Some(property),
-                ..
-            } => match self.select_enum_entry_callable_callee(
-                scope,
-                call,
-                EnumEntryStorage { owner, property },
-                Some(receiver_identity),
-                declared_ty,
-            ) {
-                Some(callee) => Some(callee),
-                None => {
-                    self.diags.internal_error(
-                        self.call_callee_name_span(call),
-                        "selected enum-entry property has no declaring receiver",
-                    );
-                    return Some(Ty::Error);
-                }
-            },
-            ReceiverFnValueOrigin::DispatchProperty {
-                receiver_identity,
-                enum_entry_property: None,
-                ..
+                receiver_identity, ..
             } => {
-                let Expr::Call { callee, .. } = self.file.expr(call) else {
-                    return None;
-                };
                 let receiver = self
                     .implicit_receivers(scope)
                     .into_iter()
@@ -407,37 +367,25 @@ impl Checker<'_> {
                     .select_property_read(scope, receiver.ty, name)
                     .ok()
                     .flatten()?;
-                let property_ty = self.record_property_read(scope, Some(*callee), selection);
-                self.set(*callee, property_ty);
-                self.mark_implicit_receiver_selection(*callee, receiver);
-                Some(ReceiverFunctionPropertyCallee::Expression(*callee))
-            }
-            ReceiverFnValueOrigin::EnumEntryPropertyStorage {
-                owner,
-                field,
-                declaration,
-            } => match self.select_enum_entry_callable_callee(
-                scope,
-                call,
-                EnumEntryStorage {
-                    owner,
-                    property: EnumEntryProperty {
-                        owner: declaration,
-                        sibling: field,
-                    },
-                },
-                None,
-                Ty::from(TyKind::Fun(signature)),
-            ) {
-                Some(callee) => Some(callee),
-                None => {
-                    self.diags.internal_error(
-                        self.call_callee_name_span(call),
-                        "selected enum-entry property has no declaring receiver",
-                    );
-                    return Some(Ty::Error);
+                let callee = match self.file.expr(call) {
+                    Expr::Call { callee, .. } => Some(*callee),
+                    _ => None,
+                };
+                // The call expression records the read until the invoke replaces it.
+                let read_at = callee.unwrap_or(call);
+                let property_ty = self.record_property_read(scope, Some(read_at), selection);
+                self.mark_implicit_receiver_selection(read_at, receiver);
+                match callee {
+                    Some(callee) => {
+                        self.set(callee, property_ty);
+                        Some(ReceiverFunctionPropertyCallee::Expression(callee))
+                    }
+                    None => Some(ReceiverFunctionPropertyCallee::Selected {
+                        property: Box::new(self.expr_lowers.remove(&call)?),
+                        declared_ty: property_ty,
+                    }),
                 }
-            },
+            }
             ReceiverFnValueOrigin::Local | ReceiverFnValueOrigin::ClassStorage(_) => None,
         };
         self.clear_retained_member_extension_rejection(call);
@@ -515,9 +463,11 @@ impl Checker<'_> {
         let names = (0..width)
             .map(|index| format!("p{}", index + 1))
             .collect::<Vec<_>>();
-        for &gap in missing {
-            self.report_missing_context_parameter(call, gap, &names);
-        }
+        self.report_missing_context_parameter(
+            call,
+            MissingContextParameters(missing.to_vec()),
+            &names,
+        );
     }
 
     pub(super) fn report_function_value_invoke_gaps(

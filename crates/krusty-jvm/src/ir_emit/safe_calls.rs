@@ -17,6 +17,16 @@ pub(super) struct SafeCallChainState {
     null_results: HashMap<Label, u32>,
     /// The safe-call blocks nested inside a chain whose outermost block already marked the chain.
     members: HashSet<u32>,
+    /// Safe-call receiver temporaries whose slot was reused from a stable local rather than
+    /// entered into `FrameMap`.
+    reused_receivers: HashSet<u32>,
+    /// The temporary a safe-call guard's selector result is stored in, keyed by that guard:
+    /// kotlinc declares it before the selector is evaluated, so the selector's own temporaries sit
+    /// above it.
+    selector_result_holds: HashMap<u32, (u32, Ty)>,
+    /// The declarations of the temporaries of the later links of folded elvis chains, found on
+    /// first use.
+    elvis_chain_links: std::cell::OnceCell<HashSet<u32>>,
 }
 
 impl SafeCallChainState {
@@ -53,6 +63,18 @@ impl SafeCallChainState {
         self.null_results.remove(&exit)
     }
 
+    pub(super) fn hold_selector_result(&mut self, guard: u32, temporary: u32, ty: Ty) {
+        self.selector_result_holds.insert(guard, (temporary, ty));
+    }
+
+    pub(super) fn take_selector_result_hold(&mut self, guard: u32) -> Option<(u32, Ty)> {
+        self.selector_result_holds.remove(&guard)
+    }
+
+    pub(super) fn elvis_chain_links(&self, find: impl FnOnce() -> HashSet<u32>) -> &HashSet<u32> {
+        self.elvis_chain_links.get_or_init(find)
+    }
+
     pub(super) fn mark_member(&mut self, block: u32) {
         self.members.insert(block);
     }
@@ -63,6 +85,14 @@ impl SafeCallChainState {
 
     pub(super) fn is_member(&self, block: u32) -> bool {
         self.members.contains(&block)
+    }
+
+    pub(super) fn mark_reused_receiver(&mut self, index: u32) {
+        self.reused_receivers.insert(index);
+    }
+
+    pub(super) fn is_reused_receiver(&self, index: u32) -> bool {
+        self.reused_receivers.contains(&index)
     }
 }
 
@@ -107,6 +137,7 @@ impl Emitter<'_> {
             return false;
         }
         self.slots.insert(temporary, (slot, ty));
+        self.safe_call_chains.mark_reused_receiver(temporary);
         true
     }
 
@@ -118,8 +149,17 @@ impl Emitter<'_> {
             {
                 return true;
             }
+            // A lambda's body is its own codegen in kotlinc (a spliced one is expanded where the
+            // call places it), so a suspension in it never sits between the guard's load and the
+            // selector's.
+            let body = match self.ir.expr(expression) {
+                IrExpr::Lambda { inline_body, .. } => *inline_body,
+                _ => None,
+            };
             krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
-                pending.push(child);
+                if Some(child) != body {
+                    pending.push(child);
+                }
             });
         }
         false
@@ -157,14 +197,26 @@ impl Emitter<'_> {
                         (when::keeps_discarded_value(true, ty).then_some(ty), false)
                     } else {
                         let scalar = self.discarded_safe_call_scalar_wrapper(*selector);
-                        let selector_to_unit = scalar.is_some()
-                            && self.lambda_body_scope.discards_unit_at(expression)
-                            && crate::line_numbers::realizes_inlined_call(
-                                self.ir,
-                                safe_call_selector_boundary(self.ir, *selector),
-                            );
+                        let inlined = crate::line_numbers::realizes_inlined_call(
+                            self.ir,
+                            safe_call_selector_boundary(self.ir, *selector),
+                        );
+                        // kotlinc joins an inlined `Unit` selector's value with the null path and
+                        // pops it after; `PopBackwardPropagation` drops the pair, except in a method
+                        // too large for its analysis.
+                        let selector_to_unit = inlined
+                            && (scalar.is_some()
+                                && self.lambda_body_scope.discards_unit_at(expression)
+                                || scalar.is_none()
+                                    && self.value_ty(*selector) == Ty::obj("kotlin/Unit"));
                         if selector_to_unit {
                             (Some(Ty::obj("kotlin/Unit")), true)
+                        } else if scalar.is_none() && inlined && !self.diverges(*selector) {
+                            // An inlined selector's reference value joins with the null path and is
+                            // popped after, which kotlinc's pop propagation moves back onto the
+                            // selector's last call, ahead of the inline frame's closing line.
+                            let ty = self.when_value_ty(expression);
+                            (when::keeps_discarded_value(true, ty).then_some(ty), false)
                         } else {
                             (scalar, false)
                         }
@@ -207,9 +259,55 @@ impl Emitter<'_> {
         })
     }
 
+    /// The call a discarded safe call's selector reads at its declared type, and the class its
+    /// erased generic result is narrowed to before the discard: kotlinc writes `checkcast T; pop`.
+    /// A scalar `T` is narrowed to its box, never unboxed.
+    pub(super) fn erased_selector_narrowing(&self, arm: u32, selector: u32) -> Option<(u32, Ty)> {
+        if arm != selector {
+            return None;
+        }
+        let mut current = arm;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(current)
+        {
+            let target = super::ir_ty_to_jvm(&type_operand);
+            let narrowed = if target.is_jvm_scalar() {
+                target.boxed_ref()
+            } else {
+                Some(target).filter(|ty| ty.is_reference() && !super::jvm_is_erased_top(*ty))
+            };
+            if let Some(narrowed) = narrowed.filter(|narrowed| {
+                (self.is_call_result_boundary(current, arg)
+                    || (matches!(self.ir.expr(arg), IrExpr::MethodCall { .. })
+                        && super::jvm_is_erased_top(self.value_ty(arg))))
+                    && self.value_ty(arg).is_reference()
+                    && !self.value_ty(arg).is_jvm_scalar()
+                    && !krusty::jvm::names::same_type_descriptor(self.value_ty(arg), *narrowed)
+            }) {
+                return Some((arg, narrowed));
+            }
+            current = arg;
+        }
+        None
+    }
+
     /// Keep a discarded nullable scalar through the safe call's join. The JVM optimizer
     /// distinguishes a box merged with null from a box discarded inside the selector.
     fn discarded_safe_call_scalar_wrapper(&self, selector: u32) -> Option<Ty> {
+        // A value class the safe call's nullable result keeps boxed (`Result<T>?`, an `Int`-backed
+        // class): the selector's `box-impl` joins with the null path, so kotlinc's optimizer keeps
+        // it and the join discards the box.
+        if let IrExpr::Call { callee, .. } = self.ir.expr(selector) {
+            if let super::Callee::Static { owner, name, .. } = &**callee {
+                if name == "box-impl" {
+                    return Some(Ty::nullable(Ty::obj_name(*owner)));
+                }
+            }
+        }
         let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
             arg,
@@ -327,13 +425,12 @@ impl Emitter<'_> {
             return;
         }
         // The folded chain types the receiver temporary by the inner selector, as kotlinc's
-        // `JvmSafeCallChainFoldingLowering` does; a non-null value class there is never `null`.
+        // `JvmSafeCallChainFoldingLowering` does; a non-null value class or primitive there is
+        // never `null`.
         let selector_boundary = safe_call_selector_boundary(self.ir, *selector);
-        if self
-            .ir
-            .logical_type(selector_boundary)
-            .is_some_and(|ty| !ty.is_nullable() && self.is_value_class_ty(&ty))
-        {
+        if self.ir.logical_type(selector_boundary).is_some_and(|ty| {
+            !ty.is_nullable() && (self.is_value_class_ty(&ty) || is_primitive_scalar(&ty))
+        }) {
             self.safe_call_chains.mark_never_null_guard(outer);
         }
         let label = match self.safe_call_null_exits.get(&outer) {
@@ -351,6 +448,14 @@ impl Emitter<'_> {
         self.safe_call_chains
             .record_exit_temporary(label, temporary);
     }
+}
+
+/// A type the JVM holds as a primitive when it is not nullable.
+fn is_primitive_scalar(ty: &Ty) -> bool {
+    matches!(
+        *ty,
+        Ty::Int | Ty::Byte | Ty::Short | Ty::Long | Ty::Float | Ty::Double | Ty::Boolean | Ty::Char
+    )
 }
 
 impl Emitter<'_> {
@@ -383,7 +488,7 @@ impl Emitter<'_> {
         } else {
             innermost
         };
-        if let Some(line) = start.and_then(|start| self.expression_start_line(start, code)) {
+        if let Some(line) = start.and_then(|start| self.expression_start_line(start)) {
             code.mark_line(line);
         }
     }

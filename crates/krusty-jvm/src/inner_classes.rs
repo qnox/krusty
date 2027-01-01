@@ -8,7 +8,9 @@ use krusty::fx_hash::{HashMap, HashSet};
 use std::rc::Rc;
 
 use krusty::ir::{IrClass, IrFile};
-use krusty::jvm::classfile::{ClassWriter, DeclarationPaths, InnerClassSpec, TableOrders};
+use krusty::jvm::classfile::{
+    ClassWriter, DeclarationPaths, InnerClassSpec, LeadingRows, TableOrders,
+};
 use krusty::types::{type_name, ClassifierDeclarationName, TypeName};
 
 /// The complete ordered candidate list for one IR file. Every class writer receives the same list;
@@ -36,6 +38,8 @@ pub(super) struct InnerClasses {
     independent_capture_holders: Rc<HashMap<String, HashSet<String>>>,
     /// The table orders the file's writers share.
     orders: Rc<TableOrders>,
+    /// The rows that lead their qualified name in every table of the file.
+    leading: Rc<LeadingRows>,
 }
 
 impl InnerClasses {
@@ -116,7 +120,7 @@ impl InnerClasses {
             }
             // An annotation implementation is anonymous and synthetic too: its `$annotationImpl$`
             // name is a generated spelling, not a member of any class.
-            if class.annotation_impl_of.is_some() {
+            if class.annotation_impl_of.is_some() && !class.annotation_impl_is_member {
                 specs.push(InnerClassSpec {
                     inner: identity.render(),
                     outer: None,
@@ -209,7 +213,10 @@ impl InnerClasses {
                 inner: identity.render(),
                 outer: (!coroutine && !local).then_some(outer),
                 name: (!coroutine).then_some(name),
-                access: if coroutine {
+                access: if class.annotation_impl_is_member {
+                    // kotlinc marks the `Impl` it generates synthetic in this table too.
+                    0x1000 | 0x0019
+                } else if coroutine {
                     let class_id =
                         u32::try_from(class_id).expect("too many classes for a class id");
                     let public = u16::from(
@@ -310,7 +317,33 @@ impl InnerClasses {
                 Some((class.fq_name_id(), enclosure))
             })
             .collect();
+        // The launcher class of a `suspend fun main` is anonymous, and declared by the facade's
+        // synthetic `main(String[])`.
+        let launcher = crate::ir_emit::main_bridge::SuspendMain::of(ir, facade);
+        if let Some(launcher) = &launcher {
+            specs.push(InnerClassSpec {
+                inner: launcher.class.clone(),
+                outer: None,
+                name: None,
+                access: 0x1000 | 0x0008 | 0x0010,
+            });
+            paths.insert(
+                launcher.class.clone(),
+                format!("{}.main.<no name provided>", facade.replace('/', ".")),
+            );
+        }
+        let leading = Rc::new(LeadingRows {
+            continuations: ir
+                .jvm_continuation_functions
+                .keys()
+                .map(|&class| ir.classes[class as usize].fq_name())
+                .collect(),
+            launcher: launcher.as_ref().map(|launcher| launcher.class.clone()),
+        });
         let mut declaring = HashMap::default();
+        if let Some(launcher) = launcher {
+            declaring.insert(launcher.class, facade.to_string());
+        }
         let mut reference_only_declared = HashSet::default();
         for (class_id, class) in ir.classes.iter().enumerate() {
             let class_id = u32::try_from(class_id).expect("too many classes for a packed class id");
@@ -347,6 +380,7 @@ impl InnerClasses {
             reference_only_declared: Rc::new(reference_only_declared),
             enclosures,
             source_orders: Rc::new(source_orders),
+            leading,
             call_sites: Rc::new(call_site_regenerated_lambdas(ir)),
             copied_inline_holders: Rc::new(copied_inline_capture_holders(ir, facade, lambda_modes)),
             independent_capture_holders: Rc::new(independent_capture_holders(
@@ -373,6 +407,7 @@ impl InnerClasses {
         writer.set_declaring_classes(self.declaring.clone());
         writer.set_reference_only_declared(self.reference_only_declared.clone());
         writer.set_declaration_source_orders(self.source_orders.clone());
+        writer.set_leading_rows(self.leading.clone());
         writer.set_call_site_classes(self.call_sites.clone());
         writer.set_copied_inline_capture_holders(
             self.copied_inline_holders.clone(),
@@ -1073,6 +1108,7 @@ mod tests {
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
                 deep_copy: false,
             },
