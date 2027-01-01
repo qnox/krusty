@@ -103,7 +103,6 @@ compiler/testData/diagnostics/tests/callableReference/bound/reservedExpressionSy
 compiler/testData/diagnostics/tests/callableReference/function/ambiguityTopLevelVsTopLevelGeneric.kt
 compiler/testData/diagnostics/tests/callableReference/function/importedInnerConstructor.kt
 compiler/testData/diagnostics/tests/callableReference/generic/expectedFunctionType.kt
-compiler/testData/diagnostics/tests/callableReference/generic/incorrectNumberOfTypeArguments.kt
 compiler/testData/diagnostics/tests/callableReference/generic/staticsAndCompanionMembers/samConstructor.kt
 compiler/testData/diagnostics/tests/callableReference/kt34314.kt
 compiler/testData/diagnostics/tests/callableReference/kt52503.kt
@@ -265,12 +264,10 @@ compiler/testData/diagnostics/tests/enum/inner/insideEnumEntry.kt
 compiler/testData/diagnostics/tests/enum/inner/insideInnerClassNotAllowed.kt
 compiler/testData/diagnostics/tests/enum/inner/twoEnumsInClassObjectAndInnerClass.kt
 compiler/testData/diagnostics/tests/enum/kt8972_cloneNotAllowed.kt
-compiler/testData/diagnostics/tests/enum/openMemberInEnum.kt
 compiler/testData/diagnostics/tests/enum/overrideFinalEnumMethods.kt
 compiler/testData/diagnostics/tests/evaluate/customExtensionOverKotlinExtensionInConst.kt
 compiler/testData/diagnostics/tests/evaluate/infixFunOverBuiltinMemberInConst.kt
 compiler/testData/diagnostics/tests/evaluate/numberBinaryOperations.kt
-compiler/testData/diagnostics/tests/evaluate/parentesized.kt
 compiler/testData/diagnostics/tests/exceptions/keywordsInsteadOfIdentifiers.kt
 compiler/testData/diagnostics/tests/exhaustiveness/negative/exhaustiveWithNegativeEnums_Disabled.kt
 compiler/testData/diagnostics/tests/exposed/functional.kt
@@ -419,7 +416,6 @@ compiler/testData/diagnostics/tests/inner/enumInInnerClass.kt
 compiler/testData/diagnostics/tests/inner/interfaceInInnerClass.kt
 compiler/testData/diagnostics/tests/inner/nestedClassNotAllowed.kt
 compiler/testData/diagnostics/tests/inner/nestedObject.kt
-compiler/testData/diagnostics/tests/integerLiterals/constantUnaryOperators.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Huge.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Small.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Useful1.kt
@@ -522,7 +518,6 @@ compiler/testData/diagnostics/tests/kt55181.kt
 compiler/testData/diagnostics/tests/kt83829.kt
 compiler/testData/diagnostics/tests/labeledLambda.kt
 compiler/testData/diagnostics/tests/lateinit/lateinitValOverride.kt
-compiler/testData/diagnostics/tests/localClasses/inCallableReferenceLHS/insideGenericClass.kt
 compiler/testData/diagnostics/tests/localClassesInInlineFunctions.kt
 compiler/testData/diagnostics/tests/missingAbstractSuperCall.kt
 compiler/testData/diagnostics/tests/missingAbstractSuperCallWithClass.kt
@@ -623,7 +618,6 @@ compiler/testData/diagnostics/tests/namedArguments/disallowForFunctionTypes.kt
 compiler/testData/diagnostics/tests/nestedClassConstructorVsMemberFunctionConflict.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/localTypeAliasesDisabled.kt
 compiler/testData/diagnostics/tests/numbers/intValuesOutOfRange.kt
-compiler/testData/diagnostics/tests/numbers/kt45970.kt
 compiler/testData/diagnostics/tests/objects/nestedClassInAnonymousObject.kt
 compiler/testData/diagnostics/tests/operatorRem/numberRemConversions.kt
 compiler/testData/diagnostics/tests/operatorRem/remAndRemAssignAmbiguity.kt
@@ -726,7 +720,6 @@ compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31758.kt
 compiler/testData/diagnostics/tests/returnFromDelegatedConstuctor.kt
 compiler/testData/diagnostics/tests/richErrors/diagnostics/classExtendsRichError.kt
 compiler/testData/diagnostics/tests/samConstructors/genericSam.kt
-compiler/testData/diagnostics/tests/scopes/classHeader/delegation.kt
 compiler/testData/diagnostics/tests/scopes/invisibleInternalSetterAccessFromDeriviedClassOn_direct.kt
 compiler/testData/diagnostics/tests/scopes/invisibleInternalSetterAccessFromDeriviedClassOn_inherited.kt
 compiler/testData/diagnostics/tests/scopes/kt1248.kt

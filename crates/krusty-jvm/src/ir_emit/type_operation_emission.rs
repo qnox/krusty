@@ -1513,6 +1513,37 @@ impl Emitter<'_> {
         uncast
     }
 
+    /// The operand a store into a slot of type `target` evaluates for `value`. A smart cast is
+    /// kotlinc's implicit cast, which the stored slot materializes at its own declared type, so a
+    /// reference slot of another type takes the operand beneath it.
+    pub(super) fn stored_operand(&self, value: ExprId, target: Ty) -> ExprId {
+        let source = self.value_ty(value);
+        (target.is_reference()
+            && source.is_reference()
+            && !krusty::jvm::names::same_type_descriptor(source, target))
+        .then(|| self.uncast_for_declared_consumer(value))
+        .flatten()
+        .unwrap_or(value)
+    }
+
+    /// The value a consumer that casts at its own declared type reads in place of a smart cast of
+    /// `expression`: the operand beneath every smart cast, unless that operand leaves an erased
+    /// slot (a shared cell, a generic or suspension result) whose narrowing the cast itself owns,
+    /// whether `expression` is that narrowing or a cast over it.
+    pub(super) fn uncast_for_declared_consumer(&self, expression: ExprId) -> Option<ExprId> {
+        self.consumed_implicit_cast_operand(expression)
+            .filter(|&operand| {
+                self.erased_reference_result(expression).is_none()
+                    && self.erased_reference_result(operand).is_none()
+                    && self.transformed_result(operand).is_none()
+                    // The success branch of a safe cast writes the cast the safe cast itself is.
+                    && !matches!(
+                        self.ir.expr(operand),
+                        IrExpr::GetValue(slot) if self.safe_cast_locals.contains(slot)
+                    )
+            })
+    }
+
     /// The operand of a cast. A function value's `invoke` result reaches the cast in its erased
     /// `Object` slot, as kotlinc's cast consumes it: the cast names the only class, never the
     /// function type's result first. That result is a value class's box (`kotlin/UIntArray`),
