@@ -19,6 +19,16 @@ impl Emitter<'_> {
         {
             return;
         }
+        // The temporary of a block's checked result is read under the line the check marked.
+        if let krusty::ir::IrExpr::GetValue(local) = self.ir.expr(expression) {
+            if self
+                .operand_lines
+                .discarded_values
+                .take_read_under_check(*local)
+            {
+                return;
+            }
+        }
         // The `Unit` a function returns right behind its inlined expansion's closing `nop` is
         // loaded under that expansion's line; the return marks its own after the load.
         if matches!(self.ir.expr(expression), krusty::ir::IrExpr::UnitInstance)

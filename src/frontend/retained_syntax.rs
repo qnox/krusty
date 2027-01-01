@@ -340,13 +340,6 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
                 for property in &class.body_props {
                     retain_pass_one_property(&mut retained, file, property);
                 }
-                for entry in &class.enum_entries {
-                    for step in file.enum_entry_init_order(entry) {
-                        if let ClassInit::Block(body) = step {
-                            retained.span_only_expressions.insert(*body);
-                        }
-                    }
-                }
                 for step in &class.init_order {
                     if let ClassInit::Block(body) = step {
                         retained.span_only_expressions.insert(*body);

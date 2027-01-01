@@ -2,7 +2,6 @@
 
 use krusty::fx_hash::HashMap;
 
-use super::super::frame_map::TempSlot;
 use super::super::Ty;
 
 #[derive(Clone, Copy)]
@@ -107,7 +106,6 @@ pub(in super::super) struct PendingInlineStackCoercion {
     /// defers only the spliced lambda frame's closing line.
     pub(super) brackets_stack: bool,
     pub(super) saved: Option<i32>,
-    pub(super) reserved: Option<Vec<TempSlot>>,
     pub(super) closes_spliced_frame: bool,
     /// The block already wrote its lambda's return (`return_from_spliced_lambda`).
     pub(super) lambda_returned: bool,
@@ -128,7 +126,6 @@ impl PendingInlineStackCoercion {
             block,
             brackets_stack,
             saved: None,
-            reserved: None,
             closes_spliced_frame: false,
             lambda_returned: false,
             marks_after_inlined_call: false,

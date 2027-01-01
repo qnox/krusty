@@ -457,6 +457,15 @@ pub(super) fn place_after_pops(
             .position(|&at| *body.list.node(at) == Node::Label(target.label))
             .expect("the folded jumps' label stands in front of its pop");
         let mut held = held_at_pop(body, method, &run, own);
+        // Lines whose label no node places, found before the loop moves any label.
+        let dead_lines: BTreeSet<NodeId> = run
+            .iter()
+            .copied()
+            .filter(|&at| {
+                matches!(body.list.node(at), Node::Line { start, .. }
+                    if body.list.label_node(*start).is_none())
+            })
+            .collect();
         // A protected range that starts at the target starts after the `pop`, on the instruction
         // kotlinc keeps a `nop` for; only the label the jumps reach stays in front of it.
         for block in &method.try_catch_blocks {
@@ -496,6 +505,9 @@ pub(super) fn place_after_pops(
                         body.list.remove(at);
                     }
                 }
+                // A line whose label no node places is kotlinc's dead line: the dead code it
+                // numbered is gone, and it stays in front of the `pop` as it stood.
+                Node::Line { .. } if dead_lines.contains(&at) => {}
                 Node::Line { line, .. } => {
                     lines.push(line);
                     body.list.remove(at);
