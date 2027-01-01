@@ -51,6 +51,7 @@ fn function(name: &str, value: ExpressionKind) -> FunctionIr {
             name: "a".to_string(),
             ty: int(),
             annotations: Vec::new(),
+            default: None,
         }],
         return_type: int(),
         annotations: Vec::new(),

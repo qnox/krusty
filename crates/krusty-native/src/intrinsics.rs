@@ -1482,14 +1482,17 @@ pub(super) fn scalar_member(
             ("get" | "charAt", [Ty::Int]) if !owner.classifier_matches("kotlin/String") => {
                 return Some(("kt_string_get", vec![reference, Ty::Int], Ty::Char));
             }
-            // `s.subSequence(a, b)` of a `String` is `s.substring(a, b)`; the return type only says
-            // less about the result. A `CharSequence`'s is a member of whatever object stands
-            // behind it, and is dispatched.
-            ("subSequence", [Ty::Int, Ty::Int]) if owner.classifier_matches("kotlin/String") => {
+            // `s.subSequence(a, b)` of a `String` or `StringBuilder` is `s.substring(a, b)`,
+            // answering a `CharSequence`. A `CharSequence`'s is a member of whatever object
+            // stands behind it, and is dispatched.
+            ("subSequence", [Ty::Int, Ty::Int])
+                if owner.classifier_matches("kotlin/String")
+                    || owner.classifier_matches("kotlin/text/StringBuilder") =>
+            {
                 return Some((
                     "kt_string_substring",
                     vec![reference, Ty::Int, Ty::Int],
-                    Ty::obj("kotlin/String"),
+                    Ty::obj_name(krusty::types::wk::char_sequence()),
                 ));
             }
             // `isEmpty` and its three relatives are INLINE extensions in `kotlin.text`, so a jar

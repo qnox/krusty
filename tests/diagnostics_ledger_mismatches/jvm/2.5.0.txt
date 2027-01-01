@@ -525,7 +525,6 @@ compiler/testData/diagnostics/tests/cast/IsErasedAllowFromOut2.kt
 compiler/testData/diagnostics/tests/cast/IsErasedAllowFromOutAtClass.kt
 compiler/testData/diagnostics/tests/cast/IsErasedTasT.kt
 compiler/testData/diagnostics/tests/cast/IsErasedUpcastToNonReified.kt
-compiler/testData/diagnostics/tests/cast/IsRecursionSustainable.kt
 compiler/testData/diagnostics/tests/cast/NullableToNullable.kt
 compiler/testData/diagnostics/tests/cast/UselessSafeCast.kt
 compiler/testData/diagnostics/tests/cast/WhenErasedDisallowFromAny.kt
@@ -1146,7 +1145,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/deadCode/returnInDeadLam
 compiler/testData/diagnostics/tests/controlFlowAnalysis/deadCode/smartCastAfterDeadCode.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/deadCode/uninitializedMemberAfterUnreachableFunction.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/definiteReturn/elvisOperator.kt
-compiler/testData/diagnostics/tests/controlFlowAnalysis/definiteReturn/simpleClass.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/definiteReturnInWhen.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/delegatedMemberProperyWriteInInit.kt
 compiler/testData/diagnostics/tests/controlFlowAnalysis/delegatedPropertyEarlyAccess.kt
@@ -1443,7 +1441,6 @@ compiler/testData/diagnostics/tests/defaultArguments/inheritedDefaultValue.kt
 compiler/testData/diagnostics/tests/defaultArguments/overrideWithoutDefaultButBaseWithDefaultAndKMP.kt
 compiler/testData/diagnostics/tests/defaultArguments/superCall.kt
 compiler/testData/diagnostics/tests/defaultArguments/superCallWithDelegation.kt
-compiler/testData/diagnostics/tests/defaultJavaImportHiding.kt
 compiler/testData/diagnostics/tests/defaultParametersInheritedToJava.kt
 compiler/testData/diagnostics/tests/delegateByArrayLiteral.kt
 compiler/testData/diagnostics/tests/delegatedProperty/abstractDelegatedProperty.kt
@@ -1870,10 +1867,8 @@ compiler/testData/diagnostics/tests/expressions/UnusedExpressionByLocation.kt
 compiler/testData/diagnostics/tests/expressions/UnusedExpressionByType.kt
 compiler/testData/diagnostics/tests/expressionsInQaSelectorsCornerCases.kt
 compiler/testData/diagnostics/tests/expressionsInQaSelectorsReceiverConversion.kt
-compiler/testData/diagnostics/tests/expresssions/CallBasedInExpressionGenerator.kt
 compiler/testData/diagnostics/tests/expresssions/access.kt
 compiler/testData/diagnostics/tests/expresssions/annotationWithReturn.kt
-compiler/testData/diagnostics/tests/expresssions/genericDecorator.kt
 compiler/testData/diagnostics/tests/expresssions/genericDescriptor.kt
 compiler/testData/diagnostics/tests/expresssions/genericDiagnostic.kt
 compiler/testData/diagnostics/tests/expresssions/importedReceiver.kt
@@ -5557,7 +5552,6 @@ compiler/testData/diagnostics/testsWithStdLib/inference/dnnTypeWithNullable.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/dnnTypeWithNullableOld.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/ifElvisReturn.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/inapplicableWhen.kt
-compiler/testData/diagnostics/testsWithStdLib/inference/intersectDfiTypesBeforeCapturing.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/kt11266.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/kt1558.kt
 compiler/testData/diagnostics/testsWithStdLib/inference/kt36951.kt

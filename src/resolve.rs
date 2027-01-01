@@ -324,7 +324,8 @@ pub(crate) use import_diagnostics::{check_import_deprecations, check_module_impo
 pub(crate) mod equality_bounds;
 use equality_bounds::equality_types_compatible;
 mod integer_constants;
-mod interface_delegate_calls;
+pub(crate) mod interface_delegate_calls;
+pub use interface_delegate_calls::CheckedInterfaceDelegate;
 mod interface_delegation;
 mod intersection_inference;
 pub(crate) use intersection_inference::SelectedGenericCall;
@@ -1571,7 +1572,7 @@ pub struct TypeInfo {
     pub enhanced_values: crate::fx_hash::HashSet<ExprId>,
     /// The calls each interface delegation's forwarders make on the delegate value, keyed by that
     /// value; see [`interface_delegate_calls`].
-    pub interface_delegate_calls: HashMap<ExprId, Box<[crate::fir::ResolvedDelegateMemberCalls]>>,
+    pub interface_delegate_calls: HashMap<ExprId, CheckedInterfaceDelegate>,
     /// Extension callables the checker resolved for a SYNTHESIZED call that has no source-call `ExprId` —
     /// a destructuring `componentN`, a `for`-loop `iterator`, a `+=` `plusAssign` — keyed by the receiver
     /// expression's `ExprId` (the destructured value / iterable / assignment target) and the operator
@@ -7734,10 +7735,10 @@ impl<'a> Checker<'a> {
                                 ) {
                                     return Ty::Error;
                                 }
-                                if self.reject_suspend_super_call(
-                                    m.suspend(),
+                                if self.reject_unsupported_super_call(
+                                    &m,
                                     &dispatch_receiver,
-                                    span,
+                                    call,
                                     &name,
                                 ) {
                                     return Ty::Error;
@@ -7816,10 +7817,10 @@ impl<'a> Checker<'a> {
                             ) {
                                 return Ty::Error;
                             }
-                            if self.reject_suspend_super_call(
-                                member.suspend(),
+                            if self.reject_unsupported_super_call(
+                                &member,
                                 &dispatch_receiver,
-                                span,
+                                call,
                                 &name,
                             ) {
                                 return Ty::Error;
@@ -12828,35 +12829,13 @@ impl<'a> Checker<'a> {
                 // A `kotlin.contracts.contract { … }` statement is erased metadata: it is never
                 // executed and produces no bytecode (kotlinc drops it). It is checked like any
                 // other call; the declaration its call selected decides that it is one.
-                let result = self.expr_statement(scope, e);
+                self.expr_statement(scope, e);
                 if self.selects_contract_intrinsic(e) {
                     self.check_contract_statement(
                         contract_declarations::BlockElement::Statement(s),
                         e,
                     );
                     self.stmt_lowers.insert(s, StmtLowering::Erased);
-                } else {
-                    // A successful unsafe cast is also a data-flow fact for a stable access path.
-                    // The cast expression itself retains its checked result/FIR operation, while
-                    // subsequent reads use the proven target (`a as () -> Unit; KRunnable(a)`). A
-                    // safe cast cannot establish this fact because it may evaluate to null.
-                    if let Expr::As {
-                        operand,
-                        nullable: false,
-                        ..
-                    } = self.file.expr(e)
-                    {
-                        if result != Ty::Error {
-                            if let Some(path) = self.expr_access_path(*operand) {
-                                if self
-                                    .stable_path_ty(scope, &path, self.span(*operand))
-                                    .is_some()
-                                {
-                                    self.apply_narrowings(scope, &[(path, result)], &[], false);
-                                }
-                            }
-                        }
-                    }
                 }
             }
             Stmt::LocalFun(f) => {
@@ -24578,10 +24557,8 @@ struct Checker<'a> {
     enhanced_locals: enhanced_values::EnhancedLocals,
     flexible_values: declaration_publication::FlexibleValues,
     /// See [`TypeInfo::interface_delegate_calls`].
-    interface_delegate_calls: selected_external_members::SelectionTable<
-        ExprId,
-        Box<[crate::fir::ResolvedDelegateMemberCalls]>,
-    >,
+    interface_delegate_calls:
+        selected_external_members::SelectionTable<ExprId, CheckedInterfaceDelegate>,
     synthetic_ext_calls: HashMap<(ExprId, String), crate::libraries::LibraryCallable>,
     delegate_getvalue_targets:
         selected_external_members::SelectionTable<ExprId, DelegateGetValueTarget>,
@@ -28186,7 +28163,7 @@ impl<'a> Checker<'a> {
                 *selected
             }
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                let reported = self.report_rejected_delegation(
+                let reported = self.report_rejected_secondary_delegation(
                     scope,
                     arguments,
                     &candidates,
@@ -29264,7 +29241,8 @@ impl<'a> Checker<'a> {
         } else if runtime_target.is_reference() {
             Some(runtime_target)
         } else {
-            (target.is_numeric_or_char() || target == Ty::Boolean).then_some(target)
+            // A value type: a primitive, an unsigned integer or `Unit`.
+            (target != Ty::Error).then_some(target)
         }?;
         // A successful cast contributes an intersection with the path's existing stable type; it
         // never widens that type. In particular, evaluating `nonNull as T?` does not make later
