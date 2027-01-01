@@ -96,25 +96,11 @@ impl Emitter<'_> {
                 ..
             }
         );
-        // A value that cannot carry the operand stack (a handler, suspension, or loop transfer)
-        // spills BOTH operands in source order (receiver, then value), then reloads them. Spilling
-        // only the value would reverse observable side effects. An ordinary branchy value keeps the
-        // receiver on the stack, as kotlinc does.
-        let spilled = if takes_receiver && self.spills_operand_prefix(value) {
-            Some(
-                self.spill_to_temps(
-                    &[
-                        operation
-                            .receiver
-                            .expect("instance property writes have a dispatch receiver"),
-                        value,
-                    ],
-                    code,
-                ),
-            )
-        } else {
-            None
-        };
+        let target = property_access::property_store_slot(&access, *operation.ty);
+        let value = self.stored_operand(value, target);
+        let plan =
+            self.plan_property_write_operands(operation.receiver, takes_receiver, value, code);
+        let spilled = plan.spilled;
         if writes_static_field {
             self.mark_field_store_start(operation.expression, code);
         }
@@ -151,14 +137,20 @@ impl Emitter<'_> {
             ));
             return;
         }
-        // The assigned value is bridged to what the realization stores, the mirror of the read's bridge.
-        let target = property_access::property_store_slot(&access, *operation.ty);
         if let Some(temps) = &spilled {
-            let (slot, value_ty, _) = temps[1];
-            load(value_ty, slot, code);
+            if let Some(scalar) = plan.erased_scalar {
+                self.load_unboxed_invoke_result(*operation.ty, temps[1], scalar, code);
+            } else {
+                let (slot, value_ty, _) = temps[1];
+                load(value_ty, slot, code);
+            }
             self.release_operand_spills(temps);
         } else {
+            if plan.receiver_below {
+                self.operand_base = vec![accessor_receiver_ty(&access, access_owner)];
+            }
             self.emit_value(value, code);
+            self.operand_base.clear();
         }
         let source = self.value_ty(value);
         if source.is_jvm_scalar() && !target.is_jvm_scalar() && target.is_reference() {
@@ -284,6 +276,7 @@ impl Emitter<'_> {
         let name = instance_field_jvm_name(self.ir, self.run, class_decl, index as usize);
         let field_ty = jvm_value_ty(&field.ty);
         let owner = class_decl.fq_name();
+        let value = self.stored_operand(value, field_ty);
         let reader = (!self.export_private_calls)
             .then_some(self.static_owner)
             .flatten();

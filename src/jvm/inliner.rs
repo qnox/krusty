@@ -254,4 +254,19 @@ fn preprocess_node_before_inline(
     Ok(node)
 }
 
+/// [`preprocess_node_before_inline`] for a lambda written in the caller. kotlinc saves a stacked
+/// `new`/`dup` around the lambda's inline calls there too, but regenerates the construction only in
+/// the caller's own normalization, after a suspension's stack was saved, so those temporaries take
+/// slots above it.
+fn preprocess_lambda_before_inline(
+    node: MethodNode,
+    parameters: &Parameters,
+) -> Result<MethodNode, InlineError> {
+    let mut editable = EditableMethod::new(node);
+    fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
+    let mut node = editable.finish();
+    temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
+    Ok(node)
+}
+
 const NOP: u8 = 0x00;
