@@ -440,8 +440,8 @@ pub(crate) fn retain_not_outranked<T, R: Ord + Copy>(
                     let (other_receiver, other_parameters, ..) = shape(other);
                     equally_specific(
                         src,
-                        &classifier_shape(receiver, parameters),
-                        &classifier_shape(other_receiver, other_parameters),
+                        &classifier_shape(receiver, parameters, false),
+                        &classifier_shape(other_receiver, other_parameters, false),
                     )
                 })
         })
