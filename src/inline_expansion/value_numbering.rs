@@ -18,7 +18,7 @@ pub(crate) fn value_indices(expression: &IrExpr) -> Vec<u32> {
             vec![*variable]
         }
         IrExpr::When {
-            origin: IrWhenOrigin::SafeCallGuard { guarded_local },
+            origin: IrWhenOrigin::SafeCallGuard { guarded_local, .. },
             ..
         } => vec![*guarded_local],
         _ => Vec::new(),
@@ -79,7 +79,7 @@ pub(crate) fn rebase_values(
             }
         }
         IrExpr::When {
-            origin: IrWhenOrigin::SafeCallGuard { guarded_local },
+            origin: IrWhenOrigin::SafeCallGuard { guarded_local, .. },
             ..
         } => {
             rebase_index(guarded_local, parameter_count, operands, local_slot)?;
@@ -145,7 +145,7 @@ pub(crate) fn rehome_inline_body_values(
                 }
             }
             IrExpr::When {
-                origin: IrWhenOrigin::SafeCallGuard { guarded_local },
+                origin: IrWhenOrigin::SafeCallGuard { guarded_local, .. },
                 ..
             } => {
                 let (mapped, count) = mapped(*guarded_local, formal_slots, local_base)?;

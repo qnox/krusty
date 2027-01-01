@@ -13,6 +13,7 @@ use krusty::jvm::type_intrinsics::{
 use krusty::kotlin_version::Quirk;
 use krusty::types::{stored_value_ty, Ty};
 
+use super::method_defaults::is_value_class_box_result;
 use super::scalar_coercion::{numeric_unbox_source, unbox_number_then_convert};
 use super::{
     box_prim_free, emit_num_conv, implicit_reference_coercion, ir_ty_to_jvm, load,
@@ -44,6 +45,36 @@ struct TypeOperation<'a> {
     internal: &'a str,
 }
 impl Emitter<'_> {
+    /// The operand of a reified type operation and the marker a later expansion rewrites. The
+    /// marker and the operation take a reference: a scalar operand is boxed first, as kotlinc's
+    /// `-value as T` boxes the negated `Double`.
+    pub(super) fn emit_reified_operation_marker(
+        &mut self,
+        arg: ExprId,
+        mode: i32,
+        name: &str,
+        code: &mut CodeBuilder,
+    ) {
+        self.emit_value(arg, code);
+        let physical = self.value_ty(arg);
+        if physical.is_jvm_scalar() {
+            let semantic = self.ir.logical_type(arg).unwrap_or(physical);
+            super::box_prim_free(
+                self.cw,
+                code,
+                super::semantic_scalar_adapter(semantic, physical),
+            );
+        }
+        code.push_int(mode, self.cw);
+        code.push_string(name, self.cw);
+        let marker = self.cw.methodref(
+            "kotlin/jvm/internal/Intrinsics",
+            "reifiedOperationMarker",
+            "(ILjava/lang/String;)V",
+        );
+        code.invokestatic(marker, 2, 0);
+    }
+
     pub(super) fn emit_type_operation(
         &mut self,
         expression: ExprId,
@@ -111,6 +142,48 @@ impl Emitter<'_> {
         self.inline_coercions.restore_pending(enclosing);
     }
 
+    /// kotlinc unboxes an erased `Byte` or `Short` read that is widened to `Int`, `Long`, `Float`
+    /// or `Double` straight into the wider type (`Number.intValue`, `Number.longValue`), never
+    /// narrowing to the sub-int type first. `arg` reaches such a read through implicit
+    /// coercions to `Byte` or `Short` over a call that leaves an erased reference.
+    fn emit_widened_erased_sub_int_read(
+        &mut self,
+        arg: ExprId,
+        widened: Ty,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        if !matches!(widened, Ty::Int | Ty::Long | Ty::Float | Ty::Double) {
+            return false;
+        }
+        let mut read = arg;
+        let mut sub_int = false;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: inner,
+            type_operand,
+            ..
+        } = self.ir.expr(read)
+        {
+            if !matches!(*type_operand, Ty::Byte | Ty::Short) {
+                return false;
+            }
+            sub_int = true;
+            read = *inner;
+        }
+        if !sub_int
+            || !matches!(
+                self.ir.expr(read),
+                IrExpr::Call { .. } | IrExpr::MethodCall { .. }
+            )
+            || !self.value_ty(read).is_reference()
+        {
+            return false;
+        }
+        let produced = self.emit_consumed_operand(read, code);
+        unbox_prim_from(self.cw, code, produced, widened);
+        true
+    }
+
     fn emit_type_operation_now(&mut self, operation: TypeOperation<'_>, code: &mut CodeBuilder) {
         let TypeOperation {
             expression,
@@ -136,11 +209,32 @@ impl Emitter<'_> {
         {
             return;
         }
-        let distributed_to = (op == IrTypeOp::ImplicitCoercion)
+        if op == IrTypeOp::ImplicitCoercion
+            && self.emit_widened_erased_sub_int_read(arg, type_operand, code)
+        {
+            return;
+        }
+        // A conditional's value that the flow proved to be its branches' common bound
+        // (`val n: Number = if (c) 1 else 2L`) is converted where each branch produces it, as an
+        // implicit coercion is. A written `as` is not.
+        let flow_cast = op == IrTypeOp::Cast
+            && !self.ir.written_casts.contains(&expression)
+            && matches!(
+                self.ir.expr(expression),
+                IrExpr::TypeOp {
+                    flow_proven: true,
+                    ..
+                }
+            );
+        let distributed_to = (op == IrTypeOp::ImplicitCoercion || flow_cast)
             .then(|| {
                 let target = ir_ty_to_jvm(&stored_value_ty(type_operand));
-                self.conditional_distributing_to(arg, target)
-                    .map(|conditional| (conditional, target))
+                if flow_cast {
+                    self.flow_cast_distributing_to(arg, target)
+                } else {
+                    self.conditional_distributing_to(arg, target)
+                }
+                .map(|conditional| (conditional, target))
             })
             .flatten();
         if let Some((conditional, target)) = distributed_to {
@@ -165,7 +259,11 @@ impl Emitter<'_> {
                         self.frame
                             .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
                     });
-                let operand = self.emit_cast_operand(arg, code);
+                let operand = if self.ir.written_casts.contains(&expression) {
+                    self.marking_boxed_operand(arg, |emitter| emitter.emit_cast_operand(arg, code))
+                } else {
+                    self.emit_cast_operand(arg, code)
+                };
                 if let Some(reserved) = reserved {
                     self.frame.leave_temp(reserved);
                 }
@@ -205,6 +303,12 @@ impl Emitter<'_> {
             self.emit_implicit_coercion(arg, type_operand, physical_arg, code);
             return;
         }
+        // kotlinc marks a written cast's operand once it is evaluated, ahead of its conversion.
+        if matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
+            && self.ir.written_casts.contains(&expression)
+        {
+            self.mark_initializer_start(arg, code);
+        }
         match op {
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf if type_operand.is_nullable() => {
                 if physical_arg.is_jvm_scalar() {
@@ -240,6 +344,10 @@ impl Emitter<'_> {
                 self.emit_instance_check(internal, type_operand, code);
                 self.emit_negated_instance_result(code);
             }
+            IrTypeOp::Cast
+                if distributed_to.is_some_and(|(conditional, _)| {
+                    self.branch_casts.remove(&conditional).is_none()
+                }) => {}
             IrTypeOp::Cast => {
                 // kotlinc writes a `checkcast` for every cast and then deletes the ones whose
                 // operand already has exactly the target's JVM type (an erasure-narrowing tag
@@ -252,6 +360,7 @@ impl Emitter<'_> {
                         semantic_scalar_adapter(semantic_arg, physical_arg),
                     );
                 }
+                self.mark_written_cast_check(expression, code);
                 // Only a written `as` asks `TypeIntrinsics`; a compiler-inserted narrowing (an
                 // `as?` after its `is`) is kotlinc's implicit cast, a plain `checkcast`.
                 if let Some(intrinsic) = self.written_cast_intrinsic(expression, type_operand) {
@@ -511,6 +620,14 @@ impl Emitter<'_> {
                     .has(Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull))
     }
 
+    /// Mark a written cast's own line ahead of its check, once its operand is converted, as
+    /// kotlinc does.
+    fn mark_written_cast_check(&mut self, cast: ExprId, code: &mut CodeBuilder) {
+        if self.ir.written_casts.contains(&cast) {
+            self.mark_expression_start(cast, code);
+        }
+    }
+
     /// kotlinc's `TypeIntrinsics.checkcast` for a non-safe cast to a mutable collection or a
     /// function type.
     fn emit_intrinsic_cast(
@@ -545,16 +662,49 @@ impl Emitter<'_> {
         arg: ExprId,
         physical_arg: Ty,
     ) -> NonNullCastCheck {
-        if physical_arg.is_jvm_scalar() || self.semantic_non_null(arg) {
+        // kotlinc's `TypeOperatorLowering` checks a written cast of a primitive operand as well:
+        // it boxes the value it tests. A compiler-inserted conversion of a primitive has no null
+        // to find.
+        let cannot_be_null = if physical_arg.is_jvm_scalar() {
+            !self.ir.written_casts.contains(&cast)
+                || self.definitely_non_null(arg)
+                || self.value_class_upcast(cast, arg)
+        } else {
+            self.semantic_non_null(arg)
+        };
+        if cannot_be_null {
             NonNullCastCheck::Unchecked
-        } else if self.ir.binding_read_stability.get(&arg) == Some(&IrBindingStability::Stable)
-            && matches!(self.ir.expr(arg), IrExpr::GetValue(_))
+        } else if self.rereadable_operand(arg)
             && !self.operand_narrowing_changes_class(cast, physical_arg)
         {
             NonNullCastCheck::Reread
         } else {
             NonNullCastCheck::Temporary
         }
+    }
+
+    /// Whether `arg` reads a stable binding, so that the cast can read it again after the check.
+    /// Boxing that read for the cast is repeated with it.
+    fn rereadable_operand(&self, arg: ExprId) -> bool {
+        let read = match self.ir.expr(arg) {
+            IrExpr::Call { args, .. } if is_value_class_box_result(self.ir, arg) => args[0],
+            _ => arg,
+        };
+        // Value-class lowering rewrites the read into its box in place, so the stability of the
+        // read may be recorded on either node.
+        [arg, read].iter().any(|node| {
+            self.ir.binding_read_stability.get(node) == Some(&IrBindingStability::Stable)
+        }) && matches!(self.ir.expr(read), IrExpr::GetValue(_))
+    }
+
+    /// Whether `cast` widens a value class to a type it already has, which kotlinc answers with
+    /// the operand itself.
+    fn value_class_upcast(&self, cast: ExprId, arg: ExprId) -> bool {
+        matches!(self.ir.expr(cast), IrExpr::TypeOp { upcast: true, .. })
+            && self
+                .ir
+                .logical_type(arg)
+                .is_some_and(|ty| ty.is_unsigned() || self.is_value_class_ty(&ty))
     }
 
     /// Whether flow narrowed the operand of the written cast `cast` to a type of another run-time
@@ -628,7 +778,10 @@ impl Emitter<'_> {
         let identical_scalar = physical_arg.is_jvm_scalar()
             && jvm_ty.is_jvm_scalar()
             && semantic_arg.non_null() == target_semantic;
-        if identical_scalar {
+        if identical_scalar
+            && (!self.ir.written_casts.contains(&expression)
+                || self.value_class_upcast(expression, arg))
+        {
             return;
         }
 
@@ -661,14 +814,29 @@ impl Emitter<'_> {
             // operand's, it sits between the temporary's store and its first load, which keeps
             // the pair from folding.
             let cast_line = self.ir.source_line(expression).filter(|&line| {
-                line != 0
+                check == NonNullCastCheck::Temporary
+                    && line != 0
                     && code
                         .current_line()
                         .is_some_and(|current| current != line as u16)
             });
+            // Otherwise the check is kotlinc's `checkNotNull` call over the operand: it marks the
+            // cast's line where it starts, which an inlined operand's body ahead of it has left
+            // behind.
+            if cast_line.is_none() {
+                self.mark_line_before_operands(expression, code);
+            }
             let kept_temporary = (check == NonNullCastCheck::Temporary
                 && (self.keeps_marked_body || cast_line.is_some()))
-            .then(|| self.spill_operand(arg, physical_arg, code));
+            .then(|| {
+                // A primitive operand has been boxed by now, so the temporary holds the box.
+                let stacked = physical_arg
+                    .is_jvm_scalar()
+                    .then(|| semantic_scalar_adapter(semantic_arg, physical_arg).boxed_ref())
+                    .flatten()
+                    .unwrap_or(physical_arg);
+                self.spill_operand(arg, stacked, code)
+            });
             if let Some((slot, ty, _)) = kept_temporary {
                 if let Some(line) = cast_line {
                     self.mark_expression_line(expression, line, code);
@@ -695,12 +863,20 @@ impl Emitter<'_> {
             code.invokestatic(check, 2, 0);
             if reread {
                 self.emit_type_op_operand(arg, code);
+                if physical_arg.is_jvm_scalar() {
+                    box_prim_free(
+                        self.cw,
+                        code,
+                        semantic_scalar_adapter(semantic_arg, physical_arg),
+                    );
+                }
             }
             if let Some((slot, ty, lease)) = kept_temporary {
                 load(ty, slot, code);
                 self.release_temporary(lease);
             }
         }
+        self.mark_written_cast_check(expression, code);
         // Written `as` casts always emit `checkcast` so `RedundantCheckCast` owns elimination
         // (retaining `this as T` / `this as C` under `"fake"` and casts in reified inline bodies,
         // plus casts to `java/lang/Object` from narrower types). Compiler-inserted non-null casts
@@ -865,6 +1041,39 @@ impl Emitter<'_> {
         Some(slot)
     }
 
+    /// An inlined body with statements that ends in a function value's invocation leaves the
+    /// erased result to the coercion over the body, so the cast follows the body and takes the
+    /// call's line.
+    fn emit_invocation_block_result(
+        &mut self,
+        block: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let IrExpr::Block {
+            stmts,
+            value: Some(result),
+        } = self.ir.expr(block)
+        else {
+            return None;
+        };
+        let result = *result;
+        if stmts.is_empty()
+            || !self.block_ends_in_invocation(block)
+            || !matches!(
+                self.erased_reference_result(result),
+                Some(super::operand_representation::ErasedResult::Invocation)
+            )
+        {
+            return None;
+        }
+        let inserted = self.erased_results.insert(result);
+        self.emit_value(block, code);
+        if inserted {
+            self.erased_results.remove(&result);
+        }
+        Some(Ty::obj("java/lang/Object"))
+    }
+
     /// A reference target's operand, as [`Self::emit_implicit_coercion_operand`] emits it.
     fn emit_implicit_coercion_reference_operand(
         &mut self,
@@ -881,6 +1090,9 @@ impl Emitter<'_> {
             // A reference target materializes an erased result at its own type, so the result's
             // narrowing to the substituted type is not written first.
             let source = self.emit_consumed_operand(arg, code);
+            return (source, source);
+        }
+        if let Some(source) = self.emit_invocation_block_result(arg, code) {
             return (source, source);
         }
         if !self.is_elvis_safe_call_selector(arg) {
@@ -928,6 +1140,14 @@ impl Emitter<'_> {
         })
     }
 
+    /// Whether `expression` is a call's or property read's result: the call, or the coercion from
+    /// the declared result of either to its use-site type.
+    fn is_call_result(&self, expression: ExprId) -> bool {
+        matches!(self.ir.expr(expression), IrExpr::Call { .. })
+            || self.ir.declaration_result_coercions.contains(&expression)
+            || self.ir.jvm_external_result_coercions.contains(&expression)
+    }
+
     pub(super) fn emit_implicit_coercion(
         &mut self,
         arg: ExprId,
@@ -950,7 +1170,7 @@ impl Emitter<'_> {
             code.getstatic(unit, 1);
         } else if type_operand == Ty::Unit
             && physical_arg.is_reference()
-            && matches!(self.ir.expr(arg), IrExpr::Call { .. })
+            && self.is_call_result(arg)
         {
             // A `Unit` call's value is `V` to kotlinc whatever its callee returns: the erased
             // result is popped and `Unit.INSTANCE` read in its place (`StackValue.coerce` to
@@ -999,7 +1219,10 @@ impl Emitter<'_> {
                 || array_temporary_initializer)
                 .then(|| self.ir.source_line(arg))
                 .flatten()
-                .filter(|_| crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg))
+                .filter(|_| {
+                    crate::line_numbers::inlined_call_marks_where_it_starts(self.ir, arg)
+                        || self.block_ends_in_invocation(arg)
+                })
                 .map(|line| self.mapped_expression_line(arg, line));
             let restored = implicit_reference_coercion::emit(
                 self.ir.expr(arg),
@@ -1024,6 +1247,20 @@ impl Emitter<'_> {
                 }
             }
         }
+    }
+
+    /// Whether the block's value is a function value's invocation: the callee returned its erased
+    /// result to the caller's line, which the narrowing then writes again. A value the body
+    /// merely reads back (`also`'s receiver) is not a result of that line.
+    fn block_ends_in_invocation(&self, block: ExprId) -> bool {
+        let mut tail = block;
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = self.ir.expr(tail)
+        {
+            tail = *value;
+        }
+        matches!(self.ir.expr(tail), IrExpr::InvokeFunction { .. })
     }
 
     /// Finish a consumer-side inline-result coercion after the copied declaration's locals close.
@@ -1142,6 +1379,24 @@ impl Emitter<'_> {
                 .is_some()
     }
 
+    /// Whether `arg`'s class is a proper subclass of the non-null class `type_operand` names: the
+    /// coercion between them is an upcast, which kotlinc leaves to the consumer's own slot.
+    fn upcasts_class_to_supertype(&self, type_operand: Ty, arg: ExprId) -> bool {
+        let source = self
+            .ir
+            .logical_type(arg)
+            .unwrap_or_else(|| self.value_ty(arg));
+        let (Some(class), Some(ancestor)) = (
+            source.non_null().obj_internal(),
+            type_operand.non_null().obj_internal(),
+        ) else {
+            return false;
+        };
+        class != ancestor
+            && crate::member_dispatch::inherits(self.dispatch_classifiers.as_ref(), class, ancestor)
+                .unwrap_or(false)
+    }
+
     /// The operand of `expression` when it is a compiler-inserted reference narrowing of a
     /// reference (a smart cast): kotlinc's `IMPLICIT_CAST`, which its codegen emits as the operand
     /// itself (`ExpressionCodegen.visitTypeOperator`), leaving the consumer to materialize it at its
@@ -1173,7 +1428,8 @@ impl Emitter<'_> {
                 let widens_nullability = type_operand.is_nullable()
                     && self.value_ty(arg).non_null() == type_operand.non_null();
                 (type_operand.is_nullable()
-                    || self.narrows_class_to_type_parameter(type_operand, arg))
+                    || self.narrows_class_to_type_parameter(type_operand, arg)
+                    || self.upcasts_class_to_supertype(type_operand, arg))
                     && !self.ir.jvm_storage_coercions.contains(&expression)
                     && !self.ir.declaration_result_coercions.contains(&expression)
                     && (widens_nullability || self.erased_reference_result(arg).is_none())
@@ -1305,6 +1561,37 @@ impl Emitter<'_> {
             current = operand;
         }
         uncast
+    }
+
+    /// The operand a store into a slot of type `target` evaluates for `value`. A smart cast is
+    /// kotlinc's implicit cast, which the stored slot materializes at its own declared type, so a
+    /// reference slot of another type takes the operand beneath it.
+    pub(super) fn stored_operand(&self, value: ExprId, target: Ty) -> ExprId {
+        let source = self.value_ty(value);
+        (target.is_reference()
+            && source.is_reference()
+            && !krusty::jvm::names::same_type_descriptor(source, target))
+        .then(|| self.uncast_for_declared_consumer(value))
+        .flatten()
+        .unwrap_or(value)
+    }
+
+    /// The value a consumer that casts at its own declared type reads in place of a smart cast of
+    /// `expression`: the operand beneath every smart cast, unless that operand leaves an erased
+    /// slot (a shared cell, a generic or suspension result) whose narrowing the cast itself owns,
+    /// whether `expression` is that narrowing or a cast over it.
+    pub(super) fn uncast_for_declared_consumer(&self, expression: ExprId) -> Option<ExprId> {
+        self.consumed_implicit_cast_operand(expression)
+            .filter(|&operand| {
+                self.erased_reference_result(expression).is_none()
+                    && self.erased_reference_result(operand).is_none()
+                    && self.transformed_result(operand).is_none()
+                    // The success branch of a safe cast writes the cast the safe cast itself is.
+                    && !matches!(
+                        self.ir.expr(operand),
+                        IrExpr::GetValue(slot) if self.safe_cast_locals.contains(slot)
+                    )
+            })
     }
 
     /// The operand of a cast. A function value's `invoke` result reaches the cast in its erased
