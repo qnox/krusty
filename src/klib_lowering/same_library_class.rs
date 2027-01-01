@@ -329,7 +329,7 @@ fn declared_member_signature(
                 }
             })
         })
-        .unwrap_or_else(|| callable.params.clone());
+        .unwrap_or_else(|| callable.params.to_vec());
     let result = callable
         .declared_ret
         .or_else(|| callable.generic_sig.as_ref().map(|signature| signature.ret))

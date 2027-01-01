@@ -897,7 +897,7 @@ impl Checker<'_> {
                 actualized_expect_member: false,
                 receiver,
                 declaring_receiver: None,
-                physical_params: selected.callable.physical_params.clone(),
+                physical_params: selected.callable.physical_params.to_vec(),
                 context_args: Vec::new(),
                 ret,
                 member,
@@ -1044,7 +1044,7 @@ impl Checker<'_> {
         // not the platform erasure (`Void`) the provider's raw candidate record keeps.
         Some(RuntimeFunction {
             function: callable.external_identity?,
-            parameters: callable.params.into_boxed_slice(),
+            parameters: callable.params.to_vec().into_boxed_slice(),
             result: callable.ret,
         })
     }

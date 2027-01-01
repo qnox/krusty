@@ -1445,8 +1445,8 @@ impl BodyFirChecker<'_> {
         let name = match self.info.resolved_calls.get(&source)? {
             ResolvedCall::Member(member) => member.member.name.clone(),
             ResolvedCall::Companion(member) => member.name.clone(),
-            ResolvedCall::Extension(call) => call.callable.name.clone(),
-            ResolvedCall::TopLevel(call) => call.callable.name.clone(),
+            ResolvedCall::Extension(call) => call.callable.name.to_string(),
+            ResolvedCall::TopLevel(call) => call.callable.name.to_string(),
             ResolvedCall::MemberExtension { name, .. } => name.clone(),
             ResolvedCall::LocalFunction(_) => return None,
         };

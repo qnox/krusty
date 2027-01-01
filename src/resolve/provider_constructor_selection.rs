@@ -832,7 +832,7 @@ impl Checker<'_> {
                     external_identity: member.external_identity,
                 },
                 context_count: member.context_count,
-                param_names: member.call_sig.param_names.clone(),
+                param_names: member.call_sig.param_names.to_vec(),
                 defaults: member.call_sig.param_defaults.to_vec(),
                 vararg: member.call_sig.vararg_index,
                 supports_default_abi: member.default_realization.is_some(),

@@ -385,7 +385,7 @@ pub(super) fn function_call(
         let target = ResolvedDelegatedCallTarget::Module {
             target: ResolvedDelegatedModuleTarget::Function(callable.id),
             owner: function.callable.owner,
-            name: function.callable.name.clone().into_boxed_str(),
+            name: function.callable.name.as_str().into(),
             parameters: declared_parameters.into_boxed_slice(),
             result: signature.result,
             interface: function.callable.owner_is_interface,
@@ -1233,7 +1233,7 @@ fn delegation_members(
             }
             members.push(ResolvedDelegatedMember::Function(
                 ResolvedDelegatedFunction {
-                    name: function.callable.name.clone().into_boxed_str(),
+                    name: function.callable.name.as_str().into(),
                     parameter_identities,
                     type_parameters,
                     overridden: overridden.into_boxed_slice(),

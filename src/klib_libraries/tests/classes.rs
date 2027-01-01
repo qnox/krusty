@@ -324,7 +324,7 @@ fn constructors_are_ordinary_callables_realizing_their_signatures() {
             (
                 constructor.is_primary_constructor(),
                 constructor.params.clone(),
-                constructor.call_sig.param_names.clone(),
+                constructor.call_sig.param_names.to_vec(),
             )
         })
         .collect::<Vec<_>>();

@@ -1172,7 +1172,10 @@ fn a_dependency_extension_publishes_its_kotlin_name() {
         };
         let kotlin = realization.callable.name.clone();
         if matches!(kotlin.as_str(), "downTo" | "until") {
-            published.push((kotlin, realization.callable.physical_name().to_string()));
+            published.push((
+                kotlin.to_string(),
+                realization.callable.physical_name().to_string(),
+            ));
         }
     }
     published.sort();
@@ -1500,7 +1503,7 @@ fn dependency_superclass_publishes_its_dispatch_shape() {
             .expect("a dependency member's realization")
             .callable
             .name
-            .clone()
+            .to_string()
     };
     let members = superclass
         .members

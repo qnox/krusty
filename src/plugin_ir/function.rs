@@ -1973,7 +1973,7 @@ pub(crate) fn external_callable_identity(
     Ok((
         CallableIdentity {
             kind: CallableKind::Function {
-                name: callable.name.clone(),
+                name: callable.name.to_string(),
             },
             package,
             classes,

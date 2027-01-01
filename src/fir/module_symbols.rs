@@ -671,7 +671,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             }
             projected.named_parameter_lists.push(ParamList {
                 visibility: constructor.visibility,
-                names: call_sig.param_names.clone(),
+                names: call_sig.param_names.to_vec(),
                 defaults: call_sig.param_defaults,
                 types: parameters,
                 recv_fun: call_sig.lambda_receiver_params,
@@ -823,16 +823,16 @@ impl<'a> StreamedModuleSymbols<'a> {
             return_value_status: None,
             deprecation: None,
             external_identity: None,
-            annotations: Vec::new(),
-            annotation_applications: Vec::new(),
+            annotations: Vec::new().into(),
+            annotation_applications: Vec::new().into(),
             signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,
             declaration_owner: None,
             owner: TypeName::ROOT,
-            name: name.to_owned(),
+            name: name.to_owned().into(),
             physical_name: None,
-            reflection_name: Some(name.to_owned()),
+            reflection_name: Some(name.to_owned().into()),
             multifile_facade: None,
             compiler_intrinsic: None,
             semantic_role: None,
@@ -841,12 +841,12 @@ impl<'a> StreamedModuleSymbols<'a> {
             collection_barrier: None,
             inline_body_plan: None,
             plugin_expression: None,
-            descriptor: String::new(),
-            physical_params: parameters.clone(),
+            descriptor: String::new().into(),
+            physical_params: parameters.clone().into(),
             physical_parameter_plan: Some(
                 crate::libraries::physical_parameter_plan::source_parameter_plan(parameters.len()),
             ),
-            params: parameters,
+            params: parameters.into(),
             ret: result,
             physical_ret: result,
             suspend: false,
@@ -1308,7 +1308,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .index
                 .callable_equality_bound(callable_header.id)
                 .map(|bound| bound.get());
-            callable.generic_sig = generic_sig.clone().map(Box::new);
+            callable.generic_sig = generic_sig.clone().map(Into::into);
             callable.result_alias = signature.result_alias();
 
             let mut function = FunctionInfo::plain(
@@ -1351,8 +1351,11 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .declaration_anchor(declaration)
                 .map(|anchor| anchor.source.raw());
             function.stable_declaration = Some(declaration);
-            function.callable.annotations =
-                self.index.declaration_annotations(declaration).to_vec();
+            function.callable.annotations = self
+                .index
+                .declaration_annotations(declaration)
+                .to_vec()
+                .into();
             functions.push(function);
 
             let mut member =
@@ -1540,12 +1543,12 @@ impl<'a> StreamedModuleSymbols<'a> {
                     ret: public_ty,
                     return_policy: GenericReturnPolicy::Exact,
                 };
-                getter.generic_sig = Some(Box::new(generic.clone()));
+                getter.generic_sig = Some(crate::shared::Shared::from(generic.clone()));
                 if let Some(setter) = &mut setter {
                     let mut setter_generic = generic;
                     setter_generic.params.push(public_ty);
                     setter_generic.ret = Ty::Unit;
-                    setter.generic_sig = Some(Box::new(setter_generic));
+                    setter.generic_sig = Some(crate::shared::Shared::from(setter_generic));
                 }
             }
             let setter_visibility = self
@@ -1779,7 +1782,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .index
                 .callable_equality_bound(callable_header.id)
                 .map(|bound| bound.get());
-            callable.generic_sig = generic_sig.clone().map(Box::new);
+            callable.generic_sig = generic_sig.clone().map(Into::into);
             let any = Ty::obj("kotlin/Any");
             let receiver_rank = if receiver.is_some_and(|receiver| {
                 receiver.non_null().is_ty_param() || receiver.non_null() == any
@@ -1821,8 +1824,11 @@ impl<'a> StreamedModuleSymbols<'a> {
             function.context_count = context_count;
             function.source_file = Some(anchor.source.raw());
             function.stable_declaration = Some(declaration);
-            function.callable.annotations =
-                self.index.declaration_annotations(declaration).to_vec();
+            function.callable.annotations = self
+                .index
+                .declaration_annotations(declaration)
+                .to_vec()
+                .into();
             functions.push(function);
         }
         functions.sort_by_key(|function| function.overload_rank);
@@ -1965,12 +1971,12 @@ impl<'a> StreamedModuleSymbols<'a> {
                     ret: public_ty,
                     return_policy: GenericReturnPolicy::Exact,
                 };
-                getter.generic_sig = Some(Box::new(generic.clone()));
+                getter.generic_sig = Some(crate::shared::Shared::from(generic.clone()));
                 if let Some(setter) = &mut setter {
                     let mut setter_generic = generic;
                     setter_generic.params.push(public_ty);
                     setter_generic.ret = Ty::Unit;
-                    setter.generic_sig = Some(Box::new(setter_generic));
+                    setter.generic_sig = Some(crate::shared::Shared::from(setter_generic));
                 }
             }
             let setter_visibility = self
