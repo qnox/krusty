@@ -132,8 +132,8 @@ pub(super) fn java_annotation_element_properties(
         };
         let function = functions.overloads.remove(position);
         let mut getter = function.callable;
-        getter.physical_name = Some(method.name.clone());
-        getter.name = crate::names::property_getter_name(name);
+        getter.physical_name = Some(method.name.clone().into());
+        getter.name = crate::names::property_getter_name(name).into();
         getter.ret = ty;
         properties.push(PropertyInfo {
             stores_backing_field: false,

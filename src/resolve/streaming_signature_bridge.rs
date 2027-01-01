@@ -75,7 +75,6 @@ use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
 
 use super::declined_header_receiver::decline_header;
-use super::enum_entries;
 pub(super) use declaration_aliases::{publish_compact_nested_aliases, CompactAliasFile};
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
@@ -236,26 +235,6 @@ impl ProductionSignatureSemantics<'_> {
             }
         }
         Ok(signature.ctor_params.get(index).copied())
-    }
-
-    /// Source receiver denoted by an enclosing enum-entry label (`this@X`). The entry itself has no
-    /// classifier type in headers; its parent enum is the semantic receiver retained by signatures.
-    fn enclosing_enum_entry_receiver(
-        &self,
-        scope: crate::fir::SignatureScope,
-        label: &str,
-    ) -> Option<Ty> {
-        let entry = enum_entries::enclosing_entry(self.headers, scope.owner)?;
-        let stub = self.headers.stub(entry)?;
-        if stub
-            .lookup_name
-            .and_then(|name| self.headers.lookup_names.get(name))
-            != Some(label)
-        {
-            return None;
-        }
-        let owner = self.headers.declarations.anchor(entry)?.owner?;
-        self.classifier_types.get(&owner).copied().map(Ty::obj_name)
     }
 
     pub(super) fn declaration_extension_receiver(
@@ -732,34 +711,6 @@ impl ProductionSignatureSemantics<'_> {
                 .libraries
                 .classifier(classifier)
                 .is_some_and(|declaration| declaration.is_enum())
-    }
-
-    /// An enum-entry body is an anonymous subclass scope whose source receiver remains the enum
-    /// type. If the declaration ownership chain reaches an entry before another classifier, bare
-    /// `super` therefore selects that enum declaration itself. Keeping this decision on stable
-    /// header ownership lets compact signature evaluation agree with checked-body resolution
-    /// without inventing or retaining an anonymous entry classifier.
-    fn enum_entry_direct_super(
-        &self,
-        scope: crate::fir::SignatureScope,
-        current: Ty,
-    ) -> Option<Ty> {
-        let mut owner = self.headers.declarations.anchor(scope.owner)?.owner;
-        let mut inside_entry = false;
-        while let Some(declaration) = owner {
-            let anchor = self.headers.declarations.anchor(declaration)?;
-            match anchor.kind {
-                crate::fir::DeclarationKind::EnumEntry => inside_entry = true,
-                crate::fir::DeclarationKind::Classifier => {
-                    let classifier = self.classifier_types.get(&declaration).copied()?;
-                    return (inside_entry && current.obj_internal() == Some(classifier))
-                        .then_some(current);
-                }
-                _ => {}
-            }
-            owner = anchor.owner;
-        }
-        None
     }
 
     fn classifier_has_enum_entry(
@@ -1510,13 +1461,6 @@ impl ProductionSignatureSemantics<'_> {
             }
         };
 
-        // An enum-entry body has the enum declaration itself as its anonymous subclass's sole
-        // direct superclass. Its source receiver is nevertheless spelled as the enum type.
-        if qualifier.is_none() {
-            if let Some(receiver) = self.enum_entry_direct_super(scope, current) {
-                return Ok((Some(receiver), Vec::new()));
-            }
-        }
         let class_super = class
             .super_internal
             .filter(|owner| matches_qualifier(*owner))
@@ -1887,16 +1831,6 @@ impl ProductionSignatureSemantics<'_> {
                         }
                         if let Some(root) = self.headers.local_classifier_lexical_root(owner) {
                             owner = root;
-                            direct_classifier = false;
-                            continue;
-                        }
-                        // An inner class of an enum entry body captures the entry, whose
-                        // members beyond its own are the enum's.
-                        let captured = self.declaration_semantic_parent(owner);
-                        if let Some(entry) = captured
-                            .filter(|&parent| enum_entries::is_enum_entry(self.headers, parent))
-                        {
-                            owner = entry;
                             direct_classifier = false;
                             continue;
                         }
@@ -3024,10 +2958,9 @@ pub(crate) fn finalized_streamed_signature_index(
             deferred_local_headers.insert(stub.id);
             continue;
         }
-        // Enum-entry methods are published in Pass 1; other local results wait for Pass 2.
+        // Local results wait for Pass 2.
         let deferred_local_signature = stub.signature_inference.is_some()
-            && stub.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
-            && !super::enum_entry_method_owner::is_entry_method(headers, stub.id);
+            && stub.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS);
         if !deferred_local_signature {
             required.push(stub.id);
         }
@@ -3548,7 +3481,7 @@ pub(crate) fn finalized_streamed_signature_index(
                     stub.id,
                     classifier.internal,
                     None,
-                    std::iter::empty(),
+                    table.header_supertypes(classifier.internal, []),
                     std::iter::empty(),
                     std::iter::empty(),
                     std::iter::empty(),
@@ -3680,7 +3613,7 @@ pub(crate) fn finalized_streamed_signature_index(
                 stub.id,
                 classifier.internal,
                 superclass,
-                interfaces,
+                table.header_supertypes(classifier.internal, interfaces),
                 std::iter::empty(),
                 context_parameters,
                 sealed_subclasses,
