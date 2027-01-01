@@ -462,7 +462,6 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         external_frame_lines,
         external_frame_closes,
         erased_value_constructions,
-        reified_markers,
         lambda_exits,
     ];
     for facts in inherited {
@@ -516,6 +515,7 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         (suspend_call_overridden_results, true),
         (intrinsic_suspension_points, true),
         (reified_call_subst, true),
+        (reified_markers, true),
         (inline_call_type_arguments, true),
         (ext_call_source_receiver, true),
         (external_singleton_dispatches, true),

@@ -656,7 +656,7 @@ impl Walk<'_> {
             }
             // An operation the backend still resolves: the order it evaluates its operands in is
             // its own, so none of them learns from another and what any of them writes is unknown.
-            IrExpr::Checked(_) => {
+            IrExpr::Checked(_) | IrExpr::ReifiedPluginMarkers { .. } => {
                 let written = written_slots(ir, &[expression]);
                 for &slot in &written {
                     self.assign(state, slot, Value::Unknown);

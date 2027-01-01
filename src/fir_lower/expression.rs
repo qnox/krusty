@@ -58,6 +58,55 @@ impl BodyLowering<'_> {
         result
     }
 
+    /// Lower the operands a plugin planned for the markers in the compiled body `call` inlines and
+    /// wrap `call` with them, published under the callee's names for its reified type parameters.
+    /// A call the plugin planned nothing for is returned as it is.
+    fn lower_reified_plugin_markers(
+        &mut self,
+        expression_id: FirExprId,
+        call: ExprId,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let body = self.body;
+        let planned = body.reified_plugin_markers(expression_id);
+        if planned.is_empty() {
+            return Ok(call);
+        }
+        // A callee whose body this file holds names its parameters here; a dependency's are named
+        // where the backend binds the call's type arguments to the declaration's metadata.
+        let names = self
+            .ir
+            .compiled_inline_call(call)
+            .and_then(|function| self.ir.signatures.get(&function))
+            .map(|signature| {
+                signature
+                    .type_params
+                    .iter()
+                    .map(|formal| formal.name.clone())
+                    .collect::<Vec<_>>()
+            });
+        let mut lowered = Vec::with_capacity(planned.len());
+        for marker in planned {
+            let parameter = names
+                .as_ref()
+                .and_then(|names| names.get(marker.type_parameter))
+                .cloned()
+                .unwrap_or_default();
+            lowered.push(crate::ir::IrReifiedPluginMarker {
+                type_parameter: marker.type_parameter,
+                parameter,
+                stubs: marker.stubs,
+                operand: self.lower_expression(marker.operand, None)?,
+            });
+        }
+        let wrapper = self.ir.add_expr(IrExpr::ReifiedPluginMarkers {
+            call,
+            markers: lowered.into_boxed_slice(),
+        });
+        self.ir.copy_position(call, wrapper);
+        self.ir.copy_types(call, wrapper);
+        Ok(wrapper)
+    }
+
     fn expression_inner(
         &mut self,
         expression_id: FirExprId,
@@ -389,6 +438,7 @@ impl BodyLowering<'_> {
                 if self.body.is_enhanced_result(expression_id) {
                     self.ir.mark_enhanced_value(lowered);
                 }
+                let lowered = self.lower_reified_plugin_markers(expression_id, lowered)?;
                 let declared_result = if let Some(forwarder_id) = call.dispatched_forwarder() {
                     self.index
                         .delegated_function(forwarder_id)

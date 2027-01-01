@@ -48,6 +48,9 @@ pub(super) fn clone_below_representation_wrapper(ir: &mut IrFile, source: ExprId
     move_fact!(value_class_suspend_calls);
     move_fact!(intrinsic_suspension_points);
     move_fact!(reified_call_subst);
+    if let Some(value) = ir.reified_markers.plugin_markers.remove(&source) {
+        ir.reified_markers.plugin_markers.insert(target, value);
+    }
     move_fact!(inline_call_type_arguments);
     move_fact!(construction_targets);
     move_fact!(synthesized_accessor_calls);

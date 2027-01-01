@@ -287,6 +287,7 @@ impl BodyFirChecker<'_> {
         {
             self.body.mark_enhanced_result(expression);
         }
+        self.record_reified_plugin_markers(source, expression)?;
         Ok(expression)
     }
 

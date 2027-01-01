@@ -312,6 +312,9 @@ pub(super) fn prepare_common_ir(
     // The plugins realize what they declared at the handoff before any other preparation reads
     // it. A KLIB target names no JVM type descriptor for them.
     file.realize_plugins();
+    // A KLIB target realizes what a plugin planned for an inlined body's markers itself, so the
+    // nodes that carry the plans leave the file before any lowering sees them.
+    drop(file.ir.take_reified_plugin_markers());
     // Coroutine lowering hoists an equality's operands, so the guard has to own the other one
     // before then.
     file.fold_safe_call_equalities();

@@ -913,6 +913,12 @@ pub(crate) fn remap_direct_children(
         IrExpr::PluginPlaceholder { exprs, .. } => {
             exprs.iter_mut().for_each(|value| *value = map(*value));
         }
+        IrExpr::ReifiedPluginMarkers { call, markers } => {
+            *call = map(*call);
+            markers
+                .iter_mut()
+                .for_each(|marker| marker.operand = map(marker.operand));
+        }
         IrExpr::KClassLiteral { value, .. } => map_option(value, &mut map),
         IrExpr::EnumEntry { self_receiver, .. } => map_option(self_receiver, &mut map),
         IrExpr::LocalDelegateAccess(access) => {
@@ -1231,6 +1237,41 @@ mod tests {
         assert_eq!(ir.reified_call_subst.len(), 2);
         assert_eq!(ir.reified_call_subst.get(&source), Some(&reified));
         assert_eq!(ir.reified_call_subst.get(&target), Some(&reified));
+    }
+
+    #[test]
+    fn expression_clone_gives_a_copied_call_its_own_plugin_marker_operands() {
+        let mut ir = IrFile::default();
+        let operand = ir.add_expr(crate::ir::IrExpr::Const(crate::ir::IrConst::Int(1)));
+        let call = ir.add_expr(crate::ir::IrExpr::Const(crate::ir::IrConst::Int(2)));
+        let source = ir.add_expr(crate::ir::IrExpr::ReifiedPluginMarkers {
+            call,
+            markers: vec![crate::ir::IrReifiedPluginMarker {
+                type_parameter: 0,
+                parameter: "T".to_owned(),
+                stubs: &[],
+                operand,
+            }]
+            .into_boxed_slice(),
+        });
+
+        let (target, _) = clone_expression_dag(&mut ir, source);
+
+        let crate::ir::IrExpr::ReifiedPluginMarkers {
+            call: copied_call,
+            markers: copied,
+        } = &ir.exprs[target as usize]
+        else {
+            panic!("the copy is a marker node");
+        };
+        assert_eq!(copied.len(), 1);
+        assert_ne!(copied[0].operand, operand);
+        assert_ne!(*copied_call, call);
+        let crate::ir::IrExpr::ReifiedPluginMarkers { markers, .. } = &ir.exprs[source as usize]
+        else {
+            panic!("the original is untouched");
+        };
+        assert_eq!(markers[0].operand, operand);
     }
 
     #[test]

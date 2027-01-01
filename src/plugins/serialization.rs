@@ -1131,6 +1131,25 @@ impl IrPlugin for SerializationPlugin {
         custom_serializer_class::select_constructor(ctx, diagnostics)
     }
 
+    /// Where the compiled body of a reified `StringFormat` helper can be inlined (the JVM), the
+    /// library's own body runs and its `serializer<T>()` markers get the planned serializer. A
+    /// target that expands dependency inline functions from KLIB IR has no consumer for these
+    /// markers yet, so it plans the helpers as plugin operations instead (see the round trip below).
+    fn plan_reified_markers(
+        &self,
+        ctx: &FrontendExpressionContext<'_>,
+        plans: &mut Vec<(crate::ast::ExprId, Vec<crate::plugins::PluginReifiedMarker>)>,
+    ) {
+        if self.associates_serializers {
+            return;
+        }
+        for call in &ctx.calls {
+            if let Some(markers) = intrinsic_serializer::plan_markers(ctx, call) {
+                plans.push((call.expression, markers));
+            }
+        }
+    }
+
     fn plan_frontend_expressions(
         &self,
         ctx: &FrontendExpressionContext<'_>,
@@ -1139,9 +1158,13 @@ impl IrPlugin for SerializationPlugin {
         let serializer_type = type_name(KSERIALIZER_FQ);
         let serializable_annotation = type_name(SERIALIZABLE_FQ);
         for call in &ctx.calls {
-            if let Some(plan) = descriptor_element::plan(ctx, call) {
-                plans.push((call.expression, plan));
-                continue;
+            // The JVM inlines kotlinx's `element<T>` body and the plugin replaces its serializer
+            // marker; only the KLIB expansion still plans the helper as a plugin operation.
+            if self.associates_serializers {
+                if let Some(plan) = descriptor_element::plan(ctx, call) {
+                    plans.push((call.expression, plan));
+                    continue;
+                }
             }
             if let Some(plan) = intrinsic_serializer::plan_call(ctx, call) {
                 plans.push((call.expression, plan));
@@ -1152,6 +1175,9 @@ impl IrPlugin for SerializationPlugin {
             // checked operation instead of emitting a direct call to its throwing placeholder body.
             // The plugin later supplies `T.serializer()` and the concrete two-argument member ABI.
             let round_trip = (|| {
+                if !self.associates_serializers {
+                    return None;
+                }
                 let operation = match call.name.as_str() {
                     "encodeToString" => "encodeToString",
                     "decodeFromString" => "decodeFromString",
