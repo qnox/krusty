@@ -695,17 +695,28 @@ impl Checker<'_> {
         arguments: &[ExprId],
         solution: Ty,
     ) -> bool {
+        self.lambda_result_open_producer(arguments, solution)
+            .is_some()
+    }
+
+    /// The unconstrained producer returned from one of `arguments`' lambdas whose completion is
+    /// `solution` (see [`Self::lambda_result_completes_unconstrained_producer`]), as its declared
+    /// signature.
+    pub(super) fn lambda_result_open_producer(
+        &self,
+        arguments: &[ExprId],
+        solution: Ty,
+    ) -> Option<GenericSig> {
         self.lambda_terminal_values(arguments)
             .into_iter()
-            .any(|call| {
-                self.unbound_call_result_signature(call)
-                    .is_some_and(|signature| {
-                        solution
-                            == crate::symbol_resolver::instantiate_unconstrained_result(
-                                &signature,
-                                self.expr_types[call.0 as usize],
-                            )
-                    })
+            .find_map(|call| {
+                let signature = self.unbound_call_result_signature(call)?;
+                (solution
+                    == crate::symbol_resolver::instantiate_unconstrained_result(
+                        &signature,
+                        self.expr_types[call.0 as usize],
+                    ))
+                .then(|| signature.into_owned())
             })
     }
 
