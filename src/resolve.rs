@@ -31393,6 +31393,32 @@ impl<'a> Checker<'a> {
                     self.check_final_property_overrides(&cl.body_props, &direct_supertypes);
                 }
             }
+            if body_local_class {
+                for (method_index, method) in cl.methods.iter().enumerate() {
+                    let source_member = crate::libraries::SourceMember::Class {
+                        file: self.file_index,
+                        owner: d.0,
+                        method: method_index as u32,
+                    };
+                    let selected = if self.signature_defaults_only {
+                        true
+                    } else {
+                        self.selected_body_declarations
+                            .as_ref()
+                            .is_none_or(|selected| selected.contains(&method.span))
+                    };
+                    if selected {
+                        self.register_local_method_dependency(
+                            scope,
+                            d,
+                            method_index,
+                            method,
+                            &props,
+                            source_member,
+                        );
+                    }
+                }
+            }
             // Parser-hoisted classifiers nested inside a local class are separate arena
             // declarations, but semantically they are entered on this class's lexical rung. Check
             // direct named classifiers before the enclosing class's methods: their body-property
@@ -31442,33 +31468,7 @@ impl<'a> Checker<'a> {
                         || self.has_selected_signature_default_class_init_or_property(d, cl)
                     {
                         self.retry_body_local_properties_after_nested(scope, d, cl, &mut props);
-                    }
-                }
-            }
-            let method_capture_plan = class_capture_plan.as_ref();
-            if body_local_class {
-                for (method_index, method) in cl.methods.iter().enumerate() {
-                    let source_member = crate::libraries::SourceMember::Class {
-                        file: self.file_index,
-                        owner: d.0,
-                        method: method_index as u32,
-                    };
-                    let selected = if self.signature_defaults_only {
-                        true
-                    } else {
-                        self.selected_body_declarations
-                            .as_ref()
-                            .is_none_or(|selected| selected.contains(&method.span))
-                    };
-                    if selected {
-                        self.register_local_method_dependency(
-                            scope,
-                            d,
-                            method_index,
-                            method,
-                            &props,
-                            source_member,
-                        );
+                        self.refresh_local_method_dependency_properties(d, &props);
                     }
                 }
                 // Active local member headers and their stable declarations are now normalized.
@@ -31476,6 +31476,7 @@ impl<'a> Checker<'a> {
                 // cannot use the post-check aggregate publication performed by the driver.
                 self.check_bodyless_operator_declarations(scope, cl, d, current_owner);
             }
+            let method_capture_plan = class_capture_plan.as_ref();
             let mut method_check_index = 0;
             for (method_index, m) in cl.methods.iter().enumerate() {
                 let source_member = crate::libraries::SourceMember::Class {

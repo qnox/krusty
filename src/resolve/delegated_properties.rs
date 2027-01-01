@@ -1994,7 +1994,7 @@ impl Checker<'_> {
     }
 
     fn select_delegate_operator(
-        &self,
+        &mut self,
         scope: &CheckerScope<'_>,
         delegate: ExprId,
         delegate_ty: Ty,
@@ -2002,9 +2002,8 @@ impl Checker<'_> {
         args: &[Ty],
         expected_result: Option<Ty>,
     ) -> DelegateOperatorSelection {
-        let resolver = self.resolver();
         let optional = name == DELEGATE_CONVENTION_NAMES[2];
-        let callables = resolver.receiver_callables(delegate_ty, name);
+        let callables = self.resolver().receiver_callables(delegate_ty, name);
         let call_args = args
             .iter()
             .copied()
@@ -2028,14 +2027,16 @@ impl Checker<'_> {
                 .collect::<Vec<_>>();
             let callables =
                 crate::libraries::Callables::Functions(crate::libraries::FunctionSet { overloads });
-            match resolver.select_receiver_function_with_applied_receiver_tracking(
-                delegate_ty,
-                name,
-                crate::symbol_resolver::FamilyArguments::Shared(&call_args),
-                &[],
-                &callables,
-                expected_result,
-            ) {
+            match self
+                .resolver()
+                .select_receiver_function_with_applied_receiver_tracking(
+                    delegate_ty,
+                    name,
+                    crate::symbol_resolver::FamilyArguments::Shared(&call_args),
+                    &[],
+                    &callables,
+                    expected_result,
+                ) {
                 crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => {
                     OrdinaryDelegateSelection::Selected(
                         selected.function,
@@ -2141,7 +2142,7 @@ impl Checker<'_> {
                         };
                     }
                 };
-                if let Some(selected) = member_extension {
+                if let Some(mut selected) = member_extension {
                     if !self.callable_accessible(
                         selected.visibility,
                         selected.owner,
@@ -2149,7 +2150,9 @@ impl Checker<'_> {
                     ) {
                         return DelegateOperatorSelection::None;
                     }
-                    let interface = resolver
+                    self.settle_member_extension_result(scope, &mut selected, self.span(delegate));
+                    let interface = self
+                        .resolver()
                         .classifier(selected.owner)
                         .is_some_and(|shape| shape.is_interface());
                     // The DECLARED value parameters, un-erased: the current-module declaration's own
@@ -2159,10 +2162,16 @@ impl Checker<'_> {
                     // shape lives on that index; the candidate's generic signature is what this
                     // pass can see. A missing shape while the index is present stays the invariant.
                     let declared_params = match selected.stable_declaration {
-                        Some(declaration) if self.resolved_index.is_some() => self
-                            .stable_callable_declared_shape(declaration)
-                            .map(|(_, parameters, _)| parameters)
-                            .expect("a selected source delegate convention must retain its shape"),
+                        Some(declaration)
+                            if self.resolved_index.is_some()
+                                && !self.has_deferred_local_header(Some(declaration)) =>
+                        {
+                            self.stable_callable_declared_shape(declaration)
+                                .map(|(_, parameters, _)| parameters)
+                                .expect(
+                                    "a selected source delegate convention must retain its shape",
+                                )
+                        }
                         _ => selected.declared_params.clone(),
                     };
                     let Some(dispatch_receiver_role) = self.captured_receiver(
@@ -2243,9 +2252,13 @@ impl Checker<'_> {
         // Same scratch-pass rule as the member-extension arm above: no resolved index means
         // the candidate's own signature, not a lookup that cannot succeed.
         let (declared_receiver, declared_params, declared_ret) = match selected.stable_declaration {
-            Some(declaration) if self.resolved_index.is_some() => self
-                .stable_callable_declared_shape(declaration)
-                .expect("a selected source delegate convention must retain its shape"),
+            Some(declaration)
+                if self.resolved_index.is_some()
+                    && !self.has_deferred_local_header(Some(declaration)) =>
+            {
+                self.stable_callable_declared_shape(declaration)
+                    .expect("a selected source delegate convention must retain its shape")
+            }
             _ => {
                 let receiver = match selected.semantic_receiver() {
                     Some(receiver) => receiver,
@@ -2272,7 +2285,8 @@ impl Checker<'_> {
                         .iter()
                         .any(|param| crate::types::ty_mentions_param(*param, formal))
             });
-            return match resolver
+            return match self
+                .resolver()
                 .build_extension_callable(name, delegate_ty, args, &[], &selected)
                 .map(Box::new)
                 .map(|mut callable| {
@@ -2312,13 +2326,15 @@ impl Checker<'_> {
         let overridden_declarations = selected.callable.overridden_declarations.clone();
         let overridden_results = selected.callable.overridden_results.clone();
         let resolved =
-            resolver.materialize_member_function(delegate_ty, &call_args, &[], *selected);
+            self.resolver()
+                .materialize_member_function(delegate_ty, &call_args, &[], *selected);
         let owner = match resolved.member.owner {
             Some(owner) => owner,
             None => internal,
         };
         let interface = resolved.member.is_interface()
-            || resolver
+            || self
+                .resolver()
                 .classifier(owner)
                 .is_some_and(|classifier| classifier.is_interface());
         DelegateOperatorSelection::Selected(Box::new(DelegateGetValueTarget::Member {

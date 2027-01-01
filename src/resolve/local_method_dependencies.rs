@@ -1002,9 +1002,6 @@ impl Checker<'_> {
         true
     }
 
-    /// Force a later body-local member while its declaring class scope is still on the stack.
-    /// The complete checker output is retained, so this is dependency scheduling within Pass 2,
-    /// not a signature-only precheck and not an additional body pass.
     /// Replace the `Pending` result of a selected body-local member extension with the one its
     /// body infers, checking that body now. `callee` is where a recursive inference is reported.
     pub(super) fn settle_member_extension_result(
@@ -1032,8 +1029,28 @@ impl Checker<'_> {
         if let Some(generic) = candidate.generic_sig.as_mut() {
             generic.ret = inferred;
         }
+        if candidate.declared_ret.is_some_and(Ty::mentions_pending) {
+            candidate.declared_ret = Some(inferred);
+        }
     }
 
+    /// Update the saved class properties on registered local method dependencies of `owner`
+    /// after nested-class checking refines body-local property types.
+    pub(super) fn refresh_local_method_dependency_properties(
+        &mut self,
+        owner: DeclId,
+        properties: &[ScopedProperty],
+    ) {
+        for dependency in self.local_method_dependencies.values_mut() {
+            if dependency.owner == owner {
+                dependency.properties = properties.to_vec();
+            }
+        }
+    }
+
+    /// Force a later body-local member while its declaring class scope is still on the stack.
+    /// The complete checker output is retained, so this is dependency scheduling within Pass 2,
+    /// not a signature-only precheck and not an additional body pass.
     pub(super) fn force_local_method_dependency(
         &mut self,
         scope: &CheckerScope<'_>,
