@@ -1528,6 +1528,50 @@ kt_float Kotlin_math_floorf(kt_float x);
 kt_float Kotlin_math_ceilf(kt_float x);
 kt_double Kotlin_math_round(kt_double x);
 kt_float Kotlin_math_roundf(kt_float x);
+kt_double Kotlin_math_log10(kt_double x);
+kt_float Kotlin_math_log10f(kt_float x);
+kt_double Kotlin_math_log2(kt_double x);
+kt_float Kotlin_math_log2f(kt_float x);
+kt_double Kotlin_math_ln1p(kt_double x);
+kt_float Kotlin_math_ln1pf(kt_float x);
+kt_double Kotlin_math_expm1(kt_double x);
+kt_float Kotlin_math_expm1f(kt_float x);
+kt_double Kotlin_math_cbrt(kt_double x);
+kt_float Kotlin_math_cbrtf(kt_float x);
+kt_double Kotlin_math_sinh(kt_double x);
+kt_float Kotlin_math_sinhf(kt_float x);
+kt_double Kotlin_math_cosh(kt_double x);
+kt_float Kotlin_math_coshf(kt_float x);
+kt_double Kotlin_math_tanh(kt_double x);
+kt_float Kotlin_math_tanhf(kt_float x);
+kt_double Kotlin_math_asinh(kt_double x);
+kt_float Kotlin_math_asinhf(kt_float x);
+kt_double Kotlin_math_acosh(kt_double x);
+kt_float Kotlin_math_acoshf(kt_float x);
+kt_double Kotlin_math_atanh(kt_double x);
+kt_float Kotlin_math_atanhf(kt_float x);
+kt_double Kotlin_math_hypot(kt_double x, kt_double y);
+kt_float Kotlin_math_hypotf(kt_float x, kt_float y);
+kt_double Kotlin_math_sin(kt_double x);
+kt_float Kotlin_math_sinf(kt_float x);
+kt_double Kotlin_math_cos(kt_double x);
+kt_float Kotlin_math_cosf(kt_float x);
+kt_double Kotlin_math_tan(kt_double x);
+kt_float Kotlin_math_tanf(kt_float x);
+kt_double Kotlin_math_asin(kt_double x);
+kt_float Kotlin_math_asinf(kt_float x);
+kt_double Kotlin_math_acos(kt_double x);
+kt_float Kotlin_math_acosf(kt_float x);
+kt_float Kotlin_math_atanf(kt_float x);
+kt_float Kotlin_math_atan2f(kt_float y, kt_float x);
+kt_double Kotlin_math_sqrt(kt_double x);
+kt_float Kotlin_math_sqrtf(kt_float x);
+kt_double Kotlin_math_Double_IEEErem(kt_double x, kt_double divisor);
+kt_float Kotlin_math_Float_IEEErem(kt_float x, kt_float divisor);
+kt_double Kotlin_math_Double_withSign(kt_double x, kt_double sign);
+kt_float Kotlin_math_Float_withSign(kt_float x, kt_float sign);
+kt_double Kotlin_math_Double_nextTowards(kt_double x, kt_double to);
+kt_float Kotlin_math_Float_nextTowards(kt_float x, kt_float to);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
@@ -1668,6 +1712,29 @@ KRef *kt_thread_object_slot(const void *canonical_declaration_token);
    when the foreign call returns. */
 KThread *kt_native_enter(void);
 void kt_native_leave(KThread *thread);
+
+/* ---- unlocked windows ---------------------------------------------------------------------------
+   A thread that holds the lock can open a WINDOW: it lets go of the lock but goes on running runtime
+   and Kotlin code that touches no shared state but the chunks it has leased, so several threads run
+   at once. A window is a stretch of code that allocates from the thread's own leases with
+   `kt_gc_allocate_in_window` and calls `kt_window_poll` often enough that a collection is not kept
+   waiting. It never blocks, never calls foreign code and never takes a runtime entry that needs the
+   lock; a thread that needs any of those closes the window first.
+
+   A collection stops the world with `kt_world_stop`: it asks every thread in a window to park at its
+   next poll and waits until none is open. Only a poll or a close parks a thread, and neither lies
+   inside an allocation, so every object is complete (its slot taken and its type stamped) when the
+   world is stopped. A parked thread has recorded the stack pointer and spilled the callee-saved
+   registers, which makes it a released thread like one in a foreign call; it takes the lock back
+   after the collector, which holds the lock throughout, lets go of it. */
+KThread *kt_window_open(void);
+void kt_window_poll(KThread *thread);
+void kt_window_close(KThread *thread);
+/* The object, or NULL when the thread must close its window and allocate with the lock: the size is
+   large, the lease has no room, or the thread has no lease for the size class. */
+void *kt_gc_allocate_in_window(KThread *thread, const KType *type, uint32_t size);
+/* Add bytes a window allocated to the count that decides when the next collection comes. */
+void kt_gc_count_allocated(uint64_t bytes);
 
 /* What a callback keeps on its own frame between entering Kotlin and leaving it. */
 typedef struct KThreadEntry {

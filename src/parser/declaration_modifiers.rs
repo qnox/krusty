@@ -59,6 +59,12 @@ impl PrefixInProgress {
 }
 
 impl Parser<'_> {
+    /// Whether a member of an `expect` interface is written `open`: it then stays open without a
+    /// body instead of being abstract.
+    pub(super) fn is_expect_member_written_open(&self, modifiers: &[String]) -> bool {
+        self.in_expect_classifier && modifiers.iter().any(|modifier| modifier == "open")
+    }
+
     /// Consume leading annotations (`@Foo`, `@file:Bar(...)`) and soft modifiers (`public`, `open`,
     /// `inline`, `operator`, `suspend`, …) that precede a declaration. Modifiers that change the
     /// declaration *kind* (`enum`, `annotation`, `data`, `object`, …) are left for their real
