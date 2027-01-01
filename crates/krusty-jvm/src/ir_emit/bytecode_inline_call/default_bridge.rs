@@ -263,7 +263,7 @@ impl Emitter<'_> {
 
     /// kotlinc's `isInlineOnly` for a call: the declaration's `@InlineOnly`, which a default bridge
     /// call reads from the declaration it fills, never from the bridge.
-    pub(super) fn call_is_inline_only(
+    pub(in crate::ir_emit) fn call_is_inline_only(
         &self,
         call_expression: u32,
         owner: &str,

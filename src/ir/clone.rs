@@ -547,7 +547,7 @@ fn copied_lifting_position(
 /// Relocate one operation to a structurally identical expression with remapped direct operands.
 /// Source/value facts are copied to the replacement while operation-owned selection facts follow
 /// the new operation identity and are retired from the old expression slot.
-pub(crate) fn relocate_with_operands(
+pub fn relocate_with_operands(
     ir: &mut IrFile,
     source: ExprId,
     map: impl FnMut(ExprId) -> ExprId,
@@ -702,11 +702,13 @@ pub(crate) fn remap_direct_children(
                 }
             }
             IrCheckedOperation::ForeignStructCall {
+                pointer,
                 arguments,
                 argument_writes,
                 result_read,
                 ..
             } => {
+                pointer.iter_mut().for_each(|value| *value = map(*value));
                 arguments.iter_mut().for_each(|value| *value = map(*value));
                 argument_writes
                     .iter_mut()
@@ -715,6 +717,12 @@ pub(crate) fn remap_direct_children(
                 result_read
                     .iter_mut()
                     .for_each(|value| *value = map(*value));
+            }
+            IrCheckedOperation::IndirectCCall {
+                pointer, arguments, ..
+            } => {
+                *pointer = map(*pointer);
+                arguments.iter_mut().for_each(|value| *value = map(*value));
             }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,

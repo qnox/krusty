@@ -858,7 +858,6 @@ impl Checker<'_> {
                     AnonymousSuperDisposition::Forward => {
                         result.forwarded_super_arguments.push(*argument);
                     }
-                    AnonymousSuperDisposition::StayImplicitReceiver(_) => needs_outer = true,
                     AnonymousSuperDisposition::StayLexical
                     | AnonymousSuperDisposition::StayConstant
                     | AnonymousSuperDisposition::Unresolved => {}
@@ -1024,28 +1023,10 @@ impl Checker<'_> {
         ) {
             return AnonymousSuperDisposition::StayConstant;
         }
-        match self.anonymous_super_read_provenance.get(&core) {
-            Some(AnonymousSuperReadProvenance::LexicalBinding(_)) => {
-                AnonymousSuperDisposition::StayLexical
-            }
-            Some(AnonymousSuperReadProvenance::ImplicitReceiver {
-                identity,
-                current,
-                receiver_depth,
-            }) if self
-                .resolved_primary_ctor_delegations
-                .get(&declaration)
-                .and_then(|delegation| delegation.outer_receiver.as_ref())
-                .is_some_and(|outer| {
-                    outer.current == *current && outer.receiver_depth == *receiver_depth
-                }) =>
-            {
-                AnonymousSuperDisposition::StayImplicitReceiver(*identity)
-            }
-            Some(AnonymousSuperReadProvenance::ImplicitReceiver { .. }) => {
-                AnonymousSuperDisposition::Forward
-            }
-            None => AnonymousSuperDisposition::Forward,
+        if self.anonymous_super_lexical_reads.contains(&core) {
+            AnonymousSuperDisposition::StayLexical
+        } else {
+            AnonymousSuperDisposition::Forward
         }
     }
 
@@ -1079,15 +1060,6 @@ impl Checker<'_> {
         for argument in arguments {
             match self.anonymous_super_argument_disposition(declaration, *argument) {
                 AnonymousSuperDisposition::Forward => forwarded.push(*argument),
-                AnonymousSuperDisposition::StayImplicitReceiver(identity) => {
-                    // Only a bare selected property stays in the anonymous constructor. Its exact
-                    // receiver is therefore a constructor capture use; complex expressions remain
-                    // construction-site forwards and never reach this accounting path.
-                    self.implicit_receiver_identity_uses.record(
-                        identity,
-                        receiver_uses::ReceiverUseSite::Expression(*argument),
-                    );
-                }
                 AnonymousSuperDisposition::StayLexical
                 | AnonymousSuperDisposition::StayConstant => {}
                 AnonymousSuperDisposition::Unresolved => {
@@ -1139,25 +1111,9 @@ impl Checker<'_> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AnonymousSuperDisposition {
     StayLexical,
-    StayImplicitReceiver((usize, usize)),
     StayConstant,
     Forward,
     Unresolved,
-}
-
-/// Binding-time provenance of a bare value read considered for anonymous-super forwarding.
-///
-/// The payload is an exact scope identity, never source spelling. A receiver property remains in
-/// the anonymous constructor and makes that receiver an explicit capture use; a lexical binding
-/// remains because its value already crosses the constructor boundary through capture storage.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum AnonymousSuperReadProvenance {
-    LexicalBinding(u32),
-    ImplicitReceiver {
-        identity: (usize, usize),
-        current: bool,
-        receiver_depth: usize,
-    },
 }
 
 /// The expression a cast operator wraps. kotlinc lowers `as` / `as?` as `IrTypeOperatorCall`,

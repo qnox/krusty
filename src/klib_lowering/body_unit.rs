@@ -36,6 +36,8 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol};
 use crate::types::{Ty, TypeName};
 
+mod body_header;
+use body_header::{block_statements, body_header};
 mod class_construction;
 pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
@@ -46,6 +48,7 @@ mod authenticated_singletons;
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
+mod function_invocation;
 mod host_imports;
 mod inherited_defaults;
 mod intrinsic_lookups;
@@ -58,6 +61,7 @@ mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
 mod member_accessors;
+use member_accessors::is_abstract_member;
 mod metadata_functions;
 mod outside_members;
 mod pending_bodies;
@@ -1525,6 +1529,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || super::callable_references::function_supertype(sub, sup)
     }
 
+    fn inherits_function_invocation(&self, callee: &KlibPublicIdSignature, arity: usize) -> bool {
+        self.inherits_function_supertype_invocation(callee, arity)
+    }
+
     fn is_subtype_over(
         &self,
         parameters: &super::klib_types::KlibTypeParameters,
@@ -1745,6 +1753,22 @@ impl<'s> CallLinker for Linker<'_, 's> {
             }
         }
         Ok(overrides)
+    }
+
+    fn publish_function_type_invoke(
+        &self,
+        ir: &mut IrFile,
+        symbol: &KlibIrSymbol,
+        member: super::function_type_invoke::InvokeImplementation<'_>,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        super::function_type_invoke::publish_overrides(
+            self.sources.declarations,
+            self.sources.bodies,
+            &self.active_module,
+            ir,
+            std::slice::from_ref(symbol),
+            member,
+        )
     }
 
     fn external_override(
@@ -2632,11 +2656,11 @@ impl<'s> Linker<'_, 's> {
         if let Some(receiver) = header.value_receiver() {
             self.member_receivers.insert(identity.clone(), receiver);
         }
-        if let Some(singleton) = selected.and_then(KlibBodyCallable::singleton_dispatch) {
+        if let Some(singleton) = selected.and_then(KlibBodyCallable::published_receiver) {
             self.authenticated_singleton_dispatches
                 .insert(identity.clone(), singleton);
         }
-        if let Some(classifier) = selected.and_then(KlibBodyCallable::singleton_classifier) {
+        if let Some(classifier) = selected.and_then(KlibBodyCallable::published_classifier) {
             self.authenticated_singleton_classifiers
                 .insert(identity.clone(), classifier);
         }
@@ -2655,44 +2679,6 @@ impl<'s> Linker<'_, 's> {
             abstract_slot: false,
         });
         Ok(declared)
-    }
-}
-
-/// The statements of the body `function` serializes.
-fn block_statements(
-    function: &KlibIrFunction,
-) -> Result<&[KlibIrStatement], KlibBodyDeclineReason> {
-    match &function.body {
-        None => Err(KlibBodyDeclineReason::NoBody),
-        Some(KlibIrBody::Synthetic(_)) => Err(KlibBodyDeclineReason::SyntheticBody),
-        Some(KlibIrBody::Block(statements)) => Ok(statements),
-    }
-}
-
-/// The header of a body this unit emits. A member of a generic class names its class's type
-/// parameters, bound from the class's own header.
-fn body_header(
-    selected: Option<KlibBodyCallable<'_>>,
-    arena: &KlibIrArena,
-    function: &KlibIrFunction,
-    bodies: &KlibDeclarationBodies,
-) -> Result<super::function_lowering::FunctionHeader, KlibBodyDeclineReason> {
-    match selected.filter(|selected| {
-        selected
-            .class_contract()
-            .is_some_and(|class| !class.parameters.formals.is_empty())
-    }) {
-        Some(member) => {
-            let class = super::class_headers::authenticate(member, bodies)?;
-            super::function_lowering::raw_function_header_with_class(
-                Some(member),
-                HeaderPurpose::Body(None),
-                arena,
-                function,
-                class.types,
-            )
-        }
-        None => function_header(selected, arena, function),
     }
 }
 
@@ -2876,13 +2862,6 @@ type PrimitiveSelection = for<'f> fn(
     Option<super::primitive_calls::CommonPrimitiveCall>,
     KlibBodyDeclineReason,
 >;
-
-/// Whether `declaration` is an abstract member: a dispatch slot its class declares, with no body.
-fn is_abstract_member(declaration: &KlibIrFunction) -> bool {
-    declaration.body.is_none()
-        && crate::metadata::semantic::declaration_modality(declaration.base.flags)
-            == crate::metadata::semantic::KotlinModality::Abstract
-}
 
 impl<'s> Linker<'_, 's> {
     /// Whether a dependency callable the unit realizes outside it is linked by its published
