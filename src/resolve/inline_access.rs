@@ -366,7 +366,9 @@ impl Checker<'_> {
     /// kotlinc does not yet support a function declared inside an `inline` body. The report spans
     /// the `fun` keyword, which starts the declaration's span.
     pub(super) fn reject_local_function_in_inline_body(&mut self, function: &FunDecl) {
-        if !self.in_inline_body() {
+        if !self.in_inline_body()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
             return;
         }
         let keyword = Span {
@@ -377,6 +379,32 @@ impl Checker<'_> {
             keyword,
             crate::diagnostic_wording::local_function_in_inline(),
         );
+    }
+
+    /// kotlinc does not yet support a class declared inside an `inline` body, nor the member
+    /// functions of that class. Like kotlinc's `CLASS_KEYWORD` locator, a `class` spans its
+    /// `class` keyword while an `interface` (no `class` keyword) spans the whole declaration; each
+    /// member function is reported like a local function.
+    pub(super) fn reject_local_class_in_inline_body(&mut self, class: &ClassDecl) {
+        if !self.in_inline_body()
+            || class.is_singleton()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
+            return;
+        }
+        let span = match class.kind {
+            ClassKind::Class => Span {
+                lo: class.span.lo,
+                hi: class.span.lo + "class".len() as u32,
+            },
+            ClassKind::Interface => class.span,
+            ClassKind::Enum | ClassKind::Annotation => return,
+        };
+        self.diags
+            .report_error(span, crate::diagnostic_wording::local_class_in_inline());
+        for method in &class.methods {
+            self.reject_local_function_in_inline_body(method);
+        }
     }
 
     pub(super) fn in_effective_public_api_inline(&self) -> bool {

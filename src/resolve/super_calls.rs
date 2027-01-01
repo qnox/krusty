@@ -170,14 +170,14 @@ impl ResolvedSuperCall {
             qualifier: owner,
             owner: physical_owner,
             name: physical_name,
-            params: callable.params,
+            params: callable.params.to_vec(),
             vararg_index: None,
-            physical_params: callable.physical_params,
+            physical_params: callable.physical_params.to_vec(),
             declared_params: callable.declared_params,
             ret: callable.ret,
             enhanced_result: callable.enhanced_result.marks.head(),
             physical_ret: callable.physical_ret,
-            descriptor: callable.descriptor,
+            descriptor: callable.descriptor.to_string(),
             interface,
             realization,
             stable_declaration: selected.stable_declaration,
@@ -569,6 +569,36 @@ impl Checker<'_> {
         self.diags.error(
             span,
             format!("krusty: a super call to the suspend member '{name}' is not supported yet."),
+        );
+        true
+    }
+
+    /// The refusals every selected `super` member passes through before a target is recorded: a
+    /// suspend member, and a JVM default member of a Java interface that a Kotlin interface may not
+    /// call through `super` (`INTERFACE_CANT_CALL_DEFAULT_METHOD_VIA_SUPER`, at the call) while
+    /// neither the `AllowSuperCallToJavaInterface` feature nor an enabled `-jvm-default` mode is on.
+    pub(super) fn reject_unsupported_super_call(
+        &mut self,
+        member: &crate::libraries::LibraryMember,
+        receiver: &ImplicitReceiverSelection,
+        call: ExprId,
+        name: &str,
+    ) -> bool {
+        if self.reject_suspend_super_call(member.suspend(), receiver, self.span(call), name) {
+            return true;
+        }
+        if !member.call_sig.jvm_default_member
+            || !self.file.language.forbid_java_default_super_call
+            || !receiver
+                .ty
+                .obj_internal()
+                .is_some_and(|class| self.classifier_is_interface(class) == Some(true))
+        {
+            return false;
+        }
+        self.diags.report_error(
+            self.call_callee_name_span(call),
+            crate::diagnostic_wording::interface_cant_call_default_method_via_super(),
         );
         true
     }

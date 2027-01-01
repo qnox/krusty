@@ -36,32 +36,49 @@ pub(super) fn score(
     let (selected, bindings) = if let Some(generic) = signature.generic_sig.as_ref() {
         let source = checker.fed_source();
         let whole_arrays = named_whole_array_varargs(&mapping, arg_names, &call_sig);
+        let kinds = args
+            .iter()
+            .zip(arg_tys)
+            .map(|(&argument, &actual)| checker.call_arg_kind_with_type(scope, argument, actual))
+            .collect::<Vec<_>>();
+        let inference_actuals = mapping
+            .iter()
+            .zip(args)
+            .zip(&kinds)
+            .zip(whole_arrays)
+            .enumerate()
+            .filter_map(
+                |(argument, (((&parameter, &expression), kind), whole_array))| {
+                    if !call_sig.parameter_contributes_to_inference(parameter)
+                        || kind.is_expected_type_callable()
+                    {
+                        return None;
+                    }
+                    let parameter = parameter + context_count;
+                    let declared = *generic.params.get(parameter)?;
+                    Some((
+                        argument,
+                        parameter,
+                        kind.inference_type(&source, declared),
+                        whole_array || checker.file.is_spread_arg(expression),
+                    ))
+                },
+            )
+            .collect::<Vec<_>>();
+        let adapted = checker.adapt_literal_inference_actuals(
+            generic,
+            signature.source_receiver,
+            signature.vararg_index,
+            None,
+            &inference_actuals,
+            &kinds,
+        );
         let mut bindings =
             crate::symbol_resolver::infer_generic_call_bindings_with_receiver_from_symbols(
                 &source,
                 generic,
                 signature.source_receiver,
-                mapping
-                    .iter()
-                    .copied()
-                    .zip(args.iter().copied())
-                    .zip(arg_tys.iter().copied())
-                    .zip(whole_arrays)
-                    .filter_map(|(((parameter, argument), actual), whole_array)| {
-                        if !call_sig.parameter_contributes_to_inference(parameter) {
-                            return None;
-                        }
-                        let parameter = parameter + context_count;
-                        let declared = *generic.params.get(parameter)?;
-                        let actual = checker.call_arg_kind_with_type(scope, argument, actual);
-                        (!actual.is_expected_type_callable()).then(|| {
-                            (
-                                parameter,
-                                actual.inference_type(&source, declared),
-                                whole_array || checker.file.is_spread_arg(argument),
-                            )
-                        })
-                    }),
+                adapted.actuals.iter().copied(),
                 signature.vararg_index,
             );
         // A call inside the function's own body passes its own type parameter on: general
@@ -88,6 +105,21 @@ pub(super) fn score(
         if !crate::symbol_resolver::generic_bindings_satisfy_bounds(
             generic,
             &bindings,
+            |actual, bound| checker.generic_bound_admits(actual, bound),
+        ) || !crate::symbol_resolver::generic_witnesses_satisfy_bounds(
+            generic,
+            &bindings,
+            generic
+                .receiver
+                .zip(signature.source_receiver)
+                .map(|(declared, actual)| (declared, actual, None))
+                .into_iter()
+                .chain(mapping.iter().zip(arg_tys).zip(&kinds).filter_map(
+                    |((&parameter, &actual), kind)| {
+                        let declared = *generic.params.get(parameter + context_count)?;
+                        Some((declared, actual, Some(kind)))
+                    },
+                )),
             |actual, bound| checker.generic_bound_admits(actual, bound),
         ) {
             return Err(ApplicabilityLevel::Inapplicable);
@@ -205,18 +237,36 @@ impl<'a> Checker<'a> {
             // one solve: a formal that several arguments bind takes their joint solution. A
             // variable a postponed body call still owns is that frame's to commit, not evidence.
             let source = self.fed_source();
+            let kinds = arguments
+                .args
+                .iter()
+                .zip(&actuals)
+                .map(|(&argument, &actual)| self.call_arg_kind_with_type(scope, argument, actual))
+                .collect::<Vec<_>>();
+            let inference_actuals = parameters
+                .iter()
+                .copied()
+                .zip(actuals.iter().copied())
+                .enumerate()
+                .filter(|(_, (parameter, actual))| {
+                    generic.params.get(*parameter).is_some()
+                        && (!actual.is_ty_param()
+                            || self.postponed_type_variables_in(*actual).is_empty())
+                })
+                .map(|(argument, (parameter, actual))| (argument, parameter, actual, false))
+                .collect::<Vec<_>>();
+            let adapted = self.adapt_literal_inference_actuals(
+                &generic,
+                None,
+                sig.vararg_index,
+                None,
+                &inference_actuals,
+                &kinds,
+            );
             let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
                 &source,
                 &generic,
-                parameters
-                    .iter()
-                    .copied()
-                    .zip(actuals.iter().copied())
-                    .filter(|(_, actual)| {
-                        !actual.is_ty_param()
-                            || self.postponed_type_variables_in(*actual).is_empty()
-                    })
-                    .map(|(parameter, actual)| (parameter, actual, false)),
+                adapted.actuals.iter().copied(),
                 sig.vararg_index,
             );
             for (formal, actual) in inferred {

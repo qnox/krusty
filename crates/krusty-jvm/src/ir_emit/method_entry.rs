@@ -28,6 +28,7 @@ pub(super) fn emit(
                     + u32::from(receiver_value);
                 if let Some(&(slot, _)) = emitter.slots.get(&value) {
                     bridge_emission::emit_barrier_check(
+                        ir,
                         emitter.cw,
                         code,
                         slot,

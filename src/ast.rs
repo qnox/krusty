@@ -575,6 +575,17 @@ pub struct AnnotationRef {
     pub property_site: Option<crate::types::PropertyAnnotationSite>,
 }
 
+/// Where kotlinc reports a type annotation that repeats one before it on the same type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeAnnotationRepeatSite {
+    /// Nowhere: the type is not part of a declared type.
+    Unchecked,
+    /// At the repeated annotation: it is written on the declared type itself.
+    Written,
+    /// At the start of the whole declared type that holds the annotated one.
+    Within(u32),
+}
+
 /// Source annotations on one declaration type parameter (`<@Ann("x") T>`). The parameter and every
 /// annotation retain exact spans; semantic resolution keys annotation identities by those spans.
 #[derive(Clone, Debug)]
@@ -1944,6 +1955,9 @@ pub struct File {
     /// argument's `ExprId.0`. The checker/lowerer reorder the base args to the base constructor's
     /// parameter order before use. Absent ⇒ all base args are positional.
     pub base_arg_names: crate::fx_hash::HashMap<u32, Vec<Option<String>>>,
+    /// The source span of each `name =` label in a named super-constructor call, parallel to
+    /// `base_arg_names` and keyed the same way.
+    pub base_arg_name_spans: crate::fx_hash::HashMap<u32, Vec<Option<Span>>>,
     /// The callee name of a superclass constructor call (`Base` in `: pkg.Base(args)`), keyed by
     /// the start offset of the class's `base_class_span`. The call's access diagnostic is reported
     /// there, apart from the type reference's own.
@@ -2004,6 +2018,11 @@ pub struct File {
     /// reference retains its complete source spelling and own span until name resolution commits it
     /// to a canonical classifier identity.
     pub type_annotations: crate::fx_hash::HashMap<u32, Vec<AnnotationRef>>,
+    /// The annotations that continue a modifier list: an application's span start to the `@` that
+    /// opened its list. An application with no entry opens its own list.
+    pub annotation_list_continuations: crate::fx_hash::HashMap<u32, u32>,
+    /// Where each type-use annotation is checked for repetition, keyed by its span start.
+    pub type_annotation_repeat_sites: crate::fx_hash::HashMap<u32, TypeAnnotationRepeatSite>,
     /// Argument expressions of the type-use annotations in [`Self::type_annotations`] written with
     /// a non-empty argument list, keyed by the annotation reference's span.
     pub type_annotation_arguments: crate::fx_hash::HashMap<(u32, u32), Vec<ExprId>>,
@@ -2119,6 +2138,7 @@ impl File {
         self.lambda_call_labels = Default::default();
         self.destructuring = Default::default();
         self.base_arg_names = Default::default();
+        self.base_arg_name_spans = Default::default();
         self.anon_fun_ret = Default::default();
         self.file_annotations = Default::default();
         self.spread_arg_stars = Default::default();
