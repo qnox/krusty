@@ -76,8 +76,16 @@ test_binary_report() {
   elif grep -q '^{' "$log"; then
     # cargo2junit exits 1 when a test failed, after it wrote the report. Its default cut of an output
     # over 64 KiB drops rows and dies inside a multi-byte character, so no output reaches the limit.
+    # A part of a report must not pass for one, so it gets its name when it is whole.
     jq -Rrn --arg mode events --arg ended "$ended" -f "$filter" "$log" \
-      | TEST_SUITE_NAME_PREFIX="$name" TEST_STDOUT_STDERR_MAX_LEN=1000000000 cargo2junit >"$report.xml" 2>/dev/null || true
+      | { TEST_SUITE_NAME_PREFIX="$name" TEST_STDOUT_STDERR_MAX_LEN=1000000000 cargo2junit 2>/dev/null \
+        || [ $? -eq 1 ]; } >"$report.part" || rm -f "$report.part"
+    if [ -s "$report.part" ]; then
+      mv "$report.part" "$report.xml"
+    else
+      rm -f "$report.part"
+      echo "${phase_log_prefix}: no JUnit report of ${name}: cargo2junit failed" >&2
+    fi
   fi
   text="$(mktemp)"
   if jq -Rrn --arg mode log --arg ended "$ended" -f "$filter" "$log" >"$text"; then

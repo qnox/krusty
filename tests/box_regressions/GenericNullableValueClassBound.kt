@@ -44,6 +44,11 @@ fun <T : V> nonNullErased(b: NonNullOuter<T>): Any = b.value
 fun bounded(holder: Bounded<V?>): String = holder.value!!.s
 fun <T : V?> id(t: T): T = t
 
+OPTIONAL_JVM_INLINE_ANNOTATION
+value class IntVal(val raw: Int)
+class IntBox<T : IntVal?>(val value: T)
+fun <T : IntVal?> readIntBox(b: IntBox<T>) = b.value
+
 fun box(): String {
     val got = bounded(Bounded(V("a"))) + id(V("b")).s
     if (got != "ab") return "fail bounded: $got"
@@ -94,5 +99,8 @@ fun box(): String {
     val got4 = "${NonNullReader(V("a"))}|${NonNullHolder(V("a"))}|${nonNullTemplate(nonNull)}|" +
         "${nonNullEqual(nonNull)}|${nonNullErased(nonNull)}"
     if (got4 != "V(s=a)|NonNullHolder(a=V(s=a))|V(s=a)|true|V(s=a)") return "fail non-null: $got4"
+
+    if (readIntBox(IntBox(IntVal(7))) != IntVal(7)) return "fail int box"
+    if (readIntBox(IntBox<IntVal?>(null)) != null) return "fail int box null"
     return "OK"
 }

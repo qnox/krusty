@@ -20,7 +20,7 @@ mod class_annotations;
 pub(crate) mod collection_stub_replacements;
 mod constructor_arguments;
 mod constructor_bodies;
-mod declaration_inventory;
+pub(crate) mod declaration_inventory;
 mod default_calls;
 mod default_constructions;
 mod delegate_names;
@@ -50,13 +50,16 @@ mod reference_returns;
 mod representation;
 mod result_tail_boxing;
 mod return_unboxing;
+mod round_trip_casts;
 mod sam_names;
 mod sole_property_concat;
 mod source_call_parameters;
+mod static_storage;
 mod substitution_coercions;
 mod suspend_results;
 mod synth_members;
 pub(crate) use declaration_inventory::ModuleValueClasses;
+mod per_branch_boxing;
 mod tail_boxing;
 mod type_operation_boundaries;
 mod type_operation_roles;
@@ -69,7 +72,7 @@ use crate::operation_relocation::clone_below_representation_wrapper;
 pub(super) use adapter_realization::box_callee;
 use body_scopes::{append_inline_body_scopes, collect_reachable, collect_reachable_scoped};
 use boxing_rewrites::{
-    box_wrap, box_wrap_nullable, to_string_wrap, to_string_wrap_nullable, BoxOp,
+    box_wrap, box_wrap_nullable, rejoin, to_string_wrap, to_string_wrap_nullable, BoxOp,
 };
 use call_results::CallTypes;
 pub(crate) use class_annotations::class_file_annotations;
@@ -568,7 +571,7 @@ pub(crate) fn lower_value_classes(
     // the value-class ABI. Record it against both local declarations and exact call identities
     // before either pass rewrites expressions.
     let force_boxed_suspend_returns = record_suspend_results(ir, &under, &orig_rets, &suspend_fids);
-    let suspend_lambda_classes = lambda_slots::suspend_lambda_classes(ir, &suspend_fids);
+    let carrier_lambdas = lambda_slots::carrier_implementations(ir, &suspend_fids);
     let slot_types: Vec<HashMap<u32, Ty>> = ir
         .functions
         .iter()
@@ -586,7 +589,7 @@ pub(crate) fn lower_value_classes(
             // (with `under`), not in the lambda-agnostic lowerer.
             let own_from = boxed_lambda_own_params_from(
                 &ir.lambda_own_params_from,
-                &suspend_lambda_classes,
+                &carrier_lambdas,
                 fid as u32,
             );
             let sam_params = own_from.and_then(|s| {
@@ -780,11 +783,8 @@ pub(crate) fn lower_value_classes(
                 slot_types[fid].insert(0, Ty::obj_name(owner));
             }
         }
-        let own_from = boxed_lambda_own_params_from(
-            &ir.lambda_own_params_from,
-            &suspend_lambda_classes,
-            fid as u32,
-        );
+        let own_from =
+            boxed_lambda_own_params_from(&ir.lambda_own_params_from, &carrier_lambdas, fid as u32);
         let sam_params = own_from.and_then(|s| {
             lambda_sam_params(&ir.lambda_sam_signature, fid as u32, s, f.params.len())
         });
@@ -866,14 +866,9 @@ pub(crate) fn lower_value_classes(
                 // declared type decides. A lowered member's checks start after its carrier.
                 let source_index =
                     k.checked_sub(usize::from(lowered_value_members.contains(&(fid as u32))));
-                let declared_drops_guard = source_index
-                    .and_then(|index| orig_params[fid].get(index))
-                    .is_some_and(|t| parameter_guards::declared_drops_guard(t, &under));
-                let physical_is_ref = f
-                    .params
-                    .get(k)
-                    .is_some_and(parameter_guards::holds_reference);
-                if chk.is_some() && (!physical_is_ref || declared_drops_guard) {
+                let declared = source_index.and_then(|index| orig_params[fid].get(index));
+                if chk.is_some() && parameter_guards::drops_guard(f.params.get(k), declared, &under)
+                {
                     *chk = None;
                 }
             }
@@ -1143,7 +1138,7 @@ pub(crate) fn lower_value_classes(
     // A NON-value class whose primary ctor has a value-class-typed param gets kotlinc's private-primary +
     // synthetic marker accessor ABI — recorded BEFORE erasure loses the value-class identity of the param.
     // Which slots count is `hidden_constructors::selecting_slots`.
-    let mut value_param_ctors: Vec<(TypeName, Vec<Ty>)> = Vec::new();
+    let mut value_param_ctors: Vec<(TypeName, bool, Vec<Ty>)> = Vec::new();
     for c in ir.classes.iter_mut() {
         if !c.is_value
             && !c.is_object
@@ -1152,7 +1147,7 @@ pub(crate) fn lower_value_classes(
         {
             // Capture the DECLARED ctor param types before the erase below rewrites them — the
             // class metadata constructor record must name the value classes.
-            value_param_ctors.push((c.fq_name, c.ctor_args.iter().map(|a| a.ty).collect()));
+            value_param_ctors.push(hidden_constructors::declared(c, &ir.ctor_visibilities));
         }
         for fld in &mut c.fields {
             fld.ty = erase(&fld.ty, &under);
@@ -1181,12 +1176,11 @@ pub(crate) fn lower_value_classes(
         // A regular class's secondary-`<init>` value-class params erase too (`Test(x: String, s: S)` →
         // `(String, String)`); a value class's own secondary ctors were already consumed into static
         // `constructor-impl`s by `synth_value_members`, so this only touches regular classes.
+        let class_kind = (c.is_enum, c.is_sealed);
         for sc in c.secondary_ctors.iter_mut() {
             // Record the value-class fact BEFORE erasure: it drives kotlinc's private+marker ABI for
             // this constructor (a synthetic marker-disambiguated ctor keeps its own convention).
-            if !sc.synthetic && sc.params.iter().any(hides_constructor) {
-                sc.vc_params = true;
-            }
+            hidden_constructors::mark_secondary(class_kind, sc, hides_constructor);
             parameter_guards::retain_secondary_constructor_guards(sc, &under);
             for parameter in &mut sc.prefix_params {
                 *parameter = erase(parameter, &under);
@@ -1196,10 +1190,7 @@ pub(crate) fn lower_value_classes(
             }
         }
     }
-    for (internal, declared) in value_param_ctors {
-        ir.mark_value_param_ctor_name(internal);
-        ir.record_vc_ctor_declared_params(internal, declared);
-    }
+    hidden_constructors::record_declared(ir, value_param_ctors);
 
     for c in &mut ir.classes {
         let mut method_keys: HashSet<(String, String)> = c
@@ -1281,6 +1272,8 @@ pub(crate) fn lower_value_classes(
         };
     }
 
+    round_trip_casts::fold(ir, &under);
+
     // A `checkcast X` that is the receiver of an `X.unbox-impl()` must KEEP its value-class type even for
     // an external value class (`((Result)boxed).unbox-impl()`) — `unbox-impl` is invoked on the boxed `X`,
     // so erasing the cast to the underlying would leave an `Object` on the stack (`VerifyError`). The cast
@@ -1319,6 +1312,7 @@ pub(crate) fn lower_value_classes(
     let primary_constructor_selection =
         hidden_constructors::PrimaryConstructorSelection::record(ir);
     let inline_boxed_vars = inline_body_slots::erased_type_parameter_boxes(ir, &under);
+    let supertype_property_writes = value_boundaries::supertype_property_writes(ir, &under);
     for (i, e) in ir.exprs.iter_mut().enumerate() {
         match e {
             IrExpr::Variable { ty, init, .. } => {
@@ -1571,6 +1565,7 @@ pub(crate) fn lower_value_classes(
     // records sole-property reads and later `BoxOp::Unbox` results for the tail rewrites.
     let mut carrier_unboxes = CarrierUnboxes::default();
     let mut value_member_constructor_ops: Vec<(ExprId, BoxOp)> = Vec::new();
+    let declared = per_branch_boxing::declared_values(&ir.exprs);
     let override_statics = override_calls::OverrideStatics::plan(
         ir,
         &facts.override_results.collection_boxed_parameters,
@@ -1633,10 +1628,10 @@ pub(crate) fn lower_value_classes(
         enum Rw {
             Ctor(IrExpr),
             /// A value whose checked JVM representation is the boxed value-class object.
-            BoxedValue {
-                expr: IrExpr,
-                owner: TypeName,
-            },
+            BoxedValue(ExprId, TypeName, Vec<ExprId>),
+            /// A `try` the checker already typed as the value class's box, whose arms still yield
+            /// its carrier: each arm is boxed where it completes, as kotlinc converts it.
+            BoxedTry(TypeName, Vec<ExprId>),
             /// A source value-class construction rewritten to its erased helper call. Keep this distinct
             /// from other helper-producing rewrites so downstream safety checks can rely on semantic
             /// origin instead of matching a generated method name.
@@ -1821,21 +1816,26 @@ pub(crate) fn lower_value_classes(
                 && !ir
                     .physical_type(*arg)
                     .is_some_and(|physical| physical.is_erased_top())
-                && !boxedness::is_erased_reference_slot_read(&ir.exprs[*arg as usize])
+                && !boxedness::is_erased_reference_slot_read(&ir.exprs[*arg as usize], &under)
                 && !matches!(repr_ctx.repr(*arg), Repr::Boxed(_)) =>
             {
                 let fq_name = type_operand.non_null().obj_internal().unwrap();
-                Some(Rw::BoxedValue {
-                    expr: IrExpr::Call {
-                        callee: Box::new(Callee::ValueClassAdapter {
-                            adapter: ValueClassAdapter::Box,
-                            owner: fq_name,
-                        }),
-                        dispatch_receiver: None,
-                        args: vec![*arg],
-                    },
-                    owner: fq_name,
-                })
+                let tails = if declared.contains(&id) {
+                    per_branch_boxing::tails(&repr_ctx, *arg, fq_name)
+                } else {
+                    Vec::new()
+                };
+                Some(Rw::BoxedValue(*arg, fq_name, tails))
+            }
+            IrExpr::Try { result, .. }
+                if result.is_nullable()
+                    && result.non_null().obj_internal().is_some_and(|fq_name| {
+                        under.contains_key(&fq_name) && nullable_is_boxed(fq_name, &under)
+                    }) =>
+            {
+                let fq_name = result.non_null().obj_internal().unwrap();
+                let tails = per_branch_boxing::tails(&repr_ctx, id, fq_name);
+                (!tails.is_empty()).then_some(Rw::BoxedTry(fq_name, tails))
             }
             // `x.v` (sole-field read): identity on an unboxed value, `unbox-impl()` on a boxed one.
             IrExpr::GetField {
@@ -1910,7 +1910,8 @@ pub(crate) fn lower_value_classes(
                 match repr_ctx.unboxed_value_class(*receiver, &callable_under) {
                     Some(receiver_class) if receiver_class == *owner => {
                         let argument = args[0];
-                        let argument_value = value_class_equals_argument(&ir.exprs, argument);
+                        let argument_value =
+                            equality::value_class_equals_argument(&ir.exprs, argument);
                         if repr_ctx.unboxed_value_class(argument_value, &callable_under)
                             == Some(*owner)
                         {
@@ -2164,23 +2165,23 @@ pub(crate) fn lower_value_classes(
                 }
             }
             // A supertype member the receiver's value class overrides, in source or by delegation,
-            // or an interface default it inherits without overriding: the class realizes either as
-            // a static over its carrier, which the call takes.
+            // or an interface default it inherits: the class realizes either as a static.
             call => inherited_default_statics
                 .select(ir, call, value_class_of)
-                .map(|call| Rw::ImplCall {
-                    receiver: call.receiver,
-                    owner: call.value_class,
-                    name: call.realized.name.clone(),
-                    parameters: std::iter::once(erase(&under[&call.value_class], &under))
-                        .chain(call.realized.parameters.iter().copied())
-                        .collect(),
-                    result: call.realized.result,
-                    args: call.args.into_iter().map(Some).collect(),
-                    extension_receiver: false,
-                    function: None,
-                    module_target: None,
-                    declared_parameters: Some(call.realized.declared_parameters.clone()),
+                .map(|call| {
+                    call.record_boxed_result(id, facts.override_results);
+                    Rw::ImplCall {
+                        receiver: call.receiver,
+                        owner: call.value_class,
+                        name: call.realized.name.clone(),
+                        parameters: call.parameters(erase(&under[&call.value_class], &under)),
+                        result: call.result(),
+                        args: call.args.into_iter().map(Some).collect(),
+                        extension_receiver: false,
+                        function: None,
+                        module_target: None,
+                        declared_parameters: Some(call.realized.declared_parameters.clone()),
+                    }
                 })
                 .or_else(|| {
                     let call = override_statics.select(ir, call, value_class_of)?;
@@ -2195,13 +2196,12 @@ pub(crate) fn lower_value_classes(
         };
         let rewrite = match rw {
             Some(Rw::Ctor(e)) => Some(e),
-            Some(Rw::BoxedValue { expr, owner }) => {
-                ir.set_physical_type(id, Ty::obj_name(owner));
-                // kotlinc's inline-class lowering builds this `box-impl` call without source
-                // offsets: a dispatch on line 0 marks no line, not even the one an inlined
-                // operand left forgotten.
-                ir.mark_dispatch_line(id, 0);
-                Some(expr)
+            Some(Rw::BoxedValue(value, owner, tails)) => {
+                Some(per_branch_boxing::boxed(ir, id, value, owner, &tails))
+            }
+            Some(Rw::BoxedTry(owner, tails)) => {
+                per_branch_boxing::box_each_arm(ir, id, owner, &tails);
+                None
             }
             Some(Rw::ValueConstruction {
                 expr,
@@ -2757,6 +2757,9 @@ pub(crate) fn lower_value_classes(
                     }
                 }
             }
+            if let Some(specialized) = equality::specialize_generated_property(&repr_ctx, id) {
+                equalities.push((id, specialized));
+            }
             // `==`/`!=` involving a value class. kotlinc compares two values of the SAME value class by
             // their unboxed underlying (`areEqual`/`icmp` — already correct), but a value class against
             // ANY OTHER operand (`Any`, a different type) is compared BOXED, so the synthesized
@@ -3004,7 +3007,7 @@ pub(crate) fn lower_value_classes(
                     dispatch_receiver: Some(array),
                     args,
                 } if let Callee::Intrinsic {
-                    operation: krusty::ir::IrIntrinsic::ArraySet,
+                    operation: krusty::ir::IrIntrinsic::ArraySet { .. },
                     ..
                 } = &**call_callee =>
                 {
@@ -3095,6 +3098,16 @@ pub(crate) fn lower_value_classes(
                     Some(t) => vec![(*value, *t)],
                     None => continue,
                 },
+                IrExpr::PropertyWrite { value, .. } => match supertype_property_writes.get(&id) {
+                    Some(ty) => vec![(*value, *ty)],
+                    None => continue,
+                },
+                IrExpr::SetStatic { index, value } => {
+                    match static_storage::supertype_slot(ir, *index, &under) {
+                        Some(ty) => vec![(*value, ty)],
+                        None => continue,
+                    }
+                }
                 // A shared-cell write/init (`Ref$ObjectRef.element = <vc>`): boundary ONLY when the
                 // cell's pre-erasure element is the BOXED nullable `X?` form — a NON-null element is
                 // the value's own unboxed underlying (even an `Object` underlying: the cell is the
@@ -3166,8 +3179,10 @@ pub(crate) fn lower_value_classes(
     }
     // A constructor delegation is not an IR `Call` node: superclass and secondary `this(...)`/
     // `super(...)` arguments are emitted directly by the constructor. Apply the same semantic boundary
-    // operation using the checker-selected parameter types retained beside those arguments.
-    for (slots, arguments, parameters) in constructor_slots.delegations(ir) {
+    // operation using the checker-selected parameter types retained beside those arguments. A static
+    // initializer, which `<clinit>` stores with no write node, is the same boundary.
+    let initializers = static_storage::initializer_stores(ir, &orig_static_slots, &under);
+    for (slots, arguments, parameters) in constructor_slots.delegations(ir).chain(initializers) {
         for (&argument, &parameter) in arguments.iter().zip(parameters) {
             let repr_ctx = ReprCtx {
                 exprs: &ir.exprs,
@@ -3243,27 +3258,20 @@ pub(crate) fn lower_value_classes(
     // recorded for that exact call. A suspend function returning the same box hands that value
     // back as it is (see `restore_boxed_suspension_tails`).
     let mut boxed_suspension_unboxes = HashSet::default();
+    ops.sort_by_key(|&(id, _)| per_branch_boxing::waits_for_branches(ir, id));
     for (id, op) in ops {
         krusty::trace_compiler!(
             "value_classes",
             "apply representation op expr {id} {:?} op={}",
             &ir.exprs[id as usize],
-            match op {
-                BoxOp::Box(_) => "Box",
-                BoxOp::BoxNull(_) => "BoxNull",
-                BoxOp::Unbox(_) => "Unbox",
-                BoxOp::UnboxNull(_) => "UnboxNull",
-                BoxOp::Narrow(_) => "Narrow",
-                BoxOp::StringOf(..) => "StringOf",
-                BoxOp::StringOfNull(_) => "StringOfNull",
-            }
+            op.name()
         );
         // Box/unbox a value class at a boundary uniformly — a classpath value class (`kotlin/Result`) has
         // `box-impl`/`unbox-impl` on the classpath and is boxed in reference slots and unboxed at its
         // members like any user value class. (kotlinc observes the boxed form's `toString`/`equals`/
         // `hashCode` for a `Result` in an `Object` slot too.)
         match op {
-            BoxOp::Box(x) => box_wrap(ir, id, x),
+            BoxOp::Box(x) => per_branch_boxing::box_value(ir, id, x, &declared),
             BoxOp::BoxNull(x) => {
                 box_wrap_nullable(ir, id, x, &under, fresh);
                 fresh += 1;
@@ -3284,6 +3292,7 @@ pub(crate) fn lower_value_classes(
                 fresh += 1;
             }
             BoxOp::Narrow(x) => narrow_wrap(ir, id, x),
+            BoxOp::Rejoin(x) => rejoin(ir, id, x),
             BoxOp::StringOf(x, concat) => to_string_wrap(ir, id, concat, x, &under),
             BoxOp::StringOfNull(x) => {
                 to_string_wrap_nullable(ir, id, x, &under, fresh);
@@ -3300,28 +3309,7 @@ pub(crate) fn lower_value_classes(
     // boundary decisions above are complete; emission reads them as physical descriptors.
     constructor_bodies::erase_delegation_targets(ir, &under);
 
-    // Execute the storage realization decided above. A facade property marked erased takes the
-    // carrier; every other value-class-typed static keeps the boxed field (`box_tail` only boxes
-    // an unboxed `constructor-impl`/`unbox-impl` tail). Facade setter mangling covers every value
-    // class in `callable_under` (built-in unsigned types included): a value-class parameter always
-    // contributes to the JVM setter name even when storage stays boxed or natively carried.
-    for si in 0..ir.statics.len() {
-        let declared = ir.statics[si].ty;
-        if let Some(x) = declared
-            .non_null()
-            .obj_internal()
-            .filter(|fq| under.contains_key(fq))
-        {
-            let erased = ir.statics[si].erased_declared_ty.is_some();
-            if let Some(root) = ir.statics[si].init.filter(|_| !erased) {
-                box_tail(ir, root, x);
-            }
-            if erased {
-                ir.statics[si].ty = erase(&declared, &under);
-            }
-        }
-        accessor_names::stamp_facade_setter(ir, si as u32, declared, &callable_under);
-    }
+    static_storage::realize(ir, &under, &callable_under);
 
     let lambda_implementation_ids: HashSet<u32> = ir
         .exprs
@@ -3681,27 +3669,6 @@ fn array_element_type(
             array_type.array_elem()
         }
         _ => None,
-    }
-}
-
-/// The actual value passed to the already-selected `equals(Any?)` declaration. Common IR keeps the
-/// checked widening to `Any?`; JVM value-class realization needs the value underneath when two
-/// unboxed instances can compare their carriers directly.
-fn value_class_equals_argument(exprs: &[IrExpr], argument: ExprId) -> ExprId {
-    match &exprs[argument as usize] {
-        IrExpr::TypeOp {
-            op: krusty::ir::IrTypeOp::ImplicitCoercion,
-            arg,
-            type_operand,
-            ..
-        } if type_operand
-            .non_null()
-            .obj_internal()
-            .is_some_and(|classifier| classifier == krusty::types::wk::any()) =>
-        {
-            *arg
-        }
-        _ => argument,
     }
 }
 

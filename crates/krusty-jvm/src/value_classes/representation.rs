@@ -52,7 +52,7 @@ pub(super) fn declared_underlyings(ir: &IrFile) -> krusty::value_classes::Underl
 
 /// `declared` with each type-parameter occurrence replaced by its upper bound, through a chain of
 /// parameters bounded by parameters, keeping any `?` met on the way.
-fn parameter_bound_underlying(declared: Ty) -> Ty {
+pub(super) fn parameter_bound_underlying(declared: Ty) -> Ty {
     let mut nullable = declared.is_nullable();
     let mut current = declared.non_null();
     let mut seen = krusty::fx_hash::HashSet::default();
