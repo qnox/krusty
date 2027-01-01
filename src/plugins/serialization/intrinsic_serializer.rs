@@ -306,7 +306,7 @@ pub(super) fn specialize(
             let constructed = super::runtime_bindings::SerializationRuntime::construct(
                 ir,
                 *serializer,
-                runtime.standard_constructor(*serializer),
+                runtime.standard_constructor(*serializer, arguments.len()),
                 arguments.to_vec(),
             );
             ir.exprs[index] = ir.exprs[constructed as usize].clone();
@@ -490,6 +490,7 @@ mod tests {
             }),
             inline: crate::libraries::InlineKind::MustInline,
             implementation: None,
+            declared_in_another_file: false,
             type_arguments: vec![Some(serialized)],
             argument_slots: Vec::new(),
         }

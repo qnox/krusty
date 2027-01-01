@@ -1265,6 +1265,48 @@ impl BodyFirChecker<'_> {
         Ok(checked)
     }
 
+    /// The explicit `receiver` of an extension property accessor, checked: a Java value the
+    /// checker committed to the accessor's receiver parameter, which rejects `null`, is guarded like
+    /// a written extension call's receiver. `cause` is the read or write the guard belongs to.
+    pub(super) fn guard_receiver_at(
+        &mut self,
+        cause: OriginId,
+        receiver: ExprId,
+        parameter: Option<Ty>,
+    ) -> Result<FirReceiver, BodyCheckFailure> {
+        let value = self.expression(receiver)?;
+        let Some(parameter) = parameter else {
+            return Ok(FirReceiver {
+                value,
+                conversion: None,
+            });
+        };
+        if !self.info.platform_narrowings.contains_key(&receiver) {
+            return Ok(FirReceiver {
+                value,
+                conversion: None,
+            });
+        }
+        let span = self
+            .file
+            .expr_span(receiver)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        let target = self.resolved_type(span, parameter)?;
+        let conversion = Some(self.extension_receiver_conversion(receiver, value, cause, target));
+        Ok(FirReceiver { value, conversion })
+    }
+
+    /// [`Self::guard_receiver_at`] for the read `expression`.
+    pub(super) fn guard_receiver(
+        &mut self,
+        expression: ExprId,
+        receiver: ExprId,
+        parameter: Option<Ty>,
+    ) -> Result<FirReceiver, BodyCheckFailure> {
+        let cause = self.expression_origin(expression)?;
+        self.guard_receiver_at(cause, receiver, parameter)
+    }
+
     /// [`Self::platform_producer_conversion`] for a value that reaches an extension receiver. The
     /// guard can narrow inside the value too (a conditional's branches), and every narrowing it
     /// records is a receiver assertion.
@@ -1296,10 +1338,10 @@ impl BodyFirChecker<'_> {
         cause: OriginId,
         target: ResolvedTy,
     ) -> FirConversion {
-        // Reordered named arguments make the call a composite expression: their values are
-        // evaluated in source order into temporaries before the invocation, so the check cannot
-        // name that composite producer.
-        let message = if self.call_reorders_arguments(source) || self.reads_local_storage(value) {
+        // Reordered named arguments, and omitted defaulted arguments (the call becomes the
+        // `$default` stub's), make the call a composite expression, so the check cannot name that
+        // composite producer.
+        let message = if self.call_composes_arguments(source) || self.reads_local_storage(value) {
             None
         } else {
             self.platform_narrowing_message(source)
@@ -1327,7 +1369,7 @@ impl BodyFirChecker<'_> {
         })
     }
 
-    fn call_reorders_arguments(&self, source: ExprId) -> bool {
+    fn call_composes_arguments(&self, source: ExprId) -> bool {
         matches!(self.file.expr(source), Expr::Call { .. })
             && self
                 .info
@@ -1338,6 +1380,11 @@ impl BodyFirChecker<'_> {
                         .argument_bindings
                         .windows(2)
                         .any(|pair| pair[0].parameter > pair[1].parameter)
+                        || commitment
+                            .slots
+                            .iter()
+                            .zip(&commitment.declares_default)
+                            .any(|(slot, declares_default)| slot.is_none() && *declares_default)
                 })
     }
 
@@ -1453,8 +1500,8 @@ impl BodyFirChecker<'_> {
         let name = match self.info.resolved_calls.get(&source)? {
             ResolvedCall::Member(member) => member.member.name.clone(),
             ResolvedCall::Companion(member) => member.name.clone(),
-            ResolvedCall::Extension(call) => call.callable.name.clone(),
-            ResolvedCall::TopLevel(call) => call.callable.name.clone(),
+            ResolvedCall::Extension(call) => call.callable.name.to_string(),
+            ResolvedCall::TopLevel(call) => call.callable.name.to_string(),
             ResolvedCall::MemberExtension { name, .. } => name.clone(),
             ResolvedCall::LocalFunction(_) => return None,
         };
@@ -2014,9 +2061,16 @@ impl BodyFirChecker<'_> {
         receiver: FirReceiver,
         target: Option<Ty>,
     ) -> Result<Option<FirConversion>, BodyCheckFailure> {
-        if receiver.conversion.is_some() {
-            return Ok(receiver.conversion);
-        }
+        // A bound view converts nothing, so a selected operation on a wider scalar than the bound
+        // (`x + 2L` with `x: T`, `T : Int`) still widens the value.
+        let view = match receiver.conversion {
+            Some(FirConversion {
+                kind: FirConversionKind::BoundView { .. },
+                ..
+            }) => receiver.conversion,
+            Some(conversion) => return Ok(Some(conversion)),
+            None => None,
+        };
         let target =
             target.ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
         let actual = self
@@ -2029,14 +2083,26 @@ impl BodyFirChecker<'_> {
             || actual.ty.get().non_null().kotlin_class_internal()
                 == Some(crate::types::type_name("kotlin/Unit"));
         if actual_is_unit && target.get().is_reference() {
-            return Ok(self
-                .unit_effect_requires_value(receiver.value)
-                .then_some(FirConversion {
-                    origin: cause,
-                    kind: FirConversionKind::CoerceToUnit,
-                }));
+            return Ok(view.or_else(|| {
+                self.unit_effect_requires_value(receiver.value)
+                    .then_some(FirConversion {
+                        origin: cause,
+                        kind: FirConversionKind::CoerceToUnit,
+                    })
+            }));
         }
-        Ok(self.selected_type_conversion(actual.ty, target, cause))
+        let selected = self.selected_type_conversion(actual.ty, target, cause);
+        Ok(match (view, selected) {
+            (
+                Some(_),
+                Some(FirConversion {
+                    kind: FirConversionKind::NumericWidening { .. },
+                    ..
+                }),
+            ) => selected,
+            (Some(view), _) => Some(view),
+            (None, selected) => selected,
+        })
     }
 }
 

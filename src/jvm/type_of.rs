@@ -317,6 +317,10 @@ impl Generator<'_, '_> {
             );
             return Ok(());
         }
+        // kotlinc describes `T & Any` as `T` itself (KT-77299).
+        if let TyKind::DefinitelyNotNull(parameter) = ty.kind() {
+            return self.type_of(parameter, type_parameter_bound);
+        }
         let nullable = ty.is_nullable();
         let inner = ty.non_null();
         let arguments = if let TyKind::TyParam(identity, _) = inner.kind() {
