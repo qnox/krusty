@@ -2229,7 +2229,7 @@ mod tests {
             id_ty,
             "(I)I",
         );
-        external_getter.physical_name = Some("getSlot-wg9vVgU".to_string());
+        external_getter.physical_name = Some("getSlot-wg9vVgU".into());
         let provider = TestCallables(vec![(
             overridden_target,
             krusty::libraries::ExternalCallableRealization {
