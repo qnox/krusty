@@ -15,7 +15,6 @@ use krusty::fx_hash::HashMap;
 mod accessor_definitions;
 mod arithmetic;
 mod arrays;
-use arrays::IndexCheck;
 mod boxed;
 mod builtin_overrides;
 mod c_abi;
@@ -29,8 +28,10 @@ mod classes_literal;
 mod classifier_shapes;
 mod compiler_intrinsics;
 mod conditions;
+mod constant_divisor;
 mod declared_capabilities;
 mod unsupported;
+mod value_construction;
 pub use unsupported::Unsupported;
 mod construct_names;
 mod dispatch;
@@ -40,6 +41,7 @@ mod enums;
 mod equality;
 mod exceptions;
 mod expression_types;
+mod extended_classes;
 mod frame_objects;
 mod generated_property_reads;
 mod image_symbols;
@@ -49,6 +51,7 @@ use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
 use construct_names::{callee_kind, describe};
 pub use declared_capabilities::ProgramDeclarations;
+pub(super) use extended_classes::extended_elsewhere;
 mod associated_objects;
 mod atomic_accesses;
 mod functions;
@@ -61,6 +64,7 @@ mod leaf_inlining;
 mod lists;
 pub(super) use classifier_shapes::represents_dependency_classifier;
 pub(super) use lists::{leaves_represented_member_to_library, realizes_dependency_getter};
+mod list_reads;
 mod local_delegates;
 mod maps;
 mod member_calls;
@@ -100,8 +104,8 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use krusty::ir::{
-    Callee, ClassId, FunId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrIntrinsic,
-    IrLocalPropertyLayout, IrTypeOp, MainEntryParameters,
+    Callee, ClassId, FunId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrIndexCheck,
+    IrIntrinsic, IrLocalPropertyLayout, IrTypeOp, MainEntryParameters,
 };
 use krusty::types::{Ty, TypeName};
 
@@ -131,6 +135,14 @@ pub struct Lowered {
     pub abi: Vec<super::super::c_abi::Record>,
     /// What a later file of the module extending a class of this one reads of it.
     pub laid_out: Vec<(TypeName, LaidOutClass)>,
+    /// The default bodies of this file's interfaces, which a later file's `super` call enters.
+    pub(crate) interface_defaults: Vec<(
+        TypeName,
+        krusty::fx_hash::HashMap<
+            krusty::fir::CallableId,
+            super::super::laid_out_classes::InterfaceDefault,
+        >,
+    )>,
     /// Actual externally linkable descriptor definitions, signed by their producer class records.
     pub class_descriptors: Vec<(krusty::backend::KlibClassIdentity, String)>,
     /// The box and unbox entry points this object defines for its exported value classes, by
@@ -486,6 +498,7 @@ pub fn lower_file(
     lowering.define_interface_identities()?;
 
     let records = lowering.laid_out_records()?;
+    let interface_defaults = lowering.interface_default_records();
     let class_descriptors = std::mem::take(&mut lowering.class_descriptors);
     let value_boxes = std::mem::take(&mut lowering.value_boxes);
     let comdat_objects = std::mem::take(&mut lowering.comdat_objects);
@@ -510,70 +523,10 @@ pub fn lower_file(
         defines_entry,
         abi,
         laid_out: records,
+        interface_defaults,
         class_descriptors,
         value_boxes,
     })
-}
-
-/// The classes of `ir` another file of the module extends, with their superclasses in this file:
-/// what a later file's subclass names by symbol, so their objects define those symbols for the
-/// link to find. Of a support unit's classes, the dependency classes the module plan numbers are
-/// the ones a source file extends: through a named class, or through the local class of an inline
-/// template a call expands there.
-pub(super) fn extended_elsewhere(
-    ir: &IrFile,
-    unit_kind: krusty::backend::CheckedIrUnitKind,
-    module_facts: &krusty::backend::BackendModuleFacts,
-    classifiers: &dyn krusty::backend::BackendClassifierSource,
-    signatures: &krusty::backend::DependencyExportSignatures,
-) -> Result<krusty::fx_hash::HashSet<krusty::ir::ClassId>, Unsupported> {
-    let mut extended = krusty::fx_hash::HashSet::default();
-    let classes = module_facts.classes();
-    let support = unit_kind != krusty::backend::CheckedIrUnitKind::Source;
-    for (id, class) in ir.classes.iter().enumerate() {
-        if class.is_interface
-            || class.ownership == krusty::ir::ClassOwnership::EarlierUnit
-            || krusty::backend::is_declared_in_executable_code(ir, id as u32)
-        {
-            continue;
-        }
-        // A local class of a later file, which no header names, may extend any class open to
-        // extension, so every such class is laid out for one.
-        if (class.is_open || class.is_abstract)
-            && !class.is_local_class
-            && !class.is_anonymous_object
-        {
-            extended.insert(id as krusty::ir::ClassId);
-        }
-        if support && !classes.is_dependency_class(class.fq_name) {
-            continue;
-        }
-        if classes
-            .subclasses_of(class.fq_name)
-            .any(|subclass| ir.class_id_by_name(subclass).is_none())
-            || (support && classes.is_inline_template_superclass(class.fq_name))
-        {
-            extended.insert(id as krusty::ir::ClassId);
-        }
-        // A public open source classifier can be subclassed by a later KLIB consumer. Its
-        // physical layout and constructor/activation entries therefore need a provider-owned
-        // linkable record even when this source module has no local subclass.
-        let source_identity = match classifiers
-            .classifier(class.fq_name)
-            .filter(|fact| !support && fact.source && fact.is_extensible)
-        {
-            Some(fact) => super::super::laid_out_classes::producer_class_identity(
-                unit_kind,
-                signatures.classifier(id as krusty::ir::ClassId),
-                fact.klib_identity.as_ref(),
-            )?,
-            None => None,
-        };
-        if source_identity.is_some() {
-            extended.insert(id as krusty::ir::ClassId);
-        }
-    }
-    Ok(extended)
 }
 
 struct FileLowering<'a> {
@@ -1164,7 +1117,7 @@ impl<'a> FileLowering<'a> {
                 if let Some(class) = initialized_enum {
                     lowering.root_class_static_storage(class)?;
                 }
-                lowering.frame = lowering.frame_facts(body);
+                lowering.frame = lowering.frame_facts(index as u32, body);
                 lowering.scalar_reads = lowering.scalar_reads(body);
                 lowering.function_body_under_the_lock(index, initialized_enum, body)
             },
@@ -1365,20 +1318,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     fn func_ref(&mut self, id: FuncId) -> FuncRef {
         self.file.module.declare_func_in_func(id, self.builder.func)
-    }
-
-    /// Call a runtime function by symbol.
-    fn runtime_call(
-        &mut self,
-        symbol: &str,
-        params: &[Ty],
-        ret: Ty,
-        arguments: &[Value],
-    ) -> Result<Option<Value>, Unsupported> {
-        let id = self.file.import(symbol, params, ret)?;
-        let func_ref = self.func_ref(id);
-        let call = self.emit_call(func_ref, arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// The current block has been terminated: move to a block nothing reaches, so that anything
@@ -1600,8 +1539,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Variable {
                 index, ty, init, ..
             } => {
-                let ty = match init {
-                    Some(init) if self.file.ir.shared_cell_element(init).is_some() => any(),
+                let ty = match init.and_then(|init| self.file.ir.shared_cell_element(init)) {
+                    Some(_) => any(),
                     _ => self
                         .file
                         .ir
@@ -1646,7 +1585,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     let Some(value) = value else {
                         return Err("a local initialized from a `Unit` value".into());
                     };
-                    self.builder.def_var(variable, value);
+                    self.bind_declaration(variable, value);
                 } else {
                     // Kotlin forbids reading an unassigned local, so any definition will do; zero
                     // keeps the SSA construction total.
@@ -1671,7 +1610,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let Some(value) = value else {
                     return Err("an assignment of a `Unit` value".into());
                 };
-                self.builder.def_var(variable, value);
+                self.bind_declaration(variable, value);
             }
             // A debug-frame boundary has no native machine effect. This backend does not emit a
             // debug-local table yet, so it consumes the marker exactly as the JavaScript backend
@@ -1772,24 +1711,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// `while`, `do…while`, and the shape a lowered `for` takes: a loop whose `update` runs after
     /// the body at the `continue` target. Every jump is a real edge here — the `goto` scaffolding
     /// the C emitter needed for labels and updates is just what a control-flow graph is.
-    /// A loop's test, emitted into the block the current position is in: go round again or leave.
-    /// A condition that is never false takes no test at all, which is what keeps the exit of a
-    /// `while (true)` out of the graph.
-    fn loop_test(
-        &mut self,
-        cond: u32,
-        always: bool,
-        body_block: Block,
-        exit: Block,
-    ) -> Result<(), Unsupported> {
-        if always {
-            self.builder.ins().jump(body_block, &[]);
-            return Ok(());
-        }
-        self.branch_on(cond, body_block, exit)?;
-        Ok(())
-    }
-
     fn loop_statement(
         &mut self,
         cond: u32,
@@ -1892,11 +1813,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 Some(condition) => {
                     let then_block = self.builder.create_block();
                     let else_block = self.builder.create_block();
-                    if !self.branch_on(*condition, then_block, else_block)? {
+                    let reach = self.branch_on(*condition, then_block, else_block)?;
+                    if reach.on_true {
+                        self.continue_in(then_block);
+                        self.arm(*body, result, merge, &mut reaches_merge)?;
+                    }
+                    if !reach.on_false {
+                        self.terminate();
                         break;
                     }
-                    self.continue_in(then_block);
-                    self.arm(*body, result, merge, &mut reaches_merge)?;
                     self.continue_in(else_block);
                 }
                 None => {
@@ -2194,6 +2119,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     .collect();
                 let placement = match self.frame.objects.get(&id) {
                     Some(&local) => frame_objects::Placement::Frame { local },
+                    None if self.frame.stacked.contains(&id) => frame_objects::Placement::Stack,
                     None => frame_objects::Placement::Heap,
                 };
                 self.construction(

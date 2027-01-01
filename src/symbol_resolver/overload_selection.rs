@@ -24,7 +24,7 @@ pub(crate) enum CandidateSelectionWithTies<T> {
 
 pub(crate) enum ReceiverFunctionSelection {
     None,
-    Selected(SelectedReceiverFunction),
+    Selected(Box<SelectedReceiverFunction>),
     Ambiguous(Vec<FunctionInfo>),
 }
 
@@ -1303,9 +1303,23 @@ pub(crate) fn generic_call_admission(
         return CallAdmission::OnlyInputTypes(formal);
     }
     let subtype = |actual: Ty, bound: Ty| resolution_subtype(src, actual, bound);
+    let witnesses = signature
+        .receiver
+        .zip(receiver)
+        .into_iter()
+        .map(|(declared, actual)| (declared, actual, None))
+        .chain(actuals.iter().map(|&(parameter, actual, _)| {
+            (
+                signature.params[parameter],
+                actual,
+                arguments.get(parameter - value_start),
+            )
+        }))
+        .collect::<Vec<_>>();
     if apply_only_input_type_bindings(call, formals, type_args, &mut bindings)
         && (generic_bindings_satisfy_bounds(&signature, &bindings, subtype)
             || generic_bound_failures_wait_on(&signature, &bindings, enclosing, subtype))
+        && generic_witnesses_satisfy_bounds(&signature, &bindings, witnesses, subtype)
     {
         CallAdmission::Admitted
     } else {

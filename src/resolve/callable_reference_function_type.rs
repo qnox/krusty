@@ -108,9 +108,9 @@ impl<'a> Checker<'a> {
                 binding, target, ..
             } => self.callable_reference_target_function_type(binding, target),
             ExprLowering::TopLevelFunctionRef(reference) => Some(if reference.target.suspend {
-                Ty::fun_suspend(reference.target.params.clone(), reference.target.ret)
+                Ty::fun_suspend(reference.target.params.to_vec(), reference.target.ret)
             } else {
-                Ty::fun(reference.target.params.clone(), reference.target.ret)
+                Ty::fun(reference.target.params.to_vec(), reference.target.ret)
             }),
             _ => None,
         }
@@ -171,7 +171,7 @@ impl<'a> Checker<'a> {
                 let params = if !unbound {
                     callable.params.get(1..).unwrap_or_default().to_vec()
                 } else {
-                    callable.params.clone()
+                    callable.params.to_vec()
                 };
                 Some(Ty::fun_with_shape(
                     params,
