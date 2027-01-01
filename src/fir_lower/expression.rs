@@ -1846,8 +1846,7 @@ impl BodyLowering<'_> {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
             | FirConversionKind::NumericClassConversion { to } => {
-                // A platform receiver is read as its own primitive first, so kotlinc unboxes a
-                // `Double!` with `doubleValue()` whatever it converts to.
+                // Unbox a platform receiver or scalar-bounded parameter to its scalar first.
                 let receiver = source_type.platform_lower_bound();
                 let operand = if source_type.is_platform_nullable()
                     && receiver.is_jvm_scalar()
@@ -1855,7 +1854,8 @@ impl BodyLowering<'_> {
                 {
                     self.lower_numeric_conversion(expression, receiver)
                 } else {
-                    expression
+                    let scalar = source_type.through_scalar_bound();
+                    self.coerce_to_declared(expression, source_type, scalar)
                 };
                 self.lower_numeric_conversion(operand, to.get())
             }
