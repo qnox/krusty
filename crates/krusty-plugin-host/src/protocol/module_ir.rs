@@ -339,6 +339,8 @@ fn call_origin_tag(origin: CallOrigin) -> u8 {
         CallOrigin::Perc => 14,
         CallOrigin::In => 15,
         CallOrigin::NotIn => 16,
+        CallOrigin::Range => 17,
+        CallOrigin::RangeUntil => 18,
     }
 }
 
@@ -693,6 +695,8 @@ fn read_call_origin(tag: u8) -> io::Result<CallOrigin> {
         14 => CallOrigin::Perc,
         15 => CallOrigin::In,
         16 => CallOrigin::NotIn,
+        17 => CallOrigin::Range,
+        18 => CallOrigin::RangeUntil,
         _ => return Err(malformed(format!("unknown call origin {tag}"))),
     })
 }

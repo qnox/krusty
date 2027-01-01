@@ -688,6 +688,8 @@ internal class ModuleWriter(
         IrStatementOrigin.PERC -> 14
         IrStatementOrigin.IN -> 15
         IrStatementOrigin.NOT_IN -> 16
+        IrStatementOrigin.RANGE -> 17
+        IrStatementOrigin.RANGE_UNTIL -> 18
         else -> 0
     }
 

@@ -1026,6 +1026,21 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 };
                 return self.when_expression(when, span);
             }
+            FirExprKind::Range {
+                operation,
+                start,
+                end,
+                declaration,
+                ..
+            } => {
+                return self.range(
+                    *operation,
+                    [*start, *end],
+                    *declaration,
+                    expression.ty.get(),
+                    span,
+                )
+            }
             FirExprKind::ContainmentCall { call, negated } => {
                 return self.containment(call, *negated, span);
             }
@@ -1821,7 +1836,11 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
 
     /// The class a member call's dispatch receiver has: kotlinc's IR calls the member as that
     /// class sees it, a fake override where the class inherits it.
-    fn receiver_class(&self, receiver: FirExprId, span: Span) -> Result<TypeName, Refusal> {
+    pub(super) fn receiver_class(
+        &self,
+        receiver: FirExprId,
+        span: Span,
+    ) -> Result<TypeName, Refusal> {
         let Some(expression) = self.observed.body.expr(receiver) else {
             return Err(self.refuse(span, "a receiver missing from its body"));
         };
@@ -1838,7 +1857,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
     }
 
     /// The dependency callable `declaration`, named for a member call by `receiver`'s class.
-    fn external_callee(
+    pub(super) fn external_callee(
         &self,
         declaration: crate::fir::ExternalCallableId,
         receiver: Option<TypeName>,

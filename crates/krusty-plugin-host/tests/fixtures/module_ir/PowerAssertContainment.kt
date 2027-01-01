@@ -28,6 +28,14 @@ fun substring(text: String) {
     myAssert("z" in text)
 }
 
+fun inRange(value: Int) {
+    myAssert(value in 1..10)
+}
+
+fun outsideRange(value: Long) {
+    myAssert(value !in 1L..<10L)
+}
+
 fun box(): String {
     var result = ""
     try {
@@ -44,6 +52,16 @@ fun box(): String {
         substring("abc")
     } catch (e: Throwable) {
         result = "$result[3:${e.message}]"
+    }
+    try {
+        inRange(11)
+    } catch (e: Throwable) {
+        result = "$result[4:${e.message}]"
+    }
+    try {
+        outsideRange(5L)
+    } catch (e: Throwable) {
+        result = "$result[5:${e.message}]"
     }
     return result
 }

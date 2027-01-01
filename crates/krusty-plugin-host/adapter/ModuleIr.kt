@@ -1113,6 +1113,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         14 -> IrStatementOrigin.PERC
         15 -> IrStatementOrigin.IN
         16 -> IrStatementOrigin.NOT_IN
+        17 -> IrStatementOrigin.RANGE
+        18 -> IrStatementOrigin.RANGE_UNTIL
         else -> throw Refused("unknown call origin $tag")
     }
 
