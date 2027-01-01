@@ -543,8 +543,13 @@ mod tests {
 
     #[test]
     fn klib_support_bodies_carry_checked_builtin_implementation_facts() {
-        let path = source_path("src/compiler/dependency_body_emission.rs");
-        let text = fs::read_to_string(&path).expect("read KLIB body handoff");
+        let mut text = String::new();
+        for file in [
+            "src/compiler/dependency_body_emission.rs",
+            "src/compiler/dependency_body_emission/support_unit.rs",
+        ] {
+            text += &fs::read_to_string(source_path(file)).expect("read KLIB body handoff");
+        }
         assert!(text.contains("record_checked"));
         assert!(!text.contains("record_dependency_support"));
         assert!(text.contains("checked_dependency_facts"));
@@ -650,6 +655,90 @@ mod tests {
                     .filter(|line| !line.trim_start().starts_with("//"))
                     .any(|line| line.contains("crate::backend")),
                 "{} names the backend stage",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn klib_reading_does_not_name_the_lowering_or_backend_stages() {
+        // Readers of a KLIB sit below the checker; serializing one is a backend's work.
+        let mut files = rust_files_under("src/klib");
+        files.push(source_path("src/klib.rs"));
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read KLIB container source");
+            for stage in [
+                "crate::backend",
+                "crate::klib_lowering",
+                "crate::klib_writer",
+            ] {
+                assert!(!text.contains(stage), "{} names {stage}", path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn the_checker_takes_the_frontend_only_check_from_the_front_end() {
+        // The front end can be run alone without the compiler stage, so the checker and its tests
+        // can stay behind when that stage becomes its own crate.
+        let mut files = Vec::new();
+        for root in ["src/frontend", "src/fir", "src/resolve"] {
+            files.extend(rust_files_under(root));
+        }
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            for name in ["check_frontend_only", "FrontendStage", "FrontendCensus"] {
+                assert!(
+                    !text.contains(&format!("compiler::{name}")),
+                    "{} takes {name} from the compiler stage",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_checker_does_not_name_the_plugin_ir_stage() {
+        // Building the plugin IR drives lowering, so the checker takes only the type spelling
+        // the two share.
+        let mut files = rust_files_under("src/resolve");
+        files.push(source_path("src/resolve.rs"));
+        files.push(source_path("src/plugin_types.rs"));
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            assert!(
+                !text.contains("crate::plugin_ir::"),
+                "{} names the plugin IR stage",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn the_class_file_layer_does_not_name_the_backend_stage() {
+        for path in rust_files_under("src/jvm") {
+            let text = fs::read_to_string(&path).expect("read class-file layer source");
+            assert!(
+                !text.contains("crate::backend::"),
+                "{} names the backend stage",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn the_checker_and_its_tests_do_not_name_common_lowering() {
+        // A test of what lowering receives belongs to the lowering stage, which is to sit in a
+        // crate above the checker.
+        let mut files = Vec::new();
+        for root in ["src/frontend", "src/fir", "src/resolve"] {
+            files.extend(rust_files_under(root));
+        }
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read checker source");
+            assert!(
+                !text.contains("fir_lower::"),
+                "{} names common lowering",
                 path.display()
             );
         }
@@ -1378,6 +1467,7 @@ mod tests {
             "fir",
             "frontend",
             "libraries",
+            "plugin_types",
             "types",
         ];
         assert_allowed_crate_modules("src/plugin_ir.rs", &allowed);
@@ -1398,6 +1488,7 @@ mod tests {
             "kt_string",
             "libraries",
             "plugin_ir",
+            "plugin_types",
             "resolve",
             "symbol_resolver",
             "symbol_source",
@@ -1500,6 +1591,8 @@ mod tests {
                 "jvm",
                 "klib",
                 "klib_libraries",
+                // The KLIB serializer, which a KLIB backend test drives directly.
+                "klib_writer",
                 "kotlin_version",
                 // A KSP driver reads resolved declaration headers through the public round
                 // projection, before asking the compiler to check source bodies.
@@ -1604,14 +1697,15 @@ mod tests {
         let text = fs::read_to_string(path)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
         // `fx_hash` is the standard hash map and set with a fixed hasher, `archive` opens a zip
-        // file, and `worker_cells` is interior mutability threads can share: using any of them is
-        // no more a dependency on another compiler layer than using `std::collections`, the `zip`
-        // crate or `std::cell` is. `trace` is the diagnostics facility every layer reports
-        // through, so a phase stopwatch from it is no layer dependency either.
+        // file, `worker_cells` is interior mutability threads can share, and `shared` is a
+        // copy-on-write handle: using any of them is no more a dependency on another compiler layer
+        // than using `std::collections`, the `zip` crate, `std::cell` or `std::sync` is. `trace` is
+        // the diagnostics facility every layer reports through, so a phase stopwatch from it is no
+        // layer dependency either.
         let allowed: BTreeSet<_> = allowed
             .iter()
             .copied()
-            .chain(["fx_hash", "archive", "worker_cells", "trace"])
+            .chain(["fx_hash", "archive", "worker_cells", "shared", "trace"])
             .collect();
         let actual = crate_modules(&text);
         let offenders: Vec<_> = actual
