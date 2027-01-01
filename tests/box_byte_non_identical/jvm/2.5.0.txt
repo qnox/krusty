@@ -124,8 +124,6 @@ contextParameters/inlineContextParameter.kt
 contextParameters/invokeMultipleContextParametersOfSameType.kt
 contextParameters/kt51290.kt
 contextParameters/kt66368.kt
-contextParameters/suspendContextParemetersWithExtension.kt
-contextParameters/suspendContextualWithExtension.kt
 contracts/kt45236.kt
 controlStructures/breakContinueInExpressions/inlineWithStack.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/continueInTryBlock.kt
@@ -212,7 +210,6 @@ coroutines/tailCallOptimizations/innerObjectRetransformation.kt
 coroutines/tailCallOptimizations/unit/overrideCrossinline.kt
 coroutines/tailOperations/tailInlining.kt
 coroutines/throwOnFailureExecution.kt
-coroutines/unitTypeReturn/coroutineNonLocalReturn.kt
 coroutines/unitTypeReturn/inlineUnitFunction.kt
 coroutines/unitTypeReturn/interfaceDelegation.kt
 coroutines/unsafeTransform.kt
