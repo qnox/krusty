@@ -32,6 +32,8 @@ pub(in crate::resolve) enum ConflictSpace {
     TypeParameters,
     /// The entries of one enum class.
     EnumEntries,
+    /// The properties one class declares, those its primary constructor declares included.
+    MemberProperties,
 }
 
 /// One declaration of a conflicting group.
