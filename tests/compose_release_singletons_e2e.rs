@@ -283,5 +283,5 @@ inline fun Show(n: Int = 7) {
 }
 
 "#;
-    assert_release_matches_kotlinc(krusty::kotlin_version::KotlinVersion::V2_5_0, INLINE);
+    assert_release_matches_kotlinc(krusty::kotlin_version::environment_release(), INLINE);
 }
