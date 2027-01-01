@@ -346,7 +346,7 @@ impl Emitter<'_> {
 
     /// Trailing suspension point of a value block whose preceding statements still run for effect
     /// before that suspension leaves its erased `Object` result directly on the stack.
-    fn erased_block_suspension_tail(&self, mut e: ExprId) -> Option<ExprId> {
+    pub(super) fn erased_block_suspension_tail(&self, mut e: ExprId) -> Option<ExprId> {
         while let IrExpr::Block {
             value: Some(inner), ..
         } = *self.ir.expr(e)
