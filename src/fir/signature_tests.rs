@@ -360,8 +360,10 @@ fn compact_mutable_local_keeps_its_declared_value_beside_assignment_flow() {
 #[test]
 fn valueless_labelled_return_distinguishes_object_name_from_binding_read() {
     let text = "object Token\n\
+                fun <T> id(t: T): T = t\n\
                 fun objectName(b: Boolean) = run { if (b) return@run; Token }\n\
-                fun parameterName(b: Boolean, x: Int) = run { if (b) return@run; x }\n";
+                fun parameterName(b: Boolean, x: Int) = run { if (b) return@run; x }\n\
+                fun localBindingName(b: Boolean) = run { val r = id(1); if (b) return@run; r }\n";
     let sources = [SourceInput::kotlin(text).with_file_stem("ValuelessLabelledReturnBindings")];
     let mut diagnostics = DiagSink::new();
     let file = crate::frontend::parse_source_with_detected_features(text, &mut diagnostics);
@@ -403,7 +405,11 @@ fn valueless_labelled_return_distinguishes_object_name_from_binding_read() {
         graph.expr(tail)
     };
     assert!(matches!(lambda_exit_tail(0), Some(SigExpr::Value(_))));
-    assert!(matches!(lambda_exit_tail(1), Some(SigExpr::BindingRead(_))));
+    assert!(matches!(
+        lambda_exit_tail(1),
+        Some(SigExpr::Parameter { .. })
+    ));
+    assert!(matches!(lambda_exit_tail(2), Some(SigExpr::BindingRead(_))));
 }
 
 #[test]

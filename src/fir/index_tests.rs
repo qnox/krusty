@@ -174,6 +174,8 @@ fn an_interface_reached_through_the_superclass_publishes_no_inherited_default() 
             parameters: Box::new([]),
             parameter_identities: Box::new([]),
             result: crate::types::Ty::Int,
+            overridden_results: Box::default(),
+            collection_barrier: None,
             applied_parameters: Box::new([]),
             applied_result: crate::types::Ty::Int,
             type_parameters: Box::default(),
@@ -213,6 +215,8 @@ fn the_nearest_declaration_of_a_slot_wins_and_names_its_direct_superinterface() 
             parameters: Box::new([]),
             parameter_identities: Box::new([]),
             result: crate::types::Ty::Int,
+            overridden_results: Box::new([crate::types::Ty::Int]),
+            collection_barrier: None,
             applied_parameters: Box::new([]),
             applied_result: crate::types::Ty::Int,
             type_parameters: Box::default(),
@@ -1172,7 +1176,10 @@ fn a_dependency_extension_publishes_its_kotlin_name() {
         };
         let kotlin = realization.callable.name.clone();
         if matches!(kotlin.as_str(), "downTo" | "until") {
-            published.push((kotlin, realization.callable.physical_name().to_string()));
+            published.push((
+                kotlin.to_string(),
+                realization.callable.physical_name().to_string(),
+            ));
         }
     }
     published.sort();
@@ -1500,7 +1507,7 @@ fn dependency_superclass_publishes_its_dispatch_shape() {
             .expect("a dependency member's realization")
             .callable
             .name
-            .clone()
+            .to_string()
     };
     let members = superclass
         .members
