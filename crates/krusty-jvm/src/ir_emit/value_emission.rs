@@ -66,6 +66,9 @@ impl super::Emitter<'_> {
         node: &IrExpr,
         code: &mut CodeBuilder,
     ) {
+        if self.emit_box_inside_inline_result(node, code) {
+            return;
+        }
         // A `Companion` field this class may not read is read through the accessor the plan
         // placed for it.
         if let (Some(context), Some(read)) = (
