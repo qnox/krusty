@@ -11,7 +11,7 @@
 //! declines where it would inherit it rather than name a symbol no object defines.
 
 use super::super::super::super::laid_out_classes::{
-    DependencyImplementation, LaidOutClass, ObjectFunction,
+    DependencyImplementation, InterfaceDefault, LaidOutClass, ObjectFunction,
 };
 use super::super::objects::{constructor_parameters, secondary_constructor_parameters};
 use super::super::*;
@@ -343,6 +343,47 @@ impl FileLowering<'_> {
         Ok(id)
     }
 
+    /// The default bodies of every interface this file declares, which a later file's class
+    /// enters through a `super` call. An interface has no layout, only the members it defines.
+    pub(in super::super) fn interface_default_records(
+        &self,
+    ) -> Vec<(TypeName, HashMap<krusty::fir::CallableId, InterfaceDefault>)> {
+        let mut callables: HashMap<krusty::ir::FunId, krusty::fir::CallableId> = HashMap::default();
+        for (&callable, &function) in &self.ir.checked_callable_functions {
+            callables.insert(function, callable);
+        }
+        let mut records = Vec::new();
+        for (index, class) in self.ir.classes.iter().enumerate() {
+            if !class.is_interface
+                || class.ownership == krusty::ir::ClassOwnership::EarlierUnit
+                || class.is_local_class
+                || class.is_anonymous_object
+                || krusty::backend::is_declared_in_executable_code(self.ir, index as ClassId)
+            {
+                continue;
+            }
+            let mut defaults = HashMap::default();
+            for &function in &class.methods {
+                let (Some(&callable), Some(id)) =
+                    (callables.get(&function), self.functions[function as usize])
+                else {
+                    continue;
+                };
+                if self.ir.functions[function as usize].body.is_none() {
+                    continue;
+                }
+                let parameters =
+                    super::super::super::super::captures::carried_parameters(self.ir, function);
+                let result = self.ir.functions[function as usize].ret;
+                defaults.insert(callable, (self.object_function(id), parameters, result));
+            }
+            if !defaults.is_empty() {
+                records.push((class.fq_name, defaults));
+            }
+        }
+        records
+    }
+
     /// The record of every class a later file extends, as this file laid it out.
     pub(in super::super) fn laid_out_records(
         &mut self,
@@ -457,6 +498,50 @@ impl FileLowering<'_> {
     }
 }
 
+/// The slots a class publishes by declaration identity, planned with its table: what a unit
+/// lowered before the declaring object exists calls a member of the class through.
+pub(in crate::codegen) fn planned_class_slots(
+    model: &ClassModel,
+    class: ClassId,
+    signatures: &krusty::backend::DependencyExportSignatures,
+    callables: &krusty::backend::CheckedBackendCallables,
+) -> Result<PublishedClassSlots, &'static str> {
+    let mut declaration_slots = krusty::fx_hash::HashMap::default();
+    for (key, &slot) in &model.layout(class).slots {
+        let bytes = match key {
+            SlotKey::Any(_) | SlotKey::LexicalGetter { .. } | SlotKey::LexicalSetter { .. } => None,
+            SlotKey::Function(function) => signatures.member_slot_identity(*function),
+            SlotKey::Getter(property) | SlotKey::Setter(property) => {
+                let setter = matches!(key, SlotKey::Setter(_));
+                let declaration = match property {
+                    ResolvedPropertyOverrideTarget::Module(property) => {
+                        signatures.property_declaration(*property)
+                    }
+                    ResolvedPropertyOverrideTarget::External(getter) => {
+                        callables.declaration_identity(*getter)
+                    }
+                };
+                declaration.and_then(|declaration| property_member_identity(declaration, setter))
+            }
+        };
+        if let Some(bytes) = bytes {
+            match declaration_slots.insert(bytes, slot) {
+                Some(previous) if previous != slot => {
+                    return Err("one Native class declaration occupies conflicting published slots")
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let table = &model.laid_out_tables[class as usize];
+    Ok(PublishedClassSlots {
+        count: table.slots,
+        declarations: declaration_slots,
+        function_invokes: table.function_invokes.clone(),
+    })
+}
+
 impl FileLowering<'_> {
     /// Create the Ty-free physical export record for one exact source classifier. The
     /// declaration identities and constructor ordinals are captured while this file's frozen
@@ -476,41 +561,11 @@ impl FileLowering<'_> {
             ObjectFunction::Linked { .. } => Some(function.clone()),
             ObjectFunction::Local(_) => None,
         };
-        let mut declaration_slots = krusty::fx_hash::HashMap::default();
-        for (key, &slot) in &self.model.layout(class).slots {
-            let bytes = match key {
-                SlotKey::Any(_) | SlotKey::LexicalGetter { .. } | SlotKey::LexicalSetter { .. } => {
-                    None
-                }
-                SlotKey::Function(function) => {
-                    self.dependency_signatures.member_slot_identity(*function)
-                }
-                SlotKey::Getter(property) | SlotKey::Setter(property) => {
-                    let setter = matches!(key, SlotKey::Setter(_));
-                    let declaration = match property {
-                        ResolvedPropertyOverrideTarget::Module(property) => {
-                            self.dependency_signatures.property_declaration(*property)
-                        }
-                        ResolvedPropertyOverrideTarget::External(getter) => {
-                            self.callables.declaration_identity(*getter)
-                        }
-                    };
-                    declaration
-                        .and_then(|declaration| property_member_identity(declaration, setter))
-                }
-            };
-            if let Some(bytes) = bytes {
-                match declaration_slots.insert(bytes, slot) {
-                    Some(previous) if previous != slot => {
-                        return Err(
-                            "one Native class declaration occupies conflicting published slots"
-                                .into(),
-                        )
-                    }
-                    _ => {}
-                }
-            }
-        }
+        let slots = self
+            .class_slots
+            .get(&class)
+            .ok_or("an extended class without its planned slots")?
+            .clone();
 
         let mut interfaces = Vec::with_capacity(record.table.interfaces.len());
         for interface in &record.table.interfaces {
@@ -675,11 +730,7 @@ impl FileLowering<'_> {
                 descriptor: record.descriptor.clone(),
                 fields_end: record.fields_end,
                 reference_offsets: record.reference_offsets.clone(),
-                slots: PublishedClassSlots {
-                    count: record.table.slots,
-                    declarations: declaration_slots,
-                    function_invokes: record.table.function_invokes.clone(),
-                },
+                slots,
                 interfaces,
                 interface_entries,
                 vtable,

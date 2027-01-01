@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use crate::libraries::{
     AdjacentDirection, AtomicOperation, CompilerIntrinsic, ExternalCallableKind,
     KlibDeclarationSignature, KlibDependencyCallable, ScalarClass, ScalarComparison,
-    ScalarInstruction, SurrogateHalf,
+    ScalarInstruction, SteadyTimeUnit, SurrogateHalf,
 };
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType};
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
@@ -31,6 +31,7 @@ mod native_memory_access;
 pub(crate) use native_memory_access::is_native_memory_access_ir;
 mod package_facts;
 mod runtime_bindings;
+mod string_runtime;
 pub(crate) use runtime_bindings::{
     is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
 };
@@ -968,6 +969,43 @@ fn wasm_js_code(
     })
 }
 
+/// `getSystemTimeNanos(): Long` in `kotlin.time`.
+fn wall_clock_nanos(
+    placement: crate::libraries::CallablePlacement,
+    declaration: &KotlinFunction,
+) -> Option<KlibIntrinsicShape> {
+    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin/time"))
+        && declaration.receiver.is_none()
+        && declaration.params.is_empty()
+        && exact_type(&declaration.ret, "kotlin/Long"))
+    .then(|| KlibIntrinsicShape {
+        operation: CompilerIntrinsic::WallClockNanos,
+        kind: ExternalCallableKind::TopLevel,
+        receiver: None,
+        params: vec![],
+        ret: Ty::Long,
+    })
+}
+
+/// `getTimeMillis(): Long`, `getTimeMicros()` and `getTimeNanos()` in `kotlin.system`.
+fn steady_time(
+    placement: crate::libraries::CallablePlacement,
+    declaration: &KotlinFunction,
+    unit: SteadyTimeUnit,
+) -> Option<KlibIntrinsicShape> {
+    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin/system"))
+        && declaration.receiver.is_none()
+        && declaration.params.is_empty()
+        && exact_type(&declaration.ret, "kotlin/Long"))
+    .then(|| KlibIntrinsicShape {
+        operation: CompilerIntrinsic::SteadyTime(unit),
+        kind: ExternalCallableKind::TopLevel,
+        receiver: None,
+        params: vec![],
+        ret: Ty::Long,
+    })
+}
+
 /// `intToString(value: Int, radix: Int): String` and its `Long` counterpart in `kotlin.text`.
 fn radix_to_string(
     placement: crate::libraries::CallablePlacement,
@@ -988,65 +1026,6 @@ fn radix_to_string(
         receiver: None,
         params: vec![operand, Ty::Int],
         ret: Ty::obj("kotlin/String"),
-    })
-}
-
-/// `String.unsafeRangeEquals(thisOffset: Int, other: String, otherOffset: Int, length: Int):
-/// Boolean` in `kotlin.text`.
-fn string_range_equals(
-    placement: crate::libraries::CallablePlacement,
-    declaration: &KotlinFunction,
-) -> Option<KlibIntrinsicShape> {
-    let string = Ty::obj("kotlin/String");
-    let [this_offset, other, other_offset, length] = declaration.params.as_slice() else {
-        return None;
-    };
-    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin/text"))
-        && declaration
-            .receiver
-            .as_ref()
-            .is_some_and(|receiver| exact_type(receiver, "kotlin/String"))
-        && semantic_type(this_offset) == Some(Ty::Int)
-        && exact_type(other, "kotlin/String")
-        && semantic_type(other_offset) == Some(Ty::Int)
-        && semantic_type(length) == Some(Ty::Int)
-        && exact_type(&declaration.ret, "kotlin/Boolean"))
-    .then(|| KlibIntrinsicShape {
-        operation: CompilerIntrinsic::StringRangeEquals,
-        kind: ExternalCallableKind::Extension,
-        receiver: Some(string),
-        params: vec![string, Ty::Int, string, Ty::Int, Ty::Int],
-        ret: Ty::Boolean,
-    })
-}
-
-/// `String.nativeIndexOf(sought, fromIndex: Int): Int` and `String.nativeLastIndexOf(sought,
-/// fromIndex: Int): Int` in `kotlin.text`, where `sought` is a `String` or a `Char`.
-fn string_index_of(
-    placement: crate::libraries::CallablePlacement,
-    declaration: &KotlinFunction,
-    sought: Ty,
-    sought_name: &str,
-    last: bool,
-) -> Option<KlibIntrinsicShape> {
-    let string = Ty::obj("kotlin/String");
-    let [value, from] = declaration.params.as_slice() else {
-        return None;
-    };
-    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin/text"))
-        && declaration
-            .receiver
-            .as_ref()
-            .is_some_and(|receiver| exact_type(receiver, "kotlin/String"))
-        && exact_type(value, sought_name)
-        && semantic_type(from) == Some(Ty::Int)
-        && exact_type(&declaration.ret, "kotlin/Int"))
-    .then(|| KlibIntrinsicShape {
-        operation: CompilerIntrinsic::StringIndexOf { sought, last },
-        kind: ExternalCallableKind::Extension,
-        receiver: Some(string),
-        params: vec![string, sought, Ty::Int],
-        ret: Ty::Int,
     })
 }
 
@@ -1304,15 +1283,28 @@ fn native(
             entry if unchecked_array_elements::is_entry(entry) => {
                 return unchecked_array_elements::authenticate(entry, placement, declaration)
             }
+            "Kotlin_system_getSteadyTimeMillis" => {
+                return steady_time(placement, declaration, SteadyTimeUnit::Millis)
+            }
+            "Kotlin_system_getSteadyTimeMicros" => {
+                return steady_time(placement, declaration, SteadyTimeUnit::Micros)
+            }
+            "Kotlin_system_getSteadyTimeNanos" => {
+                return steady_time(placement, declaration, SteadyTimeUnit::Nanos)
+            }
+            "Kotlin_system_getSystemTimeNanos" => return wall_clock_nanos(placement, declaration),
             "Kotlin_Int_toStringRadix" => return radix_to_string(placement, declaration, Ty::Int),
             "Kotlin_Long_toStringRadix" => {
                 return radix_to_string(placement, declaration, Ty::Long)
             }
             "Kotlin_String_unsafeRangeEquals" => {
-                return string_range_equals(placement, declaration)
+                return string_runtime::string_range_equals(placement, declaration)
+            }
+            "Kotlin_String_replace" => {
+                return string_runtime::string_replace_char(placement, declaration)
             }
             "Kotlin_String_indexOfString" => {
-                return string_index_of(
+                return string_runtime::string_index_of(
                     placement,
                     declaration,
                     Ty::obj("kotlin/String"),
@@ -1321,10 +1313,22 @@ fn native(
                 )
             }
             "Kotlin_String_indexOfChar" => {
-                return string_index_of(placement, declaration, Ty::Char, "kotlin/Char", false)
+                return string_runtime::string_index_of(
+                    placement,
+                    declaration,
+                    Ty::Char,
+                    "kotlin/Char",
+                    false,
+                )
             }
             "Kotlin_String_lastIndexOfChar" => {
-                return string_index_of(placement, declaration, Ty::Char, "kotlin/Char", true)
+                return string_runtime::string_index_of(
+                    placement,
+                    declaration,
+                    Ty::Char,
+                    "kotlin/Char",
+                    true,
+                )
             }
             _ => return None,
         };

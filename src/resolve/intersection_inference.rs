@@ -8,6 +8,7 @@
 use super::*;
 use crate::types::TyKind;
 
+pub(in crate::resolve) mod reduction;
 mod sam_arguments;
 pub(in crate::resolve) use sam_arguments::completed;
 
@@ -74,6 +75,17 @@ impl SelectedGenericCall {
             .iter()
             .all(Option::is_some)
             .then_some(&self.arguments)
+    }
+
+    /// Approximate the solver-local captures a substitution still mentions, by the rule the call's
+    /// own result follows (see `Checker::approximate_selected_call_results`): kotlinc records the
+    /// approximated type as the call's type argument, so the argument and the result agree.
+    pub(super) fn approximate_captures(&mut self, approximate: &dyn Fn(Ty) -> Ty) {
+        for argument in self.arguments.iter_mut().flatten() {
+            if argument.mentions_capture() {
+                *argument = approximate(*argument);
+            }
+        }
     }
 
     pub(crate) fn materialized_arguments(&self) -> impl Iterator<Item = (usize, Ty)> + '_ {
@@ -547,7 +559,7 @@ impl Checker<'_> {
         }
         drop(signature);
         CallableCandidateSelection::Selected(Box::new(SelectedCallable {
-            call_site_params: info.callable.params.clone(),
+            call_site_params: info.callable.params.to_vec(),
             info,
             bindings,
             intersection_bindings,
@@ -997,6 +1009,7 @@ impl Checker<'_> {
     /// its denotable primary before an outer `if`, `when`, elvis, or `try` joins it again.
     pub(super) fn publish_conditional_intersection(
         &mut self,
+        scope: &CheckerScope<'_>,
         expression: ExprId,
         edges: impl IntoIterator<Item = (ExprId, Ty)>,
         selected_result: Ty,
@@ -1017,7 +1030,13 @@ impl Checker<'_> {
                     through_flexible |= fact.through_flexible;
                     fact.parts
                 } else {
-                    vec![ty]
+                    // A smart cast to an unrelated type leaves the value both types.
+                    let flow = self.explicit_receiver_intersection(scope, value);
+                    if flow.len() > 1 && flow.contains(&ty) {
+                        flow
+                    } else {
+                        vec![ty]
+                    }
                 }
             })
             .collect::<Vec<_>>();

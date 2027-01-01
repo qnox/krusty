@@ -24,7 +24,9 @@ pub(crate) use bound_inner_constructors::bound_inner_constructor_candidates;
 pub(crate) use bound_inner_constructors::BoundInnerConstructorContext;
 
 use super::{
-    classifier_bindings, projected_supertypes,
+    classifier_bindings,
+    member_specialization::override_types_equivalent,
+    projected_supertypes,
     qualified_classifiers::{direct_nested_classifier_suffix, UnresolvedSegment},
     resolution_subtype, specialize_call_sig, specialize_callable, specialize_member_type,
     ty_subst_keep_unbound, PropertyAccess, TypePosition,
@@ -79,9 +81,7 @@ pub(crate) fn override_parameter_types_match(
                     inherited_formals,
                 );
                 inherited == implementation
-                    || resolution_subtype(source, inherited, implementation)
-                        && resolution_subtype(source, implementation, inherited)
-                        && crate::assignable::parameter_faces_agree(inherited, implementation)
+                    || override_types_equivalent(source, inherited, implementation)
             })
 }
 
@@ -506,14 +506,8 @@ pub(crate) fn specialize_member_function(
         }
         FnKind::TopLevel => {}
     }
-    let declared_result = function
-        .generic_sig
-        .as_ref()
-        .map_or(function.callable.ret, |signature| signature.ret);
-    function
-        .callable
-        .enhanced_result
-        .specialize(receiver.kotlin_class_internal(), declared_result);
+    let declared_result =
+        super::member_specialization::specialize_declared_result(function, receiver);
     if let TyKind::PlatformNullable(rigid) = declared_result.kind() {
         result_enhancement::publish_flexible_result(
             &mut function.call_sig.result_enhancement,
@@ -2663,7 +2657,7 @@ mod tests {
         non_suspend.default_values = vec![Some(crate::libraries::DefaultValue::Int(1))];
         let mut suspend_override =
             suspend_candidate("dep/Derived", 0, false, Some(1), Some(Ty::String));
-        suspend_override.callable.params = vec![Ty::Int];
+        suspend_override.callable.params = vec![Ty::Int].into();
         suspend_override.callable.declared_ret = Some(Ty::String);
 
         let mut functions = FunctionSet {

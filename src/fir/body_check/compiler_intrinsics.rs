@@ -38,6 +38,7 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         CompilerIntrinsic::PrimitiveUnsignedShiftRight => FirBinaryOperation::UnsignedShiftRight,
         CompilerIntrinsic::ArrayFactory(_)
         | CompilerIntrinsic::ListStorageConstruction(_)
+        | CompilerIntrinsic::IterableToList
         | CompilerIntrinsic::ThrowableConstructor { .. }
         | CompilerIntrinsic::ThrowableMessage
         | CompilerIntrinsic::ThrowableCause
@@ -53,8 +54,11 @@ pub(super) fn binary_operation(intrinsic: CompilerIntrinsic) -> Option<FirBinary
         | CompilerIntrinsic::CountOneBits { .. }
         | CompilerIntrinsic::CharIsSurrogate(_)
         | CompilerIntrinsic::RadixToString { .. }
+        | CompilerIntrinsic::SteadyTime(_)
+        | CompilerIntrinsic::WallClockNanos
         | CompilerIntrinsic::StringRangeEquals
         | CompilerIntrinsic::StringIndexOf { .. }
+        | CompilerIntrinsic::StringReplaceChar
         | CompilerIntrinsic::ArrayCopy { .. }
         | CompilerIntrinsic::UncheckedArrayGet { .. }
         | CompilerIntrinsic::UncheckedArraySet { .. }

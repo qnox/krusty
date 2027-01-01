@@ -196,6 +196,7 @@ impl ExistingLibrary {
                 supertype_templates: Vec::new(),
                 constructors: Vec::new(),
                 hidden_member_properties: Default::default(),
+                hidden_constructors: Vec::new(),
                 hidden_deprecated_callables: Default::default(),
                 declared_callables: declared_callables.into(),
                 declared_callable_order: Vec::new(),
@@ -349,8 +350,8 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
         let mut lambda_receiver_params = vec![false; value_params.len()];
         *lambda_receiver_params.last_mut().unwrap() = true;
         function.call_sig = CallSig {
-            lambda_param_types,
-            lambda_receivers,
+            lambda_param_types: lambda_param_types.into(),
+            lambda_receivers: lambda_receivers.into(),
             lambda_receiver_params: lambda_receiver_params.into(),
             required: value_params.len(),
             ..CallSig::default()
@@ -1984,7 +1985,7 @@ fn frontend_keeps_nullability_distinct_overloads_after_actualization() {
         |_, _| {},
         &mut diagnostics,
     );
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
 
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);

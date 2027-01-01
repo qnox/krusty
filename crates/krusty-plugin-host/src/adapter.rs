@@ -15,8 +15,13 @@ use crate::install;
 use crate::provision::{HostRuntime, COMPILER_MIN_JAVA};
 
 /// The adapter's sources every compiler builds, by file name.
-const SOURCES: [(&str, &str); 7] = [
+const SOURCES: [(&str, &str); 10] = [
+    (
+        "FirAnnotations.kt",
+        include_str!("../adapter/FirAnnotations.kt"),
+    ),
     ("FirHeaders.kt", include_str!("../adapter/FirHeaders.kt")),
+    ("FirGenerate.kt", include_str!("../adapter/FirGenerate.kt")),
     ("Host.kt", include_str!("../adapter/Host.kt")),
     ("ModuleIr.kt", include_str!("../adapter/ModuleIr.kt")),
     (
@@ -26,6 +31,10 @@ const SOURCES: [(&str, &str); 7] = [
     (
         "ScriptDefinitions.kt",
         include_str!("../adapter/ScriptDefinitions.kt"),
+    ),
+    (
+        "PluginClassLoader.kt",
+        include_str!("../adapter/PluginClassLoader.kt"),
     ),
     ("Session.kt", include_str!("../adapter/Session.kt")),
     ("Wire.kt", include_str!("../adapter/Wire.kt")),
@@ -213,11 +222,14 @@ mod tests {
             assert_eq!(
                 names,
                 [
+                    "FirAnnotations.kt",
                     "FirHeaders.kt",
+                    "FirGenerate.kt",
                     "Host.kt",
                     "ModuleIr.kt",
                     "ModuleOutput.kt",
                     "ScriptDefinitions.kt",
+                    "PluginClassLoader.kt",
                     "Session.kt",
                     "Wire.kt",
                     "IrFiles.kt"
