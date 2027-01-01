@@ -147,8 +147,7 @@ fn rewrite(
         dead_code_removed,
     )?;
     changed |= folds.folded;
-    let mut analyzed = method.clone();
-    analyzed.nodes = body.list.to_nodes();
+    let analyzed = method.with_nodes(body.list.to_nodes());
     let found = temporary_values::temporaries(&analyzed, owned)?;
     let instructions = body.instructions();
     let temporaries = found
@@ -170,8 +169,7 @@ fn rewrite(
 
 /// The one rule kotlinc's marked bodies show: see [`copy_forwarding`].
 fn forward_copies(body: &mut Body, method: &MethodNode, owned: &Range<u16>) -> Option<Elimination> {
-    let mut analyzed = method.clone();
-    analyzed.nodes = body.list.to_nodes();
+    let analyzed = method.with_nodes(body.list.to_nodes());
     let found = temporary_values::temporaries(&analyzed, owned)?;
     let instructions = body.instructions();
     let temporaries: Vec<_> = found
