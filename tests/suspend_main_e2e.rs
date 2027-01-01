@@ -154,3 +154,71 @@ fn a_launcher_is_numbered_after_the_continuations_of_every_overload() {
         "OK\n"
     );
 }
+
+/// The launcher class is listed ahead of the classes the functions named `main` write, though the
+/// facade's code meets them first, and behind their continuation classes.
+const LISTED: &str = r#"suspend fun helper() {}
+fun take(f: (Any) -> Unit) = f("K")
+
+suspend fun main() {
+    val first: suspend () -> Unit = { helper() }
+    helper()
+    first()
+    take(::println)
+}
+"#;
+
+#[test]
+fn the_launcher_is_listed_after_continuations_and_ahead_of_mains_other_classes() {
+    common::assert_classes_identical_to_kotlinc("Listed", LISTED, &["ListedKt"]);
+    assert_eq!(launch("Listed", LISTED, "ListedKt", &[]), "K\n");
+}
+
+/// Two functions named `main`: the continuation class of one and the launcher class stand ahead of
+/// the objects both declare.
+const TWO_MAINS: &str = r#"suspend fun helper() {}
+
+suspend fun main() {
+    val first = object : Runnable {
+        override fun run() {}
+    }
+    first.run()
+    helper()
+}
+
+suspend fun main(text: String) {
+    val second = object : Runnable {
+        override fun run() {}
+    }
+    helper()
+    second.run()
+}
+"#;
+
+/// Without a launcher too: the continuation classes of one name come first.
+const TWO_NAMESAKES: &str = r#"suspend fun helper() {}
+
+suspend fun work() {
+    val first: suspend () -> Unit = { helper() }
+    first()
+}
+
+suspend fun work(text: String) {
+    val second = object : Runnable {
+        override fun run() {}
+    }
+    helper()
+    second.run()
+}
+"#;
+
+#[test]
+fn the_launcher_is_listed_ahead_of_the_objects_of_every_main() {
+    common::assert_classes_identical_to_kotlinc("Twice", TWO_MAINS, &["TwiceKt"]);
+    assert_eq!(launch("Twice", TWO_MAINS, "TwiceKt", &[]), "");
+}
+
+#[test]
+fn continuation_classes_of_one_name_are_listed_ahead_of_its_other_classes() {
+    common::assert_classes_identical_to_kotlinc("Namesakes", TWO_NAMESAKES, &["NamesakesKt"]);
+}

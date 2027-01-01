@@ -8,7 +8,9 @@ use krusty::fx_hash::{HashMap, HashSet};
 use std::rc::Rc;
 
 use krusty::ir::{IrClass, IrFile};
-use krusty::jvm::classfile::{ClassWriter, DeclarationPaths, InnerClassSpec, TableOrders};
+use krusty::jvm::classfile::{
+    ClassWriter, DeclarationPaths, InnerClassSpec, LeadingRows, TableOrders,
+};
 use krusty::types::{type_name, ClassifierDeclarationName, TypeName};
 
 /// The complete ordered candidate list for one IR file. Every class writer receives the same list;
@@ -36,6 +38,8 @@ pub(super) struct InnerClasses {
     independent_capture_holders: Rc<HashMap<String, HashSet<String>>>,
     /// The table orders the file's writers share.
     orders: Rc<TableOrders>,
+    /// The rows that lead their qualified name in every table of the file.
+    leading: Rc<LeadingRows>,
 }
 
 impl InnerClasses {
@@ -328,6 +332,14 @@ impl InnerClasses {
                 format!("{}.main.<no name provided>", facade.replace('/', ".")),
             );
         }
+        let leading = Rc::new(LeadingRows {
+            continuations: ir
+                .jvm_continuation_functions
+                .keys()
+                .map(|&class| ir.classes[class as usize].fq_name())
+                .collect(),
+            launcher: launcher.as_ref().map(|launcher| launcher.class.clone()),
+        });
         let mut declaring = HashMap::default();
         if let Some(launcher) = launcher {
             declaring.insert(launcher.class, facade.to_string());
@@ -368,6 +380,7 @@ impl InnerClasses {
             reference_only_declared: Rc::new(reference_only_declared),
             enclosures,
             source_orders: Rc::new(source_orders),
+            leading,
             call_sites: Rc::new(call_site_regenerated_lambdas(ir)),
             copied_inline_holders: Rc::new(copied_inline_capture_holders(ir, facade, lambda_modes)),
             independent_capture_holders: Rc::new(independent_capture_holders(
@@ -394,6 +407,7 @@ impl InnerClasses {
         writer.set_declaring_classes(self.declaring.clone());
         writer.set_reference_only_declared(self.reference_only_declared.clone());
         writer.set_declaration_source_orders(self.source_orders.clone());
+        writer.set_leading_rows(self.leading.clone());
         writer.set_call_site_classes(self.call_sites.clone());
         writer.set_copied_inline_capture_holders(
             self.copied_inline_holders.clone(),
