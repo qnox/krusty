@@ -449,7 +449,6 @@ impl Checker<'_> {
                         capture.source,
                         AnonymousObjectCaptureSource::LexicalValue
                             | AnonymousObjectCaptureSource::ClassStorage(_)
-                            | AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. }
                     ) && capture.storage_ty.is_none()
                     {
                         let Some(owner) = body_class_declaration

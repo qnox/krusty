@@ -115,6 +115,22 @@ pub(super) enum CalleeDeclaration<'p> {
 }
 
 impl<'p> CalleeDeclaration<'p> {
+    /// The type variables the callee declares itself, when its generic signature is known.
+    pub(super) fn own_formals(self) -> Option<&'p [crate::types::TyParamName]> {
+        match self {
+            Self::Function(function) => function
+                .callable
+                .generic_sig
+                .as_ref()
+                .map(|signature| signature.formals.as_slice()),
+            Self::Member { member, .. } | Self::Constructor(member) => member
+                .generic_sig
+                .as_ref()
+                .map(|signature| signature.formals.as_slice()),
+            Self::Signature(_) => None,
+        }
+    }
+
     pub(super) fn member(name: &'p str, member: &'p crate::libraries::LibraryMember) -> Self {
         Self::Member { name, member }
     }
@@ -172,6 +188,14 @@ struct SelectedArgumentSource {
     declared_type: Option<Ty>,
     intersection: Option<super::intersection_inference::InferredIntersection>,
     actual: Ty,
+}
+
+/// The value parameters of a selected subscript operator, as this call applied them, with the
+/// signature that declares them.
+pub(super) struct IndexedOperatorParameters<'a> {
+    pub(super) params: &'a [Ty],
+    pub(super) vararg: Option<usize>,
+    pub(super) signature: Option<&'a crate::libraries::GenericSig>,
 }
 
 impl Checker<'_> {
@@ -719,6 +743,9 @@ impl Checker<'_> {
             source_declared_type,
             source_intersection,
         } = input;
+        if let Some(formals) = callee.own_formals() {
+            self.record_reference_own_formals(argument, formals);
+        }
         self.expect_call_arg_labeled(
             scope,
             ParameterTypeExpectation {
@@ -844,6 +871,43 @@ impl Checker<'_> {
                 reopened_solutions: crate::symbol_resolver::GSigBinds::default(),
             },
         );
+        true
+    }
+
+    pub(super) fn expect_indexed_operator_params(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parameters: IndexedOperatorParameters<'_>,
+        set: bool,
+        args: &[ExprId],
+        arg_tys: &[Ty],
+    ) -> bool {
+        let IndexedOperatorParameters {
+            params,
+            vararg: vararg_index,
+            signature,
+        } = parameters;
+        let Some(parameters) =
+            indexed_operator_argument_parameters(params, vararg_index, arg_tys.len(), set)
+        else {
+            return false;
+        };
+        for (source, parameter) in parameters.into_iter().enumerate() {
+            let element = |ty: Ty| match vararg_index == Some(parameter) {
+                true => ty.array_read_elem().unwrap_or(ty),
+                false => ty,
+            };
+            let expected = element(params[parameter]);
+            let declared = super::platform_value_narrowing::declared_operator_parameter(
+                signature,
+                params.len(),
+                parameter,
+            )
+            .map_or(expected, element);
+            let expectation = ParameterTypeExpectation::new(expected, declared);
+            let (argument, actual) = (args[source], arg_tys[source]);
+            self.expect_call_arg_labeled(scope, expectation, argument, actual, false, None);
+        }
         true
     }
 

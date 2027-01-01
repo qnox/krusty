@@ -387,6 +387,7 @@ impl Body<'_> {
         receiver: u32,
         index: u32,
         element_null_is_class_cast: bool,
+        check: IrIndexCheck,
     ) -> Result<(), Unsupported> {
         let (array, form, stored) = self.array_operand(receiver)?;
         let element = array
@@ -395,7 +396,9 @@ impl Body<'_> {
             .ok_or_else(|| "an array with no readable element type".to_string())?;
         let (object, offset) = self.slot_operands(receiver, array, form, index)?;
         let storage = self.array_backing(form, object);
-        self.check_slot(storage, offset)?;
+        if check == IrIndexCheck::Required {
+            self.check_slot(storage, offset)?;
+        }
         self.code
             .local_get(storage)
             .ref_as_non_null()
@@ -426,6 +429,7 @@ impl Body<'_> {
         receiver: u32,
         index: u32,
         value: u32,
+        check: IrIndexCheck,
     ) -> Result<(), Unsupported> {
         let (array, form, stored) = self.array_operand(receiver)?;
         let (object, offset) = self.slot_operands(receiver, array, form, index)?;
@@ -435,7 +439,9 @@ impl Body<'_> {
         self.value(value, stored)?;
         self.code.local_set(element);
         let storage = self.array_backing(form, object);
-        self.check_slot(storage, offset)?;
+        if check == IrIndexCheck::Required {
+            self.check_slot(storage, offset)?;
+        }
         self.code
             .local_get(storage)
             .ref_as_non_null()
