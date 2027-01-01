@@ -1652,6 +1652,7 @@ impl Checker<'_> {
                             scope,
                             &NarrowPath::root_only(PathRoot::Value(local.flow_identity)),
                         )
+                        .or_else(|| scope.local_narrowings().get(&capture.name).copied())
                         .unwrap_or(local.ty)
                     })
                 }
