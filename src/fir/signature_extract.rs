@@ -99,27 +99,12 @@ enum CompactLexicalType {
     Classifier(DeclarationId),
 }
 
-/// Whether the value of the lambda body `body` is a plain name read.
-fn reads_binding(file: &File, body: ExprId) -> bool {
-    match file.expr(body) {
-        Expr::Block {
-            trailing: Some(value),
-            ..
-        } => reads_binding(file, *value),
-        Expr::Name(_) => true,
-        _ => false,
-    }
-}
-
 #[derive(Default)]
 struct CompactLambdaReturnScope {
     label: Option<Box<str>>,
     values: Vec<SigExprId>,
     /// A `return@label` without a value leaves the lambda, which then returns `Unit`.
     valueless: bool,
-    /// The last value reads a binding, whose type was settled where it was declared. The compact
-    /// graph shares the binding's initializer node, so this is recorded from the source.
-    reads_last_value: bool,
 }
 
 /// Arguments of one source member call recorded in the compact signature graph.
@@ -202,11 +187,7 @@ impl SignatureConstraintExtractor {
             let mut effects = vec![result];
             effects.extend(returns.values);
             let effects = self.graph.add_operands(effects);
-            let result = if returns.reads_last_value {
-                self.known(Ty::Unit)
-            } else {
-                self.graph.add_expr(SigExpr::ExitUnit(result))
-            };
+            let result = self.graph.add_expr(SigExpr::ExitUnit(result));
             return self.graph.add_expr(SigExpr::Sequence { effects, result });
         }
         let mut values = returns.values;
@@ -540,6 +521,13 @@ impl SignatureConstraintExtractor {
     fn known(&mut self, ty: Ty) -> SigExprId {
         let ty = ResolvedTy::new(ty).expect("a built-in signature leaf must be publishable");
         self.graph.add_expr(SigExpr::Known(ty))
+    }
+
+    fn lexical_binding_read(&mut self, value: SigExprId) -> SigExprId {
+        match self.graph.expr(value) {
+            Some(SigExpr::BindingRead(_) | SigExpr::MutableLocalFlow { .. }) => value,
+            _ => self.graph.add_expr(SigExpr::BindingRead(value)),
+        }
     }
 
     fn lexical_receivers(&self) -> Vec<SigExprId> {
@@ -928,13 +916,13 @@ impl SignatureConstraintExtractor {
             }
             Expr::Name(spelling) => {
                 if let Some(binding) = self.resolved_name_bindings.get(&expression) {
-                    if let Some(value) = self
+                    if let Some(&value) = self
                         .lexical_values
                         .get(binding.scope)
                         .and_then(|values| values.get(binding.name.as_ref()))
                         .filter(|value| !self.narrowing_hidden_by_receiver(binding.scope, **value))
                     {
-                        return Ok(*value);
+                        return Ok(self.lexical_binding_read(value));
                     }
                 }
                 if let Some((binding_scope, value)) = self.lexical_value(spelling) {
@@ -945,7 +933,7 @@ impl SignatureConstraintExtractor {
                             name: spelling.clone().into(),
                         },
                     );
-                    return Ok(value);
+                    return Ok(self.lexical_binding_read(value));
                 }
                 let spelling = self.graph.intern_name(spelling);
                 let selection = self.graph.add_value_selection(DeferredValueSelection {
@@ -2284,7 +2272,6 @@ impl SignatureConstraintExtractor {
                 label: return_label.clone(),
                 values: Vec::new(),
                 valueless: false,
-                reads_last_value: reads_binding(file, *body),
             });
             let result = self.expression(file, *body, scope, origin);
             let returns = self
@@ -2328,7 +2315,6 @@ impl SignatureConstraintExtractor {
             label: return_label,
             values: Vec::new(),
             valueless: false,
-            reads_last_value: reads_binding(file, *body),
         });
         let result = self.expression(file, *body, scope, origin);
         let returns = self

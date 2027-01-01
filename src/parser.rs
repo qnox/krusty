@@ -326,9 +326,7 @@ fn hoist_local_classes(file: &mut File) {
                         );
                     }
                 }
-                // An enum entry's anonymous subclass is a real lexical classifier scope even though
-                // it has no standalone `Decl`. Preserve both its naming path and its exact classifier
-                // owner so a hoisted local class can see entry-local nested declarations.
+                // An entry's arguments are evaluated on its body classifier's lexical scope.
                 for entry in &c.enum_entries {
                     let entry_scope = format!("{}.{}", c.name, entry.name);
                     for expression in entry.args.iter().copied() {
@@ -340,52 +338,6 @@ fn hoist_local_classes(file: &mut File) {
                             Some(declaration),
                             &mut owners,
                         );
-                    }
-                    for method in file.enum_entry_methods(entry) {
-                        for default in method
-                            .params
-                            .iter()
-                            .filter_map(|parameter| parameter.default)
-                        {
-                            record(
-                                file,
-                                &FunBody::Expr(default),
-                                format!("{entry_scope}.{}", method.name),
-                                Some(entry_scope.clone()),
-                                Some(declaration),
-                                &mut owners,
-                            );
-                        }
-                        record(
-                            file,
-                            &method.body,
-                            format!("{entry_scope}.{}", method.name),
-                            Some(entry_scope.clone()),
-                            Some(declaration),
-                            &mut owners,
-                        );
-                    }
-                    for property in file.enum_entry_properties(entry) {
-                        record_property(
-                            file,
-                            property,
-                            entry_scope.clone(),
-                            Some(entry_scope.clone()),
-                            Some(declaration),
-                            &mut owners,
-                        );
-                    }
-                    for step in file.enum_entry_init_order(entry) {
-                        if let crate::ast::ClassInit::Block(body) = step {
-                            record(
-                                file,
-                                &FunBody::Block(*body),
-                                entry_scope.clone(),
-                                Some(entry_scope.clone()),
-                                Some(declaration),
-                                &mut owners,
-                            );
-                        }
                     }
                 }
             }
@@ -2119,7 +2071,7 @@ impl<'a> Parser<'a> {
         // one. Other classifier kinds ignore an inapplicable `inner` modifier rather than acquiring
         // class-only capture metadata.
         if is_inner && supports_inner && enclosing_instance_exists {
-            nested.inner_of = Some(outer.to_string());
+            self.attach_inner_class(&mut nested, outer);
         }
         self.register_hoisted_nested_classifier(outer, start, nested, modifiers);
         true

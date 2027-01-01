@@ -170,6 +170,10 @@ pub enum SigExpr {
     /// The result of a lambda a valueless `return@label` leaves: `Unit`, unless the last value
     /// `0` is still open, which then joins that `Unit`.
     ExitUnit(SigExprId),
+    /// A read of a lexical binding (`val`/`var`, parameter, receiver) whose type was already
+    /// settled where it was declared, distinct from evaluating its initializer directly in the
+    /// enclosing result position.
+    BindingRead(SigExprId),
     Nullable(SigExprId),
     NonNullable(SigExprId),
     /// The value of a not-null operator (`!!`, the left of `?:`, the receiver of `?.`): narrowing
@@ -345,6 +349,7 @@ impl SignatureGraph {
                     | SigExpr::NonNullable(value)
                     | SigExpr::NotNullOperator(value)
                     | SigExpr::ExitUnit(value)
+                    | SigExpr::BindingRead(value)
                     | SigExpr::Substitute { base: value, .. },
                 ) => pending.push(value),
                 Some(SigExpr::ContractNarrowed { value, call, .. }) => {

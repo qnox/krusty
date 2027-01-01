@@ -10,11 +10,12 @@ mod callable_availability;
 mod catalog_presence;
 mod class_application_headers;
 mod classfile_member_facts;
-mod collection_barrier_role;
-use collection_barrier_role::collection_barrier_role;
 mod classifier_facet;
 mod classifier_facts;
+mod collection_barrier_role;
 pub(crate) use classfile_member_facts::inherited_by_delegation;
+#[cfg(test)]
+use collection_barrier_role::declared_collection_barrier_role;
 mod classpath_annotation_classes;
 mod collection_canonicalization;
 mod declaration_headers;
@@ -1398,6 +1399,7 @@ impl JvmLibraries {
                                 name: &m.name,
                                 descriptor: &m.descriptor,
                                 parameter_nullability: &m.parameter_nullability,
+                                return_nullability: m.return_nullability,
                             },
                             &mut member,
                         )

@@ -38,6 +38,10 @@ fun statement(s: Boolean) = il { if (s) return@il; id("x"); }
 fun plain(s: Boolean) = il { if (s) return@il; 5 }
 fun declared(s: Boolean): Unit = il { if (s) return@il; id(1) }
 
+object Token
+fun objectName(b: Boolean) = run { if (b) return@run; Token }
+fun parameterName(b: Boolean, x: Int) = run { if (b) return@run; x }
+
 fun box(): String {
     for (s in listOf(true, false)) {
         val joined: List<Any?> = listOf(
@@ -57,6 +61,8 @@ fun box(): String {
         statement(s)
         plain(s)
         declared(s)
+        objectName(s)
+        parameterName(s, 1)
     }
     return "OK"
 }

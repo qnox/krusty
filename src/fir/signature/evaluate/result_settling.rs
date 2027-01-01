@@ -58,6 +58,7 @@ fn settling<S: SignatureSemantics>(
     match graph.expr(expression) {
         Some(SigExpr::IntegerLiteral(_)) => Settling::IntegerLiteral,
         Some(SigExpr::Function { .. } | SigExpr::ContextualFunction { .. }) => Settling::Lambda,
+        Some(SigExpr::BindingRead(_) | SigExpr::MutableLocalFlow { .. }) => Settling::Settled,
         Some(SigExpr::Call {
             target, arguments, ..
         }) => graph
