@@ -12,8 +12,8 @@ pub enum FirSourceForm {
     /// field.
     DeclarationRead,
     /// A `FirExprKind::Constant` holding a call the checker evaluated over a constant receiver
-    /// (`trimIndent`, `trimMargin`); kotlinc folds it only after its frontend, so it is not a
-    /// constant expression to the frontend.
+    /// (`trimIndent`, `trimMargin`) or the name a `name` read of a reference reads; kotlinc folds
+    /// it only after its frontend, so it is not a constant expression to the frontend.
     FoldedCall,
     /// An operation source wrote as an explicit call (`"a".plus("b")`, `1.unaryPlus()`) that checks
     /// to the same FIR as its operator form. kotlinc's parser merges a `+` of string literals

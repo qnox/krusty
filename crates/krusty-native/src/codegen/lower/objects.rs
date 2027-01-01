@@ -308,17 +308,14 @@ impl<'a> FileLowering<'a> {
                 linkable_symbol.zip(self.dependency_signatures.classifier(class).cloned());
             let published_descriptor =
                 published_descriptor.map(|(symbol, identity)| (identity, symbol));
+            // A `Unit` parameter is passed the `Unit` instance in a reference slot.
             let params: Vec<Ty> = std::iter::once(any())
-                .chain(constructor_parameters(self.ir, class))
+                .chain(
+                    constructor_parameters(self.ir, class)
+                        .into_iter()
+                        .map(super::parameter_slot),
+                )
                 .collect();
-            for argument in &params[1..] {
-                if self.carrier(*argument) == Carrier::Void {
-                    return Err(declined!(
-                        "a `Unit` constructor parameter of `{}`",
-                        self.ir.classes[class as usize].fq_name()
-                    ));
-                }
-            }
             let constructor = self.ir.classes[class as usize]
                 .has_primary_ctor
                 .then(|| {
@@ -1482,20 +1479,7 @@ impl<'a> FileLowering<'a> {
                         (rendered, cause)
                     }
                 };
-                // BOTH are written, the `null` cause included: an unwritten field is whatever the
-                // allocation left there, and the collector traces this one.
-                body.builder.ins().store(
-                    trusted(),
-                    message,
-                    this,
-                    model::EXTERNAL_BASE_FIELD_OFFSET as i32,
-                );
-                body.builder.ins().store(
-                    trusted(),
-                    cause,
-                    this,
-                    model::THROWABLE_CAUSE_OFFSET as i32,
-                );
+                body.write_throwable_base(this, message, cause)?;
             }
             // The prefix parameters that BACK a field, written after the base's constructor has
             // run — the same place the primary writes its own parameter-backed fields. A field
@@ -1888,20 +1872,7 @@ impl<'a> FileLowering<'a> {
                         (rendered, cause)
                     }
                 };
-                // BOTH are written, the `null` cause included: an unwritten field is whatever the
-                // allocation left there, and the collector traces this one.
-                body.builder.ins().store(
-                    trusted(),
-                    message,
-                    this,
-                    model::EXTERNAL_BASE_FIELD_OFFSET as i32,
-                );
-                body.builder.ins().store(
-                    trusted(),
-                    cause,
-                    this,
-                    model::THROWABLE_CAUSE_OFFSET as i32,
-                );
+                body.write_throwable_base(this, message, cause)?;
             }
             if !declaration.explicit_param_stores {
                 let mut next_field = 0;
@@ -1977,7 +1948,7 @@ impl<'a> FileLowering<'a> {
         // and its own flag keeps that second call from starting the enum again.
         let enclosing_enum = owner
             .and_then(|owner| self.ir.enum_initializers().get(&owner))
-            .and_then(|&initializer| self.functions[initializer as usize]);
+            .and_then(|initializer| self.functions[initializer.function as usize]);
         let activate_owner = owner.filter(|&owner| {
             let declaration = &self.ir.classes[owner as usize];
             !model::is_enum(declaration)
@@ -1993,6 +1964,7 @@ impl<'a> FileLowering<'a> {
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            let retry = body.retry_point();
             if let Some(owner) = owner {
                 body.check_failed_class_initialization(owner)?;
             }
@@ -2033,61 +2005,79 @@ impl<'a> FileLowering<'a> {
             }
             let construct = body.builder.create_block();
             let done = body.builder.create_block();
-            body.builder
-                .ins()
-                .brif(can_construct, construct, &[], done, &[]);
-
+            let key = (!per_thread).then_some(slot_address);
+            body.construct_or_settle(can_construct, construct, key, done, retry)?;
             body.continue_in(construct);
-            // An owner initializer can reach this getter before the slot is published.
-            // Its recursive read sees the same slot while the outer activation proceeds.
-            if let Some(owner) = activate_owner {
-                let activating = body.builder.ins().iconst(types::I8, ACTIVATING);
-                body.builder
-                    .ins()
-                    .store(trusted(), activating, slot_address, ACTIVITY_BYTE);
-                let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
-                    let zero = body.builder.ins().iconst(types::I8, 0);
+            // Another thread that reads the slot while this initializer runs would see a
+            // half-built object, so no thread hands over the lock until it is done.
+            let mut initialize = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
+                // An owner initializer can reach this getter before the slot is published.
+                // Its recursive read sees the same slot while the outer activation proceeds.
+                if let Some(owner) = activate_owner {
+                    let activating = body.builder.ins().iconst(types::I8, ACTIVATING);
                     body.builder
                         .ins()
-                        .store(trusted(), zero, slot_address, ACTIVITY_BYTE);
-                    Ok(())
-                };
-                body.undone_on_failure(
-                    &mut |body| body.activate_class(owner, |triggers| &triggers.before_companion),
-                    &mut |body| {
-                        clear(body)?;
-                        body.record_class_initialization_failure(owner)
-                    },
-                )?;
-                clear(body)?;
-            }
-            if !per_thread {
-                body.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[slot_address])?;
-            }
-            let instance = body.allocate(descriptor, size)?;
-            body.builder
-                .ins()
-                .store(trusted(), instance, slot_address, 0);
-            let func_ref = body.func_ref(constructor);
-            body.undone_on_failure(
-                &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
-                &mut |body| {
-                    let null = body.builder.ins().iconst(types::I64, 0);
-                    body.builder.ins().store(trusted(), null, slot_address, 0);
-                    if own_failure_state {
-                        let failed = body.builder.ins().iconst(types::I8, FAILED);
+                        .store(trusted(), activating, slot_address, ACTIVITY_BYTE);
+                    let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
+                        let zero = body.builder.ins().iconst(types::I8, 0);
                         body.builder
                             .ins()
-                            .store(trusted(), failed, slot_address, ACTIVITY_BYTE);
-                        body.wrap_pending_class_initialization_failure()?;
-                    } else if let Some(owner) = owner {
-                        body.record_class_initialization_failure(owner)?;
-                    }
-                    Ok(())
-                },
-            )?;
-            if let Some(owner) = owner {
-                body.initialize_statics_after_companion_of(owner)?;
+                            .store(trusted(), zero, slot_address, ACTIVITY_BYTE);
+                        Ok(())
+                    };
+                    body.undone_on_failure(
+                        &mut |body| {
+                            body.activate_class(owner, |triggers| &triggers.before_companion)
+                        },
+                        &mut |body| {
+                            clear(body)?;
+                            body.record_class_initialization_failure(owner)
+                        },
+                    )?;
+                    clear(body)?;
+                }
+                if !per_thread {
+                    body.runtime_call(
+                        "kt_gc_add_global_root",
+                        &[any()],
+                        Ty::Unit,
+                        &[slot_address],
+                    )?;
+                }
+                let instance = body.allocate(descriptor, size)?;
+                body.builder
+                    .ins()
+                    .store(trusted(), instance, slot_address, 0);
+                let func_ref = body.func_ref(constructor);
+                body.undone_on_failure(
+                    &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
+                    &mut |body| {
+                        let null = body.builder.ins().iconst(types::I64, 0);
+                        body.builder.ins().store(trusted(), null, slot_address, 0);
+                        if own_failure_state {
+                            let failed = body.builder.ins().iconst(types::I8, FAILED);
+                            body.builder.ins().store(
+                                trusted(),
+                                failed,
+                                slot_address,
+                                ACTIVITY_BYTE,
+                            );
+                            body.wrap_pending_class_initialization_failure()?;
+                        } else if let Some(owner) = owner {
+                            body.record_class_initialization_failure(owner)?;
+                        }
+                        Ok(())
+                    },
+                )?;
+                if let Some(owner) = owner {
+                    body.initialize_statics_after_companion_of(owner)?;
+                }
+                Ok(())
+            };
+            if per_thread {
+                initialize(body)?;
+            } else {
+                body.initializing_under_the_lock(slot_address, &mut initialize)?;
             }
             body.builder.ins().jump(done, &[]);
 
@@ -2115,6 +2105,29 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             &[descriptor, size],
         )?;
         Ok(object.expect("`kt_gc_allocate` returns the object"))
+    }
+
+    /// An object of `size` bytes in a stack slot of this frame: zeroed, and stamped with its type
+    /// as `kt_gc_allocate` stamps a heap object. The slot is the object's alone, so each pass over
+    /// a loop body reuses it only once the previous object is dead.
+    fn allocate_in_frame(&mut self, descriptor: DataId, size: u32) -> Value {
+        let size = size.max(8).next_multiple_of(16);
+        let slot = self
+            .builder
+            .create_sized_stack_slot(super::StackSlotData::new(
+                super::StackSlotKind::ExplicitSlot,
+                size,
+                4,
+            ));
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        for offset in (8..size).step_by(8) {
+            self.builder
+                .ins()
+                .stack_store(types::I64, zero, slot, offset as i32);
+        }
+        let header = self.data_address(descriptor);
+        self.builder.ins().stack_store(types::I64, header, slot, 0);
+        self.builder.ins().stack_addr(types::I64, slot, 0)
     }
 
     pub(super) fn field_read(
@@ -2481,6 +2494,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 _,
             ) => self.published_enum_constant(*slot)?,
             (_, super::frame_objects::Placement::Heap) => self.allocate(descriptor, size)?,
+            (_, super::frame_objects::Placement::Stack) => self.allocate_in_frame(descriptor, size),
             (_, super::frame_objects::Placement::Frame { local }) => {
                 return self.frame_object(class, local, &arguments, &params);
             }

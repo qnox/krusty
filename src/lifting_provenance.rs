@@ -12,3 +12,15 @@ pub enum LiftingCallableKind {
     LocalFunction,
     LocalDelegatedPropertyAccessor,
 }
+
+/// The sequence-owner prefix of a local class: its members lift their callables with the body that
+/// declares it, so they share one numbering.
+pub const LOCAL_CLASS_OWNER_PREFIX: &str = "local@";
+/// The sequence-owner prefix of an anonymous object, numbered like a local class.
+pub const ANONYMOUS_OBJECT_OWNER_PREFIX: &str = "anonymous@";
+
+/// Whether `owner` names the sequences of a local class or an anonymous object, whose members all
+/// number their lambdas in one sequence in source order, whatever the members are called.
+pub fn is_local_class_owner(owner: &str) -> bool {
+    owner.starts_with(LOCAL_CLASS_OWNER_PREFIX) || owner.starts_with(ANONYMOUS_OBJECT_OWNER_PREFIX)
+}

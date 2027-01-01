@@ -931,7 +931,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
         symbol: &crate::metadata::klib_ir::KlibIrSymbol,
         supertypes: &[crate::types::Ty],
         declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
-        property: bool,
+        accessor: Option<crate::libraries::KlibAccessorRole>,
     ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         use crate::metadata::id_signature::KlibDeclarationSignature;
         use crate::metadata::klib_ir::KlibIrSignature;
@@ -976,7 +976,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
                 self.callees.source,
                 self.bodies,
                 supertypes,
-                property,
+                accessor,
                 &|sub, owner| self.applied_supertype(sub, owner),
             )? {
                 overrides.push(record);

@@ -45,3 +45,16 @@ fun labelled(): String = apply1(\"x\", fun String.(): String = this@apply1)\n";
     let result = common::compiler_diagnostics(&[("Main.kt", MAIN)], &[]);
     common::expect_identical_rejection(&result, "a call's label on an anonymous function");
 }
+
+const LOCAL_CAPTURES: &str = include_str!("box_regressions/referenceNameReadLocalCaptures.kt");
+
+#[test]
+fn local_functions_and_classes_capture_name_read_values_like_kotlinc() {
+    let classes = common::classes_against_kotlinc_module(&[("Captures.kt", LOCAL_CAPTURES)]);
+    assert_eq!(classes.differences(), Vec::<String>::new());
+}
+
+#[test]
+fn local_functions_and_classes_with_name_reads_run_like_kotlinc() {
+    common::expect_box_same_as_kotlinc(LOCAL_CAPTURES, "reference_name_read_local_captures");
+}

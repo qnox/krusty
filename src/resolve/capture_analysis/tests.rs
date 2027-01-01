@@ -22,6 +22,7 @@ fn uses_outer_value(outer_type: &str, members: &str, extension_calls: bool) -> b
         "value",
         extension_calls,
         ConstructorArgumentUses::Candidates,
+        false,
     )
 }
 
@@ -95,7 +96,8 @@ fn anonymous_lambda_it_binding_uses_selected_value_parameter_shape() {
             &[],
             "it",
             false,
-            ConstructorArgumentUses::Candidates
+            ConstructorArgumentUses::Candidates,
+            false
         ));
         for (signature, value_arity) in [
             (Ty::fun(vec![], Ty::Int), 0),
@@ -117,7 +119,7 @@ fn anonymous_lambda_it_binding_uses_selected_value_parameter_shape() {
                 delegations: &delegations,
             };
             assert_eq!(
-                anonymous_class_uses_name(&file, class, &[], "it", false, uses),
+                anonymous_class_uses_name(&file, class, &[], "it", false, uses, false),
                 declared_empty || value_arity == 0,
                 "{lambda_source}: {signature:?}"
             );

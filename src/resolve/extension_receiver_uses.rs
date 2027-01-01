@@ -10,6 +10,9 @@ impl Checker<'_> {
         expression: ExprId,
         receiver: ImplicitReceiver,
     ) {
+        if self.discards_receiver_read(expression) {
+            return;
+        }
         if !self.suppress_receiver_capture_accounting {
             self.implicit_receiver_identity_uses.record(
                 receiver.identity,
@@ -95,6 +98,9 @@ impl Checker<'_> {
         expression: ExprId,
         label_index: usize,
     ) {
+        if self.discards_receiver_read(expression) {
+            return;
+        }
         if let Some(span) = self
             .extension_receiver_labels
             .iter()
@@ -106,6 +112,9 @@ impl Checker<'_> {
     }
 
     pub(super) fn mark_current_extension_receiver_used(&mut self, expression: ExprId) {
+        if self.discards_receiver_read(expression) {
+            return;
+        }
         if let Some(span) = self.this_extension_receiver {
             self.mark_extension_receiver_span_used(expression, span);
         }

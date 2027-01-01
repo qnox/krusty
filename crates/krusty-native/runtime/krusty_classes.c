@@ -311,7 +311,7 @@ kt_boolean kt_is_instance(KRef object, const KType *type) {
 
    Every intermediate stays in a local across the allocations that follow it, so the collector sees
    each as a root while the next piece is built. */
-static void kt_fail_cast(KRef object, const KType *type) {
+void kt_fail_cast(KRef object, const KType *type) {
     KRef from = object == NULL
                     ? kt_string_utf8("null", 4)
                     : kt_string_utf8(object->header.type->name, object->header.type->name_length);

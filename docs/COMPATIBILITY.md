@@ -59,6 +59,9 @@ element and not for two.
 - `NativeListKeepsBoxedInts`: a runtime `ArrayList<Int>` keeps its numbers in a primitive array, so a
   box added to it is not the box a read answers (`===`). Kotlin promises nothing about the identity
   of a boxed number; the key restores kotlinc-native's, with the list keeping the boxes.
+- `NativeLibraryLoopHandsOnTheBoxItRead`: an expanded library loop such as `filter` reads an element
+  as its number and boxes it for the destination, so the destination's box is not the receiver's
+  (`===`); the key restores kotlinc-native's, with the loop handing on the box it read.
 - Only a difference a program can observe is a quirk. A change that affects speed or memory alone
   needs no entry and no key.
 - A boxed primitive and a boxed value class have no identity a program can rely on. Whether two

@@ -369,15 +369,50 @@ pub(super) fn local_class_declarations(file: &File, expression: ExprId) -> Vec<D
     classes
 }
 
-/// Every name from `outer` read by the expression subtree, in stable spelling order.
-pub(super) fn used_names(file: &File, expression: ExprId, outer: &HashSet<String>) -> Vec<String> {
+/// Every name from `outer` read by the expression subtree, in stable spelling order. A name read
+/// of a reference bound to one of the `dropped` names does not read it.
+pub(super) fn used_names(
+    file: &File,
+    expression: ExprId,
+    outer: &HashSet<String>,
+    dropped: &HashSet<String>,
+) -> Vec<String> {
     let mut names = outer.iter().collect::<Vec<_>>();
     names.sort();
     names
         .into_iter()
         .filter(|name| {
             let one = std::iter::once((*name).clone()).collect();
-            local_fun_body_uses_any(file, expression, &one)
+            local_fun_body_uses_any(file, expression, &one, dropped.contains(*name))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Every name from `outer` the members and constructors of `class` read, in stable spelling
+/// order. A parameter or local of the class's own hides the enclosing value of that spelling.
+pub(super) fn class_used_names(
+    file: &File,
+    class: &ClassDecl,
+    outer: &HashSet<String>,
+    dropped: &HashSet<String>,
+) -> Vec<String> {
+    let mut names = outer.iter().collect::<Vec<_>>();
+    names.sort();
+    names
+        .into_iter()
+        .filter(|name| {
+            lexical_uses_any(
+                file,
+                CaptureUseRoot::Class {
+                    class,
+                    base_arguments: &class.base_args,
+                },
+                &std::iter::once((*name).clone()).collect(),
+                false,
+                None,
+                dropped.contains(*name),
+            )
         })
         .cloned()
         .collect()
@@ -414,6 +449,7 @@ pub(super) fn local_fun_body_uses_any(
     file: &File,
     expression: ExprId,
     outer: &HashSet<String>,
+    drops_name_reads: bool,
 ) -> bool {
     lexical_uses_any(
         file,
@@ -421,6 +457,7 @@ pub(super) fn local_fun_body_uses_any(
         outer,
         false,
         None,
+        drops_name_reads,
     )
 }
 
@@ -433,6 +470,7 @@ pub(super) fn anonymous_class_uses_name(
     name: &str,
     extension_calls: bool,
     lambda_uses: ConstructorArgumentUses<'_>,
+    drops_name_reads: bool,
 ) -> bool {
     let outer = std::iter::once(name.to_owned()).collect();
     lexical_uses_any(
@@ -444,6 +482,7 @@ pub(super) fn anonymous_class_uses_name(
         &outer,
         extension_calls,
         Some(lambda_uses),
+        drops_name_reads,
     )
 }
 
@@ -460,6 +499,8 @@ struct ActiveCaptureUses<'a> {
     names: HashSet<String>,
     extension_calls: bool,
     lambda_uses: Option<ConstructorArgumentUses<'a>>,
+    /// A name read of a bound reference does not read the value it binds.
+    drops_name_reads: bool,
 }
 
 fn lexical_uses_any(
@@ -468,6 +509,7 @@ fn lexical_uses_any(
     outer: &HashSet<String>,
     extension_calls: bool,
     lambda_uses: Option<ConstructorArgumentUses<'_>>,
+    drops_name_reads: bool,
 ) -> bool {
     fn class_uses(
         file: &File,
@@ -515,16 +557,30 @@ fn lexical_uses_any(
         {
             return true;
         }
+        // Initializers and `init` blocks also see every primary-constructor parameter, whether or
+        // not it declares a property.
+        let mut initialization_active = class_active.clone();
+        for parameter in class.context_params.iter() {
+            initialization_active.names.remove(&parameter.name);
+        }
+        for parameter in &class.props {
+            initialization_active.names.remove(&parameter.name);
+        }
         for step in &class.init_order {
             if let ClassInit::Block(body) = step {
-                if expression_uses(file, *body, &class_active) {
+                if expression_uses(file, *body, &initialization_active) {
                     return true;
                 }
             }
         }
         for property in &class.body_props {
-            let mut initializer_active = class_active.clone();
-            if active.names.contains(&property.name) {
+            let mut initializer_active = initialization_active.clone();
+            if active.names.contains(&property.name)
+                && !class
+                    .props
+                    .iter()
+                    .any(|parameter| parameter.name == property.name)
+            {
                 initializer_active.names.insert(property.name.clone());
             }
             if property
@@ -535,16 +591,27 @@ fn lexical_uses_any(
             {
                 return true;
             }
-            for body in property.getter.iter().chain(
-                property
-                    .setter
-                    .iter()
-                    .filter_map(|setter| setter.body.as_ref()),
-            ) {
-                let (FunBody::Expr(body) | FunBody::Block(body)) = body else {
-                    continue;
-                };
-                if expression_uses(file, *body, &class_active) {
+            // An accessor's body sees the property's context values, and a setter's also its
+            // parameter, so none of those names reads an enclosing value.
+            let mut accessor_active = class_active.clone();
+            for parameter in &property.context_params {
+                if parameter.name != "_" {
+                    accessor_active.names.remove(&parameter.name);
+                }
+            }
+            if let Some(FunBody::Expr(body) | FunBody::Block(body)) = &property.getter {
+                if expression_uses(file, *body, &accessor_active) {
+                    return true;
+                }
+            }
+            let Some(setter) = &property.setter else {
+                continue;
+            };
+            if let Some(FunBody::Expr(body) | FunBody::Block(body)) = &setter.body {
+                accessor_active
+                    .names
+                    .remove(&crate::ast::setter_param_or_value(setter.param.as_ref()));
+                if expression_uses(file, *body, &accessor_active) {
                     return true;
                 }
             }
@@ -595,6 +662,13 @@ fn lexical_uses_any(
 
     fn expression_uses(file: &File, expression: ExprId, active: &ActiveCaptureUses<'_>) -> bool {
         match file.expr(expression) {
+            Expr::Member { receiver, name }
+                if active.drops_name_reads
+                    && name == "name"
+                    && super::name_read_receivers::plain_read_value(file, *receiver).is_some() =>
+            {
+                false
+            }
             Expr::Name(name) => active.names.contains(name),
             Expr::SafeCall { name, .. }
                 if active.extension_calls && active.names.contains(name) =>
@@ -741,6 +815,7 @@ fn lexical_uses_any(
         names: outer.clone(),
         extension_calls,
         lambda_uses,
+        drops_name_reads,
     };
     match root {
         CaptureUseRoot::Expression(expression) => expression_uses(file, expression, &active),

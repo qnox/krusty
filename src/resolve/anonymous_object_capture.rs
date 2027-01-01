@@ -85,8 +85,6 @@ pub(super) enum CaptureTypeKnowledge {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnonymousObjectCapture {
-    /// Declared entry member, distinct from an ordinary lexical capture field.
-    pub(super) enum_entry_storage: Option<super::enum_entry_properties::EnumEntryStorage>,
     pub name: String,
     pub ty: Ty,
     /// The enclosing mutable local is represented by one shared cell rather than copied by value.
@@ -172,12 +170,6 @@ impl AnonymousObjectCapture {
         use crate::fir::ClassCaptureIdentity;
         match self.source {
             AnonymousObjectCaptureSource::ClassStorage(storage) => Some(storage.identity),
-            AnonymousObjectCaptureSource::EnumEntryPropertyStorage { owner, field } => {
-                Some(ClassCaptureIdentity::DeclaredProperty {
-                    owner,
-                    ordinal: field,
-                })
-            }
             _ => self
                 .receiver_capture
                 .map(ClassCaptureIdentity::Receiver)
@@ -267,12 +259,6 @@ pub enum AnonymousObjectCaptureSource {
     LexicalValue,
     /// A field of the exact classifier selected at the construction site.
     ClassStorage(ClassStorageSource),
-    /// A declared entry property keeps its own declaration-local field coordinate. It is never
-    /// an ordinal in an anonymous constructor's generated capture prefix.
-    EnumEntryPropertyStorage {
-        owner: crate::types::TypeName,
-        field: u32,
-    },
     /// Exact class-receiver rung selected at the construction site.
     EnclosingInstance {
         current: bool,
@@ -355,7 +341,6 @@ impl Checker<'_> {
 
 #[derive(Clone)]
 pub(super) struct AnonymousCaptureCandidate {
-    pub(super) enum_entry_storage: Option<super::enum_entry_properties::EnumEntryStorage>,
     pub(super) name: String,
     pub(super) ty: Ty,
     pub(super) shared_cell: bool,
@@ -364,6 +349,8 @@ pub(super) struct AnonymousCaptureCandidate {
     /// The candidate is a function parameter or local, not a top-level or class property.
     /// That local keeps its unqualified name inside a nested classifier that redeclares it.
     pub(super) function_local: bool,
+    /// A name read of a reference bound to this value does not capture it.
+    pub(super) drops_name_reads: bool,
     pub(super) receiver_label: Option<Box<str>>,
     pub(super) receiver: Option<crate::fir::FirCapturedReceiver>,
     pub(super) semantic_receiver: Option<AnonymousObjectReceiverSource>,
@@ -475,9 +462,6 @@ impl Checker<'_> {
             capture.source = match local.origin {
                 ReceiverFnValueOrigin::ClassStorage(storage) => {
                     AnonymousObjectCaptureSource::ClassStorage(storage)
-                }
-                ReceiverFnValueOrigin::EnumEntryPropertyStorage { owner, field, .. } => {
-                    AnonymousObjectCaptureSource::EnumEntryPropertyStorage { owner, field }
                 }
                 ReceiverFnValueOrigin::Local => AnonymousObjectCaptureSource::LexicalValue,
                 ReceiverFnValueOrigin::DispatchProperty { .. }
@@ -648,7 +632,6 @@ impl Checker<'_> {
                     receiver.class_receiver.then_some(receiver.ty),
                 )?;
                 let capture = AnonymousObjectCapture {
-                    enum_entry_storage: None,
                     name: if matches!(
                         source,
                         AnonymousObjectCaptureSource::EnclosingInstance { .. }
@@ -1076,8 +1059,7 @@ fn refreshed_local_receiver_capture(
             assert_eq!(current.receiver_capture, None);
         }
         AnonymousObjectCaptureSource::LexicalValue
-        | AnonymousObjectCaptureSource::ClassStorage(_)
-        | AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. } => {
+        | AnonymousObjectCaptureSource::ClassStorage(_) => {
             panic!("only receiver captures are refreshed")
         }
     }
@@ -1098,7 +1080,6 @@ mod receiver_remap_tests {
         depth: u32,
     ) -> AnonymousObjectCapture {
         AnonymousObjectCapture {
-            enum_entry_storage: None,
             name: "captured".into(),
             ty: Ty::obj("CaptureToken"),
             shared_cell: false,
@@ -1502,8 +1483,7 @@ pub(super) fn record_anonymous_construction_captures(
             | AnonymousObjectCaptureSource::ImplicitReceiver { .. } => true,
             AnonymousObjectCaptureSource::ClassStorage(_) if candidate.receiver.is_some() => true,
             AnonymousObjectCaptureSource::LexicalValue
-            | AnonymousObjectCaptureSource::ClassStorage(_)
-            | AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. } => {
+            | AnonymousObjectCaptureSource::ClassStorage(_) => {
                 enclosing_value_visible_beside_member(
                     file,
                     declaration,
@@ -1516,6 +1496,7 @@ pub(super) fn record_anonymous_construction_captures(
                     candidate.ty,
                     candidate.function_local,
                     selected_local_callables.constructor_arguments,
+                    candidate.drops_name_reads,
                 ) || anonymous_descendant_uses_selected_local_callable_capture(
                     file,
                     descendants(),
@@ -1531,7 +1512,6 @@ pub(super) fn record_anonymous_construction_captures(
             }
         })
         .map(|(_, candidate)| AnonymousObjectCapture {
-            enum_entry_storage: candidate.enum_entry_storage,
             name: candidate.name.clone(),
             ty: candidate.ty,
             shared_cell: candidate.shared_cell,
@@ -1620,8 +1600,7 @@ impl Checker<'_> {
                     .find(|receiver| receiver.receiver_depth == depth as usize)
                     .map(|receiver| receiver.ty)
                     .unwrap_or(Ty::Error),
-                AnonymousObjectCaptureSource::ClassStorage(_)
-                | AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. } => capture.ty,
+                AnonymousObjectCaptureSource::ClassStorage(_) => capture.ty,
                 AnonymousObjectCaptureSource::LexicalValue => {
                     let selected = match capture.lexical_binding {
                         Some(identity) => self
@@ -1652,6 +1631,7 @@ impl Checker<'_> {
                             scope,
                             &NarrowPath::root_only(PathRoot::Value(local.flow_identity)),
                         )
+                        .or_else(|| scope.local_narrowings().get(&capture.name).copied())
                         .unwrap_or(local.ty)
                     })
                 }
