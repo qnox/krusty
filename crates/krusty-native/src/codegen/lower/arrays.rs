@@ -170,7 +170,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .builder
             .ins()
             .icmp(IntCC::UnsignedGreaterThanOrEqual, index, length);
-        self.fail_if(outside, CheckFailure::IndexOutOfBounds, &[index, length])?;
+        let (branch, passed) =
+            self.fail_if(outside, CheckFailure::IndexOutOfBounds, &[index, length])?;
+        let fact = dominated_checks::Fact::InBounds { array, index };
+        self.checks.record(branch, fact, passed);
         Ok(())
     }
 

@@ -1,6 +1,7 @@
 //! Conditional-result joining and branch-value discovery.
 
 use super::{Checker, CheckerScope, Wanted};
+pub(super) use crate::ast::terminal_value_expressions;
 use crate::ast::{Expr, ExprId, File, Stmt};
 use crate::integer_constant::IntegerConstant;
 use crate::libraries::GenericSig;
@@ -262,49 +263,34 @@ pub(super) fn branch_value_expression(file: &File, expression: ExprId) -> ExprId
     }
 }
 
-/// The expressions whose values `expression` can produce: a block's trailing value, each branch of
-/// an `if` with an `else` or an exhaustive `when`, both sides of an elvis, and a `try`'s body and
-/// catches, recursively. Any other expression is its own value.
-pub(super) fn terminal_value_expressions(
-    file: &File,
-    expression: ExprId,
-    is_exhaustive: &impl Fn(ExprId) -> bool,
-    out: &mut Vec<ExprId>,
-) {
+/// The expressions that take the `Unit` expected of `expression`: kotlinc hands it through a
+/// block's trailing value, the branches of an `if` or a `when`, and the right side of an elvis. A
+/// `try` and the left side of an elvis keep their own types.
+pub(super) fn unit_expected_values(file: &File, expression: ExprId, out: &mut Vec<ExprId>) {
     match file.expr(expression) {
         Expr::Block {
             trailing: Some(trailing),
             ..
-        } => terminal_value_expressions(file, *trailing, is_exhaustive, out),
+        } => unit_expected_values(file, *trailing, out),
         Expr::If {
             then_branch,
-            else_branch: Some(else_branch),
+            else_branch,
             ..
         } => {
-            terminal_value_expressions(file, *then_branch, is_exhaustive, out);
-            terminal_value_expressions(file, *else_branch, is_exhaustive, out);
+            unit_expected_values(file, *then_branch, out);
+            if let Some(else_branch) = else_branch {
+                unit_expected_values(file, *else_branch, out);
+            }
         }
-        Expr::When { arms, .. }
-            if is_exhaustive(expression) || arms.iter().any(|arm| arm.conditions.is_empty()) =>
-        {
+        Expr::When { arms, .. } => {
             for arm in arms {
-                terminal_value_expressions(file, arm.body, is_exhaustive, out);
+                unit_expected_values(file, arm.body, out);
             }
         }
-        Expr::Elvis { lhs, rhs } => {
-            terminal_value_expressions(file, *lhs, is_exhaustive, out);
-            terminal_value_expressions(file, *rhs, is_exhaustive, out);
-        }
-        Expr::Try { body, catches, .. } => {
-            terminal_value_expressions(file, *body, is_exhaustive, out);
-            for catch in catches {
-                terminal_value_expressions(file, catch.body, is_exhaustive, out);
-            }
-        }
+        Expr::Elvis { rhs, .. } => unit_expected_values(file, *rhs, out),
         _ => out.push(expression),
     }
 }
-
 /// The branch value expressions of a conditional used as a call argument, or `None` when
 /// `argument` is not an `if` with an `else`. Each branch is its own lower bound on the formal, as
 /// kotlinc's constraint system sees it: `mk(if (c) 1L else 2)` against `<T : Number>` solves `T`
@@ -483,6 +469,29 @@ impl Checker<'_> {
             || self.conditional_call_result_signature(argument).is_some()
     }
 
+    /// The signature of the unconstrained producer a call's lambda returns as the call's whole
+    /// result (`run { make() }`, whose result variable only the lambda speaks about). The call
+    /// recorded that variable's provisional completion, which is no evidence: a sibling branch
+    /// constrains the producer, and the call's result is whatever the producer then returns.
+    fn lambda_result_producer_signature(&self, branch: ExprId) -> Option<GenericSig> {
+        let call = branch_value_expression(self.file, branch);
+        let Expr::Call { args, .. } = self.file.expr(call) else {
+            return None;
+        };
+        let signature = self.selected_result_signature(call)?;
+        let formal = signature.ret.non_null().ty_param_name()?;
+        let index = signature
+            .formals
+            .iter()
+            .position(|candidate| candidate.as_str() == formal)?;
+        let solution = self
+            .selected_call_type_arguments(call)?
+            .get(index)
+            .copied()
+            .flatten()?;
+        self.lambda_result_open_producer(args, solution)
+    }
+
     /// Whether the call selected at `call` recorded no solution for its `formal` at `index`. A
     /// record that is the formal itself, as a receiver lambda leaves it, is no solution either:
     /// that commitment keeps the formal as a type parameter, not as the call's inference variable,
@@ -566,6 +575,9 @@ impl Checker<'_> {
         let result = branch_value_expression(self.file, branch);
         self.joined_branch_values.insert(result);
         let ty = self.expr_with_context(scope, branch, false);
+        if let Some(unit) = self.check_declared_unit_value(scope, branch, result) {
+            return unit;
+        }
         if !self.branch_result_is_open(branch)
             && self.report_unbound_call_result_type_parameter(scope, result)
         {
@@ -894,27 +906,36 @@ impl Checker<'_> {
         {
             return current;
         }
-        let Some(signature) = self
+        // The call's own result is open, or only the lambda's returned producer is: then the
+        // sibling constrains the producer and the call's result is what the producer returns.
+        let expectation = match self
             .conditional_call_result_signature(branch)
             .map(std::borrow::Cow::into_owned)
-        else {
-            return current;
-        };
-        // Equal constructors, a subtype result (`linkedSetOf()` beside `hashSetOf<T>()`), a more
-        // specific sibling (`emptyList()` beside `mutableListOf("a")`), or a shared generic
-        // supertype (`linkedSetOf()` beside `arrayListOf<T>()`). The expectation is a face of the
-        // sibling, not a collection-specific approximation.
-        let expectation = {
-            let source = self.fed_source();
-            let Some(expectation) = crate::symbol_resolver::generic_return_expectation_from_sibling(
-                &source,
-                &signature,
-                sibling,
-                |actual, bound| self.receiver_is_assignable(actual, bound),
-            ) else {
-                return current;
-            };
-            expectation
+        {
+            Some(signature) => {
+                // Equal constructors, a subtype result (`linkedSetOf()` beside `hashSetOf<T>()`),
+                // a more specific sibling (`emptyList()` beside `mutableListOf("a")`), or a shared
+                // generic supertype (`linkedSetOf()` beside `arrayListOf<T>()`). The expectation is
+                // a face of the sibling, not a collection-specific approximation.
+                let source = self.fed_source();
+                let Some(expectation) =
+                    crate::symbol_resolver::generic_return_expectation_from_sibling(
+                        &source,
+                        &signature,
+                        sibling,
+                        |actual, bound| self.receiver_is_assignable(actual, bound),
+                    )
+                else {
+                    return current;
+                };
+                expectation
+            }
+            None => {
+                let Some(producer) = self.lambda_result_producer_signature(branch) else {
+                    return current;
+                };
+                self.open_producer_result(sibling, producer.ret, &producer.formals)
+            }
         };
         crate::trace_compiler!(
             "expected_call",

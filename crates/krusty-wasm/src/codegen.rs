@@ -505,6 +505,7 @@ impl Backend for WasmBackend {
     ) -> bool {
         lower::array_storage::calls::recognize(signature).is_some()
             || lower::js_references::recognize(signature).is_some()
+            || lower::associated_objects::recognize(signature)
             || krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(signature)
                 .is_some()
             || krusty::backend::throwable_storage::is_stack_getter(signature)
@@ -1631,7 +1632,7 @@ mod tests {
             "fun notBox(): String = \"OK\"",
             "fun box(x: Int): String = \"OK\"",
             "fun box(): Int = 0",
-            "fun outer(): String { fun box(): String = \"OK\"; return box() }",
+            "fun outer(): String {\n    fun box(): String = \"OK\"\n    return box()\n}",
         ] {
             let (outputs, diagnostics) = compile(WasmTarget::Wasi, source);
             assert_eq!(outputs, Vec::<Artifact>::new(), "{source}");
@@ -1745,7 +1746,7 @@ mod tests {
             WasmTarget::Js => krusty::klib::write::KlibPlatform::WasmJs,
             WasmTarget::Wasi => krusty::klib::write::KlibPlatform::WasmWasi,
         };
-        let metadata = krusty::klib::backend::KlibBackend::new(
+        let metadata = krusty::klib_writer::backend::KlibBackend::new(
             platform,
             krusty::klib::write::KlibStamp::new(
                 krusty::features::LangFeatures::new().release(),

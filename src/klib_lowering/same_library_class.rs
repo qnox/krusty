@@ -35,7 +35,9 @@ use crate::ir::{
     IrCtorParameterProvenance, IrField,
 };
 use crate::klib_libraries::{KlibDeclarationBodies, LocatedClass, LocatedMember};
-use crate::libraries::{KlibBodyClassParameters, KlibDependencyCallable, TypeKind};
+use crate::libraries::{
+    KlibAccessorRole, KlibBodyClassParameters, KlibDependencyCallable, TypeKind,
+};
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrClass, KlibIrExprId, KlibIrExprKind,
@@ -187,6 +189,8 @@ pub(super) struct PreparedMember<'a> {
     /// Members of the class's non-public interfaces this function overrides, by their file-local
     /// signatures in the class's module. The linker installs those interfaces before the class.
     pub(super) installed_overrides: Vec<KlibIrSignature>,
+    /// The function classifiers' `invoke` declarations this function overrides.
+    pub(super) function_type_invokes: Vec<KlibPublicIdSignature>,
     pub(super) visibility: Visibility,
     /// The function's own type parameters and their declared bounds, which a call binds.
     pub(super) formals: Vec<(crate::types::TyParamName, Vec<Ty>)>,
@@ -200,36 +204,36 @@ pub(super) struct PreparedMember<'a> {
 /// published as the member's overridden symbol.
 ///
 /// `declarations` is the provider's registry. `None` when it realizes no declaration of that exact
-/// identity. A getter answers only a property member and a function only a function member; a
-/// setter is never an object literal's override.
+/// identity. An accessor answers only an accessor of the same role, `accessor`, and a function,
+/// whose `accessor` is `None`, only a function member.
 pub(super) fn declared_override(
     identity: KlibDependencyCallable,
     declarations: &dyn crate::symbol_source::SymbolSource,
     bodies: &KlibDeclarationBodies,
     supertypes: &[Ty],
-    property: bool,
+    accessor: Option<KlibAccessorRole>,
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
 ) -> Result<Option<MemberOverride>, KlibBodyDeclineReason> {
     let Some((_, realization)) = declarations.external_callable_by_dependency(&identity) else {
         return Ok(None);
     };
-    let getter = realization
+    let declared = realization
         .klib_body_accessor
         .as_ref()
-        .map(|accessor| matches!(accessor.role, crate::libraries::KlibAccessorRole::Getter));
-    match getter {
-        Some(false) => {
-            return Err(mismatch("an object literal overrides a property setter"));
+        .map(|accessor| accessor.role);
+    match (declared, accessor) {
+        (Some(_), None) => return Err(mismatch("a function overrides a property")),
+        (None, Some(_)) => return Err(mismatch("a property overrides a function")),
+        (Some(declared), Some(accessor)) if declared != accessor => {
+            return Err(mismatch("a getter and a setter override each other"));
         }
-        Some(true) if !property => return Err(mismatch("a function overrides a property")),
-        None if property => return Err(mismatch("a property overrides a function")),
-        Some(true) | None => {}
+        _ => {}
     }
     realized_member_override(
         identity,
         &realization,
         bodies,
-        property,
+        accessor,
         supertypes,
         applied_supertype,
     )
@@ -240,13 +244,13 @@ pub(super) fn declared_override(
 ///
 /// The owner is the realization's classifier. The applied signature substitutes that classifier's
 /// own type parameters with the arguments of the supertype whose hierarchy reaches it. A
-/// supertype is never selected by its position. `property` declines a getter whose declaration
-/// still has value parameters.
+/// supertype is never selected by its position. A getter whose declaration still has value
+/// parameters declines.
 fn realized_member_override(
     identity: KlibDependencyCallable,
     realization: &crate::libraries::ExternalCallableRealization,
     bodies: &KlibDeclarationBodies,
-    property: bool,
+    accessor: Option<KlibAccessorRole>,
     supertypes: &[Ty],
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
 ) -> Result<MemberOverride, KlibBodyDeclineReason> {
@@ -275,7 +279,7 @@ fn realized_member_override(
             (params, ret, Vec::new())
         }
     };
-    if property && !declared_parameters.is_empty() {
+    if accessor == Some(KlibAccessorRole::Getter) && !declared_parameters.is_empty() {
         return Err(mismatch(
             "an object literal overrides a property with parameters",
         ));
@@ -301,6 +305,7 @@ fn realized_member_override(
             .klib_body_class_contract
             .as_ref()
             .is_some_and(|contract| contract.kind == TypeKind::Interface),
+        suspend: realization.callable.suspend,
     })
 }
 
@@ -1221,6 +1226,7 @@ fn prepare_abstract_member<'a>(
     let MemberOverrides {
         published: overrides,
         installed: installed_overrides,
+        function_type_invokes,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
         function,
@@ -1231,6 +1237,7 @@ fn prepare_abstract_member<'a>(
         header,
         overrides,
         installed_overrides,
+        function_type_invokes,
         visibility: declaration_visibility(function.base.flags),
         runtime_binding: None,
         is_abstract: function.body.is_none(),
@@ -1969,6 +1976,7 @@ fn prepare_member<'a>(
     let MemberOverrides {
         published: overrides,
         installed: installed_overrides,
+        function_type_invokes,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
         function,
@@ -1979,6 +1987,7 @@ fn prepare_member<'a>(
         header,
         overrides,
         installed_overrides,
+        function_type_invokes,
         visibility: declaration_visibility(function.base.flags),
         runtime_binding,
         is_abstract: function.body.is_none()
@@ -1991,6 +2000,7 @@ fn prepare_member<'a>(
 struct MemberOverrides {
     published: Vec<MemberOverride>,
     installed: Vec<KlibIrSignature>,
+    function_type_invokes: Vec<KlibPublicIdSignature>,
 }
 
 fn member_overrides(
@@ -2002,6 +2012,7 @@ fn member_overrides(
     // `Iterable.iterator`, which interface dispatch keys by.
     let mut identities = Vec::<KlibDependencyCallable>::new();
     let mut installed = Vec::new();
+    let mut function_type_invokes = Vec::new();
     for symbol in &function.overridden {
         if symbol.kind != KlibIrSymbolKind::Function {
             return Err(unsupported(
@@ -2010,9 +2021,12 @@ fn member_overrides(
         }
         // The invocation of a function type the class implements is published by the unit that
         // installs the class, as no library serializes it.
-        if super::function_type_invoke::FunctionTypeInvoke::of(scope.declarations, symbol)?
-            .is_some()
-        {
+        function_type_invokes.extend(super::function_type_invoke::invoke_signatures(
+            scope.bodies,
+            scope.module,
+            symbol,
+        ));
+        if super::function_type_invoke::names_function_invoke(symbol) {
             continue;
         }
         // A member of a non-public interface the class implements is no published declaration:
@@ -2206,6 +2220,12 @@ fn member_overrides(
         }
         let declared_signature =
             interface_signature(owner_arena, declared, &declared_types, scope.resolve)?;
+        let suspend = declared.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0;
+        if suspend != realization.callable.suspend {
+            return Err(mismatch(
+                "an overridden function's suspend modifier disagrees with its provider",
+            ));
+        }
         // The serialized signature keeps dispatch separate. Context and extension receivers
         // occupy value slots before regular parameters on both sides of the override edge.
         if declared.context_parameters.len() != function.context_parameters.len()
@@ -2239,11 +2259,13 @@ fn member_overrides(
             applied_result,
             semantic_role: realization.callable.semantic_role,
             is_interface,
+            suspend,
         });
     }
     Ok(MemberOverrides {
         published: overrides,
         installed,
+        function_type_invokes,
     })
 }
 

@@ -38,6 +38,9 @@ pub struct FileLanguagePolicy {
     /// `+ExplicitContextArguments`: named context parameters may be supplied at a call site instead
     /// of being selected from the implicit receiver and lexical scope.
     pub explicit_context_arguments: bool,
+    /// `+FunctionalTypeWithExtensionAsSupertype`: a function type with an extension receiver or
+    /// context parameters may be a supertype.
+    pub extension_function_supertypes: bool,
     /// `+ContextSensitiveResolutionUsingExpectedType`: an otherwise-unbound simple classifier or
     /// classifier value may be selected from the expected type's nested classifier hierarchy.
     pub context_sensitive_resolution_using_expected_type: bool,
@@ -71,8 +74,8 @@ pub struct FileLanguagePolicy {
     /// `+PrioritizedEnumEntries`: the synthetic enum property wins over a same-named companion
     /// declaration. With the legacy feature disabled, the companion rung is considered first.
     pub prioritized_enum_entries: bool,
-    /// `-ImprovedResolutionInSecondaryConstructors`: a constructor header resolves a name against
-    /// the class under construction first, so a member it cannot read yet is reported even when an
+    /// `-ImprovedResolutionInSecondaryConstructors`: a secondary constructor's header resolves a name
+    /// against the class under construction first, so a member it cannot read yet is reported even when an
     /// enclosing scope has an applicable candidate.
     pub legacy_constructor_header_resolution: bool,
     /// `+LateinitVals` permits a read-only lateinit property with a default accessor.
@@ -101,6 +104,10 @@ pub struct FileLanguagePolicy {
     /// `+EagerLambdaAnalysis`: a lambda that does not discriminate applicable candidates by its
     /// shape is analyzed before the most specific candidate is chosen.
     pub eager_lambda_analysis: bool,
+    /// `+ResolveTopLevelLambdasAsSyntheticCallArgument`: a lambda that is no call argument shares
+    /// its returns' constraint system as a call argument does; without it each return is checked
+    /// on its own.
+    pub resolve_top_level_lambdas_as_synthetic_call_argument: bool,
     /// `+PreciseSimplificationToFlexibleLowerConstraint`: `Foo? <: T!` contributes the flexible
     /// non-null face `(Foo .. Foo?)` rather than the rigid nullable `Foo?`.
     pub precise_simplification_to_flexible_lower_constraint: bool,
@@ -144,6 +151,9 @@ pub struct FileLanguagePolicy {
     /// member of a generic superclass's companion. `None` on a release without the feature, which
     /// does not report it.
     pub subclass_companion_protected_with_generics: Option<FeatureDeprecation>,
+    /// `ForbidJvmSerializableLambdaOnInlinedFunctionLiterals`: `@JvmSerializableLambda` on an
+    /// inlined function literal. `None` on a release or target without the feature.
+    pub jvm_serializable_lambda_on_inlined_literals: Option<FeatureDeprecation>,
     /// Deprecation migrations selected at the language-feature boundary.
     pub deprecation_migrations: crate::features::DeprecationMigrations,
     /// `+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects`: a non-overriding `operator fun

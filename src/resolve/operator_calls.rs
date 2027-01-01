@@ -639,9 +639,13 @@ impl<'a> Checker<'a> {
                 .call_sig
                 .vararg_index
                 .and_then(|index| index.checked_sub(selected.context_count));
-            if !self
-                .expect_indexed_operator_params(scope, &params, vararg, true, arg_exprs, arg_tys)
-            {
+            let signature = selected.semantic_signature();
+            let parameters = IndexedOperatorParameters {
+                params: &params,
+                vararg,
+                signature: Some(&*signature),
+            };
+            if !self.expect_indexed_operator_params(scope, parameters, true, arg_exprs, arg_tys) {
                 return None;
             }
             let semantic = selected.semantic_signature();
@@ -887,7 +891,7 @@ impl<'a> Checker<'a> {
             &callables,
             expected_result,
         ) {
-            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => selected,
+            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => *selected,
             crate::symbol_resolver::ReceiverFunctionSelection::Ambiguous(candidates)
                 if matches!(self.file.expr(site), Expr::Binary { .. }) =>
             {
@@ -1318,7 +1322,7 @@ impl Checker<'_> {
             bindings,
             ..
         } = match selected {
-            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => selected,
+            crate::symbol_resolver::ReceiverFunctionSelection::Selected(selected) => *selected,
             crate::symbol_resolver::ReceiverFunctionSelection::None => return Ok(None),
             crate::symbol_resolver::ReceiverFunctionSelection::Ambiguous(_) => {
                 if let Some((span, _)) = diagnostic_spans {

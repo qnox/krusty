@@ -48,7 +48,7 @@ mod mapped_top_level_expectation;
 pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLevelSelection};
 mod member_hierarchy;
 mod member_property_selection;
-pub use member_property_selection::ShadowingKotlinProperty;
+pub use member_property_selection::{SelectedMemberProperty, ShadowingKotlinProperty};
 pub(crate) mod member_specialization;
 mod overload_selection;
 pub(super) use overload_selection::parameter_at_least_as_specific;
@@ -93,7 +93,7 @@ pub(crate) use argument_compatibility::{
     sam_parameters_admit, sam_result_is_discarded, sam_return_matches,
 };
 pub(crate) use call_argument::{
-    expected_result_keeps_call_evidence, CallArgKind, ProvisionalResult,
+    expected_result_keeps_call_evidence, reached_through_bounds, CallArgKind, ProvisionalResult,
 };
 pub(crate) use callable_shapes::{
     classifier_callable_signature, classifier_callable_signatures, declared_function_type,
@@ -2399,37 +2399,6 @@ pub(crate) fn select_instance_reference_from_functions(
     }
     let ret = o.ret.apply(o.callable.ret);
     Some(o.member_with_return(ret))
-}
-
-pub struct SelectedMemberProperty {
-    pub owner: TypeName,
-    /// Declaring classifier with its own type parameters still symbolic. The applied receiver is
-    /// the lookup input, but later declaration-result publication must bind through this exact
-    /// selected declaration shape instead of reconstructing it from the applied result.
-    pub declaration_receiver: Option<Ty>,
-    pub ty: Ty,
-    pub interface: bool,
-    pub visibility: crate::types::Visibility,
-    /// The selected Kotlin declaration. Target storage realization remains opaque on its accessors.
-    pub property: Option<PropertyInfo>,
-    /// Synthetic accessor properties of the same classifier that tie with `property` through a
-    /// different getter method (`isX()` and `getIsX()`). Non-empty means the read is ambiguous.
-    pub competing_accessors: Vec<PropertyInfo>,
-    pub shadowing_kotlin_property: Option<ShadowingKotlinProperty>,
-}
-
-impl SelectedMemberProperty {
-    pub(crate) fn read(&self, receiver: Ty) -> Option<ResolvedMember> {
-        self.property
-            .as_ref()
-            .and_then(|property| member_property_read_from_declaration(receiver, property))
-    }
-
-    pub(crate) fn setter(&self) -> Option<ResolvedPropertySetter> {
-        self.property
-            .as_ref()
-            .and_then(member_property_write_from_declaration)
-    }
 }
 
 /// Resolve an instance member and carry the logical return selected for this call. Generic member
