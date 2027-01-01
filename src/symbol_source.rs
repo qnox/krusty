@@ -1266,7 +1266,7 @@ pub(crate) fn realized_declaration_signature(
                 }
             })
         })
-        .unwrap_or_else(|| callable.params.clone().into_boxed_slice());
+        .unwrap_or_else(|| callable.params.as_slice().into());
     let result = callable
         .declared_ret
         .or_else(|| callable.generic_sig.as_ref().map(|signature| signature.ret))

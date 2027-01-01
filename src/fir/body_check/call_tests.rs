@@ -60,9 +60,9 @@ fn dependency_default_source(
         crate::libraries::FunctionInfo::plain(crate::libraries::FnKind::TopLevel, None, callable);
     info.context_count = context_count;
     info.call_sig.param_names = if context_count == 0 {
-        vec!["value".to_string()]
+        vec!["value".to_string()].into()
     } else {
-        vec!["context".to_string(), "value".to_string()]
+        vec!["context".to_string(), "value".to_string()].into()
     };
     info.call_sig.param_defaults = if context_count == 0 {
         vec![true].into()

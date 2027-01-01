@@ -36,6 +36,17 @@ pub fn lower_and_realize_counted_loops(
     platform: Box<dyn crate::libraries::SemanticPlatform>,
     policy: crate::backend::counted_loops::CountedLoopPolicy,
 ) -> IrFile {
+    lower_and_realize_counted_loops_then(source, stem, platform, policy, |_, _| {})
+}
+
+/// [`lower_and_realize_counted_loops`], then `then` with the same declaration facts.
+pub(crate) fn lower_and_realize_counted_loops_then(
+    source: &str,
+    stem: &str,
+    platform: Box<dyn crate::libraries::SemanticPlatform>,
+    policy: crate::backend::counted_loops::CountedLoopPolicy,
+    then: impl FnOnce(&mut IrFile, &crate::backend::CheckedBackendCallables),
+) -> IrFile {
     lower_single_source_then(
         source,
         stem,
@@ -57,6 +68,7 @@ pub fn lower_and_realize_counted_loops(
                 )
                 .expect("dependency facts of the lowered file");
             crate::backend::counted_loops::realize(ir, &callables, &classifiers, policy);
+            then(ir, &callables);
         },
     )
 }

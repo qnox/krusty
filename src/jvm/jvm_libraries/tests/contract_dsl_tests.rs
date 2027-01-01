@@ -143,7 +143,7 @@ fn only_the_intrinsic_taking_a_contract_builder_lambda_is_erased() {
         vec![suspend],
     ] {
         let mut variant = contract.callable.clone();
-        variant.params = params;
+        variant.params = params.into();
         assert!(
             !libraries.is_erased_contract_callable(&variant),
             "{:?}",

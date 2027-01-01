@@ -72,7 +72,7 @@ impl Checker<'_> {
             function
                 .call_sig
                 .parameter_identities
-                .clone()
+                .to_vec()
                 .into_boxed_slice(),
         );
         let kind = receiver

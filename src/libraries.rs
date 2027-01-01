@@ -61,6 +61,7 @@ mod provider_override;
 mod resolved_symbols;
 mod result_nullability;
 pub use crate::contracts::Contract;
+use crate::shared::Shared;
 pub use declared_callable_table::DeclaredCallableTable;
 pub use resolved_symbols::{Callables, ClassifierFacet, ResolvedSymbols};
 mod runtime_exception;
@@ -151,8 +152,8 @@ pub(crate) use array_factories::{
 pub(crate) use class_name_property::{realize_class_is_instance, realize_class_name_property};
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
-    IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SurrogateHalf,
-    ZeroDivisorCheck,
+    IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SteadyTimeUnit,
+    SurrogateHalf, ZeroDivisorCheck,
 };
 pub(crate) use core_builtins::add_core_builtin_declarations;
 pub use generic_signature::{GenericReturnPolicy, GenericSig};
@@ -995,14 +996,14 @@ pub struct LibraryCallable {
     /// reflects on this facade, as kotlinc does. `None` when `owner` is the owner a call names.
     pub multifile_facade: Option<TypeName>,
     /// Kotlin/source name used for selection.
-    pub name: String,
+    pub name: Shared<str>,
     /// Target method/field spelling when it differs from [`Self::name`]. Backends consume this only
     /// after semantic selection has fixed the callable identity.
-    pub physical_name: Option<String>,
+    pub physical_name: Option<Shared<str>>,
     /// Kotlin declaration name used by callable reflection when the physical platform method has a
     /// different spelling (for example a value-class-mangled JVM method). This is provider-
     /// normalized declaration data, never a call-site spelling.
-    pub reflection_name: Option<String>,
+    pub reflection_name: Option<Shared<str>>,
     /// Compiler implementation attached to this exact declaration, if it has no ordinary callable
     /// body on the target. Selection remains completely ordinary; the backend consumes this tag only
     /// after the checker has committed the call target.
@@ -1024,11 +1025,11 @@ pub struct LibraryCallable {
     /// Structural expansion decoded from this exact declaration's inline body.
     pub inline_body_plan: Option<Box<InlineBodyPlan>>,
     /// Call-site-specialized source parameter types used for applicability and checking.
-    pub params: Vec<Ty>,
+    pub params: Shared<[Ty]>,
     /// Declaration parameter types used by the platform ABI. Generic selection may specialize
     /// [`Self::params`], but it never changes this vector (`fun <T> id(x: T)` remains `Object`-erased
     /// when called as `id("x")`).
-    pub physical_params: Vec<Ty>,
+    pub physical_params: Shared<[Ty]>,
     /// Named slots of [`Self::physical_params`]. A missing plan is not a source-parameter vector.
     pub physical_parameter_plan: Option<Box<[PhysicalParameterSlot]>>,
     /// The *logical* return type — for a generic callable, the substituted type (`listOf<Int>` →
@@ -1037,7 +1038,7 @@ pub struct LibraryCallable {
     /// The *physical* (erased) return type the JVM signature actually produces (`Object` for an erased
     /// type parameter). The backend inserts the unbox/checkcast bridging `physical_ret` → `ret`.
     pub physical_ret: Ty,
-    pub descriptor: String,
+    pub descriptor: Shared<str>,
     /// The callee is a `suspend` fun/extension — a call to it inside a suspend body threads a
     /// `Continuation` (and a lambda whose body calls one becomes a coroutine state machine). The checker
     /// records this on the resolved callable so the lowerer never re-queries the library for it.
@@ -1098,7 +1099,7 @@ pub struct LibraryCallable {
     /// recover the substituted return (`fold`'s `R` from the initial value, `let`'s `R` from the lambda)
     /// when picking this overload out of a [`FunctionSet`]. `None` when the callable has no generic
     /// signature. The front end never parses it — only the platform's resolution helpers do.
-    pub signature: Option<String>,
+    pub signature: Option<Shared<str>>,
     /// Which source produced this callable — the lowerer's cue for the emit form. [`Origin::Library`]
     /// for a classpath callable; [`Origin::Module`] (with its facade) for a current-/sibling-module one.
     pub origin: Origin,
@@ -1111,11 +1112,11 @@ pub struct LibraryCallable {
     pub source_receiver: Option<Ty>,
     /// Annotation class identities declared on this callable. Consumers decide which annotations
     /// affect resolution/emission; the library layer only records their qualified identities.
-    pub annotations: Vec<crate::types::TypeName>,
+    pub annotations: Shared<[crate::types::TypeName]>,
     /// The same annotations as typed applications, arguments included, for the providers that
     /// decode them. A declaration that is copied rather than inherited (a delegation forwarder)
     /// carries these; empty where the provider records identities only.
-    pub annotation_applications: Vec<crate::types::ResolvedAnnotation>,
+    pub annotation_applications: Shared<[crate::types::ResolvedAnnotation]>,
     /// See [`LibraryMember::is_signature_polymorphic`]: the JVM resolves a call to this declaration
     /// against the call site's descriptor.
     pub signature_polymorphic: bool,
@@ -1174,7 +1175,7 @@ pub struct LibraryCallable {
     /// contract's type-parameter conclusions (`value is R`) at the call site — the JVM `Signature`
     /// in [`Self::signature`] is absent on krusty-emitted classes. Boxed: this struct rides the
     /// `ResolvedCall` enum, whose variant size must stay flat.
-    pub generic_sig: Option<Box<GenericSig>>,
+    pub generic_sig: Option<Shared<GenericSig>>,
     /// The semantic singleton dispatch receiver for a member declared inside an `object` /
     /// `companion object` and brought into scope by `import Owner.name`.
     ///
@@ -1229,11 +1230,11 @@ pub struct CallSig {
     /// argument from an ordinary substitution without inspecting source names.
     pub reified_type_parameter_ordinals: Vec<u32>,
     /// Parameter names, parallel to the logical params — maps named arguments (`f(x = 1)`) to positions.
-    pub param_names: Vec<String>,
+    pub param_names: Shared<[String]>,
     /// Provider-published semantic identities parallel to the logical parameter list. Context
     /// roles are typed at the declaration boundary; consumers never rediscover them from `_`, an
     /// empty metadata name, or another spelling convention.
-    pub parameter_identities: Vec<crate::fir::ResolvedParameterIdentity>,
+    pub parameter_identities: Shared<[crate::fir::ResolvedParameterIdentity]>,
     /// Per logical param: whether it has a default value (so it may be omitted). Parallel to the params.
     pub param_defaults: ParamFlags,
     /// Per logical parameter: the declared type is annotated with Kotlin's internal `@Exact`, so
@@ -1252,16 +1253,16 @@ pub struct CallSig {
     pub implicit_integer_coercion: ParamFlags,
     /// Per logical param: if it is a function type `(A, B) -> R`, its inner param types `[A, B]` (to type
     /// a lambda argument's `it`/params); otherwise empty. Parallel to the params.
-    pub lambda_param_types: Vec<Vec<Ty>>,
+    pub lambda_param_types: Shared<[Vec<Ty>]>,
     /// Per logical param: `Some(receiver)` when the parameter is a receiver function type
     /// `Receiver.(...) -> R`. The checker binds that receiver as lambda `this` while using
     /// `lambda_param_types` for the receiver/value parameters recovered from the generic signature.
-    pub lambda_receivers: Vec<Option<Ty>>,
+    pub lambda_receivers: Shared<[Option<Ty>]>,
     /// Per logical param: whether it is a receiver function type, even when metadata cannot name a
     /// concrete receiver class because the receiver is a type parameter (`T.() -> R`).
     pub lambda_receiver_params: ParamFlags,
     /// Leading context receiver count for each function-typed parameter.
-    pub lambda_context_counts: Vec<usize>,
+    pub lambda_context_counts: Shared<[usize]>,
     /// Per logical param: its `crossinline`/`noinline` modifier ([`InlineParameterModifier`]).
     /// Parallel to the params; empty when the source publishes none.
     pub inline_modifiers: Vec<InlineParameterModifier>,
@@ -1272,6 +1273,10 @@ pub struct CallSig {
     pub enhanced_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration enhances its head to non-null.
     pub java_declared_nonnull_params: ParamFlags,
+    /// Per logical parameter, whether it is a type variable of a `@NullMarked` Java declaration.
+    /// Its argument may still be `null` when the variable is bound to a nullable type, but the
+    /// declaration is Java's: no call asserts an argument passed to it.
+    pub java_marked_type_variable_params: ParamFlags,
     /// Per logical parameter, whether its Java declaration asks for a warning when a nullable
     /// value is passed, while the type stays flexible.
     pub java_warning_nonnull_params: ParamFlags,
