@@ -4736,7 +4736,6 @@ compiler/testData/diagnostics/tests/suspendConversion/suspendCallFromAnonymousSu
 compiler/testData/diagnostics/tests/synchronizedOnJavaValueBasedWarning.kt
 compiler/testData/diagnostics/tests/syntax/complicatedLTGT.kt
 compiler/testData/diagnostics/tests/syntax/forInStringWithIndexNameBasedDestructuringFullForm.kt
-compiler/testData/diagnostics/tests/syntax/incorrectLTGTFallback.kt
 compiler/testData/diagnostics/tests/syntax/leadingZerosInIntegerLiterals.kt
 compiler/testData/diagnostics/tests/syntheticExtensions/javaProperties/Bases.kt
 compiler/testData/diagnostics/tests/syntheticExtensions/javaProperties/FalseGetters.kt
