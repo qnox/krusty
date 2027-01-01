@@ -67,6 +67,8 @@ mod plugin_file_facts;
 pub use plugin_file_facts::PluginFileFacts;
 mod enums;
 mod fresh_values;
+mod parameter_flow;
+pub use parameter_flow::{is_dispatch_final, Escape, FunctionFlow, ParamFlow};
 mod host_imports;
 mod value_constructors;
 pub use host_imports::IrHostImport;

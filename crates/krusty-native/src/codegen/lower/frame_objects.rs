@@ -21,6 +21,9 @@ pub(super) enum Placement {
     Frame {
         local: u32,
     },
+    /// In a stack slot of this frame, built like any object: every use of the local is one the
+    /// callee's recorded parameter flow (`krusty::ir::FunctionFlow`) proves cannot keep it.
+    Stack,
 }
 
 /// What of a function body lives in its frame.
@@ -32,6 +35,8 @@ pub(super) struct FrameFacts {
     pub(super) fields: HashMap<u32, Vec<Variable>>,
     /// The `iterator()` calls whose iterator may live in this frame.
     pub(super) iterators: HashSet<ExprId>,
+    /// The constructions whose object lives in a stack slot of this frame.
+    pub(super) stacked: HashSet<ExprId>,
     /// Whether the interface call being lowered is an `iterator()` call of `iterators`: the runtime
     /// arm of that call builds its iterator in the frame, the arm of a program's own class answers
     /// through its stub as before.
@@ -106,10 +111,12 @@ impl LocalUses {
 
 impl BodyLowering<'_, '_, '_> {
     /// The objects and iterators of `body` that live in its frame.
-    pub(super) fn frame_facts(&self, body: ExprId) -> FrameFacts {
+    pub(super) fn frame_facts(&self, function: u32, body: ExprId) -> FrameFacts {
         let locals = LocalUses::of(self.file.ir, body);
+        let objects = self.frame_constructions(body, &locals);
         FrameFacts {
-            objects: self.frame_constructions(body, &locals),
+            stacked: self.stack_constructions(function, &locals, &objects),
+            objects,
             iterators: self.frame_iterator_calls(&locals),
             ..FrameFacts::default()
         }
@@ -139,6 +146,102 @@ impl BodyLowering<'_, '_, '_> {
         }
         let _ = body;
         constructions
+    }
+
+    /// The constructions whose object may live in a stack slot of this frame: each initializes a
+    /// local that is never assigned again, and every use of it is a field access, or an argument
+    /// or receiver of a call to a function whose parameter never escapes
+    /// (`IrFile::compute_function_flows`). The collector scans the frame word by word, so a
+    /// reference the object holds keeps its referent alive, and a pointer to the slot itself
+    /// resolves to no heap object and is ignored.
+    fn stack_constructions(
+        &self,
+        function: u32,
+        locals: &LocalUses,
+        in_frame: &HashMap<ExprId, u32>,
+    ) -> HashSet<ExprId> {
+        let mut constructions = HashSet::default();
+        // A suspend function's locals live in its continuation across a suspension, and a pointer
+        // into the frame would not survive one.
+        if self.file.ir.suspend_funs.contains(&function) {
+            return constructions;
+        }
+        for (&slot, inits) in &locals.declarations {
+            let [Some(construction)] = inits[..] else {
+                continue;
+            };
+            if in_frame.contains_key(&construction) || locals.assigned.contains(&slot) {
+                continue;
+            }
+            let Some(class) = self.frame_class(construction) else {
+                continue;
+            };
+            let Some(uses) = locals.uses.get(&slot) else {
+                continue;
+            };
+            let kept_in_frame = uses
+                .iter()
+                .all(|&(read, reader)| self.use_cannot_keep(reader, read, class));
+            if kept_in_frame {
+                constructions.insert(construction);
+            }
+        }
+        constructions
+    }
+
+    /// Whether `reader`, the node that holds the local read `read`, cannot keep the object: a
+    /// field access, or one argument of a direct call whose parameter never escapes.
+    fn use_cannot_keep(&self, reader: ExprId, read: ExprId, class: ClassId) -> bool {
+        use krusty::ir::{Callee, Escape};
+        let ir = self.file.ir;
+        let never = |function: krusty::ir::FunId, position: usize| {
+            ir.function_flow(function)
+                .and_then(|flow| flow.params.get(position))
+                .is_some_and(|flow| flow.escape == Escape::Never)
+        };
+        match ir.expr(reader) {
+            IrExpr::GetField { receiver, .. } => *receiver == read,
+            IrExpr::SetField {
+                receiver, value, ..
+            } => *receiver == read && *value != read,
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: None,
+                args,
+            } => {
+                let (Callee::Local { function, .. } | Callee::ClassStatic { function, .. }) =
+                    &**callee
+                else {
+                    return false;
+                };
+                let function_ir = &ir.functions[*function as usize];
+                function_ir.dispatch_receiver.is_none()
+                    && args.len() == function_ir.params.len()
+                    && args.iter().filter(|&&arg| arg == read).count() == 1
+                    && args
+                        .iter()
+                        .position(|&arg| arg == read)
+                        .is_some_and(|position| never(*function, position))
+            }
+            IrExpr::MethodCall {
+                class: owner,
+                index,
+                receiver,
+                args,
+                ..
+            } => {
+                let declaration = &ir.classes[*owner as usize];
+                let Some(&function) = declaration.methods.get(*index as usize) else {
+                    return false;
+                };
+                *owner == class
+                    && krusty::ir::is_dispatch_final(declaration)
+                    && *receiver == read
+                    && !args.contains(&Some(read))
+                    && never(function, 0)
+            }
+            _ => false,
+        }
     }
 
     /// The `iterator()` calls in `body` whose iterator may live in this frame: each initializes a
