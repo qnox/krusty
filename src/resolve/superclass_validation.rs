@@ -238,7 +238,8 @@ impl Checker<'_> {
             Some(shape) if !shape.inheritance.is_extensible => {
                 Some(if shape.kind == crate::libraries::TypeKind::Class {
                     (
-                        class.base_class_span.unwrap_or(class.span),
+                        self.file
+                            .written_type_span(class.base_class_span.unwrap_or(class.span)),
                         "this type is final, so it cannot be extended.".into(),
                     )
                 } else {
@@ -617,7 +618,7 @@ impl Checker<'_> {
             }
             self.check_written_supertype_validity(
                 parent,
-                span,
+                self.file.written_type_span(span),
                 initialized || classes > 1,
                 requires_init,
             );
