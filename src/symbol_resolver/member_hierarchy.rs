@@ -506,14 +506,8 @@ pub(crate) fn specialize_member_function(
         }
         FnKind::TopLevel => {}
     }
-    let declared_result = function
-        .generic_sig
-        .as_ref()
-        .map_or(function.callable.ret, |signature| signature.ret);
-    function
-        .callable
-        .enhanced_result
-        .specialize(receiver.kotlin_class_internal(), declared_result);
+    let declared_result =
+        super::member_specialization::specialize_declared_result(function, receiver);
     if let TyKind::PlatformNullable(rigid) = declared_result.kind() {
         result_enhancement::publish_flexible_result(
             &mut function.call_sig.result_enhancement,
@@ -2663,7 +2657,7 @@ mod tests {
         non_suspend.default_values = vec![Some(crate::libraries::DefaultValue::Int(1))];
         let mut suspend_override =
             suspend_candidate("dep/Derived", 0, false, Some(1), Some(Ty::String));
-        suspend_override.callable.params = vec![Ty::Int];
+        suspend_override.callable.params = vec![Ty::Int].into();
         suspend_override.callable.declared_ret = Some(Ty::String);
 
         let mut functions = FunctionSet {

@@ -196,6 +196,27 @@ fn supplier(ancestors: &[usize], enclosing_depth: u32) -> Option<usize> {
     Some(ancestors[supplier])
 }
 
+/// The captured class values `body` passes on to local functions.
+fn class_storage_call_operands(body: &FirBody) -> impl Iterator<Item = FirExprId> + '_ {
+    body.expressions
+        .iter()
+        .filter_map(|expression| match &expression.kind {
+            FirExprKind::LocalCall { target, .. }
+            | FirExprKind::LocalCallableReference { target, .. } => {
+                target.external_capture_arguments.as_deref()
+            }
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .filter(|argument| {
+            matches!(
+                body.expressions[argument.raw() as usize].kind,
+                FirExprKind::ClassStorageCaptureRead { .. }
+            )
+        })
+}
+
 /// The direct reads and met closures of the lifted `body`, the last of `ancestors`; `scopes` ends
 /// with the scope of `body`'s own nested callables.
 fn closure_of(
@@ -278,7 +299,8 @@ fn closure_of(
     };
     // A local class declared outside this body takes its captures as operands of the
     // construction, and a delegated local's delegate is the operand of each access: those reads
-    // belong to the class's closure and the accessor's, not ones the source writes here.
+    // belong to the class's closure and the accessor's, not ones the source writes here. So are
+    // the captured class values a call passes to a local function declared outside the class.
     let operands = body
         .expressions
         .iter()
@@ -292,6 +314,7 @@ fn closure_of(
             FirExprKind::LocalDelegateAccess { delegate, .. } => vec![*delegate],
             _ => Vec::new(),
         })
+        .chain(class_storage_call_operands(body))
         .collect::<HashSet<_>>();
     let mut reads = Vec::new();
     let mut includes = Vec::new();

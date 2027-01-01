@@ -1365,6 +1365,7 @@ fn same_spelled_function_and_property_type_parameters_keep_distinct_identities()
         }],
     }));
     let property = KotlinProperty {
+        deprecated_hidden: false,
         name: "last".to_owned(),
         receiver: Some(KotlinType::Class {
             internal: "kotlin/collections/List".to_owned(),
@@ -1571,7 +1572,23 @@ fn a_declaration_without_a_role_per_context_parameter_is_rejected() {
     );
 }
 
-mod analysis;
+/// The dependency identity the provider publishes for a selected callable, which selects it back.
+pub(crate) fn assert_provider_identity(
+    provider: &KlibLibraries,
+    selected: crate::fir::ExternalCallableId,
+) -> crate::libraries::KlibDependencyCallable {
+    let declaration = provider.external_callable(selected).unwrap();
+    let identity = declaration
+        .dependency_callable
+        .expect("an exact KLIB identity");
+    let (rebound, declaration) = provider.external_callable_by_dependency(&identity).unwrap();
+    assert_eq!(selected, rebound);
+    assert_eq!(declaration.dependency_callable.as_ref(), Some(&identity));
+    assert!(provider.is_platform_stdlib_dependency(&identity));
+    identity
+}
+
+pub(crate) mod analysis;
 mod builtin_operations;
 mod classes;
 mod compiled_entries;

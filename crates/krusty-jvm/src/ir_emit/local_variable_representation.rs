@@ -403,6 +403,22 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
+        let before = self.operand_lines.discarded_values.enter_initializer();
+        self.emit_local_variable_body(declaration, index, semantic_ty, initializer, named, code);
+        self.operand_lines
+            .discarded_values
+            .leave_initializer(index, named, before);
+    }
+
+    fn emit_local_variable_body(
+        &mut self,
+        declaration: ExprId,
+        index: u32,
+        semantic_ty: Ty,
+        initializer: Option<ExprId>,
+        named: bool,
+        code: &mut CodeBuilder,
+    ) {
         // The checked value is the initializer itself, or the same value under the declared
         // type's coercion.
         self.declared_assertion = initializer.and_then(|initializer| {
@@ -423,6 +439,9 @@ impl Emitter<'_> {
             )
             .then_some(checked)
         });
+        if self.ir.safe_cast_temporaries.contains(&declaration) {
+            self.safe_cast_locals.insert(index);
+        }
         // A guard receiver's declaration ends here however it is emitted, so the guard state is
         // taken before an operand binding that shares its local returns.
         let guard = self
@@ -761,8 +780,13 @@ impl Emitter<'_> {
         slot_ty: Ty,
         code: &mut CodeBuilder,
     ) {
-        let pending =
-            self.emit_initializer_value(declaration, initializer, named, slot_ty, true, code);
+        let pending = if self.copied_operand_binding == Some(declaration) {
+            self.emit_initializer_value(declaration, initializer, named, slot_ty, true, code)
+        } else {
+            self.marking_boxed_operand(initializer, |emitter| {
+                emitter.emit_initializer_value(declaration, initializer, named, slot_ty, true, code)
+            })
+        };
         self.narrow_initializer(pending, semantic_ty, slot_ty, code);
     }
 
@@ -830,7 +854,23 @@ impl Emitter<'_> {
                                         },
                                     )
                                 }
-                                None => {
+                                None => 'plain: {
+                                    // A smart cast is kotlinc's implicit cast, which the slot's
+                                    // store materializes at its own declared type.
+                                    if slot_ty.is_reference()
+                                        && !krusty::jvm::names::same_type_descriptor(
+                                            self.value_ty(initializer),
+                                            slot_ty,
+                                        )
+                                    {
+                                        if let Some(uncast) =
+                                            self.uncast_for_declared_consumer(initializer)
+                                        {
+                                            break 'plain PendingInitializerAdaptation::Slot(
+                                                self.emit_consumed_operand(uncast, code),
+                                            );
+                                        }
+                                    }
                                     let value_class_receiver = self
                                         .loads_value_class_local_receiver(declaration, initializer);
                                     let saved = self.operand_lines.suppress_unsigned_local_line;
@@ -1295,28 +1335,69 @@ impl Emitter<'_> {
         physical_arg
     }
 
+    /// Emit `operand` for a consumer that marks its operand's line between evaluating it and
+    /// converting it, as kotlinc's `visitVariable` and its cast do. The box of a value class is
+    /// such a conversion, although it is a call of its own here.
+    pub(super) fn marking_boxed_operand<T>(
+        &mut self,
+        operand: ExprId,
+        emit: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let boxed = self.inserted_box(operand);
+        let outer = std::mem::replace(&mut self.operand_lines.marked_box, boxed);
+        let emitted = emit(self);
+        self.operand_lines.marked_box = outer;
+        emitted
+    }
+
+    /// The value-class box the compiler inserted around `operand`'s value.
+    fn inserted_box(&self, operand: ExprId) -> Option<ExprId> {
+        match self.ir.expr(operand) {
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if stmts.is_empty() => self.inserted_box(*value),
+            IrExpr::Call { callee, args, .. }
+                if matches!(callee.as_ref(), krusty::ir::Callee::Static { name, .. } if name == "box-impl")
+                    && args.len() == 1 =>
+            {
+                Some(operand)
+            }
+            _ => None,
+        }
+    }
+
+    /// Mark the value `call` boxes when its consumer asked for that line.
+    pub(super) fn mark_boxed_operand(&mut self, call: ExprId, code: &mut CodeBuilder) {
+        if self.operand_lines.marked_box == Some(call) {
+            self.mark_initializer_start(call, code);
+        }
+    }
+
     /// Mark `initializer`'s start line before variable narrowing/boxing. In-place expansions mark
     /// after their operands during evaluation, so their post-evaluation narrowing mark still fires
     /// here. The store re-marks a safe-call chain's start on its innermost selector.
-    fn mark_initializer_start(&mut self, initializer: ExprId, code: &mut CodeBuilder) {
+    pub(super) fn mark_initializer_start(&mut self, initializer: ExprId, code: &mut CodeBuilder) {
         let mut candidate = initializer;
         loop {
             let anchor = self
                 .safe_call_chain_start_anchor(candidate)
                 .unwrap_or(candidate);
-            if let Some(line) = self.expression_start_line(anchor, code) {
+            if let Some(line) = self.expression_start_line(anchor) {
                 code.mark_line(line);
                 return;
             }
-            let IrExpr::TypeOp {
-                op: krusty::ir::IrTypeOp::ImplicitCoercion,
-                arg,
-                ..
-            } = *self.ir.expr(candidate)
-            else {
-                return;
+            candidate = match self.ir.expr(candidate) {
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => *arg,
+                IrExpr::Call { args, .. } if self.inserted_box(candidate) == Some(candidate) => {
+                    args[0]
+                }
+                _ => return,
             };
-            candidate = arg;
         }
     }
 
