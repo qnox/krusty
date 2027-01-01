@@ -89,6 +89,7 @@ fn build_safe_call_ir(diverging_selector: bool, explicit_unit_null: bool) -> IrF
         origin: IrWhenOrigin::SafeCallGuard {
             guarded_local: 1,
             chain_line: 0,
+            selector_exit_line: 0,
         },
     });
     ir.whens.exhaustive.insert(guarded, result_ty);

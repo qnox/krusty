@@ -32,7 +32,29 @@ fun blankOrTrue(parsed: Triple<String, String, String?>): Boolean = parsed.third
 
 fun chained(map: Map<String, Pair<String, Number>>, key: String): Int = map[key]?.second?.toInt() ?: 40960
 
-class E(val i: Int)
+class E(val i: Int) {
+    fun calc(x: Int): Int = i + x
+}
+
+fun multilineEntryValue(e: Map.Entry<String, Int>?): Int =
+    e
+        ?.value
+        ?: 0
+
+fun multilineKnownScalar(): Int {
+    val e: E? = E(4)
+    val v = e
+        ?.i
+        ?: -1
+    return v
+}
+
+fun multilineCallArg(e: E?): Int {
+    val v = e?.calc(
+        1
+    ) ?: 0
+    return v
+}
 
 fun d3(e: E?) {
     e?.i ?: return
@@ -62,6 +84,11 @@ fun boxSecond(): String {
     val ok = excludedByLet("a", "x") && !excludedByLet("a", "y") && !excludedByLet("b", "x") &&
         parsedFlag("true") && !parsedFlag(null) && blankOrTrue(Triple("a", "b", null)) &&
         !blankOrTrue(Triple("a", "b", " ")) && chained(mapOf("k" to ("v" to 7)), "k") == 7 &&
-        chained(emptyMap(), "k") == 40960
+        chained(emptyMap(), "k") == 40960 &&
+        multilineEntryValue(mapOf("k" to 3).entries.first()) == 3 &&
+        multilineEntryValue(null) == 0 &&
+        multilineKnownScalar() == 4 &&
+        multilineCallArg(E(5)) == 6 &&
+        multilineCallArg(null) == 0
     return if (ok) "OK" else "fail guarded shapes"
 }
