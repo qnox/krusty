@@ -130,6 +130,7 @@ mod tests {
                     target,
                 )),
                 declaring_interface: interface,
+                first_superinterface: Some(interface),
                 dispatch_interface: interface,
                 parameters: Box::new([]),
                 parameter_identities: Box::new([]),

@@ -107,7 +107,8 @@ pub(crate) enum PlannedSlot {
     FunctionBridge {
         arity: usize,
         target_slot: u32,
-        target: CallableId,
+        /// The `invoke` it forwards to: a declared override or a delegation's forwarder.
+        target: PlanKey,
     },
     /// See [`super::Slot::AccessorBridge`].
     AccessorBridge {
@@ -597,6 +598,17 @@ impl Planner<'_> {
                     }
                 }
             }
+            // As for a declared override: the first member of the hierarchy to implement a
+            // function type is what a call through that type reaches, through a bridge.
+            if forwarder.invoke && fixed.is_none() && replaces.is_none() {
+                let (parameters, _) =
+                    carried(&forwarder.parameters, forwarder.result, forwarder.suspend);
+                entries.push(PlannedSlot::FunctionBridge {
+                    arity: parameters.len(),
+                    target_slot: slot,
+                    target: key,
+                });
+            }
         }
         function_invokes.extend(
             entries
@@ -737,7 +749,7 @@ impl Planner<'_> {
             entries.push(PlannedSlot::FunctionBridge {
                 arity,
                 target_slot: slot,
-                target,
+                target: PlanKey::Callable(target),
             });
         }
         for BridgedOverride {
