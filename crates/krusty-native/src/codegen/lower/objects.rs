@@ -308,17 +308,14 @@ impl<'a> FileLowering<'a> {
                 linkable_symbol.zip(self.dependency_signatures.classifier(class).cloned());
             let published_descriptor =
                 published_descriptor.map(|(symbol, identity)| (identity, symbol));
+            // A `Unit` parameter is passed the `Unit` instance in a reference slot.
             let params: Vec<Ty> = std::iter::once(any())
-                .chain(constructor_parameters(self.ir, class))
+                .chain(
+                    constructor_parameters(self.ir, class)
+                        .into_iter()
+                        .map(super::parameter_slot),
+                )
                 .collect();
-            for argument in &params[1..] {
-                if self.carrier(*argument) == Carrier::Void {
-                    return Err(declined!(
-                        "a `Unit` constructor parameter of `{}`",
-                        self.ir.classes[class as usize].fq_name()
-                    ));
-                }
-            }
             let constructor = self.ir.classes[class as usize]
                 .has_primary_ctor
                 .then(|| {
@@ -1951,7 +1948,7 @@ impl<'a> FileLowering<'a> {
         // and its own flag keeps that second call from starting the enum again.
         let enclosing_enum = owner
             .and_then(|owner| self.ir.enum_initializers().get(&owner))
-            .and_then(|&initializer| self.functions[initializer as usize]);
+            .and_then(|initializer| self.functions[initializer.function as usize]);
         let activate_owner = owner.filter(|&owner| {
             let declaration = &self.ir.classes[owner as usize];
             !model::is_enum(declaration)
@@ -1967,6 +1964,7 @@ impl<'a> FileLowering<'a> {
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            let retry = body.retry_point();
             if let Some(owner) = owner {
                 body.check_failed_class_initialization(owner)?;
             }
@@ -2007,10 +2005,8 @@ impl<'a> FileLowering<'a> {
             }
             let construct = body.builder.create_block();
             let done = body.builder.create_block();
-            body.builder
-                .ins()
-                .brif(can_construct, construct, &[], done, &[]);
-
+            let key = (!per_thread).then_some(slot_address);
+            body.construct_or_settle(can_construct, construct, key, done, retry)?;
             body.continue_in(construct);
             // Another thread that reads the slot while this initializer runs would see a
             // half-built object, so no thread hands over the lock until it is done.
@@ -2081,7 +2077,7 @@ impl<'a> FileLowering<'a> {
             if per_thread {
                 initialize(body)?;
             } else {
-                body.initializing_under_the_lock(&mut initialize)?;
+                body.initializing_under_the_lock(slot_address, &mut initialize)?;
             }
             body.builder.ins().jump(done, &[]);
 

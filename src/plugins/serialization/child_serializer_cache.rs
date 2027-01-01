@@ -17,8 +17,8 @@ use super::{
         child_cache_element_plan, contextual_property_plan, emit_cached_element_serializer,
         ElementSerializerPlan, UnderivableChildCacheElement,
     },
-    kserializer_of, type_name, Callee, ClassId, ExprId, IrConst, IrExpr, IrFile, IrFunction,
-    IrTypeOp, PluginContext, Ty, TypeName,
+    kserializer_of, Callee, ClassId, ExprId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp,
+    PluginContext, Ty, TypeName,
 };
 
 /// One slot of the `Lazy[]` cache: a `Lazy<KSerializer<Any>>`, nullable because a property whose
@@ -136,16 +136,7 @@ fn read_cached_slot(ir: &mut IrFile, cache_local: u32, k: usize) -> ExprId {
         args: vec![index],
     });
     ir.set_logical_type(slot, lazy_cache_element_ty());
-    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
-    let value = super::runtime_bindings::SerializationRuntime::call(
-        ir,
-        &runtime.lazy_value,
-        Some(slot),
-        Vec::new(),
-    );
-    ir.dispatch_classes
-        .insert(value, type_name(super::runtime_bindings::LAZY));
-    value
+    super::cached_serializer::read_lazy_value(ir, slot)
 }
 
 /// What one class's `$childSerializers` cache IS, published by the pass that builds it.

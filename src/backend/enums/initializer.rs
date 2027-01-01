@@ -69,6 +69,7 @@ pub(super) fn build(
     Realized {
         slots,
         initializer,
+        initialized_flag: flag,
         values,
         value_of,
         entries,
