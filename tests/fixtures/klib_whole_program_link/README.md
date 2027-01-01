@@ -2,7 +2,7 @@
 
 Kotlin/Wasm 2.5.0 compiled `Producer.kt` as `exact_owner` and `Caller.kt` as `caller`. Both archives use the Wasm JS target and source paths relative to this directory. The caller was compiled against the owner. Its archived manifest omits the `depends` entry to reproduce a producer manifest that carries no dependency edges. Its metadata and IR retain the compiler output.
 
-The Kotlin/Wasm archives are not committed. The tests build them from the sources here with the newest supported kotlinc-wasm (`krusty_test_support::fixture_klib`, which also removes the caller's `depends` entry on the owner). The commands below are what that producer runs; the Native archives under `native/` are still committed.
+The Kotlin/Wasm archives are not committed. The tests build them from the sources here with the newest supported kotlinc-wasm (`krusty_test_support::fixture_klib`, which also removes the caller's `depends` entry on the owner). The commands below are what that producer runs; the Native archives are built the same way by kotlinc-native of the oldest supported release.
 
 
 
@@ -25,7 +25,7 @@ The program prints `OK` after writing and reading the generic interface property
 
 ## Kotlin/Native
 
-`native/owner.klib` and `native/caller.klib` are the same two sources compiled by kotlinc-native 2.4.21, the oldest supported release, so every supported kotlinc-native reads them. As above, the caller's manifest drops the `depends` entry for the owner. kotlinc-native 2.4.21 and 2.5.0 both link the program and print `OK`, so Kotlin/Native resolves an exact owner outside the producer's manifest the same way Kotlin/Wasm does.
+The Native `owner` and `caller` archives are not committed; the e2e test builds them. They are the same two sources compiled by kotlinc-native 2.4.21, the oldest supported release, so every supported kotlinc-native reads them. As above, the caller's manifest drops the `depends` entry for the owner. kotlinc-native 2.4.21 and 2.5.0 both link the program and print `OK`, so Kotlin/Native resolves an exact owner outside the producer's manifest the same way Kotlin/Wasm does.
 
 ```sh
 work=$(mktemp -d)

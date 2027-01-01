@@ -23,7 +23,7 @@ fn inferred_member_extension_result_keeps_dispatch_type_arguments() {
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert!(analysis.streamed.is_some());
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }

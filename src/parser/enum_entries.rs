@@ -34,6 +34,7 @@ impl Parser<'_> {
             };
             // A per-entry class body (`RED { override fun m() = … }`) is an anonymous subclass.
             // Capture its method overrides and `val`/`var` properties; anything else bails cleanly.
+            let mut entry_class = None;
             let mut body = Vec::new();
             let mut bprops = Vec::new();
             let mut init_order = Vec::new();
@@ -43,24 +44,7 @@ impl Parser<'_> {
                 while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
                     let bmods = self.parse_member_decl_prefix();
                     let entry_owner = format!("{name}.{entry_name}");
-                    let nested_start = self.file.decls.len();
                     if self.parse_and_register_nested_classifier(&entry_owner, &bmods, true) {
-                        if let Some(&declaration) = self.file.decls.get(nested_start) {
-                            self.file
-                                .enum_entry_nested_classifier_owners
-                                .insert(declaration, entry_span);
-                        }
-                        // An `inner` classifier declared by an enum entry captures the entry value,
-                        // whose source type is the enum—not a separately nameable entry-subclass
-                        // type. Keep the JVM/source nesting path (`Enum.ENTRY.Inner`) while recording
-                        // the semantic dispatch receiver (`Enum`) independently.
-                        if bmods.iter().any(|modifier| modifier == "inner") {
-                            if let Some(&declaration) = self.file.decls.get(nested_start) {
-                                if let Decl::Class(nested) = self.file.decl_mut(declaration) {
-                                    nested.inner_of = Some(name.to_string());
-                                }
-                            }
-                        }
                     } else if self.at(TokenKind::KwFun) {
                         body.push(self.parse_fun(&bmods));
                     } else if self.at(TokenKind::KwVal) || self.at(TokenKind::KwVar) {
@@ -91,35 +75,45 @@ impl Parser<'_> {
                     self.skip_semicolons();
                 }
                 self.expect(TokenKind::RBrace, "'}'");
-                // Classifiers are parser-hoisted out of an enum-entry body. Retain the
-                // structural entry boundary for every outermost classifier created while
-                // parsing that body, including anonymous objects in properties, methods,
-                // and init blocks. Descendants remain owned by their containing classifier
-                // through source containment; attaching all newly created declarations
-                // directly to the entry would flatten anonymous/named nesting.
-                let nested = self.file.decls[entry_nested_start..]
-                    .iter()
-                    .copied()
-                    .filter(|declaration| matches!(self.file.decl(*declaration), Decl::Class(_)))
-                    .collect::<Vec<_>>();
-                for &declaration in &nested {
-                    let Decl::Class(class) = self.file.decl(declaration) else {
-                        continue;
-                    };
-                    let has_nested_owner = nested.iter().copied().any(|candidate| {
-                        if candidate == declaration {
-                            return false;
-                        }
-                        matches!(self.file.decl(candidate), Decl::Class(owner)
-                                if owner.span.lo <= class.span.lo
-                                    && class.span.hi <= owner.span.hi)
-                    });
-                    if !has_nested_owner {
+                // As for kotlinc, only a body that declares something makes the entry a class of
+                // its own: `A { }` is the plain entry `A`.
+                let declares = !body.is_empty()
+                    || !init_order.is_empty()
+                    || self.file.decls.len() > entry_nested_start;
+                if declares {
+                    let body_end = self.t[self.i.saturating_sub(1)].span.hi;
+                    let mut synth = anonymous_classes::anonymous_class(
+                        anonymous_classes::AnonymousClass {
+                            name: entry_name.clone(),
+                            name_span: entry_span,
+                            span: Span::new(entry_span.lo, body_end),
+                            supertypes: Vec::new(),
+                            interface_delegations: Vec::new(),
+                            base_class: Some(name.to_string()),
+                            base_class_span: Some(entry_span),
+                            base_type_args: Vec::new(),
+                            base_args: Vec::new(),
+                            lexical_type_parameter_captures: Vec::new(),
+                        },
+                        (
+                            std::mem::take(&mut body),
+                            std::mem::take(&mut bprops),
+                            std::mem::take(&mut init_order),
+                            Vec::new(),
+                        ),
+                    );
+                    // The entry's arguments construct it, so it declares no constructor of its own.
+                    synth.primary_ctor_annotations = None;
+                    // The body is a classifier nested in the enum under the entry's own name, hoisted
+                    // like every other nested classifier so each phase treats it as one.
+                    let declaration =
                         self.file
-                            .enum_entry_nested_classifier_owners
-                            .entry(declaration)
-                            .or_insert(entry_span);
-                    }
+                            .add_hoisted_classifier(synth, name, entry_nested_start);
+                    self.file.enum_entry_classes.insert(declaration);
+                    self.file
+                        .enum_entry_nested_classifier_owners
+                        .insert(declaration, entry_span);
+                    entry_class = Some(declaration);
                 }
             }
             let entry_end = comment_binding::trailing_end(
@@ -138,9 +132,7 @@ impl Parser<'_> {
                 explicit_call,
                 args,
                 arg_names,
-                methods: body,
-                props: bprops,
-                init_order,
+                body: entry_class,
             });
             self.skip_semicolons();
             if !self.eat(TokenKind::Comma) {
@@ -226,6 +218,35 @@ mod tests {
                 );
             }
         )+};
+    }
+
+    #[test]
+    fn an_entry_body_is_a_class_declaration_of_its_own() {
+        let source = "enum class E { A { val x = 1; fun f() = x; init { f() } }, B, C {} }";
+        let mut diagnostics = DiagSink::new();
+        let tokens = crate::lexer::lex(source, &mut diagnostics);
+        let file = parse(source, &tokens, &mut diagnostics);
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let Decl::Class(enumeration) = file.decl(file.decls[0]) else {
+            panic!("expected the enum declaration");
+        };
+        let [a, b, c] = enumeration.enum_entries.as_slice() else {
+            panic!("expected three entries");
+        };
+        let body = file.enum_entry_body(a).expect("A wrote a body");
+        assert_eq!(body.name, "E.A");
+        assert_eq!(body.base_class.as_deref(), Some("E"));
+        assert_eq!(body.methods.len(), 1);
+        assert_eq!(body.body_props.len(), 1);
+        assert_eq!(body.init_order.len(), 2);
+        assert!(b.body.is_none());
+        // As for kotlinc, a body that declares nothing makes no class.
+        assert!(c.body.is_none());
+        assert_eq!(
+            (file.decls.len(), file.enum_entry_classes.len()),
+            (2, 1),
+            "the enum and each entry body with a declaration are class declarations"
+        );
     }
 
     psi_fixtures!(

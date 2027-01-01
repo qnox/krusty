@@ -31,6 +31,12 @@ pub(super) struct CallTypes<'a> {
 }
 
 impl<'a> CallTypes<'a> {
+    /// Whether a value use of `id` always transfers control, so it never reaches the merge it is a
+    /// branch of.
+    pub(super) fn never_completes(&self, id: u32) -> bool {
+        self.constructions.expr_diverges_by(id, &|_, _| false)
+    }
+
     pub(super) fn of(ir: &'a IrFile) -> Self {
         CallTypes {
             logical: ir.node_types(),
@@ -42,7 +48,15 @@ impl<'a> CallTypes<'a> {
         }
     }
 
-    /// The realized JVM merge type of the exhaustive `when` at `id`, if it is one.
+    /// Whether `id` is a suspend call that hands its value class over as the box.
+    pub(super) fn hands_over_box(&self, id: u32) -> bool {
+        matches!(
+            self.constructions.value_class_suspend_calls.get(&id),
+            Some(krusty::ir::IrValueClassSuspendResult::Boxed { .. })
+        )
+    }
+
+    /// The realized JVM merge type of the value `when` or `if` at `id`, if recorded.
     pub(super) fn join_result(&self, id: u32) -> Option<Ty> {
         self.joins.get(&id).copied()
     }
