@@ -64,6 +64,14 @@ pub(crate) fn semantic_common_supertype_inner(
             a
         });
     }
+    // A Java value `T!` beside the same `T` joins to the flexible `T!`: kotlinc's common supertype
+    // keeps the flexibility, so the value is still asserted where a declared `T` receives it.
+    if a.is_platform_nullable() && !b.is_nullable() && a.non_null() == b.non_null() {
+        return Some(a);
+    }
+    if b.is_platform_nullable() && !a.is_nullable() && a.non_null() == b.non_null() {
+        return Some(b);
+    }
     // Two occurrences of one parameter, either of them nullable, join as that parameter. Widening
     // to the upper bound would turn `x ?: y` over `T?` operands into `Any?`.
     let bare = |ty: Ty| match ty.kind() {

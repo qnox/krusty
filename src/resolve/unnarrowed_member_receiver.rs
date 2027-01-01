@@ -35,6 +35,69 @@ pub(super) struct UnnarrowedReads {
     branch_flow_types: HashMap<ExprId, Ty>,
 }
 
+/// A local initialized with a smart-cast value whose declared type stays part of the cast.
+pub(super) struct SmartCastAlias {
+    /// The type the value already has, which the new local is declared with.
+    pub(super) declared: Ty,
+    /// The types proved for the value beside it.
+    proofs: Vec<Ty>,
+}
+
+impl Checker<'_> {
+    /// `val q = k` where a smart cast made `k` a `K & A`: kotlinc types `q` the same way, so it
+    /// is declared `K`, takes `k` as it is, and starts with `k`'s proofs.
+    pub(super) fn aliased_smart_cast(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (is_var, annotation): (bool, Option<Ty>),
+        init: ExprId,
+        actual: Ty,
+    ) -> Option<SmartCastAlias> {
+        if is_var || annotation.is_some() {
+            return None;
+        }
+        let path = self.unnarrowed_read_path(init, false)?;
+        let mut proofs = self.lookup_intersection_narrowing(scope, &path);
+        let declared = StablePathRead::new(self)
+            .declared_ty(scope, &path)?
+            .non_null();
+        if proofs.len() < 2 || !proofs.contains(&declared) {
+            return None;
+        }
+        proofs.retain(|&proof| proof != declared);
+        // The value may be declared nullable: the proofs that add to it also prove it non-null.
+        self.record_unnarrowed_read(init, (declared != actual).then_some(declared));
+        Some(SmartCastAlias { declared, proofs })
+    }
+
+    /// Gives the new `val` `name` what its initializer proves beyond the declared type: the parts
+    /// of an inferred intersection, or the proofs of the value it aliases.
+    pub(super) fn inherit_initializer_proofs(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        name: &str,
+        (is_var, annotation): (bool, Option<Ty>),
+        init: ExprId,
+        alias: Option<SmartCastAlias>,
+    ) {
+        if is_var || annotation.is_some() {
+            return;
+        }
+        let Some(path) = self.visible_value_path(scope, name) else {
+            return;
+        };
+        for constituent in self.inferred_expression_intersection(init) {
+            scope.narrow_intersection(path.clone(), constituent);
+        }
+        let casts = alias
+            .into_iter()
+            .flat_map(|alias| alias.proofs)
+            .map(|proof| (path.clone(), proof))
+            .collect::<Vec<_>>();
+        self.apply_narrowings(scope, &casts, &[], false);
+    }
+}
+
 /// The members one view of a smart-cast receiver adds beside those a call selects through.
 pub(super) struct BesideSmartCast {
     /// The type the members are called on.
@@ -325,6 +388,50 @@ impl Checker<'_> {
         }
     }
 
+    /// A value whose smart cast only adds a type beside its declared one, destructured through
+    /// components the declared type already has, is read at that declared type: kotlinc keeps no
+    /// cast and no temporary for it. A cast to a subtype still narrows the value itself.
+    pub(super) fn record_unnarrowed_destructure_source(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (initializer, actual): (ExprId, Ty),
+        components: &[super::ResolvedCall],
+    ) {
+        if self
+            .receiver_intersection_view(scope, initializer)
+            .is_none()
+        {
+            return;
+        }
+        let Some(path) = self.unnarrowed_read_path(initializer, false) else {
+            return;
+        };
+        let Some(declared) = StablePathRead::new(self)
+            .declared_ty(scope, &path)
+            .filter(|declared| !declared.is_nullable() && !components.is_empty())
+        else {
+            return;
+        };
+        let source = self.fed_source();
+        let declared_has_all = components.iter().all(|component| match component {
+            super::ResolvedCall::Member(member) => {
+                self.receiver_is_assignable(declared, member.receiver)
+            }
+            super::ResolvedCall::Extension(call) => {
+                call.callable.params.first().is_some_and(|&receiver| {
+                    crate::symbol_resolver::ReceiverMro::new(&source, declared)
+                        .binding_receiver(&source, receiver)
+                        .is_some()
+                })
+            }
+            _ => false,
+        });
+        drop(source);
+        if declared_has_all {
+            self.record_unnarrowed_argument(scope, initializer, actual, declared);
+        }
+    }
+
     /// The declared type of a smart-cast stable value that is the branch of a conditional whose
     /// expectation a declaration's result gave (a return type): kotlinc reads such
     /// a branch at its declared type when the expectation accepts it, where a call argument keeps
@@ -336,16 +443,24 @@ impl Checker<'_> {
         actual: Ty,
         expected: Ty,
     ) -> Option<Ty> {
-        let declared_conditional = self.expectation_frames.last().is_some_and(|frame| {
-            frame.is_declared()
-                && matches!(
-                    self.file.expr(frame.expression()),
-                    crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }
-                )
-        });
+        let declared_conditional =
+            self.conditional_flow
+                .expectation_frames
+                .last()
+                .is_some_and(|frame| {
+                    frame.is_declared()
+                        && matches!(
+                            self.file.expr(frame.expression()),
+                            crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }
+                        )
+                });
         // A scalar smart cast is read as the scalar: the conditional joins its arms as that
         // primitive and boxes once, where a declared read would join them as the reference.
+        // `Any` fixes no branch type: kotlinc types the conditional by its branches' own types,
+        // so each read stays narrowed.
         if !declared_conditional
+            || matches!(expected.non_null().kind(), TyKind::Obj(name, _)
+                if crate::types::same(name, crate::types::wk::any()))
             || !actual.is_reference()
             || self.unnarrowed_read_path(branch, false).is_none()
         {
@@ -407,10 +522,13 @@ impl Checker<'_> {
         expected: Ty,
     ) -> Ty {
         let recorded = self.recorded_expression_type_for_expected(scope, value, value_ty, expected);
+        // Branches cast to an unrelated type join to their declared type, which the written
+        // value already has: their cast types alone would join to less.
         self.unnarrowed_reads
             .conditional_flow_types
             .get(&value)
             .copied()
+            .filter(|&flow| self.receiver_is_assignable(flow, expected))
             .unwrap_or(recorded)
     }
 

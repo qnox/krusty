@@ -265,7 +265,7 @@ impl IrFile {
             TyKind::Pending | TyKind::Var(..) => "<pending>".to_string(),
             TyKind::Obj(name, types) => format!(
                 "{}{}",
-                rendered_owner(name, qualify_root_classifier),
+                self.rendered_declaring_class(name, qualify_root_classifier),
                 arguments(&mut types.iter().copied())
             ),
             TyKind::Nullable(inner) => format!(
@@ -373,9 +373,10 @@ impl IrFile {
                     .dispatch_receiver
                     .or_else(|| top_level_owner(function))
                 {
-                    Some(owner) => {
-                        format!("{source} of {}.{name}", rendered_owner(owner, qualify_root))
-                    }
+                    Some(owner) => format!(
+                        "{source} of {}.{name}",
+                        self.rendered_declaring_class(owner, qualify_root)
+                    ),
                     None => format!("{source} of {name}"),
                 },
             );
@@ -388,10 +389,21 @@ impl IrFile {
         }) {
             return wrap(format!(
                 "{source} of {}",
-                rendered_owner(owner, qualify_root)
+                self.rendered_declaring_class(owner, qualify_root)
             ));
         }
         source.to_string()
+    }
+
+    /// The class declaring a type parameter, as IR renders its fully qualified name: a local
+    /// classifier by the declaration path its backend recorded, so an anonymous object reads
+    /// `<no name provided>` and a function enclosing it appears.
+    fn rendered_declaring_class(&self, owner: TypeName, qualify_root: bool) -> String {
+        match self.declaration_paths.get(&owner) {
+            Some(path) if qualify_root && owner.package_matches("") => format!("<root>.{path}"),
+            Some(path) => path.clone(),
+            None => rendered_owner(owner, qualify_root),
+        }
     }
 
     /// Whether the declaration that owns the type parameter `identity` bounds it by a type that

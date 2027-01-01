@@ -205,7 +205,7 @@ target-KLIB baseline must be added and populated by a deliberate full local run,
 committed before ordinary CI can pass.
 A `box()` answer is read from behind the entry's `BOX_RESULT_FRAME` marker, whole, and never from the
 last line of output. A scheduled invocation requires the prebuilt runtime and the provisioned corpus;
-only a plain local run may skip or fall back to the vendored cases.
+only a plain local run may skip.
 
 Each scheduled invocation owns its log. An unfiltered binary keeps the plain `<binary>.log` name; a
 filtered invocation appends an `@<filter-slug>` derived by `run_label`, so the two conformance logs are
@@ -351,8 +351,7 @@ just `2.5.0`) from 2.5.0, `[2.4.0,2.5.0)` before it. Bounds compare `major.minor
 the case out of every lane's inventory; it is never a not-applicable entry. A malformed or repeated
 directive fails discovery. `// LANGUAGE_VERSION:` cannot do this: it selects a language level that
 an older kotlinc may still accept. The ordinary upstream
-per-case applicability policy is unchanged. Full sweeps require the provisioned upstream corpus;
-the separate vendored smoke test does not replace missing setup.
+per-case applicability policy is unchanged. Full sweeps require the provisioned upstream corpus.
 
 Unexpected program failures retain their exact case path and complete link/exit/verdict reason in
 the lane's failure report, alongside the inventory mismatch. Provisioning the full corpus must not
@@ -989,6 +988,17 @@ Performance-relevant harness state:
   the harness is compiled without incremental state, which otherwise adds to its peak on a rebuild. The wrapper chains
   an existing `RUSTC_WRAPPER` and does not change artifact identity, so a plain `cargo` build reuses
   what it built. `KRUSTY_RUSTC_MEMORY_MIB=<n>` sets the budget; without `flock` compiles start at once.
+- `scripts/smoke.sh` runs the diagnostics lanes for every change that can move what krusty reports:
+  compiler source and build files, except those confined to the Native or Wasm backend or the KLIB
+  code, and the lanes' own expectations, tests and script. It says so when it leaves them out, and
+  fails when `KRUSTY_SMOKE_VERSIONS` omits the newest release, which is the one they run on.
+  `KRUSTY_SMOKE_DIAGNOSTICS=1` forces them.
+- `scripts/smoke.sh` builds without incremental state (`CARGO_INCREMENTAL=0` unless set): a run builds
+  each checkout once, and the state took over 20 GB of a sandbox's disk.
+- `scripts/smoke.sh` compiles the `krusty` unit-test harness, and only it, unoptimized
+  (`KRUSTY_HARNESS_OPT_LEVEL`, default 0): it peaks at 11.0 GiB instead of 13.4 and builds four times
+  faster. Its tests run slower and get 600 seconds (`KRUSTY_SMOKE_LIB_TEST_TIMEOUT_SECONDS`), and the
+  binary is removed afterwards.
 - `scripts/smoke.sh` holds a machine-wide advisory lock (`flock` on
   `${XDG_RUNTIME_DIR:-/tmp}/krusty-build.lock`, or `KRUSTY_BUILD_LOCK`) around each of its heavy cargo
   runs (the test binaries, the CLI, the clippy baseline; `scripts/build-lock.sh`), so smoke runs that
