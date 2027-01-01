@@ -667,6 +667,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 },
             }]);
         }
+        // `CharSequence.subSequence` of a string or a builder is the runtime's cut, a `String`,
+        // which is the declared `CharSequence`. Every other object runs its own member.
+        if signature.name == "subSequence"
+            && signature.params == [Ty::Int, Ty::Int]
+            && signature
+                .owner
+                .semantic_classifier()
+                .is_some_and(|owner| owner == krusty::types::type_name("kotlin/CharSequence"))
+        {
+            return Ok(vec![RuntimeImplementation {
+                receiver: RuntimeReceiver::Predicate("kt_has_text_storage"),
+                call: RuntimeCall::Function {
+                    symbol: "kt_string_substring",
+                    parameters: vec![any(), Ty::Int, Ty::Int],
+                    result: Ty::String,
+                },
+            }]);
+        }
         let mut implementations = Vec::new();
         if super::super::super::intrinsics::is_comparable_compare_to(signature) {
             implementations.push(RuntimeImplementation {

@@ -415,14 +415,19 @@ kt_int kt_string_length(KRef self) {
     return units;
 }
 
-/* A string or builder has built-in text storage. An emitted class may install a thunk. */
-kt_boolean kt_has_text_index(KRef object) {
+/* A string or builder has built-in text storage. */
+kt_boolean kt_has_text_storage(KRef object) {
     if (object == NULL) {
         return false;
     }
     const KType *type = object->header.type;
-    return type == &kt_type_string || type == &kt_type_string_builder
-           || KT_WALK(type, walk_char_at) != NULL;
+    return type == &kt_type_string || type == &kt_type_string_builder;
+}
+
+/* Built-in storage, or the thunk an emitted class may install. */
+kt_boolean kt_has_text_index(KRef object) {
+    return kt_has_text_storage(object)
+           || (object != NULL && KT_WALK(object->header.type, walk_char_at) != NULL);
 }
 
 /* `s[index]` — the UTF-16 code unit at `index`.
@@ -893,6 +898,9 @@ KRef kt_string_substring_from(KRef self, kt_int start) {
 /* `s.isEmpty()` and `s.isNotEmpty()`. No walk is needed and none would help: a text has zero
    UTF-16 units exactly when it has zero bytes, since every encoding is at least one byte long. */
 kt_boolean kt_string_is_empty(KRef self) {
+    if (self != NULL && KT_WALK(self->header.type, walk_length) != NULL) {
+        return KT_WALK(self->header.type, walk_length)(self) == 0;
+    }
     kt_int byte_length = 0;
     (void)kt_text_of(self, &byte_length);
     return byte_length == 0;
