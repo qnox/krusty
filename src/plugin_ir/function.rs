@@ -27,10 +27,10 @@ use super::encoder::{ModuleFunctionPosition, PropertyPosition};
 use super::operators::bool_const;
 #[cfg(test)]
 use super::operators::{int_type, kotlin_simple_type};
-use super::types::{class_name, identity, package_name, TypeParameters};
 use super::when::CheckedWhen;
 use super::Refusal;
 use crate::diag::kotlinc_offsets::Utf16Offsets;
+use crate::plugin_types::{class_name, identity, package_name, TypeParameters};
 
 /// What a function's declaration says, without its body.
 pub(super) struct FunctionDeclaration<'a> {
@@ -204,6 +204,7 @@ pub(super) fn encode_declared_function(
         // An override has the modifiers of what it overrides, written or not.
         is_operator: syntax.is_operator() || inherited.operator,
         is_infix: syntax.is_infix() || inherited.infix,
+        generated_by: None,
         parameters,
         return_type,
         body: None,
@@ -1026,6 +1027,21 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                 };
                 return self.when_expression(when, span);
             }
+            FirExprKind::Range {
+                operation,
+                start,
+                end,
+                declaration,
+                ..
+            } => {
+                return self.range(
+                    *operation,
+                    [*start, *end],
+                    *declaration,
+                    expression.ty.get(),
+                    span,
+                )
+            }
             FirExprKind::ContainmentCall { call, negated } => {
                 return self.containment(call, *negated, span);
             }
@@ -1222,6 +1238,20 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             FirConstant::Float(value) => Constant::FloatBits(value.to_bits()),
             FirConstant::Double(value) => Constant::DoubleBits(value.to_bits()),
             FirConstant::Char(value) => Constant::Char(*value),
+            FirConstant::UInt(value) if ty == Ty::UByte => Constant::UByte(
+                u8::try_from(*value)
+                    .map_err(|_| self.refuse(span, "a UByte constant out of range"))?,
+            ),
+            FirConstant::UInt(value) if ty == Ty::UShort => Constant::UShort(
+                u16::try_from(*value)
+                    .map_err(|_| self.refuse(span, "a UShort constant out of range"))?,
+            ),
+            FirConstant::UInt(value) if ty == Ty::UInt => Constant::UInt(
+                u32::try_from(*value)
+                    .map_err(|_| self.refuse(span, "a UInt constant out of range"))?,
+            ),
+            // The frontend carries an unsigned `Long` as its bit pattern.
+            FirConstant::ULong(value) => Constant::ULong(*value as u64),
             FirConstant::String(value) => Constant::String(
                 value
                     .as_str()
@@ -1312,6 +1342,36 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         })
     }
 
+    /// `arguments` as the source wrote them. A dependency default the provider states as a
+    /// constant reaches checked FIR as that value, which kotlinc's IR leaves omitted.
+    pub(super) fn written_arguments(&self, arguments: &[FirCallArgument]) -> Vec<FirCallArgument> {
+        let omitted = |value: FirExprId| {
+            let origin = self.observed.body.expr(value)?.origin;
+            match self.observed.source_map.origins().get(origin)? {
+                Origin::Synthetic {
+                    kind: SyntheticOriginKind::DefaultArgument,
+                    ..
+                } => Some(origin),
+                _ => None,
+            }
+        };
+        arguments
+            .iter()
+            .map(|argument| match argument {
+                FirCallArgument::Expression {
+                    parameter, value, ..
+                } => omitted(*value).map_or_else(
+                    || argument.clone(),
+                    |origin| FirCallArgument::Default {
+                        parameter: *parameter,
+                        origin,
+                    },
+                ),
+                _ => argument.clone(),
+            })
+            .collect()
+    }
+
     pub(super) fn call_expression(
         &mut self,
         call: &FirCall,
@@ -1319,7 +1379,8 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         span: Span,
         written: Span,
     ) -> Result<ExpressionIr, Refusal> {
-        if !arguments_reordered(&call.arguments) {
+        let source_arguments = self.written_arguments(&call.arguments);
+        if !arguments_reordered(&source_arguments) {
             let call_ir = self.call(call, ty, span)?;
             return Ok(ExpressionIr {
                 span: plugin_span(self.offsets, written),
@@ -1363,7 +1424,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             }
             let first = arguments.len();
             arguments.resize_with(first + layout.values, || None);
-            for argument in call.arguments.iter() {
+            for argument in &source_arguments {
                 match argument {
                     FirCallArgument::Expression {
                         parameter,
@@ -1412,7 +1473,8 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
     }
 
     pub(super) fn call(&mut self, call: &FirCall, ty: Ty, span: Span) -> Result<CallIr, Refusal> {
-        if arguments_reordered(&call.arguments) {
+        let source_arguments = self.written_arguments(&call.arguments);
+        if arguments_reordered(&source_arguments) {
             return Err(self.refuse(span, "reordered named arguments in direct call encoding"));
         }
         if let FirCallTarget::Intrinsic {
@@ -1451,7 +1513,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         }
         let first = arguments.len();
         arguments.resize_with(first + layout.values, || None);
-        for argument in call.arguments.iter() {
+        for argument in &source_arguments {
             match argument {
                 FirCallArgument::Expression {
                     parameter,
@@ -1532,12 +1594,13 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             }
             (None, None) => unreachable!("every constructor target names its declaration"),
         };
-        if arguments_reordered(&call.arguments) {
+        let source_arguments = self.written_arguments(&call.arguments);
+        if arguments_reordered(&source_arguments) {
             return Err(self.refuse(span, "reordered named arguments in a constructor call"));
         }
         let mut arguments: Vec<Option<ExpressionIr>> = Vec::new();
         arguments.resize_with(call.parameter_types.len(), || None);
-        for argument in call.arguments.iter() {
+        for argument in &source_arguments {
             let (parameter, value, conversion) = match argument {
                 FirCallArgument::Expression {
                     parameter,
@@ -1788,7 +1851,11 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
 
     /// The class a member call's dispatch receiver has: kotlinc's IR calls the member as that
     /// class sees it, a fake override where the class inherits it.
-    fn receiver_class(&self, receiver: FirExprId, span: Span) -> Result<TypeName, Refusal> {
+    pub(super) fn receiver_class(
+        &self,
+        receiver: FirExprId,
+        span: Span,
+    ) -> Result<TypeName, Refusal> {
         let Some(expression) = self.observed.body.expr(receiver) else {
             return Err(self.refuse(span, "a receiver missing from its body"));
         };
@@ -1805,7 +1872,7 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
     }
 
     /// The dependency callable `declaration`, named for a member call by `receiver`'s class.
-    fn external_callee(
+    pub(super) fn external_callee(
         &self,
         declaration: crate::fir::ExternalCallableId,
         receiver: Option<TypeName>,
@@ -1973,7 +2040,7 @@ pub(crate) fn external_callable_identity(
     Ok((
         CallableIdentity {
             kind: CallableKind::Function {
-                name: callable.name.clone(),
+                name: callable.name.to_string(),
             },
             package,
             classes,

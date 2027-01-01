@@ -198,6 +198,17 @@ impl super::IrExpr {
         self
     }
 
+    /// The implicit coercion of `value`, of checked type `actual`, to `target`. Reading a value
+    /// of a scalar-bounded type parameter at its bound is an upcast: it converts nothing.
+    pub fn implicit_coercion(
+        value: super::ExprId,
+        actual: Option<crate::types::Ty>,
+        target: crate::types::Ty,
+    ) -> Self {
+        let upcast = actual.is_some_and(|ty| ty != target && ty.through_scalar_bound() == target);
+        Self::type_op(IrTypeOp::ImplicitCoercion, value, target).with_upcast(upcast)
+    }
+
     /// This coercion, or written cast, recording that its operand type (a cast's class, nullability
     /// aside) is already a subtype of its target.
     pub fn with_upcast(mut self, is_upcast: bool) -> Self {

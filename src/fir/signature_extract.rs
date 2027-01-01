@@ -79,6 +79,9 @@ pub struct SignatureConstraintExtractor {
     /// Literals an enclosing contextual literal returns, until each is extracted: the result type
     /// expected of the enclosing literal supplies their shape.
     returned_literals: HashSet<ExprId>,
+    /// Literals a call argument yields, with the callee's implicit label: their parameter
+    /// supplies their shape.
+    argument_literals: HashMap<ExprId, Option<Box<str>>>,
     /// Nesting of the active `expression` calls; see [`expression_stack`].
     expression_depth: u32,
 }
@@ -1461,7 +1464,15 @@ impl SignatureConstraintExtractor {
             }
             Expr::Lambda { .. } => {
                 let returned = self.returned_literals.remove(&expression);
-                self.lambda(file, expression, scope, origin, returned, None)?
+                let parameter_shaped = self.argument_literals.get(&expression).cloned();
+                self.lambda(
+                    file,
+                    expression,
+                    scope,
+                    origin,
+                    parameter_shaped.is_some() || returned,
+                    parameter_shaped.flatten().as_deref(),
+                )?
             }
             Expr::If {
                 cond,
@@ -2527,11 +2538,17 @@ impl SignatureConstraintExtractor {
         };
         let mut compact = Vec::with_capacity(arguments.len());
         for (index, argument) in arguments.iter().copied().enumerate() {
-            let value = if matches!(file.expr(argument), Expr::Lambda { .. }) {
-                self.lambda(file, argument, scope, origin, true, implicit_lambda_label)?
-            } else {
-                self.expression(file, argument, scope, origin)?
-            };
+            // Every literal the argument yields, directly or through a conditional, takes its
+            // shape from the parameter.
+            let mut yielded = Vec::new();
+            crate::ast::terminal_value_expressions(file, argument, &|_| true, &mut yielded);
+            for value in yielded {
+                if matches!(file.expr(value), Expr::Lambda { .. }) {
+                    self.argument_literals
+                        .insert(value, implicit_lambda_label.map(Box::from));
+                }
+            }
+            let value = self.expression(file, argument, scope, origin)?;
             let name = names
                 .and_then(|names| names.get(index))
                 .and_then(Option::as_deref)

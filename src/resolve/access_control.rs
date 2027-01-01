@@ -378,6 +378,15 @@ impl<'a> Checker<'a> {
                 bindings,
             );
         }
+        // A constructor the site could otherwise call is hidden only by its classifier, which is
+        // then what the report names.
+        if self.constructor_accessible(invisible.owner, &invisible.member) {
+            if let Expr::Call { callee, .. } = *self.file.expr(call) {
+                if self.reject_inaccessible_classifier_expression(callee, invisible.owner) {
+                    return;
+                }
+            }
+        }
         self.diags.error_named(
             self.call_callee_name_span(call),
             crate::diag::names::INVISIBLE_REFERENCE,
