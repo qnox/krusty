@@ -410,6 +410,7 @@ impl Checker<'_> {
                     false,
                 );
                 self.publish_conditional_intersection(
+                    scope,
                     e,
                     arm_results.iter().map(|record| (record.body, record.ty)),
                     result_ty,

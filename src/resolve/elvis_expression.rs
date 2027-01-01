@@ -100,7 +100,7 @@ impl Checker<'_> {
                     conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
                 );
                 self.record_flexible_alias(e, lhs, true);
-                self.publish_conditional_intersection(e, [(lhs, result)], result);
+                self.publish_conditional_intersection(scope, e, [(lhs, result)], result);
                 result
             } else if lt == Ty::Null
                 || matches!(lt0.kind(), TyKind::Nullable(inner) if inner == Ty::Nothing)
@@ -113,7 +113,7 @@ impl Checker<'_> {
                     conditional_branch::ConditionalAssignmentFlow::DeclaredOnly,
                 );
                 self.record_flexible_alias(e, rhs, false);
-                self.publish_conditional_intersection(e, [(rhs, rt)], result);
+                self.publish_conditional_intersection(scope, e, [(rhs, rt)], result);
                 result
             } else {
                 // Both operands are edges into the continuation: the left one when its value was
@@ -143,6 +143,11 @@ impl Checker<'_> {
                     },
                     e,
                 );
+                // A left operand cast to an unrelated nullable type joined at its declared type,
+                // which the null test reads with no cast.
+                if lt0.is_nullable() && !self.smart_cast_intersection(scope, lhs).is_empty() {
+                    self.record_unnarrowed_argument(scope, lhs, lt0, Ty::nullable(joined));
+                }
                 // A constant fallback takes the type the join adapted it to (`n ?: if (c) 0 else 1`
                 // is `Long`), so the literals under it are that type's constants.
                 let adapted = conditional_branch::adapted_branch_types(
@@ -170,7 +175,7 @@ impl Checker<'_> {
                     completed
                 };
                 self.record_flexible_join(e, [lhs, rhs], result, true);
-                self.publish_conditional_intersection(e, [(lhs, lt), (rhs, rt)], result);
+                self.publish_conditional_intersection(scope, e, [(lhs, lt), (rhs, rt)], result);
                 result
             };
             self.complete_conditional_branches(
