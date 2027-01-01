@@ -64,8 +64,10 @@ mod uses;
 pub use uses::emitted_use_roots;
 
 use crate::fx_hash::HashMap;
-use crate::ir::{Callee, ClassId, FunId, IrClass, IrExpr, IrFile};
+use crate::ir::{Callee, ClassId, EnumInitializer, FunId, IrClass, IrExpr, IrFile};
 use crate::types::TypeName;
+
+pub use crate::ir::StaticMember;
 
 /// What one enum class of this file was realized as.
 #[derive(Clone, Debug)]
@@ -75,6 +77,8 @@ struct Realized {
     /// Builds every constant, then `entries` under [`Contract::KotlinNative`], then the companion,
     /// when the enum is not built yet.
     initializer: FunId,
+    /// The static slot of the flag the initializer sets once the enum is built.
+    initialized_flag: u32,
     /// `values()`: a fresh array of the constants.
     values: FunId,
     /// `valueOf(name)`: the constant of that name, or the target's failure.
@@ -155,41 +159,6 @@ pub fn publish_constants(ir: &mut IrFile, exports: &mut super::DependencyExportS
     }
 }
 
-/// One of the members of an enum class that answer its constants and that another file calls
-/// through the declaring file's entry (see [`super::instance_links`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StaticMember {
-    /// `values()`: a fresh array of the constants.
-    Values,
-    /// `valueOf(name)`: the constant of that name, or the target's failure.
-    ValueOf,
-    /// `entries`: the enum's one list of its constants.
-    Entries,
-}
-
-impl StaticMember {
-    /// How Kotlin source spells the member, for a diagnostic.
-    pub fn source_name(self) -> &'static str {
-        match self {
-            Self::Values => "`values()`",
-            Self::ValueOf => "`valueOf`",
-            Self::Entries => "`entries`",
-        }
-    }
-
-    /// The member another file reads through the declaring file's entry, when `expression` names
-    /// one of an enum: `values()`, `valueOf` and `entries` (`E.entries`, and `enumEntries<E>()`
-    /// once [`realize`] has named the enum).
-    pub fn of(expression: &IrExpr) -> Option<(TypeName, Self)> {
-        match expression {
-            IrExpr::EnumValues { classifier } => Some((*classifier, Self::Values)),
-            IrExpr::EnumValueOf { classifier, .. } => Some((*classifier, Self::ValueOf)),
-            IrExpr::EnumEntries { classifier } => Some((*classifier, Self::Entries)),
-            _ => None,
-        }
-    }
-}
-
 /// The function an enum's `entries` getter builds its list by on [`Contract::KotlinWasm`]: the
 /// stdlib's `enumEntries(Array)` that resolution selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,7 +213,13 @@ pub fn realize(
             "the platform declares no `kotlin.enums.enumEntries(Array)` to build `entries` by",
         )?;
         let enum_class = initializer::build(ir, class, contract, entries_list);
-        ir.enum_initializers.insert(class, enum_class.initializer);
+        ir.enum_initializers.insert(
+            class,
+            EnumInitializer {
+                function: enum_class.initializer,
+                initialized_flag: enum_class.initialized_flag,
+            },
+        );
         let classifier = ir.classes[class as usize].fq_name_id();
         for (member, entry) in [
             (StaticMember::Values, enum_class.values),

@@ -187,7 +187,14 @@ impl Emitter<'_> {
         {
             use IrBinOp::*;
             if matches!(op, Lt | Le | Gt | Ge | Eq | Ne | RefEq | RefNe) {
-                self.emit_comparison_branch(cond, target, jump_when_true, code);
+                let short_circuit_operand = operand_line.is_some();
+                self.emit_comparison_branch(
+                    cond,
+                    target,
+                    jump_when_true,
+                    short_circuit_operand,
+                    code,
+                );
                 return false;
             }
         }
@@ -225,6 +232,30 @@ impl Emitter<'_> {
             self.emit_instance_check(&internal, type_operand, code);
             // Stack holds 1 iff `arg instanceof T`. The condition is true on `instanceof` for `InstanceOf`
             // and on `!instanceof` for `NotInstanceOf`; jump when the condition equals `jump_when_true`.
+            let jump_on_instance = if matches!(to, IrTypeOp::InstanceOf) {
+                jump_when_true
+            } else {
+                !jump_when_true
+            };
+            if jump_on_instance {
+                code.ifne(target);
+            } else {
+                code.ifeq(target);
+            }
+            return false;
+        }
+        // A reified `x is T` / `x !is T` fuses the same way, after its marker.
+        if let IrExpr::ReifiedTypeOp {
+            op: to @ (IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf),
+            arg,
+            name,
+            erased,
+        } = self.ir.expr(cond)
+        {
+            let (to, arg, name, erased) = (*to, *arg, name.clone(), *erased);
+            self.emit_reified_operation_marker(arg, 3, &name, code);
+            let class = self.cw.class_ref(&erased.render());
+            code.instance_of(class);
             let jump_on_instance = if matches!(to, IrTypeOp::InstanceOf) {
                 jump_when_true
             } else {
@@ -279,39 +310,28 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) -> bool {
         self.operand_lines.short_circuit_operand_line = Some(operand);
+        // kotlinc's `==`/`<` call marks its own line before its operands; a call operand marks
+        // its line only once its receiver is evaluated.
+        if matches!(
+            self.ir.expr(operand),
+            IrExpr::PrimitiveBinOp { .. } | IrExpr::Equality { .. }
+        ) {
+            self.mark_line_before_operands(operand, code);
+        }
         let diverges = self.emit_cond_branch(operand, target, jump_when_true, code);
         self.operand_lines.short_circuit_operand_line = None;
         diverges
     }
 
-    /// Read the operands from a provenance-tagged generic `when`. The lowering shape is an IR
-    /// invariant. A constant operand is fused like any other: kotlinc's `jumpIfFalse(false)` is a
-    /// `goto`, so `a > 0 && false` jumps both ways to the shared `iconst_0` and the method passes
-    /// leave `ifle L; L: iconst_0`, not an ordinary `when`'s two materialized branches.
+    /// The operands of a provenance-tagged `&&`/`||`; see
+    /// [`krusty::ir::IrFile::short_circuit_operands`]. A constant operand is fused like any other:
+    /// kotlinc's `jumpIfFalse(false)` is a `goto`, so `a > 0 && false` jumps both ways to the shared
+    /// `iconst_0` and the method passes leave `ifle L; L: iconst_0`, not an ordinary `when`'s two
+    /// materialized branches.
     pub(super) fn short_circuit_operands(
         &self,
         expression: u32,
     ) -> Option<(u32, u32, krusty::ir::IrShortCircuitKind)> {
-        let kind = *self.ir.short_circuits.get(&expression)?;
-        let IrExpr::When { branches, .. } = self.ir.expr(expression) else {
-            panic!("short-circuit provenance must identify an IrExpr::When");
-        };
-        let [(Some(first), first_result), (None, else_result)] = branches.as_slice() else {
-            panic!("short-circuit provenance must retain two ordered branches");
-        };
-        let (second, sentinel, expected_sentinel) = match kind {
-            krusty::ir::IrShortCircuitKind::And => (*first_result, *else_result, false),
-            krusty::ir::IrShortCircuitKind::Or => (*else_result, *first_result, true),
-        };
-        let constant = |operand: u32| match self.ir.expr(operand) {
-            IrExpr::Const(IrConst::Boolean(value)) => Some(*value),
-            _ => None,
-        };
-        assert_eq!(
-            constant(sentinel),
-            Some(expected_sentinel),
-            "short-circuit sentinel must agree with its recorded operator"
-        );
-        Some((*first, second, kind))
+        self.ir.short_circuit_operands(expression)
     }
 }

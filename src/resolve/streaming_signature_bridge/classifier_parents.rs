@@ -183,11 +183,7 @@ pub(super) fn compact_classifier_parents(
     };
     if resolved_source_supertypes
         .iter()
-        .enumerate()
-        .any(|(ordinal, parent)| {
-            *parent != Ty::Error && parent_is_interface(*parent).is_none()
-                || parent_is_interface(*parent) == Some(false) && Some(ordinal) != source_superclass
-        })
+        .any(|parent| *parent != Ty::Error && parent_is_interface(*parent).is_none())
     {
         crate::trace_compiler!(
             "signature",
@@ -222,6 +218,10 @@ pub(super) fn compact_classifier_parents(
             .non_null()
             .kotlin_class_internal()
             .is_some_and(|owner| {
+                // `kotlin.Any` is in no cycle, and the collected hierarchy leaves it implicit.
+                if owner == crate::types::wk::any() {
+                    return true;
+                }
                 if resolved_local.is_some() {
                     // A body-local alias is visible only while its bounded Pass-1 unit is live. The
                     // compact graph has already expanded and resolved that edge; the transitional
@@ -241,6 +241,8 @@ pub(super) fn compact_classifier_parents(
                 }
             })
     };
+    let superclass_entry =
+        explicit_base.or(source_superclass.map(|i| resolved_source_supertypes[i]));
     let (written_superclass, mut interfaces) = crate::fir::written_classifier_parents(
         &headers.syntax,
         source_syntax,
@@ -248,7 +250,11 @@ pub(super) fn compact_classifier_parents(
         base,
         explicit_base,
         source_superclass,
-        retained_parent,
+        // A second class in the list is diagnosed by the body check; the header keeps one.
+        |parent| {
+            retained_parent(parent)
+                && (parent_is_interface(parent) != Some(false) || Some(parent) == superclass_entry)
+        },
     )?;
     let superclass = written_superclass.or_else(|| {
         let owner = classifier.super_internal?;
