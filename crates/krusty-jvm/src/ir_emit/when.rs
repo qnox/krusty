@@ -251,7 +251,10 @@ impl Emitter<'_> {
         selector_to_unit: bool,
         code: &mut CodeBuilder,
     ) {
-        let exit = self.safe_call_null_exits.remove(&expression);
+        let exit = self
+            .safe_call_chains
+            .safe_call_null_exits
+            .remove(&expression);
         let null_path = exit.map_or_else(|| code.new_label(), |(label, _)| label);
         // A guard folded to a constant `null` receiver jumps unconditionally: the selector is dead
         // and is not laid down, as `emit_when` treats a constant-false arm.
@@ -349,12 +352,12 @@ impl Emitter<'_> {
             } => Some(*guarded_local),
             _ => None,
         };
-        let enclosing_safe_call_selector =
-            self.active_safe_call_selector
-                .replace(super::safe_calls::ActiveSafeCallSelector {
-                    expression: selector_boundary,
-                    non_null_local,
-                });
+        let enclosing_safe_call_selector = self.safe_call_chains.active_safe_call_selector.replace(
+            super::safe_calls::ActiveSafeCallSelector {
+                expression: selector_boundary,
+                non_null_local,
+            },
+        );
         // kotlinc declares the temporary the selector's result is stored in before evaluating it,
         // so the selector's own temporaries sit above it. Its declaration enters it for good.
         let result_hold = self
@@ -369,7 +372,7 @@ impl Emitter<'_> {
         if let Some((index, _)) = result_hold {
             self.frame.leave(super::frame_map::FrameKey::Value(index));
         }
-        self.active_safe_call_selector = enclosing_safe_call_selector;
+        self.safe_call_chains.active_safe_call_selector = enclosing_safe_call_selector;
         if !selector_diverges
             && (self.inside_condition || matches!(exit, Some((_, false))))
             && crate::line_numbers::realizes_inlined_call(self.ir, selector_boundary)
@@ -430,7 +433,9 @@ impl Emitter<'_> {
         {
             if !emission.is_stmt {
                 let anchor = chain_null.unwrap_or(*original);
-                self.folded_answer_lines.insert(expression, anchor);
+                self.safe_call_chains
+                    .folded_answer_lines
+                    .insert(expression, anchor);
                 self.emit_discarded_safe_call_null_anchor(anchor, selector_diverges, code);
                 self.write_start_site(
                     null_arm,

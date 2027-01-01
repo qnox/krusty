@@ -1075,7 +1075,11 @@ impl Emitter<'_> {
             IrExpr::When {
                 origin: krusty::ir::IrWhenOrigin::SafeCallEquality { .. },
                 ..
-            } => self.folded_answer_lines.get(&initializer).copied(),
+            } => self
+                .safe_call_chains
+                .folded_answer_lines
+                .get(&initializer)
+                .copied(),
             // The links of a chain nest: the comparison folds into the innermost guard.
             IrExpr::When { branches, .. } => branches
                 .iter()
@@ -1110,7 +1114,7 @@ impl Emitter<'_> {
         }
         self.consumed_implicit_cast_operand(initializer)
             .or_else(|| {
-                let active = self.active_safe_call_selector.as_ref()?;
+                let active = self.safe_call_chains.active_safe_call_selector.as_ref()?;
                 if !matches!(
                     self.ir.expr(active.expression),
                     IrExpr::Block { stmts, .. } if stmts.contains(&declaration)
