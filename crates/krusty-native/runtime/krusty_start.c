@@ -17,6 +17,7 @@ __attribute__((noreturn)) static void kt_run_program(kt_int argc, char **argv, c
     kt_argv = argv;
     kt_envp = envp;
     kt_os_thread_begin();
+    kt_box_caches_fill();
     kt_program_entry();
     kt_sys_exit(0);
 }
@@ -60,6 +61,7 @@ __attribute__((noreturn, used)) void kt_process_start(long *initial_stack) {
     kt_envp = kt_argv + kt_argc + 1;
     kt_detect_loader();
     kt_os_thread_begin();
+    kt_box_caches_fill();
     kt_program_entry();
     kt_exit_process(0);
 }
