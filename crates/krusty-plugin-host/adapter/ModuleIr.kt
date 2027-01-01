@@ -977,6 +977,26 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             val value = Double.fromBits(readLong())
             built { _ -> IrConstImpl.double(start, end, builtIns.doubleType, value) }
         }
+        10 -> {
+            val value = readByte()
+            val type = unsignedType("UByte")
+            built { _ -> IrConstImpl.byte(start, end, type, value) }
+        }
+        11 -> {
+            val value = readShort()
+            val type = unsignedType("UShort")
+            built { _ -> IrConstImpl.short(start, end, type, value) }
+        }
+        12 -> {
+            val value = readInt()
+            val type = unsignedType("UInt")
+            built { _ -> IrConstImpl.int(start, end, type, value) }
+        }
+        13 -> {
+            val value = readLong()
+            val type = unsignedType("ULong")
+            built { _ -> IrConstImpl.long(start, end, type, value) }
+        }
         else -> throw Refused("unknown constant kind $tag")
     }
 
@@ -1127,6 +1147,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     private fun resolveClassSymbol(className: ClassName): IrClassSymbol =
         classesById[className.classId]
             ?: resolveClass(className.classId) { "$className" }
+
+    private fun unsignedType(name: String): IrType {
+        val requested = ClassId(FqName("kotlin"), Name.identifier(name))
+        return resolveClass(requested) { "kotlin.$name" }.owner.defaultType
+    }
 
     private fun resolveClass(requested: ClassId, describe: () -> String): IrClassSymbol {
         val symbol = ir.pluginContext.referenceClass(requested)
