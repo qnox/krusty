@@ -1203,6 +1203,17 @@ package {
     annotation: @kotlinx/cinterop/ExperimentalForeignApi()
   }
   function {
+    name: extern_inline_helper
+    return_type: kotlin/Int
+    value_parameter {
+      name: x
+      type: kotlin/Int
+    }
+    flags: 4103
+    annotation: @kotlinx/cinterop/internal/CCall.Direct(name = string("extern_inline_helper unsupported: function is defined in a header file"))
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+  }
+  function {
     name: alloc
     return_type: kotlinx/cinterop/CPointer<out kotlinx/cinterop/CPointed>? /* = ^kotlinx/cinterop/COpaquePointer? */
     value_parameter {
@@ -1498,7 +1509,7 @@ excludedFunctions=excluded_one
 exportForwardDeclarations=cnames.structs.opaque_s
 headers=layouts.h
 includedForwardDeclarations=cnames.structs.opaque_s
-includedHeaders=8b9a83bb4c7886fdf250f2707668b1e87e21dadde047c934bfcdfe548ffa2e5d builtins
+includedHeaders=da7fc0309bfdb9e9286458447aee10700bf46a46ffd2a1af3f704ee0bf1509ae builtins
 interop=true
 ir_provider=kotlin.native.cinterop
 ir_signature_versions=1,2

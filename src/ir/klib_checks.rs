@@ -187,6 +187,7 @@ impl IrFile {
                             operation:
                                 IrIntrinsic::ArrayGet {
                                     element_null_is_class_cast: read,
+                                    ..
                                 },
                             ..
                         } = &mut **callee
@@ -592,6 +593,7 @@ mod tests {
                         operation:
                             IrIntrinsic::ArrayGet {
                                 element_null_is_class_cast,
+                                ..
                             },
                         ..
                     } => element_null_is_class_cast,

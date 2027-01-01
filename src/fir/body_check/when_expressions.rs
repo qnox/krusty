@@ -226,17 +226,28 @@ impl BodyFirChecker<'_> {
                 let checked = self.expression(arm.body)?;
                 // A branch written as a lambda, or as a block whose value is one, is still that
                 // function until the conversion recorded for the expected fun interface is applied.
-                let result = if self.branch_has_recorded_sam(arm.body) {
+                let recorded_sam = self.branch_has_recorded_sam(arm.body);
+                let result = if recorded_sam {
                     let target = self.expression_type(expression)?;
                     self.with_recorded_sam_conversion(arm.body, checked, target)?
                 } else {
                     checked
+                };
+                let result_ty = self.expression_type(expression)?;
+                let result_origin = self.expression_origin(arm.body)?;
+                // A `Unit` `when` joins no value: its arms convert nothing, and an arm already
+                // converted to its fun interface holds the conversion.
+                let result_conversion = if result_ty.get() == Ty::Unit || recorded_sam {
+                    None
+                } else {
+                    self.selected_value_conversion(arm.body, result, result_ty, result_origin)?
                 };
                 Ok(FirWhenBranch {
                     origin,
                     conditions: conditions.into_boxed_slice(),
                     guard,
                     result,
+                    result_conversion,
                 })
             })
             .collect::<Result<Vec<_>, BodyCheckFailure>>();
@@ -305,15 +316,16 @@ impl BodyFirChecker<'_> {
         let expr = self.body.expr(subject)?;
         match &expr.kind {
             FirExprKind::ValueRead(variable) => Some(*variable),
+            // A smart cast only views the variable at another type: `val s = arg` of a `T` proved
+            // `Char` reads `s` as a `Char`.
             FirExprKind::ImplicitConversion { value, conversion } => {
-                let FirConversionKind::SmartCast { to, .. } = conversion.kind else {
+                if !matches!(conversion.kind, FirConversionKind::SmartCast { .. }) {
+                    return None;
+                }
+                let FirExprKind::ValueRead(variable) = self.body.expr(*value)?.kind else {
                     return None;
                 };
-                let inner = self.body.expr(*value)?;
-                let FirExprKind::ValueRead(variable) = inner.kind else {
-                    return None;
-                };
-                (inner.ty.get().non_null() == to.get().non_null()).then_some(variable)
+                Some(variable)
             }
             _ => None,
         }
