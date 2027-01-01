@@ -223,6 +223,8 @@ impl Checker<'_> {
         let cyclic_header = self.has_cyclic_supertype_diagnostic(class);
         let diagnostic = match &shape {
             _ if cyclic_header || class.is_enum() => None,
+            // An entry's body is the one subclass its enum admits.
+            _ if self.file.enum_entry_classes.contains(&declaration) => None,
             // An object is reported with the written supertypes, and so is an interface called
             // as a constructor.
             Some(shape)
