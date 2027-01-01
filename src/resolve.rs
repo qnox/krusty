@@ -12828,35 +12828,13 @@ impl<'a> Checker<'a> {
                 // A `kotlin.contracts.contract { … }` statement is erased metadata: it is never
                 // executed and produces no bytecode (kotlinc drops it). It is checked like any
                 // other call; the declaration its call selected decides that it is one.
-                let result = self.expr_statement(scope, e);
+                self.expr_statement(scope, e);
                 if self.selects_contract_intrinsic(e) {
                     self.check_contract_statement(
                         contract_declarations::BlockElement::Statement(s),
                         e,
                     );
                     self.stmt_lowers.insert(s, StmtLowering::Erased);
-                } else {
-                    // A successful unsafe cast is also a data-flow fact for a stable access path.
-                    // The cast expression itself retains its checked result/FIR operation, while
-                    // subsequent reads use the proven target (`a as () -> Unit; KRunnable(a)`). A
-                    // safe cast cannot establish this fact because it may evaluate to null.
-                    if let Expr::As {
-                        operand,
-                        nullable: false,
-                        ..
-                    } = self.file.expr(e)
-                    {
-                        if result != Ty::Error {
-                            if let Some(path) = self.expr_access_path(*operand) {
-                                if self
-                                    .stable_path_ty(scope, &path, self.span(*operand))
-                                    .is_some()
-                                {
-                                    self.apply_narrowings(scope, &[(path, result)], &[], false);
-                                }
-                            }
-                        }
-                    }
                 }
             }
             Stmt::LocalFun(f) => {
@@ -29264,7 +29242,8 @@ impl<'a> Checker<'a> {
         } else if runtime_target.is_reference() {
             Some(runtime_target)
         } else {
-            (target.is_numeric_or_char() || target == Ty::Boolean).then_some(target)
+            // A value type: a primitive, an unsigned integer or `Unit`.
+            (target != Ty::Error).then_some(target)
         }?;
         // A successful cast contributes an intersection with the path's existing stable type; it
         // never widens that type. In particular, evaluating `nonNull as T?` does not make later
