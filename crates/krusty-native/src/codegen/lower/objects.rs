@@ -66,9 +66,11 @@ pub(super) mod ktype {
     /// Nonzero on a descriptor that names a dependency class by identity alone; see the note on
     /// `KType`.
     pub const NOMINAL: u32 = 188;
-    /// The `order_kind` word at 192 is the runtime's own to set and stays zero in every descriptor
+    /// A `Map.Entry` implementor's member table; see the note on `KType`.
+    pub const ENTRY_MEMBERS: u32 = 192;
+    /// The `order_kind` word at 200 is the runtime's own to set and stays zero in every descriptor
     /// emitted here, which is why it has no named offset.
-    pub const SIZE: usize = 200;
+    pub const SIZE: usize = 208;
 }
 
 const CLASS_NAMES_MEMBER: u32 = 1;
@@ -812,6 +814,7 @@ impl<'a> FileLowering<'a> {
             (ktype::QUALIFIED_NAME, qualified_name_data),
             (ktype::SIMPLE_NAME, simple_name_data),
             (ktype::MAP_MEMBERS, walk.map_members),
+            (ktype::ENTRY_MEMBERS, walk.entry_members),
         ] {
             let Some(data) = data else {
                 continue;
