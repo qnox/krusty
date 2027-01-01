@@ -30065,7 +30065,7 @@ impl<'a> Checker<'a> {
             // Compiler plugins' own class rules read the applications checked just above.
             self.check_plugin_class_rules(scope, cl);
         }
-        self.record_primary_constructor_parameter_declarations(scope, cl);
+        self.record_primary_constructor_parameter_declarations(scope, d, current_owner, cl);
         // A `data class`'s primary-constructor parameters must all be `val`/`var` (kotlinc:
         // "data class primary constructor must have only property (val / var) parameters").
         if cl.is_data {

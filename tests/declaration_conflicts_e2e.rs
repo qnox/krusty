@@ -315,3 +315,101 @@ fn primary_constructor_parameters_conflict_in_one_parameter_list() {
         ],
     );
 }
+
+#[test]
+fn member_properties_conflict_in_one_class() {
+    assert_conflicts(
+        "class C(val a: Int) {\n    val a: String = \"\"\n    var b = 1\n    var b = 2\n    private val c: Int? = 1\n    val c: Int? = 2\n    val d: Int get() = 1\n    val d: Int get() = 2\n}\n",
+        &[
+            (1, 13, "[REDECLARATION] Conflicting declarations:\nval a: String"),
+            (2, 9, "[REDECLARATION] Conflicting declarations:\nval a: Int"),
+            (3, 9, "[REDECLARATION] Conflicting declarations:\nvar b: Int"),
+            (4, 9, "[REDECLARATION] Conflicting declarations:\nvar b: Int"),
+            (5, 17, "[REDECLARATION] Conflicting declarations:\nval c: Int?"),
+            (6, 9, "[REDECLARATION] Conflicting declarations:\nval c: Int?"),
+            (7, 9, "[REDECLARATION] Conflicting declarations:\nval d: Int"),
+            (8, 9, "[REDECLARATION] Conflicting declarations:\nval d: Int"),
+        ],
+    );
+}
+
+#[test]
+fn constructor_properties_conflict_with_their_own_parameters() {
+    assert_conflicts(
+        "class C(val a: Int, val b: Int, val a: String)\n",
+        &[
+            (
+                1,
+                13,
+                "[REDECLARATION] Conflicting declarations:\na: Int\na: String",
+            ),
+            (
+                1,
+                13,
+                "[REDECLARATION] Conflicting declarations:\nval a: String",
+            ),
+            (
+                1,
+                37,
+                "[REDECLARATION] Conflicting declarations:\na: Int\na: String",
+            ),
+            (
+                1,
+                37,
+                "[REDECLARATION] Conflicting declarations:\nval a: Int",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_property_parameter_conflicts_with_a_plain_one_only_as_parameters() {
+    assert_conflicts(
+        "class C(val x: Int, x: Int)\n",
+        &[
+            (
+                1,
+                13,
+                "[REDECLARATION] Conflicting declarations:\nx: Int\nx: Int",
+            ),
+            (
+                1,
+                21,
+                "[REDECLARATION] Conflicting declarations:\nx: Int\nx: Int",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn properties_of_local_classes_and_objects_conflict_like_those_of_a_class() {
+    assert_conflicts(
+        "fun top() {\n  class L { val a = 1; val a = 2 }\n  val o = object { val b = 1; var b = 2 }\n  class M(val c: Int) { val c = 2 }\n  class N { val d = 1; val d = \"\" }\n}\n",
+        &[
+            (2, 17, "[REDECLARATION] Conflicting declarations:\nval a: Int"),
+            (2, 28, "[REDECLARATION] Conflicting declarations:\nval a: Int"),
+            (3, 24, "[REDECLARATION] Conflicting declarations:\nvar b: Int"),
+            (3, 35, "[REDECLARATION] Conflicting declarations:\nval b: Int"),
+            (4, 15, "[REDECLARATION] Conflicting declarations:\nval c: Int"),
+            (4, 29, "[REDECLARATION] Conflicting declarations:\nval c: Int"),
+            (5, 17, "[REDECLARATION] Conflicting declarations:\nval d: String"),
+            (5, 28, "[REDECLARATION] Conflicting declarations:\nval d: Int"),
+        ],
+    );
+}
+
+#[test]
+fn a_property_of_an_error_type_still_conflicts() {
+    assert_conflicts(
+        "class G { val n = unresolved(); val n = 2 }\n",
+        &[
+            (1, 15, "[REDECLARATION] Conflicting declarations:\nval n: Int"),
+            (1, 19, "[UNRESOLVED_REFERENCE] Unresolved reference 'unresolved'."),
+            (
+                1,
+                37,
+                "[REDECLARATION] Conflicting declarations:\nval n: ??? (Unresolved name: unresolved)",
+            ),
+        ],
+    );
+}

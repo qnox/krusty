@@ -34,20 +34,36 @@ enum DeclarationShape {
     EnumEntry {
         enum_class: TypeName,
     },
+    MemberProperty {
+        ty: Ty,
+        mutable: bool,
+    },
 }
 
 struct RecordedDeclaration {
     name_span: Span,
     shape: DeclarationShape,
+    /// The name an unresolved reference left in the type of a property, which kotlinc's rendering
+    /// of that error type spells out.
+    unresolved_name: Option<String>,
 }
 
 /// The declarations the `Checker` has typed, by the scope that holds them.
 #[derive(Default)]
 pub(super) struct DeclarationConflicts {
     groups: BTreeMap<(ScopeFrame, ConflictSpace, String), Vec<RecordedDeclaration>>,
+    /// The scope of each class's properties, by the class declaration of the file being checked.
+    member_property_scopes: std::collections::HashMap<u32, ScopeFrame>,
 }
 
 impl DeclarationConflicts {
+    fn member_property_scope(&mut self, class: crate::ast::DeclId) -> ScopeFrame {
+        *self
+            .member_property_scopes
+            .entry(class.0)
+            .or_insert_with(ScopeFrame::next)
+    }
+
     fn record(
         &mut self,
         frame: ScopeFrame,
@@ -91,6 +107,7 @@ impl Checker<'_> {
             RecordedDeclaration {
                 name_span,
                 shape: DeclarationShape::LocalVariable { ty, mutable },
+                unresolved_name: None,
             },
         );
     }
@@ -143,6 +160,7 @@ impl Checker<'_> {
                     vararg: parameter.is_vararg,
                     defaulted: parameter.default.is_some(),
                 },
+                unresolved_name: None,
             },
         );
     }
@@ -165,6 +183,7 @@ impl Checker<'_> {
                 RecordedDeclaration {
                     name_span: *name_span,
                     shape: DeclarationShape::TypeParameter,
+                    unresolved_name: None,
                 },
             );
         }
@@ -176,15 +195,38 @@ impl Checker<'_> {
     pub(super) fn record_primary_constructor_parameter_declarations(
         &mut self,
         scope: &super::CheckerScope<'_>,
+        class_decl: crate::ast::DeclId,
+        owner: Option<TypeName>,
         class: &crate::ast::ClassDecl,
     ) {
         let list = ScopeFrame::next();
-        for parameter in class
+        let properties = self.declaration_conflicts.member_property_scope(class_decl);
+        for (position, parameter) in class
             .props
             .iter()
-            .filter(|parameter| parameter.span.lo != parameter.span.hi)
+            .enumerate()
+            .filter(|(_, parameter)| parameter.span.lo != parameter.span.hi)
         {
             let ty = self.type_ref_ty_silent(scope, &parameter.ty);
+            let hidden = parameter.is_property
+                && self.is_deprecated_hidden_declaration(
+                    self.member_property_declaration(class_decl, owner, position, true),
+                );
+            if parameter.is_property && !hidden {
+                self.declaration_conflicts.record(
+                    properties,
+                    ConflictSpace::MemberProperties,
+                    &parameter.name,
+                    RecordedDeclaration {
+                        name_span: parameter.span,
+                        shape: DeclarationShape::MemberProperty {
+                            ty,
+                            mutable: parameter.is_var,
+                        },
+                        unresolved_name: None,
+                    },
+                );
+            }
             self.declaration_conflicts.record(
                 list,
                 ConflictSpace::ValueParameters,
@@ -196,6 +238,7 @@ impl Checker<'_> {
                         vararg: parameter.is_vararg,
                         defaulted: parameter.default.is_some(),
                     },
+                    unresolved_name: None,
                 },
             );
         }
@@ -216,9 +259,69 @@ impl Checker<'_> {
                 RecordedDeclaration {
                     name_span: entry.span,
                     shape: DeclarationShape::EnumEntry { enum_class },
+                    unresolved_name: None,
                 },
             );
         }
+    }
+
+    /// Whether `declaration` is hidden by a `@Deprecated(level = HIDDEN)` application, which keeps
+    /// it out of every conflict.
+    pub(super) fn is_deprecated_hidden_declaration(
+        &self,
+        declaration: Option<crate::fir::DeclarationId>,
+    ) -> bool {
+        let (Some(index), Some(declaration)) = (self.resolved_index, declaration) else {
+            return false;
+        };
+        index
+            .declaration_applied_annotations(declaration)
+            .iter()
+            .any(crate::types::ResolvedAnnotation::is_deprecated_hidden)
+    }
+
+    /// Record a property the class `class` declares in its body, typed `ty`, among the properties
+    /// of that class. The class's primary-constructor properties join the same scope.
+    pub(super) fn record_body_property_declaration(
+        &mut self,
+        class: crate::ast::DeclId,
+        property: &crate::ast::PropDecl,
+        ty: Ty,
+        hidden: bool,
+        diagnostics_from: usize,
+    ) {
+        if hidden || property.receiver.is_some() || !property.context_params.is_empty() {
+            return;
+        }
+        let frame = self.declaration_conflicts.member_property_scope(class);
+        // A property whose type failed to resolve is the type of the first unresolved reference
+        // its declaration reported.
+        let unresolved_name = (ty == Ty::Error)
+            .then(|| {
+                self.diags.diags[diagnostics_from..]
+                    .iter()
+                    .filter(|diagnostic| {
+                        diagnostic.name == Some(crate::diag::names::UNRESOLVED_REFERENCE)
+                    })
+                    .find_map(|diagnostic| {
+                        crate::diagnostic_wording::unresolved_reference_subject(&diagnostic.msg)
+                            .map(str::to_string)
+                    })
+            })
+            .flatten();
+        self.declaration_conflicts.record(
+            frame,
+            ConflictSpace::MemberProperties,
+            &property.name,
+            RecordedDeclaration {
+                name_span: property.name_span,
+                shape: DeclarationShape::MemberProperty {
+                    ty,
+                    mutable: property.is_var,
+                },
+                unresolved_name,
+            },
+        );
     }
 
     /// Report every group of declarations that share a name, once the file is checked.
@@ -250,6 +353,15 @@ impl Checker<'_> {
                                         &source, &name, ty, vararg, defaulted,
                                     ),
                                     DeclarationShape::TypeParameter => name.clone(),
+                                    DeclarationShape::MemberProperty { ty, mutable } => {
+                                        declaration_rendering::member_property(
+                                            &source,
+                                            &name,
+                                            ty,
+                                            mutable,
+                                            declaration.unresolved_name.as_deref(),
+                                        )
+                                    }
                                     DeclarationShape::EnumEntry { enum_class } => {
                                         declaration_rendering::enum_entry(
                                             &source, &name, enum_class,
@@ -259,7 +371,9 @@ impl Checker<'_> {
                             })
                             .collect(),
                         listing: match space {
-                            ConflictSpace::EnumEntries => GroupListing::OtherMembers,
+                            ConflictSpace::EnumEntries | ConflictSpace::MemberProperties => {
+                                GroupListing::OtherMembers
+                            }
                             _ => GroupListing::EveryMember,
                         },
                     }
