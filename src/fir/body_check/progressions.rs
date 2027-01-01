@@ -359,7 +359,10 @@ impl BodyFirChecker<'_> {
     /// Whether `conversion` only reads `value`, of a scalar-bounded type parameter, at the
     /// scalar its bound leads to. That is the same value, which the loop takes as written.
     fn reads_at_bound(&self, value: FirExprId, conversion: FirConversion) -> bool {
-        let FirConversionKind::NumericWidening { to } = conversion.kind else {
+        // A value smart cast to `T & Any` is read at its bound as a proven view instead.
+        let (FirConversionKind::NumericWidening { to } | FirConversionKind::SmartCast { to, .. }) =
+            conversion.kind
+        else {
             return false;
         };
         self.body
