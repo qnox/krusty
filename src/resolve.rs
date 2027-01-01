@@ -13407,68 +13407,19 @@ impl<'a> Checker<'a> {
                     );
                     // A live write replaces the prior flow fact or clears it when storage-wide or
                     // unstable; an unreachable write cannot replace what a running `finally` reads.
-                    if is_var && self.unreachable_statement_depth == 0 {
-                        if let Some(local) = scoped.filter(|binding| {
-                            matches!(binding.origin, ReceiverFnValueOrigin::Local)
-                        }) {
-                            self.update_enhanced_local(&local);
-                            self.record_flexible_local_assignment(&local);
-                        }
-                        let narrowing = self.assignment_narrowing(&name, lty, vt, target_span);
-                        if compound {
-                            self.set_local_narrow_preserving_implications(scope, &name, narrowing);
-                        } else {
-                            self.set_local_narrow(scope, &name, narrowing);
-                        }
-                        // A write under a live smart-cast shadow ends that proof only for the
-                        // edge it runs on: a branch's write must not reach its sibling edge, so
-                        // the proof binding stays as it was and the write's own read fact, recorded
-                        // above, hides it from reads below the write. A closure body is no edge of
-                        // the enclosing flow. Once it exists it may write at any later point, so
-                        // its write moves the PROOF binding itself.
-                        if let Some(cur) = scoped {
-                            let declared = cur.write_ty.unwrap_or(cur.ty);
-                            if matches!(cur.origin, ReceiverFnValueOrigin::Local)
-                                && cur.is_var
-                                && cur.ty != declared
-                                && scope.binding_crosses_function_rung(&name, Ns::Value)
-                            {
-                                // This assignment may be sequential for reads in its own lambda,
-                                // but the closure still invalidates a proof owned by the enclosing
-                                // scope once that closure exists, unless the value it stores is
-                                // already of the proven type.
-                                if self.closure_assignment_breaks_proof(
-                                    &name,
-                                    target_span,
-                                    vt,
-                                    cur.ty,
-                                ) {
-                                    scope.decline_cast_at_binding(&name, cur.ty);
-                                }
-                                let flow = narrowing.unwrap_or(declared);
-                                let context = crate::assignable::TyCtx::new();
-                                // The join of the old proof and the new fact: the wider of the two
-                                // when comparable, the declared type otherwise (kotlinc's LUB —
-                                // `if (t != null) { run { t = null } }` rejoins to `String?`).
-                                let joined = if crate::assignable::is_subtype(
-                                    &context, self, flow, cur.ty,
-                                ) {
-                                    cur.ty
-                                } else if crate::assignable::is_subtype(
-                                    &context, self, cur.ty, flow,
-                                ) {
-                                    flow
-                                } else {
-                                    declared
-                                };
-                                scope.rebind_nearest(&name, Ns::Value, |_, depth| {
-                                    ScopeBinding::Value(Local {
-                                        ty: if depth == 0 { flow } else { joined },
-                                        ..cur
-                                    })
-                                });
-                            }
-                        }
+                    if is_var {
+                        self.record_local_assignment_flow(
+                            scope,
+                            catch_flow::LocalAssignmentFlow {
+                                name: &name,
+                                storage_ty: lty,
+                                value,
+                                value_ty: vt,
+                                target_span,
+                                compound,
+                                scoped,
+                            },
+                        );
                     }
                 }
                 None => {
@@ -13645,7 +13596,7 @@ impl<'a> Checker<'a> {
                     self.report_val_reassignment(self.assignment_target_span(s));
                     return;
                 };
-                let value_ty = self.expr_expected(scope, value, property.ty);
+                let value_ty = self.expr_declared(scope, value, property.ty);
                 let value_ty =
                     self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
                 self.expect_assignable(
@@ -13859,7 +13810,7 @@ impl<'a> Checker<'a> {
     fn check_local_fun(&mut self, scope: &CheckerScope<'_>, f: &FunDecl, stmt_id: StmtId) {
         let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
-            .enter_local_function(self.expectation_frames.len(), f);
+            .enter_local_function(self.conditional_flow.expectation_frames.len(), f);
         let enclosing_execution = self.local_function_execution.replace(stmt_id);
         self.local_function_receivers
             .extend(f.receiver.as_ref().map(|receiver| receiver.span));
@@ -22746,7 +22697,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         postponed_argument_depth: 0,
         omit_unshaped_any_receiver_type: 0,
         expected_provenance: Default::default(),
-        expectation_frames: Vec::new(),
+        conditional_flow: conditional_branch::ConditionalFlowState::default(),
         unreachable_statement_depth: 0,
         annotation_argument_depth: 0,
         discover_anonymous_captures: false,
@@ -24691,8 +24642,8 @@ struct Checker<'a> {
     /// Where [`Self::expected`] comes from: a declaration, assignment or return (see
     /// [`Self::expr_declared`]) or a lower bound. Consumed with it.
     expected_provenance: conditional_branch::ExpectationProvenance,
-    /// The expressions being checked, innermost last, each with its expectation's provenance.
-    expectation_frames: Vec<conditional_branch::ExpectationFrame>,
+    /// Conditional expectation frames and branch-joined types kept for assignment smart-cast flow.
+    conditional_flow: conditional_branch::ConditionalFlowState,
     /// Nonzero while checking a statement that cannot execute because an earlier statement in the
     /// same block always transfers control. The statement is still checked enough to build local
     /// semantic state, but a write there is not a reachable reassignment and therefore must never
@@ -34070,7 +34021,8 @@ impl<'a> Checker<'a> {
         // a `&&`-chain level), so 500 levels overrun any single grown segment. The per-call check
         // is a stack-pointer read; `stacker` chains further segments only when the current one
         // runs low (see [`crate::wide_stack`]).
-        self.expectation_frames
+        self.conditional_flow
+            .expectation_frames
             .push(conditional_branch::ExpectationFrame::new(e, provenance));
         let policy_depth = self.push_expression_policies(scope, e);
         let t = crate::wide_stack::on_wide_stack(|| {
@@ -34082,7 +34034,7 @@ impl<'a> Checker<'a> {
             expression_finalization::finalize(self, scope, e, t);
         }
         self.active_lexical_policies.truncate(policy_depth);
-        self.expectation_frames.pop();
+        self.conditional_flow.expectation_frames.pop();
         self.expr_depth -= 1;
         // A statement is done: a probe verdict no closed re-check superseded is authoritative.
         if self.expr_depth == 0 {

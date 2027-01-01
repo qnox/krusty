@@ -375,7 +375,13 @@ impl Checker<'_> {
                 if !has_else {
                     self.warn_platform_when_without_null(keyword_span, platform_subject, &arms);
                 }
-                result
+                conditional_branch::declared_conditional_result(
+                    self,
+                    e,
+                    fixed,
+                    result,
+                    conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+                )
             } else if needs_else_for_expect {
                 self.diags.error_named(
                     keyword_span,

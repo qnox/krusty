@@ -106,7 +106,11 @@ impl Checker<'_> {
         }
         if matches!(self.file.expr(expression), Expr::InRange { .. }) {
             for (span, restricted) in self.restricted_membership_uses(scope, expression) {
-                let outer = self.expectation_frames.len().saturating_sub(1);
+                let outer = self
+                    .conditional_flow
+                    .expectation_frames
+                    .len()
+                    .saturating_sub(1);
                 self.record_pending(SuspensionSite::Desugared(span), outer, restricted);
             }
             return;
@@ -123,7 +127,11 @@ impl Checker<'_> {
             return;
         }
         // Its frame is the innermost of the expressions being checked.
-        let outer = self.expectation_frames.len().saturating_sub(1);
+        let outer = self
+            .conditional_flow
+            .expectation_frames
+            .len()
+            .saturating_sub(1);
         self.record_pending(SuspensionSite::Expression(expression), outer, restricted);
     }
 
@@ -137,14 +145,14 @@ impl Checker<'_> {
             return;
         }
         for (span, restricted) in self.restricted_statement_uses(scope, statement) {
-            let outer = self.expectation_frames.len();
+            let outer = self.conditional_flow.expectation_frames.len();
             self.record_pending(SuspensionSite::Desugared(span), outer, restricted);
         }
     }
 
     /// Keep a call with the `outer` expressions and the functions it is written in.
     fn record_pending(&mut self, site: SuspensionSite, outer: usize, restricted: RestrictedUse) {
-        let ancestors = self.expectation_frames[..outer]
+        let ancestors = self.conditional_flow.expectation_frames[..outer]
             .iter()
             .map(|frame| frame.expression())
             .collect::<Vec<_>>();
