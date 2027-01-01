@@ -11,11 +11,11 @@ use crate::fx_hash::HashMap;
 use crate::types::TypeName;
 use krusty_plugin_api::ir::{
     AnnotationIr, ClassIr, ClassKind, ClassName, Classifier, ConstructorIr, FileIr, FunctionIr,
-    Modality, ModuleIr, PropertyIr, TypeIdentity, Visibility,
+    Modality, ModuleIr, PropertyIr, SecondaryConstructorIr, TypeIdentity, Visibility,
 };
 
 use super::call_spans::CallSpans;
-use super::constructor::encode_primary_constructor;
+use super::constructor::{encode_primary_constructor, encode_secondary_constructor};
 use super::function::{
     encode_declared_function, encode_function, plugin_span, BodyScope, FunctionDeclaration,
     OwnerClass,
@@ -32,6 +32,8 @@ pub(crate) struct EncodedClass {
     pub(crate) classifier: TypeName,
     /// The primary constructor, which an interface does not have.
     pub(crate) constructor: Option<DeclarationId>,
+    /// The secondary constructors, in the order the IR lists them.
+    pub(crate) secondary_constructors: Vec<DeclarationId>,
     pub(crate) functions: Vec<CallableId>,
     pub(crate) properties: Vec<PropertyId>,
 }
@@ -49,6 +51,14 @@ pub(crate) struct EncodedFile {
 pub(crate) struct EncodedModule {
     pub(crate) ir: ModuleIr,
     pub(crate) files: Vec<EncodedFile>,
+}
+
+/// The plugin IR's numbering of a constructor.
+#[derive(Clone, Copy)]
+pub(super) struct ConstructorPosition {
+    pub(super) file: u32,
+    pub(super) class: u32,
+    pub(super) secondary: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -81,7 +91,8 @@ pub(crate) struct ModuleIrEncoder<'p> {
     pub(super) positions: HashMap<DeclarationId, ModuleFunctionPosition>,
     /// Each class's `(file, class)` slot by declaration id.
     class_slots: HashMap<DeclarationId, (u32, u32)>,
-    primary_constructors: HashMap<DeclarationId, (u32, u32)>,
+    /// Each constructor's class and, for a secondary one, its position among that class's.
+    constructors: HashMap<DeclarationId, ConstructorPosition>,
     property_positions: HashMap<DeclarationId, PropertyPosition>,
     defaults: defaults::ParameterDefaults,
     refusal: Option<Refusal>,
@@ -110,6 +121,7 @@ struct ClassState {
     header: Option<ClassHeaderData>,
     constructor: Option<ConstructorIr>,
     constructor_declaration: Option<DeclarationId>,
+    secondary_constructors: Vec<(DeclarationId, Option<SecondaryConstructorIr>)>,
     functions: Vec<(String, Option<FunctionIr>, Option<CallableId>)>,
     properties: Vec<PropertyState>,
 }
@@ -132,7 +144,7 @@ impl<'p> ModuleIrEncoder<'p> {
             files: Vec::new(),
             positions: HashMap::default(),
             class_slots: HashMap::default(),
-            primary_constructors: HashMap::default(),
+            constructors: HashMap::default(),
             property_positions: HashMap::default(),
             defaults: defaults::ParameterDefaults::default(),
             refusal: None,
@@ -173,6 +185,19 @@ impl<'p> ModuleIrEncoder<'p> {
                     finish_functions(file.source, class.functions)?;
                 let (member_properties, member_property_ids) =
                     finish_properties(file.source, class.properties)?;
+                let mut secondary_constructors = Vec::new();
+                let mut secondary_declarations = Vec::new();
+                for (declaration, constructor) in class.secondary_constructors {
+                    secondary_constructors.push(constructor.ok_or_else(|| Refusal {
+                        source: file.source,
+                        span: Span::new(0, 0),
+                        what: format!(
+                            "a secondary constructor of `{}` with no checked body",
+                            header.name
+                        ),
+                    })?);
+                    secondary_declarations.push(declaration);
+                }
                 ir_classes.push(ClassIr {
                     span: header.span,
                     name: header.name,
@@ -184,12 +209,14 @@ impl<'p> ModuleIrEncoder<'p> {
                     super_types: header.super_types,
                     annotations: header.annotations,
                     constructor: class.constructor,
+                    secondary_constructors,
                     functions: member_fns,
                     properties: member_properties,
                 });
                 meta_classes.push(EncodedClass {
                     classifier: class.classifier,
                     constructor: class.constructor_declaration,
+                    secondary_constructors: secondary_declarations,
                     functions: member_callables,
                     properties: member_property_ids,
                 });
@@ -408,7 +435,7 @@ impl ModuleIrEncoder<'_> {
             calls: &calls,
             positions: &self.positions,
             property_positions: &self.property_positions,
-            constructors: &self.primary_constructors,
+            constructors: &self.constructors,
             classes: &self.class_slots,
             owner_is_class: position.class.is_some(),
         };
@@ -458,7 +485,7 @@ impl ModuleIrEncoder<'_> {
             calls: &calls,
             positions: &self.positions,
             property_positions: &self.property_positions,
-            constructors: &self.primary_constructors,
+            constructors: &self.constructors,
             classes: &self.class_slots,
             owner_is_class: true,
         };
@@ -479,6 +506,55 @@ impl ModuleIrEncoder<'_> {
                 }
                 self.files[file as usize].classes[class as usize].constructor =
                     Some(primary.constructor);
+            }
+            Err(refusal) => self.refuse(refusal),
+        }
+    }
+}
+
+impl ModuleIrEncoder<'_> {
+    fn observe_secondary_constructor(
+        &mut self,
+        observed: ObservedBody<'_>,
+        position: ConstructorPosition,
+        secondary: u32,
+    ) {
+        let declaration = DeclarationId::from_raw(observed.owner.raw());
+        let state = &self.files[position.file as usize];
+        let class = &state.classes[position.class as usize];
+        let (Some(syntax), Some(header)) = (
+            observed
+                .declarations
+                .constructor(observed.file, declaration),
+            &class.header,
+        ) else {
+            self.refuse(Refusal {
+                source: observed.source,
+                span: Span::new(0, 0),
+                what: "a constructor whose enclosing class was not observed".into(),
+            });
+            return;
+        };
+        let (_, _, Some(syntax)) = syntax else {
+            unreachable!("a secondary position names a secondary constructor")
+        };
+        let calls = CallSpans::new(observed.file);
+        let scope = BodyScope {
+            observed: &observed,
+            raw_text: &state.raw_text,
+            offsets: &state.offsets,
+            calls: &calls,
+            positions: &self.positions,
+            property_positions: &self.property_positions,
+            constructors: &self.constructors,
+            classes: &self.class_slots,
+            owner_is_class: true,
+        };
+        match encode_secondary_constructor(scope, syntax, &header.name) {
+            Ok(encoded) => {
+                self.files[position.file as usize].classes[position.class as usize]
+                    .secondary_constructors[secondary as usize]
+                    .1 = Some(encoded)
             }
             Err(refusal) => self.refuse(refusal),
         }
@@ -563,6 +639,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                     header: None,
                     constructor: None,
                     constructor_declaration: None,
+                    secondary_constructors: Vec::new(),
                     functions: Vec::new(),
                     properties: Vec::new(),
                 });
@@ -619,16 +696,19 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
                         ));
                     }
                     DeclarationKind::Constructor => {
-                        if anchor.sibling == 0 {
-                            self.primary_constructors
-                                .insert(declaration, (file, class_idx));
-                        } else {
-                            self.refuse(Refusal {
-                                source: source.id,
-                                span: Span::new(0, 0),
-                                what: "a secondary constructor".into(),
-                            });
-                        }
+                        let secondary = (anchor.sibling != 0).then(|| {
+                            let class = &mut classes[class_idx as usize];
+                            class.secondary_constructors.push((declaration, None));
+                            class.secondary_constructors.len() as u32 - 1
+                        });
+                        self.constructors.insert(
+                            declaration,
+                            ConstructorPosition {
+                                file,
+                                class: class_idx,
+                                secondary,
+                            },
+                        );
                     }
                     // Registered above.
                     DeclarationKind::Classifier => {}
@@ -719,9 +799,16 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
             return;
         }
         let declaration = DeclarationId::from_raw(observed.owner.raw());
-        if let Some(&(file, class)) = self.primary_constructors.get(&declaration) {
+        if let Some(&position) = self.constructors.get(&declaration) {
+            let ConstructorPosition {
+                file,
+                class,
+                secondary,
+            } = position;
             if observed.body.is_default_fragment() {
                 self.observe_defaults(observed, declaration, file, true);
+            } else if let Some(secondary) = secondary {
+                self.observe_secondary_constructor(observed, position, secondary);
             } else {
                 self.files[file as usize].classes[class as usize].constructor_declaration =
                     Some(declaration);
@@ -780,7 +867,7 @@ impl CheckedBodyObserver for ModuleIrEncoder<'_> {
             calls: &calls,
             positions: &self.positions,
             property_positions: &self.property_positions,
-            constructors: &self.primary_constructors,
+            constructors: &self.constructors,
             classes: &self.class_slots,
             owner_is_class: owner_class_kind.is_some(),
         };
@@ -835,9 +922,6 @@ fn encode_class_header(
     }
     if !syntax.companion_block_members.is_empty() {
         return Err(refuse(format!("the `companion` block of `{name}`")));
-    }
-    if !syntax.secondary_ctors.is_empty() {
-        return Err(refuse(format!("the constructors of `{name}`")));
     }
     if syntax.is_data
         || syntax.is_value

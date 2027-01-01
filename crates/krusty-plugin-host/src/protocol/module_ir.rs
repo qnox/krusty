@@ -12,8 +12,9 @@ use krusty_plugin_api::ir::{
     AnnotationArgumentIr, AnnotationIr, AnnotationValueIr, AnnotationValueKind, BlockIr,
     BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind,
     Constant, ConstructorIr, ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr,
-    FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span, StatementIr, TryIr,
-    TypeOperator, TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
+    FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, SecondaryConstructorIr, Span,
+    StatementIr, TryIr, TypeOperator, TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr,
+    WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -65,6 +66,14 @@ fn put_class(payload: &mut Vec<u8>, class: &ClassIr) {
     if let Some(constructor) = &class.constructor {
         put_constructor(payload, constructor);
     }
+    put_list(
+        payload,
+        &class.secondary_constructors,
+        |payload, secondary| {
+            put_constructor(payload, &secondary.constructor);
+            put_body(payload, &secondary.body);
+        },
+    );
     put_list(payload, &class.functions, put_function);
     put_list(payload, &class.properties, put_property);
 }
@@ -200,6 +209,63 @@ fn put_optional_expression(payload: &mut Vec<u8>, expression: &Option<Expression
     }
 }
 
+fn put_call(payload: &mut Vec<u8>, call: &CallIr) {
+    match &call.callee {
+        Callee::Module { file, function } => {
+            payload.push(0);
+            put_u32(payload, *file);
+            put_u32(payload, *function);
+        }
+        Callee::External(identity) => {
+            payload.push(1);
+            put_callable(payload, identity);
+        }
+        Callee::ModuleMember {
+            file,
+            class,
+            function,
+            inherited_by,
+        } => {
+            payload.push(2);
+            put_u32(payload, *file);
+            put_u32(payload, *class);
+            put_u32(payload, *function);
+            put_heir(payload, *inherited_by);
+        }
+        Callee::ModuleAccessor {
+            file,
+            class,
+            property,
+            setter,
+            inherited_by,
+        } => {
+            payload.push(3);
+            put_u32(payload, *file);
+            payload.push(u8::from(class.is_some()));
+            if let Some(class) = class {
+                put_u32(payload, *class);
+            }
+            put_u32(payload, *property);
+            payload.push(u8::from(*setter));
+            put_heir(payload, *inherited_by);
+        }
+        Callee::ModuleConstructor {
+            file,
+            class,
+            secondary,
+        } => {
+            payload.push(4);
+            put_u32(payload, *file);
+            put_u32(payload, *class);
+            put_u32(payload, secondary.map_or(0, |secondary| secondary + 1));
+        }
+    }
+    payload.push(call_origin_tag(call.origin));
+    put_type(payload, &call.ty);
+    put_list(payload, &call.type_arguments, put_type);
+    put_list(payload, &call.arguments, put_optional_expression);
+}
+
 fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
     put_span(payload, expression.span);
     match &expression.kind {
@@ -230,56 +296,13 @@ fn put_expression(payload: &mut Vec<u8>, expression: &ExpressionIr) {
         }
         ExpressionKind::Call(call) => {
             payload.push(4);
-            match &call.callee {
-                Callee::Module { file, function } => {
-                    payload.push(0);
-                    put_u32(payload, *file);
-                    put_u32(payload, *function);
-                }
-                Callee::External(identity) => {
-                    payload.push(1);
-                    put_callable(payload, identity);
-                }
-                Callee::ModuleMember {
-                    file,
-                    class,
-                    function,
-                    inherited_by,
-                } => {
-                    payload.push(2);
-                    put_u32(payload, *file);
-                    put_u32(payload, *class);
-                    put_u32(payload, *function);
-                    put_heir(payload, *inherited_by);
-                }
-                Callee::ModuleAccessor {
-                    file,
-                    class,
-                    property,
-                    setter,
-                    inherited_by,
-                } => {
-                    payload.push(3);
-                    put_u32(payload, *file);
-                    payload.push(u8::from(class.is_some()));
-                    if let Some(class) = class {
-                        put_u32(payload, *class);
-                    }
-                    put_u32(payload, *property);
-                    payload.push(u8::from(*setter));
-                    put_heir(payload, *inherited_by);
-                }
-                Callee::ModuleConstructor { file, class } => {
-                    payload.push(4);
-                    put_u32(payload, *file);
-                    put_u32(payload, *class);
-                }
-            }
-            payload.push(call_origin_tag(call.origin));
-            put_type(payload, &call.ty);
-            put_list(payload, &call.type_arguments, put_type);
-            put_list(payload, &call.arguments, put_optional_expression);
+            put_call(payload, call);
         }
+        ExpressionKind::DelegatingConstructorCall(call) => {
+            payload.push(15);
+            put_call(payload, call);
+        }
+        ExpressionKind::InstanceInitializerCall => payload.push(16),
         ExpressionKind::Block(block) => {
             payload.push(5);
             put_type(payload, &block.ty);
@@ -506,15 +529,64 @@ fn read_class(payload: &mut Payload) -> io::Result<ClassIr> {
         annotations: payload.list(read_annotation)?,
         constructor: match payload.byte()? {
             0 => None,
-            _ => Some(ConstructorIr {
-                span: read_span(payload)?,
-                visibility: read_visibility(payload)?,
-                parameters: payload.list(read_parameter)?,
-                annotations: payload.list(read_annotation)?,
-            }),
+            _ => Some(read_constructor(payload)?),
         },
+        secondary_constructors: payload.list(|payload| {
+            Ok(SecondaryConstructorIr {
+                constructor: read_constructor(payload)?,
+                body: read_body(payload)?,
+            })
+        })?,
         functions: payload.list(read_function)?,
         properties: payload.list(read_property)?,
+    })
+}
+
+fn read_constructor(payload: &mut Payload) -> io::Result<ConstructorIr> {
+    Ok(ConstructorIr {
+        span: read_span(payload)?,
+        visibility: read_visibility(payload)?,
+        parameters: payload.list(read_parameter)?,
+        annotations: payload.list(read_annotation)?,
+    })
+}
+
+fn read_call(payload: &mut Payload) -> io::Result<CallIr> {
+    let callee = match payload.byte()? {
+        0 => Callee::Module {
+            file: payload.u32()?,
+            function: payload.u32()?,
+        },
+        1 => Callee::External(Box::new(read_callable(payload)?)),
+        2 => Callee::ModuleMember {
+            file: payload.u32()?,
+            class: payload.u32()?,
+            function: payload.u32()?,
+            inherited_by: read_heir(payload)?,
+        },
+        3 => Callee::ModuleAccessor {
+            file: payload.u32()?,
+            class: match payload.byte()? {
+                0 => None,
+                _ => Some(payload.u32()?),
+            },
+            property: payload.u32()?,
+            setter: payload.byte()? != 0,
+            inherited_by: read_heir(payload)?,
+        },
+        4 => Callee::ModuleConstructor {
+            file: payload.u32()?,
+            class: payload.u32()?,
+            secondary: payload.u32()?.checked_sub(1),
+        },
+        tag => return Err(malformed(format!("unknown callee kind {tag}"))),
+    };
+    Ok(CallIr {
+        callee,
+        origin: read_call_origin(payload.byte()?)?,
+        ty: read_type(payload)?,
+        type_arguments: payload.list(read_type)?,
+        arguments: payload.list(read_optional_expression)?,
     })
 }
 
@@ -647,43 +719,9 @@ fn read_expression(payload: &mut Payload) -> io::Result<ExpressionIr> {
             to: Box::new(read_expression(payload)?),
         },
         3 => ExpressionKind::Return(Box::new(read_expression(payload)?)),
-        4 => {
-            let callee = match payload.byte()? {
-                0 => Callee::Module {
-                    file: payload.u32()?,
-                    function: payload.u32()?,
-                },
-                1 => Callee::External(Box::new(read_callable(payload)?)),
-                2 => Callee::ModuleMember {
-                    file: payload.u32()?,
-                    class: payload.u32()?,
-                    function: payload.u32()?,
-                    inherited_by: read_heir(payload)?,
-                },
-                3 => Callee::ModuleAccessor {
-                    file: payload.u32()?,
-                    class: match payload.byte()? {
-                        0 => None,
-                        _ => Some(payload.u32()?),
-                    },
-                    property: payload.u32()?,
-                    setter: payload.byte()? != 0,
-                    inherited_by: read_heir(payload)?,
-                },
-                4 => Callee::ModuleConstructor {
-                    file: payload.u32()?,
-                    class: payload.u32()?,
-                },
-                tag => return Err(malformed(format!("unknown callee kind {tag}"))),
-            };
-            ExpressionKind::Call(Box::new(CallIr {
-                callee,
-                origin: read_call_origin(payload.byte()?)?,
-                ty: read_type(payload)?,
-                type_arguments: payload.list(read_type)?,
-                arguments: payload.list(read_optional_expression)?,
-            }))
-        }
+        4 => ExpressionKind::Call(Box::new(read_call(payload)?)),
+        15 => ExpressionKind::DelegatingConstructorCall(Box::new(read_call(payload)?)),
+        16 => ExpressionKind::InstanceInitializerCall,
         5 => ExpressionKind::Block(Box::new(BlockIr {
             ty: read_type(payload)?,
             origin: match payload.byte()? {
@@ -1126,6 +1164,7 @@ mod tests {
                     default: None,
                 }],
             }),
+            secondary_constructors: Vec::new(),
             functions: vec![FunctionIr {
                 span: Span { start: 2, end: 18 },
                 name: "helper".into(),
@@ -1180,6 +1219,7 @@ mod tests {
             super_types: Vec::new(),
             annotations: Vec::new(),
             constructor: None,
+            secondary_constructors: Vec::new(),
             functions: Vec::new(),
             properties: Vec::new(),
         });

@@ -246,7 +246,8 @@ fn collect_in_expr(
         ExpressionKind::TypeOperator(operation) => {
             collect_in_expr(&operation.argument, outer_len, captures)
         }
-        ExpressionKind::Call(call) => {
+        ExpressionKind::InstanceInitializerCall => Ok(()),
+        ExpressionKind::Call(call) | ExpressionKind::DelegatingConstructorCall(call) => {
             for arg in call.arguments.iter().flatten() {
                 collect_in_expr(arg, outer_len, captures)?;
             }

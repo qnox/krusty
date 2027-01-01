@@ -23,6 +23,7 @@ use crate::libraries::ExternalCallableKind;
 use crate::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
 use super::call_spans::CallSpans;
+use super::encoder::ConstructorPosition;
 use super::encoder::{ModuleFunctionPosition, PropertyPosition};
 use super::operators::bool_const;
 #[cfg(test)]
@@ -357,8 +358,8 @@ pub(super) struct BodyScope<'a, 'o> {
     pub(super) calls: &'a CallSpans,
     pub(super) positions: &'a HashMap<DeclarationId, ModuleFunctionPosition>,
     pub(super) property_positions: &'a HashMap<DeclarationId, PropertyPosition>,
-    /// The module's primary constructors, by the file and class that declare them.
-    pub(super) constructors: &'a HashMap<DeclarationId, (u32, u32)>,
+    /// The module's constructors, by where the IR lists them.
+    pub(super) constructors: &'a HashMap<DeclarationId, ConstructorPosition>,
     /// The module's classes, by their files and positions.
     pub(super) classes: &'a HashMap<DeclarationId, (u32, u32)>,
     pub(super) owner_is_class: bool,
@@ -377,7 +378,7 @@ pub(super) struct BodyEncoder<'a, 'o> {
     pub(super) calls: &'a CallSpans,
     positions: &'a HashMap<DeclarationId, ModuleFunctionPosition>,
     property_positions: &'a HashMap<DeclarationId, PropertyPosition>,
-    constructors: &'a HashMap<DeclarationId, (u32, u32)>,
+    constructors: &'a HashMap<DeclarationId, ConstructorPosition>,
     classes: &'a HashMap<DeclarationId, (u32, u32)>,
     has_dispatch_receiver: bool,
     /// Lexical stack of active value declarations: optional `<this>`, parameters, then locals in
@@ -390,9 +391,10 @@ pub(super) struct BodyEncoder<'a, 'o> {
 }
 
 impl<'a, 'o> BodyEncoder<'a, 'o> {
-    /// An encoder of an expression checked outside a function's body: a property's initializer or a
-    /// parameter's default. A member's sees its `this`; both see the parameters of the fragment
-    /// that was checked, which for an initializer are its class's primary constructor's.
+    /// An encoder of a fragment checked outside a function's body: a property's initializer, a
+    /// parameter's default or a secondary constructor's body. A member's sees its `this`; each
+    /// sees the parameters of the fragment that was checked, which for an initializer are its
+    /// class's primary constructor's.
     pub(super) fn for_initializer(scope: BodyScope<'a, 'o>) -> Self {
         let mut encoder = Self::without_receiver(scope);
         if scope.owner_is_class {
@@ -488,27 +490,38 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         }
         let mut statements = Vec::new();
         for &root in body.roots() {
-            match body.statement(root).map(|statement| &statement.kind) {
-                Some(FirStatementKind::Expression(expression)) => {
-                    match body.expr(*expression).map(|expression| &expression.kind) {
-                        Some(FirExprKind::Block {
-                            statements: block,
-                            result,
-                        }) => {
-                            for &statement in block.iter() {
-                                statements.push(self.statement(statement)?);
-                            }
-                            if let Some(result) = result {
-                                statements.push(StatementIr::Expression(self.expression(*result)?));
-                            }
-                        }
-                        _ => statements.push(self.statement(root)?),
-                    }
-                }
-                _ => statements.push(self.statement(root)?),
-            }
+            self.root(root, &mut statements)?;
         }
         Ok(statements)
+    }
+
+    /// Appends what one root of a block body says: a block's own statements, or the statement.
+    pub(super) fn root(
+        &mut self,
+        root: FirStatementId,
+        statements: &mut Vec<StatementIr>,
+    ) -> Result<(), Refusal> {
+        let body = self.observed.body;
+        match body.statement(root).map(|statement| &statement.kind) {
+            Some(FirStatementKind::Expression(expression)) => {
+                match body.expr(*expression).map(|expression| &expression.kind) {
+                    Some(FirExprKind::Block {
+                        statements: block,
+                        result,
+                    }) => {
+                        for &statement in block.iter() {
+                            statements.push(self.statement(statement)?);
+                        }
+                        if let Some(result) = result {
+                            statements.push(StatementIr::Expression(self.expression(*result)?));
+                        }
+                    }
+                    _ => statements.push(self.statement(root)?),
+                }
+            }
+            _ => statements.push(self.statement(root)?),
+        }
+        Ok(())
     }
 
     fn statement(&mut self, id: FirStatementId) -> Result<StatementIr, Refusal> {
@@ -1545,8 +1558,8 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
         })
     }
 
-    /// A call of one of the module's primary constructors.
-    fn constructor_call(
+    /// A call of a constructor, the module's own or a dependency's.
+    pub(super) fn constructor_call(
         &mut self,
         call: &FirConstructorCall,
         ty: Ty,
@@ -1586,12 +1599,14 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                     .callable(declaration)
                     .and_then(|header| self.constructors.get(&header.declaration))
                     .copied();
-                let Some((file, class)) = position else {
-                    return Err(
-                        self.refuse(span, "a call of a constructor other than a primary one")
-                    );
+                let Some(position) = position else {
+                    return Err(self.refuse(span, "a call of a constructor the IR does not list"));
                 };
-                Callee::ModuleConstructor { file, class }
+                Callee::ModuleConstructor {
+                    file: position.file,
+                    class: position.class,
+                    secondary: position.secondary,
+                }
             }
             (None, None) => unreachable!("every constructor target names its declaration"),
         };

@@ -201,6 +201,17 @@ fn defaults_path() -> &'static str {
     &PATH
 }
 
+fn secondary_constructors_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/SecondaryConstructors.kt"
+        )
+    });
+    &PATH
+}
+
 fn annotations_path() -> &'static str {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
@@ -754,6 +765,7 @@ fn members() -> ModuleIr {
                     parameters: Vec::new(),
                     annotations: Vec::new(),
                 }),
+                secondary_constructors: Vec::new(),
                 functions: Vec::new(),
                 properties: vec![
                     property(
@@ -1371,6 +1383,23 @@ fn krusty_builds_the_ir_of_parameter_defaults_as_kotlinc_does() {
     let module = krusty_ir(&runtime, defaults_path());
     let expected = kotlinc_dump(&runtime, defaults_path());
     let out = temporary("krusty-defaults-dump.txt");
+    let mut host = host_with_dump(&runtime, &out);
+    let returned = host
+        .generate(&module)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(std::fs::read_to_string(out).unwrap(), expected);
+    assert_eq!(returned, module);
+}
+
+/// A secondary constructor is its delegating call, the class's initializers when that call is the
+/// superclass's, and its own statements.
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_builds_the_ir_of_secondary_constructors_as_kotlinc_does() {
+    let (runtime, _) = runtime();
+    let module = krusty_ir(&runtime, secondary_constructors_path());
+    let expected = kotlinc_dump(&runtime, secondary_constructors_path());
+    let out = temporary("krusty-secondary-constructors-dump.txt");
     let mut host = host_with_dump(&runtime, &out);
     let returned = host
         .generate(&module)

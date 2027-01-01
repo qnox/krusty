@@ -2607,3 +2607,70 @@ fun box(): String {
         .unwrap_or_else(|| panic!("missing BOX_RESULT_FRAME in wasm output: {stdout:?}"));
     assert_eq!(wasm_actual, expected);
 }
+
+/// A construction a plugin writes names the constructor it calls, a secondary one among them.
+#[test]
+fn plugin_calls_a_module_secondary_constructor() {
+    let sources = [
+        (
+            "Model",
+            "package test\nclass Box(val n: Int) {\n    constructor(a: Int, b: Int) : this(a * 10 + b)\n}\n",
+        ),
+        (
+            "Main",
+            "package test\nfun total(): Int = 0\nfun box(): String = \"n=\" + total()\n",
+        ),
+    ];
+    let paths = vec!["Model.kt".to_string(), "Main.kt".to_string()];
+    let mut plugin = ClosurePlugin(|input: &ModuleIr| {
+        let mut out = input.clone();
+        let construction = expr(ExpressionKind::Call(Box::new(CallIr {
+            callee: Callee::ModuleConstructor {
+                file: 0,
+                class: 0,
+                secondary: Some(0),
+            },
+            origin: CallOrigin::None,
+            ty: TypeIdentity {
+                classifier: Classifier::Class {
+                    class: ClassName {
+                        package: "test".into(),
+                        classes: vec!["Box".into()],
+                    },
+                    arguments: Vec::new(),
+                },
+                nullable: false,
+                annotations: Vec::new(),
+            },
+            type_arguments: Vec::new(),
+            arguments: vec![
+                Some(expr(ExpressionKind::Constant(Constant::Int(4)))),
+                Some(expr(ExpressionKind::Constant(Constant::Int(2)))),
+            ],
+        })));
+        let read = expr(ExpressionKind::Call(Box::new(CallIr {
+            callee: Callee::ModuleAccessor {
+                file: 0,
+                class: Some(0),
+                property: 0,
+                setter: false,
+                inherited_by: None,
+            },
+            origin: CallOrigin::None,
+            ty: kotlin_type("Int", false),
+            type_arguments: Vec::new(),
+            arguments: vec![Some(construction)],
+        })));
+        out.files[1].functions[0].body.as_mut().unwrap().statements =
+            vec![StatementIr::Expression(expr(ExpressionKind::Return(
+                Box::new(read),
+            )))];
+        Ok(out)
+    });
+    let report = compile_with_plugin(&sources, &paths, &mut plugin);
+    assert_eq!(report.diagnostics, Vec::new());
+    assert_eq!(
+        run_box(&report.classes, "test.MainKt", &[stdlib_jar()]).as_deref(),
+        Some("n=42")
+    );
+}
