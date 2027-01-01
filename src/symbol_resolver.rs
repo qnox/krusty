@@ -43,7 +43,6 @@ pub(crate) use builtin_overrides::{
 };
 pub(crate) mod hierarchy_projection;
 mod indexed_convention_selection;
-pub(crate) use indexed_convention_selection::IndexedSelection;
 mod lambda_call_shape;
 mod mapped_top_level_expectation;
 pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLevelSelection};
@@ -73,7 +72,7 @@ mod resolved_symbol;
 mod sam;
 mod scope_level_callables;
 mod scope_level_values;
-pub(crate) use scope_level_values::ScopedValue;
+pub(crate) use {indexed_convention_selection::IndexedSelection, scope_level_values::ScopedValue};
 mod selected_call_instantiation;
 mod separately_mapped_selection;
 pub(crate) use selected_call_instantiation::{
