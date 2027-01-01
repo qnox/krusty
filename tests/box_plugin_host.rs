@@ -12,6 +12,12 @@ use krusty_plugin_host::{
     COMPILER_MIN_JAVA,
 };
 
+/// Provision the host's toolchain for `version`, so a measurement can tell a host that cannot be
+/// set up from a plugin the host refuses.
+pub(crate) fn provision_runtime(version: KotlinVersion) -> Result<(), String> {
+    runtime_for(version).map(drop)
+}
+
 fn runtime_for(version: KotlinVersion) -> Result<(HostRuntime, Environment), String> {
     static RUNTIMES: OnceLock<Mutex<HashMap<KotlinVersion, (HostRuntime, Environment)>>> =
         OnceLock::new();

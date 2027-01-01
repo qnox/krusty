@@ -24,8 +24,8 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{
-    ClassDecl, ClassInit, CtorDelegation, Decl, Expr, ExprId, File, FunBody, FunDecl, LiftingSite,
-    LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
+    ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, File, FunBody, FunDecl,
+    LiftingSite, LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
 };
 use crate::lifting_provenance::LiftingCallableKind;
 
@@ -84,6 +84,7 @@ struct Walker<'a> {
     counters: &'a mut LiftingCounters,
     sites: LiftingSites,
     visited_exprs: HashSet<ExprId>,
+    visited_nested_classifiers: HashSet<DeclId>,
     /// Each local delegated property walked, with its lexical owner.
     local_delegate_owners: Vec<(StmtId, String)>,
 }
@@ -95,6 +96,7 @@ pub(super) fn record(file: &File, counters: &mut LiftingCounters) -> LiftingSite
         counters,
         sites: LiftingSites::default(),
         visited_exprs: HashSet::default(),
+        visited_nested_classifiers: HashSet::default(),
         local_delegate_owners: Vec::new(),
     };
     let anonymous = file
@@ -440,6 +442,39 @@ impl Walker<'_> {
         format!("{kind}@{}", written.lo)
     }
 
+    /// Walk the classifiers nested in the local class `statement` declares. They are hoisted out
+    /// of its body, and the file walk skips every declaration of a local class, so nothing else
+    /// reaches their members. A hoisted anonymous object is walked where it is constructed.
+    fn local_class_members(&mut self, statement: StmtId) {
+        let file = self.file;
+        let Some(nested) = file.local_class_nested.get(&statement) else {
+            return;
+        };
+        for &declaration in nested {
+            // A local class declared inside a member lists its own nested classifiers too, so
+            // the outer class's list repeats them.
+            if file
+                .anonymous_object_classes
+                .values()
+                .any(|&object| object == declaration)
+                || !self.visited_nested_classifiers.insert(declaration)
+            {
+                continue;
+            }
+            if let Decl::Class(class) = file.decl(declaration) {
+                let owner = Self::local_owner("local", class.name_span);
+                self.class_body(
+                    class,
+                    Owner {
+                        label: &owner,
+                        is_local: true,
+                    },
+                    false,
+                );
+            }
+        }
+    }
+
     fn stmt(&mut self, statement: StmtId, scope: &Scope) {
         let file = self.file;
         match file.stmt(statement) {
@@ -496,6 +531,7 @@ impl Walker<'_> {
                         );
                     }
                 }
+                self.local_class_members(statement);
             }
             _ => {
                 let mut children = Vec::new();

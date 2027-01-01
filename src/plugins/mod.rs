@@ -222,6 +222,10 @@ pub struct FrontendCallable {
     /// The declaration overrides a member of a supertype, as one written with `override` does:
     /// Parcelize's `writeToParcel` implements `Parcelable.writeToParcel`.
     pub is_override: bool,
+    /// The `vararg` parameter, whose type in `params` is its runtime array.
+    pub vararg_index: Option<usize>,
+    /// A supertype the owner gets so that this member implements the interface's.
+    pub implements: Option<TypeName>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,6 +308,9 @@ pub struct FrontendDeclaredClass<'a> {
     pub is_value: bool,
     /// The checked applications of the class's annotations, with their folded named arguments.
     pub applied_annotations: &'a [crate::types::ResolvedAnnotation],
+    /// The identities the class's own type parameters have in its property and superclass types,
+    /// in declaration order.
+    pub type_parameters: &'a [Box<str>],
     /// The superclass as the class declares it, type arguments included; `None` for `Any`.
     pub superclass: Option<Ty>,
     /// The class's own properties in declaration order: primary-constructor properties first, then

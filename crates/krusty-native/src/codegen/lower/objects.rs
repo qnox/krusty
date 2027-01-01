@@ -66,7 +66,9 @@ pub(super) mod ktype {
     /// Nonzero on a descriptor that names a dependency class by identity alone; see the note on
     /// `KType`.
     pub const NOMINAL: u32 = 188;
-    pub const SIZE: usize = 192;
+    /// The `order_kind` word at 192 is the runtime's own to set and stays zero in every descriptor
+    /// emitted here, which is why it has no named offset.
+    pub const SIZE: usize = 200;
 }
 
 const CLASS_NAMES_MEMBER: u32 = 1;
@@ -308,17 +310,14 @@ impl<'a> FileLowering<'a> {
                 linkable_symbol.zip(self.dependency_signatures.classifier(class).cloned());
             let published_descriptor =
                 published_descriptor.map(|(symbol, identity)| (identity, symbol));
+            // A `Unit` parameter is passed the `Unit` instance in a reference slot.
             let params: Vec<Ty> = std::iter::once(any())
-                .chain(constructor_parameters(self.ir, class))
+                .chain(
+                    constructor_parameters(self.ir, class)
+                        .into_iter()
+                        .map(super::parameter_slot),
+                )
                 .collect();
-            for argument in &params[1..] {
-                if self.carrier(*argument) == Carrier::Void {
-                    return Err(declined!(
-                        "a `Unit` constructor parameter of `{}`",
-                        self.ir.classes[class as usize].fq_name()
-                    ));
-                }
-            }
             let constructor = self.ir.classes[class as usize]
                 .has_primary_ctor
                 .then(|| {
@@ -1058,13 +1057,19 @@ impl<'a> FileLowering<'a> {
                     .ok_or_else(|| "a function bridge slot outside the class table".to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let walk = self.define_walk_members(class, &base)?;
-        let (qualified_name, simple_name, class_names) = self.reflection_names(class);
+        let mut implementations = Vec::new();
         if instantiable {
-            self.record_dependency_implementations(descriptor, &base, class, (&vtable, &itable))?;
+            implementations = self.record_dependency_implementations(
+                descriptor,
+                &base,
+                class,
+                (&vtable, &itable),
+            )?;
         } else if self.exported.contains(&class) {
             self.publish_dependency_bridges(class)?;
         }
+        let walk = self.define_walk_members(class, &base, &implementations)?;
+        let (qualified_name, simple_name, class_names) = self.reflection_names(class);
         self.define_type_descriptor(
             descriptor,
             &base,
@@ -1951,7 +1956,7 @@ impl<'a> FileLowering<'a> {
         // and its own flag keeps that second call from starting the enum again.
         let enclosing_enum = owner
             .and_then(|owner| self.ir.enum_initializers().get(&owner))
-            .and_then(|&initializer| self.functions[initializer as usize]);
+            .and_then(|initializer| self.functions[initializer.function as usize]);
         let activate_owner = owner.filter(|&owner| {
             let declaration = &self.ir.classes[owner as usize];
             !model::is_enum(declaration)
@@ -1967,6 +1972,7 @@ impl<'a> FileLowering<'a> {
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            let retry = body.retry_point();
             if let Some(owner) = owner {
                 body.check_failed_class_initialization(owner)?;
             }
@@ -2007,10 +2013,8 @@ impl<'a> FileLowering<'a> {
             }
             let construct = body.builder.create_block();
             let done = body.builder.create_block();
-            body.builder
-                .ins()
-                .brif(can_construct, construct, &[], done, &[]);
-
+            let key = (!per_thread).then_some(slot_address);
+            body.construct_or_settle(can_construct, construct, key, done, retry)?;
             body.continue_in(construct);
             // Another thread that reads the slot while this initializer runs would see a
             // half-built object, so no thread hands over the lock until it is done.
@@ -2081,7 +2085,7 @@ impl<'a> FileLowering<'a> {
             if per_thread {
                 initialize(body)?;
             } else {
-                body.initializing_under_the_lock(&mut initialize)?;
+                body.initializing_under_the_lock(slot_address, &mut initialize)?;
             }
             body.builder.ins().jump(done, &[]);
 
@@ -2109,6 +2113,29 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             &[descriptor, size],
         )?;
         Ok(object.expect("`kt_gc_allocate` returns the object"))
+    }
+
+    /// An object of `size` bytes in a stack slot of this frame: zeroed, and stamped with its type
+    /// as `kt_gc_allocate` stamps a heap object. The slot is the object's alone, so each pass over
+    /// a loop body reuses it only once the previous object is dead.
+    fn allocate_in_frame(&mut self, descriptor: DataId, size: u32) -> Value {
+        let size = size.max(8).next_multiple_of(16);
+        let slot = self
+            .builder
+            .create_sized_stack_slot(super::StackSlotData::new(
+                super::StackSlotKind::ExplicitSlot,
+                size,
+                4,
+            ));
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        for offset in (8..size).step_by(8) {
+            self.builder
+                .ins()
+                .stack_store(types::I64, zero, slot, offset as i32);
+        }
+        let header = self.data_address(descriptor);
+        self.builder.ins().stack_store(types::I64, header, slot, 0);
+        self.builder.ins().stack_addr(types::I64, slot, 0)
     }
 
     pub(super) fn field_read(
@@ -2475,6 +2502,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 _,
             ) => self.published_enum_constant(*slot)?,
             (_, super::frame_objects::Placement::Heap) => self.allocate(descriptor, size)?,
+            (_, super::frame_objects::Placement::Stack) => self.allocate_in_frame(descriptor, size),
             (_, super::frame_objects::Placement::Frame { local }) => {
                 return self.frame_object(class, local, &arguments, &params);
             }

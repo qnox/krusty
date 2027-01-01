@@ -1430,7 +1430,7 @@ impl BodyLowering<'_> {
             } => {
                 let target = &super::expect_realization::realized_property(self.index, *target);
                 let (dispatch_receiver, dispatch_class) =
-                    self.module_property_receiver(*target, dispatch_receiver)?;
+                    self.module_property_receiver(dispatch_receiver)?;
                 let operation = IrCheckedOperation::PropertyRead {
                     target: *target,
                     dispatch_receiver,
@@ -1524,7 +1524,7 @@ impl BodyLowering<'_> {
             } => {
                 let target = &super::expect_realization::realized_property(self.index, *target);
                 let (dispatch_receiver, dispatch_class) =
-                    self.module_property_receiver(*target, dispatch_receiver)?;
+                    self.module_property_receiver(dispatch_receiver)?;
                 let operation = IrCheckedOperation::PropertyWrite {
                     target: *target,
                     dispatch_receiver,
@@ -1752,7 +1752,7 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
     match operation {
         crate::fir::FirIntrinsic::Assert { mode } => crate::ir::IrIntrinsic::Assert { mode: *mode },
         crate::fir::FirIntrinsic::ArrayGet => crate::ir::IrIntrinsic::array_get(),
-        crate::fir::FirIntrinsic::ArraySet => crate::ir::IrIntrinsic::ArraySet,
+        crate::fir::FirIntrinsic::ArraySet => crate::ir::IrIntrinsic::array_set(),
         crate::fir::FirIntrinsic::StringGet => crate::ir::IrIntrinsic::StringGet,
         crate::fir::FirIntrinsic::StringPlus { .. } => {
             unreachable!("a String.plus call is a concatenation, lowered with its flattened parts")

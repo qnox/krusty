@@ -832,7 +832,7 @@ impl Checker<'_> {
                     external_identity: member.external_identity,
                 },
                 context_count: member.context_count,
-                param_names: member.call_sig.param_names.clone(),
+                param_names: member.call_sig.param_names.to_vec(),
                 defaults: member.call_sig.param_defaults.to_vec(),
                 vararg: member.call_sig.vararg_index,
                 supports_default_abi: member.default_realization.is_some(),
@@ -968,7 +968,9 @@ impl Checker<'_> {
             None
         };
         let bindings = &member_bindings[candidate_index];
-        if !self.constructor_accessible(internal, &member) {
+        // A constructor is as invisible as its classifier: the candidate yields to every later
+        // tower level either way, as kotlinc's does.
+        if !self.constructor_accessible(internal, &member) || self.classifier_hidden(internal) {
             return Ok(LibraryConstructorSelection::Invisible(Box::new(
                 InvisibleConstructor {
                     owner: internal,

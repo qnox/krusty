@@ -571,7 +571,7 @@ pub(crate) fn lower_value_classes(
     // the value-class ABI. Record it against both local declarations and exact call identities
     // before either pass rewrites expressions.
     let force_boxed_suspend_returns = record_suspend_results(ir, &under, &orig_rets, &suspend_fids);
-    let suspend_lambda_classes = lambda_slots::suspend_lambda_classes(ir, &suspend_fids);
+    let carrier_lambdas = lambda_slots::carrier_implementations(ir, &suspend_fids);
     let slot_types: Vec<HashMap<u32, Ty>> = ir
         .functions
         .iter()
@@ -589,7 +589,7 @@ pub(crate) fn lower_value_classes(
             // (with `under`), not in the lambda-agnostic lowerer.
             let own_from = boxed_lambda_own_params_from(
                 &ir.lambda_own_params_from,
-                &suspend_lambda_classes,
+                &carrier_lambdas,
                 fid as u32,
             );
             let sam_params = own_from.and_then(|s| {
@@ -783,11 +783,8 @@ pub(crate) fn lower_value_classes(
                 slot_types[fid].insert(0, Ty::obj_name(owner));
             }
         }
-        let own_from = boxed_lambda_own_params_from(
-            &ir.lambda_own_params_from,
-            &suspend_lambda_classes,
-            fid as u32,
-        );
+        let own_from =
+            boxed_lambda_own_params_from(&ir.lambda_own_params_from, &carrier_lambdas, fid as u32);
         let sam_params = own_from.and_then(|s| {
             lambda_sam_params(&ir.lambda_sam_signature, fid as u32, s, f.params.len())
         });
@@ -1900,7 +1897,8 @@ pub(crate) fn lower_value_classes(
                 match repr_ctx.unboxed_value_class(*receiver, &callable_under) {
                     Some(receiver_class) if receiver_class == *owner => {
                         let argument = args[0];
-                        let argument_value = value_class_equals_argument(&ir.exprs, argument);
+                        let argument_value =
+                            equality::value_class_equals_argument(&ir.exprs, argument);
                         if repr_ctx.unboxed_value_class(argument_value, &callable_under)
                             == Some(*owner)
                         {
@@ -2150,23 +2148,23 @@ pub(crate) fn lower_value_classes(
                 }
             }
             // A supertype member the receiver's value class overrides, in source or by delegation,
-            // or an interface default it inherits without overriding: the class realizes either as
-            // a static over its carrier, which the call takes.
+            // or an interface default it inherits: the class realizes either as a static.
             call => inherited_default_statics
                 .select(ir, call, value_class_of)
-                .map(|call| Rw::ImplCall {
-                    receiver: call.receiver,
-                    owner: call.value_class,
-                    name: call.realized.name.clone(),
-                    parameters: std::iter::once(erase(&under[&call.value_class], &under))
-                        .chain(call.realized.parameters.iter().copied())
-                        .collect(),
-                    result: call.realized.result,
-                    args: call.args.into_iter().map(Some).collect(),
-                    extension_receiver: false,
-                    function: None,
-                    module_target: None,
-                    declared_parameters: Some(call.realized.declared_parameters.clone()),
+                .map(|call| {
+                    call.record_boxed_result(id, facts.override_results);
+                    Rw::ImplCall {
+                        receiver: call.receiver,
+                        owner: call.value_class,
+                        name: call.realized.name.clone(),
+                        parameters: call.parameters(erase(&under[&call.value_class], &under)),
+                        result: call.result(),
+                        args: call.args.into_iter().map(Some).collect(),
+                        extension_receiver: false,
+                        function: None,
+                        module_target: None,
+                        declared_parameters: Some(call.realized.declared_parameters.clone()),
+                    }
                 })
                 .or_else(|| {
                     let call = override_statics.select(ir, call, value_class_of)?;
@@ -2738,6 +2736,9 @@ pub(crate) fn lower_value_classes(
                     }
                 }
             }
+            if let Some(specialized) = equality::specialize_generated_property(&repr_ctx, id) {
+                equalities.push((id, specialized));
+            }
             // `==`/`!=` involving a value class. kotlinc compares two values of the SAME value class by
             // their unboxed underlying (`areEqual`/`icmp` — already correct), but a value class against
             // ANY OTHER operand (`Any`, a different type) is compared BOXED, so the synthesized
@@ -2982,7 +2983,7 @@ pub(crate) fn lower_value_classes(
                     dispatch_receiver: Some(array),
                     args,
                 } if let Callee::Intrinsic {
-                    operation: krusty::ir::IrIntrinsic::ArraySet,
+                    operation: krusty::ir::IrIntrinsic::ArraySet { .. },
                     ..
                 } = &**call_callee =>
                 {
@@ -3659,27 +3660,6 @@ fn repr_of_ty(t: &Ty, under: &Under) -> Repr {
         }
     }
     Repr::NotVc
-}
-
-/// The actual value passed to the already-selected `equals(Any?)` declaration. Common IR keeps the
-/// checked widening to `Any?`; JVM value-class realization needs the value underneath when two
-/// unboxed instances can compare their carriers directly.
-fn value_class_equals_argument(exprs: &[IrExpr], argument: ExprId) -> ExprId {
-    match &exprs[argument as usize] {
-        IrExpr::TypeOp {
-            op: krusty::ir::IrTypeOp::ImplicitCoercion,
-            arg,
-            type_operand,
-            ..
-        } if type_operand
-            .non_null()
-            .obj_internal()
-            .is_some_and(|classifier| classifier == krusty::types::wk::any()) =>
-        {
-            *arg
-        }
-        _ => argument,
-    }
 }
 
 fn target(t: &Ty, under: &Under) -> Target {
