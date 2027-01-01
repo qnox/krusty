@@ -132,12 +132,13 @@ fn forwarder(
         delegated_forwarder_parameter_identities(&primary.parameter_identities);
     let parameter_count = call.parameters.len();
     Some(ResolvedDelegatedFunction {
-        name: implementation.callable.name.clone().into_boxed_str(),
+        name: implementation.callable.name.to_string().into_boxed_str(),
         parameter_identities,
         type_parameters: delegated_type_parameters(source, implementation.generic_sig.as_ref())?,
         overridden: overridden.into_boxed_slice(),
         parameter_enhancements: vec![crate::libraries::TypeEnhancement::NONE; parameter_count]
             .into_boxed_slice(),
         call,
+        hidden: false,
     })
 }
