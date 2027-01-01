@@ -508,6 +508,11 @@ impl BodyLowering<'_> {
             })?;
             self.settle_inline_expansion_positions(first_expanded);
             self.ir.inline_regions.insert(expanded);
+            // The inliner does not substitute the declaration's own type parameter, so a
+            // backend still needs the declared result of the call the expansion replaces.
+            if let Some(result) = declared_result {
+                self.ir.call_declared_ret.insert(expanded, result.get());
+            }
             return Some(expanded);
         }
         if inline.can_inline()
@@ -1498,10 +1503,9 @@ impl BodyLowering<'_> {
                     .iter()
                     .map(|element| self.lower_annotation_default(element))
                     .collect::<Option<Vec<_>>>()?;
-                let spreads = vec![false; elements.len()];
                 Some(self.ir.add_expr(IrExpr::Vararg {
                     array_type: *array_type,
-                    spreads,
+                    spreads: vec![false; elements.len()],
                     elements,
                     spreads_read_when_filled: Default::default(),
                 }))

@@ -8,6 +8,47 @@
 use super::*;
 use crate::types::TyKind;
 
+/// The body-local members whose check is complete, so the ordinary stream never repeats it.
+///
+/// A scratch check of a local class (capture discovery) drops the diagnostics it produces, yet the
+/// members it completes are not checked again. Their diagnostics are kept here, by member, and
+/// reported when the ordinary stream reaches the completed member.
+#[derive(Default)]
+pub(super) struct CompletedLocalMethods {
+    completed: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+    started: crate::fx_hash::HashMap<crate::fir::DeclarationId, usize>,
+    scratch_diagnostics:
+        crate::fx_hash::HashMap<crate::fir::DeclarationId, Vec<crate::diag::Diagnostic>>,
+}
+
+impl CompletedLocalMethods {
+    pub(super) fn contains(&self, declaration: &crate::fir::DeclarationId) -> bool {
+        self.completed.contains(declaration)
+    }
+
+    fn begin(&mut self, declaration: crate::fir::DeclarationId, diagnostics: usize) {
+        self.started.insert(declaration, diagnostics);
+    }
+
+    /// Mark `declaration` complete. During a scratch check its diagnostics, which the check is
+    /// about to drop, move aside for the ordinary stream.
+    fn complete(
+        &mut self,
+        declaration: crate::fir::DeclarationId,
+        diagnostics: &mut Vec<crate::diag::Diagnostic>,
+        scratch: bool,
+    ) {
+        self.completed.insert(declaration);
+        let Some(start) = self.started.remove(&declaration) else {
+            return;
+        };
+        if scratch && start <= diagnostics.len() {
+            self.scratch_diagnostics
+                .insert(declaration, diagnostics.drain(start..).collect());
+        }
+    }
+}
+
 fn local_receiver_input_bounds(
     arguments: &[Ty],
     parameters: &TParams,
@@ -915,6 +956,9 @@ impl Checker<'_> {
             .contains_key(&declaration)
             .then(|| {
                 self.checking_local_method_dependencies.insert(declaration);
+                let diagnostics = self.diags.diags.len();
+                self.checked_local_method_dependencies
+                    .begin(declaration, diagnostics);
                 declaration
             })
     }
@@ -925,19 +969,37 @@ impl Checker<'_> {
     ) {
         self.checking_local_method_dependencies.remove(&declaration);
         if self.postponed_call_constraints.is_empty() {
-            self.checked_local_method_dependencies.insert(declaration);
+            self.checked_local_method_dependencies.complete(
+                declaration,
+                &mut self.diags.diags,
+                self.discover_anonymous_captures,
+            );
         }
     }
 
+    /// Whether the ordinary stream may skip `source` as already checked. The diagnostics a
+    /// scratch check dropped for it are reported now.
     pub(super) fn registered_local_method_is_complete(
-        &self,
+        &mut self,
         source: crate::libraries::SourceMember,
     ) -> bool {
-        self.active_source_member_declaration(source)
-            .is_some_and(|declaration| {
-                self.checked_local_method_dependencies
-                    .contains(&declaration)
-            })
+        let Some(declaration) = self.active_source_member_declaration(source) else {
+            return false;
+        };
+        if !self
+            .checked_local_method_dependencies
+            .contains(&declaration)
+        {
+            return false;
+        }
+        if let Some(diagnostics) = self
+            .checked_local_method_dependencies
+            .scratch_diagnostics
+            .remove(&declaration)
+        {
+            self.diags.diags.extend(diagnostics);
+        }
+        true
     }
 
     /// Force a later body-local member while its declaring class scope is still on the stack.
@@ -1010,6 +1072,9 @@ impl Checker<'_> {
         self.static_singleton_this = dependency.static_singleton_this.clone();
         self.this_extension_receiver = dependency.this_extension_receiver;
 
+        let diagnostics = self.diags.diags.len();
+        self.checked_local_method_dependencies
+            .begin(declaration, diagnostics);
         self.check_method(
             class_scope,
             &function,
@@ -1022,7 +1087,11 @@ impl Checker<'_> {
         self.extension_receiver_labels = saved_extension_receiver_labels;
         self.restore_body_state(saved_body);
         self.checking_local_method_dependencies.remove(&declaration);
-        self.checked_local_method_dependencies.insert(declaration);
+        self.checked_local_method_dependencies.complete(
+            declaration,
+            &mut self.diags.diags,
+            self.discover_anonymous_captures,
+        );
         LocalMethodDemand::Complete(
             self.checked_source_member_result(Some(dependency.source), Some(declaration)),
         )

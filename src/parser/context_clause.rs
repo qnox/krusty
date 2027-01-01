@@ -58,7 +58,11 @@ impl Parser<'_> {
             if let Some(report) = self.syntax.unsupported_context_parameters.clone() {
                 self.diags.report_error(context_span, report);
             }
+            // A context parameter's own modifiers (`noinline`, `crossinline`) belong to that
+            // parameter, not to the declaration whose modifier list this clause sits in.
+            let declaration_prefix = std::mem::take(&mut self.declaration_prefix);
             self.pending_context_params = self.parse_param_list();
+            self.declaration_prefix = declaration_prefix;
             for parameter in &mut self.pending_context_params {
                 parameter.context_kind = if parameter.name == "_" {
                     crate::types::ContextParameterKind::Anonymous
@@ -124,7 +128,7 @@ impl Parser<'_> {
         self.expect(TokenKind::LParen, "'('");
         self.skip_semicolons();
         while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
-            let ty = self.parse_type();
+            let ty = self.parse_declared_type();
             receivers.push(Param {
                 name: "_".to_owned(),
                 name_span: None,

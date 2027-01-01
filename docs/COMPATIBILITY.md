@@ -54,11 +54,15 @@ element and not for two.
   left out by default. `-Xkotlinc-native-runtime` reproduces all of them, and
   `-Xkotlinc-native-runtime=SingleElementListIsArrayList` only the ones named. A boxed scalar has
   no identity in Kotlin, so a scalar read out of a box and stored again reuses that box
-  (`NativeUnboxedScalarIsReboxed`) where kotlinc-native allocates a second one. A program that
+  (`NativeUnboxedScalarIsReboxed`) where kotlinc-native allocates a second one once a variable of a
+  primitive type has held the scalar. A program that
   depends on such a detail compiles unchanged with the key.
 - `NativeListKeepsBoxedInts`: a runtime `ArrayList<Int>` keeps its numbers in a primitive array, so a
   box added to it is not the box a read answers (`===`). Kotlin promises nothing about the identity
   of a boxed number; the key restores kotlinc-native's, with the list keeping the boxes.
+- `NativeLibraryLoopHandsOnTheBoxItRead`: an expanded library loop such as `filter` reads an element
+  as its number and boxes it for the destination, so the destination's box is not the receiver's
+  (`===`); the key restores kotlinc-native's, with the loop handing on the box it read.
 - Only a difference a program can observe is a quirk. A change that affects speed or memory alone
   needs no entry and no key.
 - A boxed primitive and a boxed value class have no identity a program can rely on. Whether two
