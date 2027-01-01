@@ -6487,6 +6487,7 @@ impl<'a> Checker<'a> {
             ResolvedConstructor::Source {
                 owner: class.internal_name(),
                 stable_declaration,
+                access: self.source_constructor_access(class, &selected.target, stable_declaration),
                 outer: None,
                 primary,
                 context_args: selected.context_args,

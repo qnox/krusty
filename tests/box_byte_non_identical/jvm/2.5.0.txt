@@ -52,7 +52,6 @@ callableReference/bound/arrayConstructorArgument.kt
 callableReference/bound/companionObjectReceiverInheritsFromOuter.kt
 callableReference/bound/emptyLHS.kt
 callableReference/bound/equals/nullableReceiverInEquals.kt
-callableReference/bound/genericValOnLHS.kt
 callableReference/bound/kt15446.kt
 callableReference/equality/unboundVsNullBoundReceiver.kt
 callableReference/function/constructorFromInnerClassWithTypeParam.kt
@@ -148,7 +147,6 @@ coroutines/featureIntersection/suspendDestructuringInLambdas.kt
 coroutines/featureIntersection/tailrec/controlFlowIf.kt
 coroutines/featureIntersection/tailrec/controlFlowWhen.kt
 coroutines/featureIntersection/tailrec/realStringEscape.kt
-coroutines/illegalStateOnInvalidLabel.kt
 coroutines/indirectInlineUsedAsNonInline.kt
 coroutines/inlineClasses/direct/covariantOverrideSuspendFunWithNullableInlineClass_Any.kt
 coroutines/inlineClasses/direct/covariantOverrideSuspendFunWithNullableInlineClass_NullableInt_null.kt
@@ -241,7 +239,6 @@ directInvokeOptimization/kt53202_returns.kt
 directInvokeOptimization/simpleAnonymousFun.kt
 directInvokeOptimization/unboundMemberRef.kt
 elvis/genericElvisWithNullLHS.kt
-elvis/kt87816.kt
 elvis/withNothingConstraintAndExpectedType.kt
 evaluate/intrinsicConst/companions.kt
 evaluate/serialization/annotationOnFakeOverride.kt
@@ -287,7 +284,6 @@ inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt63840b.kt
 inference/pcla/issues/kt63840c.kt
-inference/pcla/issues/kt76058.kt
 inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
 inference/pcla/specialCallsWithLambdas.kt

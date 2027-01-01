@@ -3161,6 +3161,30 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     // `inner_of` is the semantic enclosing receiver, not necessarily the lexical name
                     // prefix. They differ for an inner class declared in an enum-entry body:
                     // `E.ENTRY.Inner` is named `E$ENTRY$Inner` but captures an `E` value.
+                    let primary_constructor_implicit = c.primary_ctor_annotations.is_some()
+                        && c.primary_constructor_signature_span.is_none();
+                    let primary_constructor_visibility = if c.is_enum()
+                        && c.primary_ctor_modifiers.visibility_span.is_none()
+                    {
+                        Visibility::Private
+                    } else if c.is_sealed() && c.primary_ctor_modifiers.visibility_span.is_none() {
+                        Visibility::Protected
+                    } else {
+                        c.primary_ctor_modifiers.visibility
+                    };
+                    let secondary_constructor_visibilities = c
+                        .secondary_ctors
+                        .iter()
+                        .map(|constructor| {
+                            if c.is_enum() && !constructor.visibility_written {
+                                Visibility::Private
+                            } else if c.is_sealed() && !constructor.visibility_written {
+                                Visibility::Protected
+                            } else {
+                                constructor.visibility
+                            }
+                        })
+                        .collect();
                     let inner_of_ref = c.inner_of.as_deref().and_then(|outer| {
                         projected_enclosing_classifier_identity(
                             file,
@@ -3225,6 +3249,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             // explicit secondary constructors has no additional source-level
                             // primary candidate for its entries to select.
                             has_primary_ctor: c.primary_ctor_annotations.is_some(),
+                            primary_constructor_implicit,
+                            primary_constructor_visibility,
                             primary_constructor_declaration,
                             primary_constructor_annotations,
                             ctor_params,
@@ -3301,6 +3327,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             secondary_ctor_call_sigs,
                             secondary_constructor_declarations,
                             secondary_constructor_annotations,
+                            secondary_constructor_visibilities,
                             type_parameters: class_type_parameters,
                             type_parameter_extra_bounds: classifier_header
                                 .type_parameters

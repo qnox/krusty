@@ -291,6 +291,9 @@ impl<'a> ModuleSymbols<'a> {
                 String::new(),
             );
             constructor.set_is_primary_constructor(true);
+            constructor.visibility = c.primary_constructor_visibility;
+            constructor.annotations = c.primary_constructor_annotations.clone();
+            constructor.stable_declaration = c.primary_constructor_declaration;
             let param_names = c
                 .ctor_param_names
                 .iter()
@@ -355,6 +358,21 @@ impl<'a> ModuleSymbols<'a> {
             if let Some(call_sig) = c.secondary_ctor_call_sigs.get(index) {
                 constructor.call_sig = call_sig.clone();
             }
+            constructor.visibility = c
+                .secondary_constructor_visibilities
+                .get(index)
+                .copied()
+                .unwrap_or(c.visibility);
+            constructor.annotations = c
+                .secondary_constructor_annotations
+                .get(index)
+                .cloned()
+                .unwrap_or_default();
+            constructor.stable_declaration = c
+                .secondary_constructor_declarations
+                .get(index)
+                .copied()
+                .flatten();
             constructor.generic_sig = constructor_generic_signature(
                 c.secondary_ctor_shapes
                     .get(index)
@@ -1741,6 +1759,8 @@ mod tests {
             member_ext_props: HashMap::default(),
             member_ext_funs: HashMap::default(),
             has_primary_ctor: true,
+            primary_constructor_implicit: true,
+            primary_constructor_visibility: Visibility::Public,
             primary_constructor_declaration: None,
             primary_constructor_annotations: vec![],
             ctor_params: vec![],
@@ -1771,6 +1791,7 @@ mod tests {
             secondary_ctor_call_sigs: vec![],
             secondary_constructor_declarations: vec![],
             secondary_constructor_annotations: vec![],
+            secondary_constructor_visibilities: vec![],
             type_parameters: crate::types::TypeParameters::default(),
             type_parameter_extra_bounds: Vec::new(),
             captured_type_parameters: crate::types::TypeParameters::default(),

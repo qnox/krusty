@@ -85,3 +85,37 @@ internal class Holder {
 "#,
     );
 }
+
+#[test]
+fn public_inline_checks_constructor_visibility_and_published_api_like_kotlinc() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "PublicInlineConstructors.kt",
+        r#"class Sec {
+    private constructor(x: Int)
+
+    inline fun make() = Sec(1)
+}
+
+class Prim private constructor(x: Int) {
+    inline fun make() = Prim(1)
+}
+
+class IntCtor {
+    internal constructor(x: Int)
+
+    inline fun make() = IntCtor(1)
+}
+
+class PubApi {
+    @PublishedApi
+    internal constructor(x: Int)
+
+    inline fun make() = PubApi(1)
+}
+
+class ImplicitCtor {
+    inline fun make() = ImplicitCtor()
+}
+"#,
+    )]);
+}

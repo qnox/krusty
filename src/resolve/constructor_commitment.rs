@@ -4,7 +4,7 @@ use crate::ast::ExprId;
 use crate::libraries::{GenericSig, LibraryMember, LibraryType};
 use crate::symbol_resolver::GSigBinds;
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TypeName, Visibility};
 
 use super::{
     Checker, ClassSig, CtorDefaultValue, ResolvedContextArgument, SelectedArgumentBinding,
@@ -43,11 +43,26 @@ impl ConstructorDeclarationShape {
     }
 }
 
+/// Visibility and annotation provenance carried by a committed source constructor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceConstructorAccess {
+    /// An explicitly declared primary or secondary constructor.
+    Declared {
+        visibility: Visibility,
+        annotations: Vec<TypeName>,
+    },
+    /// Kotlin's implicit parameterless primary constructor for a class with no written constructors.
+    Implicit { visibility: Visibility },
+    /// Declaration facts for the selected constructor were missing during commitment.
+    Missing,
+}
+
 #[derive(Clone, Debug)]
 pub enum ResolvedConstructor {
     Source {
         owner: TypeName,
         stable_declaration: Option<crate::fir::DeclarationId>,
+        access: SourceConstructorAccess,
         /// Explicit enclosing instance for `outer.Inner(...)`; implicit enclosing instances remain
         /// in the checker's ordinary implicit-receiver selection table.
         outer: Option<ExprId>,
@@ -283,6 +298,67 @@ impl Checker<'_> {
             self.expr_lowers.remove(&call);
         }
         self.discard_constructor_declaration_shape(call);
+    }
+
+    /// Normalized visibility and annotation provenance for a selected source constructor.
+    pub(super) fn source_constructor_access(
+        &self,
+        class: &ClassSig,
+        target: &super::ResolvedCtorDelegationTarget,
+        stable_declaration: Option<crate::fir::DeclarationId>,
+    ) -> SourceConstructorAccess {
+        match target {
+            super::ResolvedCtorDelegationTarget::ThisPrimary { .. } => {
+                if class.primary_constructor_implicit {
+                    return SourceConstructorAccess::Implicit {
+                        visibility: class.primary_constructor_visibility,
+                    };
+                }
+                if let Some(index) = self.resolved_index {
+                    let Some(declaration) = stable_declaration else {
+                        return SourceConstructorAccess::Missing;
+                    };
+                    let Some(header) = index.declaration_header(declaration) else {
+                        return SourceConstructorAccess::Missing;
+                    };
+                    return SourceConstructorAccess::Declared {
+                        visibility: header.visibility,
+                        annotations: index.declaration_annotations(declaration).to_vec(),
+                    };
+                }
+                SourceConstructorAccess::Declared {
+                    visibility: class.primary_constructor_visibility,
+                    annotations: class.primary_constructor_annotations.clone(),
+                }
+            }
+            super::ResolvedCtorDelegationTarget::ThisSecondary {
+                index: ctor_index, ..
+            } => {
+                if let Some(index) = self.resolved_index {
+                    let Some(declaration) = stable_declaration else {
+                        return SourceConstructorAccess::Missing;
+                    };
+                    let Some(header) = index.declaration_header(declaration) else {
+                        return SourceConstructorAccess::Missing;
+                    };
+                    return SourceConstructorAccess::Declared {
+                        visibility: header.visibility,
+                        annotations: index.declaration_annotations(declaration).to_vec(),
+                    };
+                }
+                match (
+                    class.secondary_constructor_visibilities.get(*ctor_index),
+                    class.secondary_constructor_annotations.get(*ctor_index),
+                ) {
+                    (Some(&visibility), Some(annotations)) => SourceConstructorAccess::Declared {
+                        visibility,
+                        annotations: annotations.clone(),
+                    },
+                    _ => SourceConstructorAccess::Missing,
+                }
+            }
+            super::ResolvedCtorDelegationTarget::Super { .. } => SourceConstructorAccess::Missing,
+        }
     }
 
     /// Commit the one semantic target and normalized declaration shape of a construction call.

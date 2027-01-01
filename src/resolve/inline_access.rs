@@ -681,55 +681,22 @@ impl Checker<'_> {
         if self.classifier_is_local(owner) {
             return;
         }
-        let (visibility, annotations, stable_declaration, params, param_names): (
-            Visibility,
-            &[TypeName],
-            Option<crate::fir::DeclarationId>,
-            &[Ty],
-            &[String],
-        ) = match target {
-            super::constructor_commitment::ResolvedConstructor::Source {
-                stable_declaration,
-                declaration_params,
-                params,
-                ..
-            } => {
-                let visibility = stable_declaration
-                    .and_then(|declaration| {
-                        self.resolved_index?
-                            .declaration_header(declaration)
-                            .map(|header| header.visibility)
-                    })
-                    .unwrap_or(Visibility::Public);
-                let annotations = stable_declaration
-                    .and_then(|declaration| {
-                        Some(self.resolved_index?.declaration_annotations(declaration))
-                    })
-                    .unwrap_or(&[]);
-                let sig_params = if declaration_params.is_empty() {
-                    params.as_slice()
-                } else {
-                    declaration_params.as_slice()
-                };
-                (
-                    visibility,
-                    annotations,
-                    *stable_declaration,
-                    sig_params,
-                    &[],
-                )
-            }
-            super::constructor_commitment::ResolvedConstructor::Plain { member, .. }
-            | super::constructor_commitment::ResolvedConstructor::PlainSlots { member, .. } => (
-                member.visibility,
-                &member.annotations,
-                member.stable_declaration,
-                member.declared_params.as_deref().unwrap_or(&member.params),
-                &member.call_sig.param_names,
-            ),
-            super::constructor_commitment::ResolvedConstructor::Synthetic { .. } => {
-                (Visibility::Public, &[], None, &[], &[])
-            }
+        let Some(ConstructorInlineAccessFacts {
+            visibility,
+            annotations,
+            stable_declaration,
+            params,
+            param_names,
+        }) = resolve_constructor_inline_access_facts(target)
+        else {
+            self.diags.error(
+                self.span(call),
+                format!(
+                    "missing constructor declaration facts for inline access check on `{}`.",
+                    owner.render()
+                ),
+            );
+            return;
         };
         let callee_is_public_api = self.classifier_is_public_api(owner)
             && Self::is_public_api_for_inline_access(visibility, annotations);
@@ -790,5 +757,158 @@ impl Checker<'_> {
             diagnostic,
             "accessing super members from public-API inline function is deprecated.",
         );
+    }
+}
+
+struct ConstructorInlineAccessFacts<'a> {
+    visibility: Visibility,
+    annotations: &'a [TypeName],
+    stable_declaration: Option<crate::fir::DeclarationId>,
+    params: &'a [Ty],
+    param_names: &'a [String],
+}
+
+fn resolve_constructor_inline_access_facts(
+    target: &super::constructor_commitment::ResolvedConstructor,
+) -> Option<ConstructorInlineAccessFacts<'_>> {
+    match target {
+        super::constructor_commitment::ResolvedConstructor::Source {
+            stable_declaration,
+            access,
+            declaration_params,
+            params,
+            ..
+        } => {
+            let (visibility, annotations): (Visibility, &[TypeName]) = match access {
+                super::constructor_commitment::SourceConstructorAccess::Declared {
+                    visibility,
+                    annotations,
+                } => (*visibility, annotations.as_slice()),
+                super::constructor_commitment::SourceConstructorAccess::Implicit { visibility } => {
+                    (*visibility, &[])
+                }
+                super::constructor_commitment::SourceConstructorAccess::Missing => return None,
+            };
+            let sig_params = if declaration_params.is_empty() {
+                params.as_slice()
+            } else {
+                declaration_params.as_slice()
+            };
+            Some(ConstructorInlineAccessFacts {
+                visibility,
+                annotations,
+                stable_declaration: *stable_declaration,
+                params: sig_params,
+                param_names: &[],
+            })
+        }
+        super::constructor_commitment::ResolvedConstructor::Plain { member, .. }
+        | super::constructor_commitment::ResolvedConstructor::PlainSlots { member, .. } => {
+            Some(ConstructorInlineAccessFacts {
+                visibility: member.visibility,
+                annotations: &member.annotations,
+                stable_declaration: member.stable_declaration,
+                params: member.declared_params.as_deref().unwrap_or(&member.params),
+                param_names: &member.call_sig.param_names,
+            })
+        }
+        super::constructor_commitment::ResolvedConstructor::Synthetic { ctor, .. } => {
+            Some(ConstructorInlineAccessFacts {
+                visibility: ctor.declaration.visibility,
+                annotations: &ctor.declaration.annotations,
+                stable_declaration: ctor.declaration.stable_declaration,
+                params: ctor
+                    .declaration
+                    .declared_params
+                    .as_deref()
+                    .unwrap_or(&ctor.declaration.params),
+                param_names: &ctor.declaration.call_sig.param_names,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{resolve_constructor_inline_access_facts, ConstructorInlineAccessFacts};
+    use crate::libraries::LibraryMember;
+    use crate::resolve::constructor_commitment::{ResolvedConstructor, SourceConstructorAccess};
+    use crate::symbol_resolver::SyntheticCtorCall;
+    use crate::types::{type_name, Ty, Visibility};
+
+    #[test]
+    fn missing_source_constructor_facts_are_rejected_without_fallback() {
+        let target = ResolvedConstructor::Source {
+            owner: type_name("test/C"),
+            stable_declaration: None,
+            access: SourceConstructorAccess::Missing,
+            outer: None,
+            primary: true,
+            context_args: Vec::new(),
+            declaration_params: Vec::new(),
+            params: Vec::new(),
+            argument_slots: Vec::new(),
+            argument_bindings: Vec::new(),
+            argument_types: Vec::new(),
+            omitted: Vec::new(),
+            vararg: None,
+            default_masks: Vec::new(),
+        };
+        assert!(resolve_constructor_inline_access_facts(&target).is_none());
+    }
+
+    #[test]
+    fn implicit_and_synthetic_constructors_keep_declared_visibility_and_annotations() {
+        let implicit = ResolvedConstructor::Source {
+            owner: type_name("test/Implicit"),
+            stable_declaration: None,
+            access: SourceConstructorAccess::Implicit {
+                visibility: Visibility::Private,
+            },
+            outer: None,
+            primary: true,
+            context_args: Vec::new(),
+            declaration_params: Vec::new(),
+            params: Vec::new(),
+            argument_slots: Vec::new(),
+            argument_bindings: Vec::new(),
+            argument_types: Vec::new(),
+            omitted: Vec::new(),
+            vararg: None,
+            default_masks: Vec::new(),
+        };
+        let ConstructorInlineAccessFacts {
+            visibility,
+            annotations,
+            ..
+        } = resolve_constructor_inline_access_facts(&implicit).expect("implicit access facts");
+        assert_eq!(visibility, Visibility::Private);
+        assert!(annotations.is_empty());
+
+        let mut declaration = LibraryMember::new("<init>".into(), Vec::new(), Ty::Unit, "".into());
+        declaration.visibility = Visibility::Internal;
+        declaration.annotations = vec![type_name("kotlin/PublishedApi")];
+        let synthetic = ResolvedConstructor::Synthetic {
+            owner: type_name("test/Synth"),
+            outer: None,
+            ctor: SyntheticCtorCall {
+                declaration,
+                descriptor: String::new(),
+                real_params: Vec::new(),
+                mask_count: 0,
+            },
+            annotation: None,
+            context_args: Vec::new(),
+            argument_slots: Vec::new(),
+            omitted: Vec::new(),
+            args: Vec::new(),
+        };
+        let ConstructorInlineAccessFacts {
+            visibility,
+            annotations,
+            ..
+        } = resolve_constructor_inline_access_facts(&synthetic).expect("synthetic access facts");
+        assert_eq!(visibility, Visibility::Internal);
+        assert_eq!(annotations, &[type_name("kotlin/PublishedApi")]);
     }
 }
