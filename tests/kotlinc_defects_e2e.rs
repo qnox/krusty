@@ -42,12 +42,25 @@ enum Outcome {
     Rejected,
     /// `box()`'s answer.
     Answer(String),
+    /// `box()`'s answer on the JVM, and its answer on every other platform.
+    JvmOrElse(&'static str, &'static str),
     /// The program dies of a signal instead of answering.
     Signal(i32),
     /// The Kotlin/Wasm program traps instead of answering.
     Trap,
     /// The Kotlin/Wasm program ends with an uncaught Kotlin exception instead of answering.
     Uncaught,
+}
+
+impl Outcome {
+    /// The outcome on `platform`.
+    fn on(&self, platform: KotlincPlatform) -> Outcome {
+        match (self, platform) {
+            (Outcome::JvmOrElse(jvm, _), KotlincPlatform::Jvm) => Outcome::Answer((*jvm).into()),
+            (Outcome::JvmOrElse(_, other), _) => Outcome::Answer((*other).into()),
+            _ => self.clone(),
+        }
+    }
 }
 
 /// A program that a defect makes kotlinc compile wrongly, or that a platform behavior makes a
@@ -375,6 +388,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("NPE".to_string()),
             fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::AliasSamConstructorSkipsInferredBound => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/aliasSamConstructorSkipsInferredBound.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::JvmOrElse("failed to link", "accepted"),
+            fixed: Outcome::Rejected,
             wasm: None,
             otherwise: &[],
         }),
@@ -1000,8 +1023,8 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             source: include_str!("kotlinc_defects/nullableBoxedValueClassCastToSupertype.kt"),
             java: &[],
             separate_fragments: false,
-            with_defect: Outcome::Answer("accepted".to_string()),
-            fixed: Outcome::Answer("null pointer".to_string()),
+            with_defect: Outcome::Answer("accepted, accepted".to_string()),
+            fixed: Outcome::Answer("null pointer, null pointer".to_string()),
             wasm: None,
             otherwise: &[],
         }),
@@ -1156,6 +1179,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::InlineReferenceTargetOpensItsOwnFrame
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
+        | Quirk::IterableToListRunsTheStandardLibraryBody
         | Quirk::SingleElementListIsArrayList
         | Quirk::NativeUnboxedScalarIsReboxed
         | Quirk::ArrayListAddAllAsksItsArgumentsSize
@@ -1178,13 +1202,26 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
     match quirk {
         Quirk::SingleElementListIsArrayList => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/singleElementListIsArrayList.kt"),
-            kotlinc_native: "grew to 2; grew to 2",
-            krusty: "read-only; read-only",
+            kotlinc_native: "grew to 2",
+            krusty: "read-only",
+        }),
+        Quirk::IterableToListRunsTheStandardLibraryBody => Some(RuntimeDetail {
+            source: include_str!(
+                "kotlinc_native_runtime/iterableToListRunsTheStandardLibraryBody.kt"
+            ),
+            kotlinc_native: "listOf mutable same=false; mutableListOf mutable [1, 2, 3]; \
+                             sublist mutable [2, 3]; set mutable [3, 1, 2]; \
+                             range mutable [1, 2, 3]; iterable mutable [1, 2, 3, 4]; \
+                             empty read-only",
+            krusty: "listOf read-only same=true; mutableListOf read-only [1, 2, 3]; \
+                     sublist read-only [2, 3]; set read-only [3, 1, 2]; \
+                     range read-only [1, 2, 3]; iterable read-only [1, 2, 3, 4]; \
+                     empty read-only",
         }),
         Quirk::NativeUnboxedScalarIsReboxed => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
-            kotlinc_native: "new box; new box",
-            krusty: "same box; same box",
+            kotlinc_native: "new box; new box; same box; same box; new box",
+            krusty: "same box; same box; same box; same box; same box",
         }),
         Quirk::NativeLibraryLoopHandsOnTheBoxItRead => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/libraryLoopHandsOnTheBoxItRead.kt"),
@@ -1271,6 +1308,50 @@ fn krusty_reproduces_a_native_runtime_detail_only_when_asked() {
     }
 }
 
+/// The `toList()` of a one-element collection grows on kotlinc-native, whose library's body
+/// answers `listOf(element)` there. It takes both details of that runtime
+/// (`IterableToListRunsTheStandardLibraryBody` for the body, `SingleElementListIsArrayList` for
+/// the list it builds), so the whole switch reproduces it and either quirk alone does not.
+#[test]
+fn a_one_element_to_list_grows_only_under_the_whole_native_runtime_switch() {
+    let source = include_str!("kotlinc_native_runtime/singleElementToListIsArrayList.kt");
+    let grows = "grew to 2; grew to 2; grew to 2";
+    let read_only = "read-only; read-only; read-only";
+    if let Some(answer) = common::kotlin_native_box(source) {
+        assert_eq!(answer, grows, "kotlinc-native");
+    }
+    let reproduce = QuirkKind::NativeRuntime
+        .reproduce_argument()
+        .expect("the kind has a flag");
+    let body = format!(
+        "{reproduce}={}",
+        Quirk::IterableToListRunsTheStandardLibraryBody.name()
+    );
+    let single = format!("{reproduce}={}", Quirk::SingleElementListIsArrayList.name());
+    let both = format!(
+        "{reproduce}={},{}",
+        Quirk::IterableToListRunsTheStandardLibraryBody.name(),
+        Quirk::SingleElementListIsArrayList.name()
+    );
+    for (arguments, expected) in [
+        (&[][..], read_only),
+        (&[reproduce][..], grows),
+        (&[both.as_str()][..], grows),
+        (&[body.as_str()][..], read_only),
+        (&[single.as_str()][..], read_only),
+    ] {
+        if let Some(outcome) =
+            krusty_native_outcome(source, common::FragmentCompilation::Together, arguments)
+        {
+            assert_eq!(
+                outcome,
+                Outcome::Answer(expected.to_owned()),
+                "{arguments:?}"
+            );
+        }
+    }
+}
+
 /// Every defect, with what the reference release gives for its program.
 fn defects() -> Vec<(Quirk, Defect, Outcome)> {
     let release = ReferenceProfile::of_release(environment_release());
@@ -1335,7 +1416,7 @@ fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
             if let Some(outcome) = kotlinc_outcome(platform, &defect) {
                 assert_eq!(
                     outcome,
-                    reference,
+                    reference.on(platform),
                     "{quirk:?} on {platform:?} kotlinc {}",
                     environment_release()
                 );
@@ -1349,7 +1430,7 @@ fn krusty_reproduces_each_defect_by_default() {
     for (quirk, defect, reference) in defects() {
         for &platform in quirk.platforms() {
             if let Some(outcome) = krusty_outcome(platform, &defect, &[]) {
-                assert_eq!(outcome, reference, "{quirk:?} on {platform:?}");
+                assert_eq!(outcome, reference.on(platform), "{quirk:?} on {platform:?}");
             }
         }
     }
@@ -1406,7 +1487,11 @@ fn the_flag_of_each_quirks_kind_fixes_it() {
                 }
             }
             if let Some(outcome) = krusty_outcome(platform, &defect, &[other]) {
-                assert_eq!(outcome, reference, "{quirk:?} on {platform:?} {other}");
+                assert_eq!(
+                    outcome,
+                    reference.on(platform),
+                    "{quirk:?} on {platform:?} {other}"
+                );
             }
         }
     }

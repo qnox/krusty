@@ -38,6 +38,7 @@ pub(super) fn declaration_result(
         owner.kind != DeclarationKind::Classifier
             || owner.flags.has(DeclarationFlags::LOCAL_CLASS)
             || owner.flags.has(DeclarationFlags::ANONYMOUS_OBJECT)
+            || owner.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS)
     });
     // Local members retain their exact result even when written public. A private inline function
     // exposes its result because each call site materializes a distinct anonymous implementation.
@@ -167,11 +168,16 @@ impl Projection<'_> {
         let declaration = class
             .stable_declaration
             .expect("an authenticated anonymous classifier retains its declaration");
-        let parents = (self.parent_templates)(declaration).ok_or_else(|| {
-            self.reject(
-                "cannot publish an anonymous result without its normalized declared parents.",
-            )
-        })?;
+        // A declared parent that is no classifier (unresolved, or a type parameter) is reported at
+        // the parent. The result is then erroneous and reports nothing further, as in kotlinc.
+        let parents = (self.parent_templates)(declaration)
+            .ok_or_else(ProductionSignatureSemantics::failure)?;
+        if parents
+            .iter()
+            .any(|parent| parent.mentions_error() || parent.non_null().is_ty_param())
+        {
+            return Err(ProductionSignatureSemantics::failure());
+        }
         match parents {
             [] => Ok(Some((Ty::obj("kotlin/Any"), bindings))),
             [parent] => {
@@ -599,10 +605,8 @@ mod tests {
             assert!(!header.flags.has(DeclarationFlags::LOCAL_CLASS), "{name}");
             assert_eq!(header.visibility, crate::types::Visibility::Public);
             let owner = index.declaration_anchor(id).unwrap().owner.unwrap();
-            assert_eq!(
-                index.declaration_anchor(owner).unwrap().kind,
-                DeclarationKind::EnumEntry
-            );
+            let owner = index.declaration_header(owner).unwrap();
+            assert!(owner.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS));
             let signature = index
                 .signature(id)
                 .expect("published entry-member signature");

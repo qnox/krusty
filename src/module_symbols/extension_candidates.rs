@@ -155,12 +155,12 @@ impl ModuleSymbols<'_> {
                 });
                 if let Some(mut generic) = property.generic_signature() {
                     generic.receiver = receiver;
-                    getter.generic_sig = Some(Box::new(generic.clone()));
+                    getter.generic_sig = Some(crate::shared::Shared::from(generic.clone()));
                     if let Some(setter) = &mut setter {
                         let mut setter_generic = generic;
                         setter_generic.params.push(property.ty);
                         setter_generic.ret = Ty::Unit;
-                        setter.generic_sig = Some(Box::new(setter_generic));
+                        setter.generic_sig = Some(crate::shared::Shared::from(setter_generic));
                     }
                 }
                 let published = if associated_classifier.is_some() && block_owner.is_none() {

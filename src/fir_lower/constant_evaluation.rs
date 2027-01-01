@@ -119,8 +119,7 @@ impl ConstantEvaluation {
             !ir.string_length_at_run_time,
             ir.folds_inlined_conversions(),
             ir.folds_numeric_steps(),
-            ir.reference
-                .has(crate::kotlin_version::Quirk::TemplateAndTrailingNullStringsFold),
+            ir.folds_template_and_trailing_null_strings(),
         )
     }
 
