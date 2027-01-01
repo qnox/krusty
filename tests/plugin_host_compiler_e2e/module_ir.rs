@@ -494,6 +494,7 @@ fn sample() -> ModuleIr {
         modality: Modality::Final,
         is_operator: false,
         is_infix: false,
+        generated_by: None,
         parameters: vec![parameter(26, 32, "x", kotlin("Int", false))],
         return_type: kotlin("Int", false),
         annotations: Vec::new(),
@@ -536,6 +537,7 @@ fn sample() -> ModuleIr {
         modality: Modality::Final,
         is_operator: false,
         is_infix: false,
+        generated_by: None,
         parameters: vec![
             parameter(87, 93, "a", kotlin("Int", false)),
             parameter(95, 101, "b", kotlin("Int", false)),
@@ -570,6 +572,7 @@ fn sample() -> ModuleIr {
         modality: Modality::Final,
         is_operator: false,
         is_infix: false,
+        generated_by: None,
         parameters: vec![parameter(123, 135, "name", kotlin("String", false))],
         return_type: kotlin("Unit", false),
         annotations: Vec::new(),
@@ -1633,11 +1636,6 @@ fn a_function_with_what_the_plugin_ir_does_not_carry_is_refused_where_it_is_writ
     // Each source, the text the refusal spans and what it names.
     let cases = [
         (
-            "@Suppress(\"x\") fun f() {}\n",
-            "fun f() {}",
-            "the value of `names` of the annotation `kotlin/Suppress`",
-        ),
-        (
             "suspend fun f() {}\n",
             "fun f() {}",
             "the `suspend` modifier of `f`",
@@ -1651,11 +1649,6 @@ fn a_function_with_what_the_plugin_ir_does_not_carry_is_refused_where_it_is_writ
             "fun f(vararg xs: Int) {}\n",
             "vararg xs: Int",
             "the `vararg` modifier of the parameter `xs` of `f`",
-        ),
-        (
-            "fun f(@Suppress(\"x\") n: Int) {}\n",
-            "@Suppress(\"x\") n: Int",
-            "the value of `names` of the annotation `kotlin/Suppress`",
         ),
         (
             "fun f(n: Int = 1) {}\n",

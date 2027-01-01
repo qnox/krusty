@@ -98,7 +98,7 @@ impl ExternalIdentities {
             callable: function.callable.clone(),
             kind: ExternalCallableKind::Member,
             declaration_owner: Some(SemanticCallableOwner::Classifier(owner)),
-            parameter_identities: function.call_sig.parameter_identities.clone().into(),
+            parameter_identities: function.call_sig.parameter_identities.as_slice().into(),
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,

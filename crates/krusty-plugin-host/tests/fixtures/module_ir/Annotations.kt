@@ -51,3 +51,24 @@ class Stored(
 @Deprecated("top level") val topLevel: Int = 1
 
 @java.lang.Deprecated val topField: Int = 2
+
+@Throws(IllegalArgumentException::class, java.io.IOException::class)
+fun thrown(): Int = 1
+
+@Throws(exceptionClasses = [IllegalStateException::class])
+fun named(): Int = 2
+
+@Suppress("UNUSED_VARIABLE", "UNUSED_PARAMETER")
+fun quiet(value: Int): Int = value
+
+@Deprecated("moved", ReplaceWith("newer()"), DeprecationLevel.WARNING)
+fun older(): Int = 3
+
+@Deprecated(level = DeprecationLevel.ERROR, message = "gone", replaceWith = ReplaceWith("newer()", "annotated.older", "annotated.named"))
+fun gone(): Int = 4
+
+@OptIn(ExperimentalStdlibApi::class)
+fun opted(): Int = 5
+
+@Suppress
+fun bare(): Int = 6

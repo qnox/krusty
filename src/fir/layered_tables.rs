@@ -380,44 +380,10 @@ impl<T: PartialEq> PartialEq for LayeredVec<T> {
 
 /// A table every fork shares whole. Reading goes straight to the table; writing through a handle
 /// that is not the only one copies the table first, so only tables Pass 2 never writes use this.
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct Shared<T>(Arc<T>);
+pub(crate) use crate::shared::Shared;
 
 /// A shared map no fork writes.
 pub(crate) type SharedMap<K, V> = Shared<HashMap<K, V>>;
-
-impl<T> Shared<T> {
-    /// A handle on the same table.
-    pub(crate) fn fork(&self) -> Self {
-        Self(Arc::clone(&self.0))
-    }
-}
-
-impl<T> From<T> for Shared<T> {
-    fn from(table: T) -> Self {
-        Self(Arc::new(table))
-    }
-}
-
-impl<T> Clone for Shared<T> {
-    fn clone(&self) -> Self {
-        self.fork()
-    }
-}
-
-impl<T> std::ops::Deref for Shared<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T: Clone> std::ops::DerefMut for Shared<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        Arc::make_mut(&mut self.0)
-    }
-}
 
 #[cfg(test)]
 mod tests {
