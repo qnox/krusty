@@ -110,7 +110,9 @@ impl Parser<'_> {
             let name_span = self.declaration_name_span;
             let entry_span = if had_kw { entry_start } else { name_span };
             let mut property_span = name_span;
-            let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
+            let mut entry_type = self
+                .eat(TokenKind::Colon)
+                .then(|| self.parse_declared_type());
             let source_property = self.destructure_property(
                 &name,
                 close == TokenKind::RParen,
@@ -179,7 +181,9 @@ impl Parser<'_> {
                 let name_span = self.declaration_name_span;
                 self.hold_destructuring_entry_annotations(name_span, annotations);
                 let mut property_span = name_span;
-                let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
+                let mut entry_type = self
+                    .eat(TokenKind::Colon)
+                    .then(|| self.parse_declared_type());
                 let implicit = self.syntax.short_form_destructuring && close == TokenKind::RParen;
                 let source_property = self.destructure_property(
                     &name,
@@ -235,7 +239,7 @@ impl Parser<'_> {
                 .push(self.declaration_name_span);
         }
         let ty = if self.eat(TokenKind::Colon) {
-            Some(self.parse_type())
+            Some(self.parse_declared_type())
         } else {
             None
         };
@@ -327,7 +331,7 @@ impl Parser<'_> {
             let source = self.ident_or_error("property name");
             let renamed_span = self.declaration_name_span;
             if self.eat(TokenKind::Colon) {
-                *entry_type = Some(self.parse_type());
+                *entry_type = Some(self.parse_declared_type());
             }
             let binds = if !paren {
                 self.syntax.name_based_destructuring

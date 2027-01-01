@@ -21,9 +21,9 @@ use super::function::{
     OwnerClass,
 };
 use super::property::{encode_declared_property, encode_property, PropertyDeclaration};
-use super::types::package_name;
 use super::Refusal;
 use crate::diag::kotlinc_offsets::{kotlinc_text, Utf16Offsets};
+use crate::plugin_types::{class_name, identity, package_name, TypeParameters};
 
 /// One encoded class's checked declaration, classifier identity, and member callable ids.
 pub(crate) struct EncodedClass {
@@ -892,10 +892,7 @@ fn encode_class_header(
     Ok(ClassHeaderData {
         span,
         annotations,
-        name: super::types::class_name(classifier)
-            .classes
-            .pop()
-            .unwrap_or_default(),
+        name: class_name(classifier).classes.pop().unwrap_or_default(),
         // The caller knows the enclosing class.
         companion: false,
         kind,
@@ -924,9 +921,7 @@ fn encode_supertypes(
     header
         .interfaces
         .iter()
-        .map(|interface| {
-            super::types::identity(interface.get(), super::types::TypeParameters::NONE)
-        })
+        .map(|interface| identity(interface.get(), TypeParameters::NONE))
         .collect()
 }
 

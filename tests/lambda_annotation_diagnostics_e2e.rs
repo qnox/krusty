@@ -227,6 +227,7 @@ fn a_serializable_lambda_annotation_names_the_nearest_declaration_like_kotlinc()
                   \x20   val lazy by lazy { @J 6 }\n\
                   \x20   val o = object {\n\
                   \x20       val member = @J 7\n\
+                  \x20       fun method() = @J 8\n\
                   \x20   }\n\
                   }\n";
     let target = |host: &str| {
@@ -241,6 +242,7 @@ fn a_serializable_lambda_annotation_names_the_nearest_declaration_like_kotlinc()
         (8, 35, "constructor"),
         (12, 19, "local function"),
         (15, 22, "member property with backing field"),
+        (16, 24, "member function"),
     ];
     let expected = hosts
         .iter()
