@@ -24,7 +24,7 @@ pub(crate) enum CandidateSelectionWithTies<T> {
 
 pub(crate) enum ReceiverFunctionSelection {
     None,
-    Selected(SelectedReceiverFunction),
+    Selected(Box<SelectedReceiverFunction>),
     Ambiguous(Vec<FunctionInfo>),
 }
 
@@ -658,6 +658,7 @@ pub(super) fn select_receiver_overload_from_functions_tracking(
 
 /// A receiver call's candidates, nearest tower rank first, each with the receiver it binds.
 fn ranked_receiver_candidates<'f>(
+    arguments: &[CallArgKind],
     recv: Ty,
     mode: SelectionMode,
     ext: ExtCtx<'_>,
@@ -711,6 +712,7 @@ fn ranked_receiver_candidates<'f>(
                 .map(|o| (site_rank(callable_tower_rank(o), o), recv, o)),
         );
     }
+    CallArgKind::retain_spread_candidates(arguments, &mut ranked, |(_, _, o)| o.call_sig.vararg);
     ranked.sort_by_key(|(rank, _, _)| *rank);
     ranked
 }
@@ -793,7 +795,7 @@ fn select_separately_mapped_among(
     let mut by_rank: std::collections::BTreeMap<OverloadTowerRank, Vec<(usize, Vec<Ty>)>> =
         std::collections::BTreeMap::new();
     for (tower_rank, binding_receiver, o) in
-        ranked_receiver_candidates(recv, SelectionMode::Receiver, ext, overloads)
+        ranked_receiver_candidates(source, recv, SelectionMode::Receiver, ext, overloads)
     {
         let index = functions
             .iter()
@@ -969,7 +971,7 @@ fn select_among_overloads(
     }
     let mut by_rank: std::collections::BTreeMap<OverloadTowerRank, Vec<(&FunctionInfo, Vec<Ty>)>> =
         std::collections::BTreeMap::new();
-    let ranked = ranked_receiver_candidates(recv, mode, ext, overloads);
+    let ranked = ranked_receiver_candidates(args, recv, mode, ext, overloads);
     for (tower_rank, binding_receiver, o) in ranked {
         let lp = if indexed != IndexedConvention::Ordinary && o.call_sig.vararg_index.is_some() {
             let Some((params, _, _)) = indexed_call_shape(

@@ -140,7 +140,7 @@ impl BodyLowering<'_> {
                             // consumes this producer-owned type rather than rediscovering it.
                             let ty = self.converted_type(part.value, part.conversion)?;
                             self.ir.set_logical_type(lowered, ty);
-                            Ok(lowered)
+                            Ok(self.unboxed_part(lowered, part.unboxed_as))
                         }
                     })
                     .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
@@ -324,8 +324,7 @@ impl BodyLowering<'_> {
                 target,
                 dispatch_receiver,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::LateinitFieldRead {
                         target: *target,
@@ -337,8 +336,7 @@ impl BodyLowering<'_> {
                 target,
                 dispatch_receiver,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::BackingFieldRead {
                         target: *target,
@@ -352,8 +350,7 @@ impl BodyLowering<'_> {
                 value,
                 conversion,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 let value = self.expression_with_conversion(*value, *conversion)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::BackingFieldWrite {
@@ -1291,7 +1288,8 @@ impl BodyLowering<'_> {
                 source,
             } => self.captured_value(*enclosing_depth, *source)?,
             FirExprKind::ClassStorageRead { owner, field } => {
-                self.class_storage_read(*owner, *field)?
+                let read = self.class_storage_read(*owner, *field)?;
+                self.capture_read_at_narrowed_type(read, expression.ty.get())
             }
             FirExprKind::ConstructorCaptureRead {
                 owner,
@@ -1306,7 +1304,12 @@ impl BodyLowering<'_> {
                         holder,
                     })
                 } else {
-                    holder
+                    self.constructor_capture_read_at_narrowed_type(
+                        holder,
+                        *owner,
+                        *field,
+                        expression.ty.get(),
+                    )?
                 }
             }
             FirExprKind::ClassStorageCaptureRead {
@@ -1843,7 +1846,18 @@ impl BodyLowering<'_> {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
             | FirConversionKind::NumericClassConversion { to } => {
-                self.lower_numeric_conversion(expression, to.get())
+                // A platform receiver is read as its own primitive first, so kotlinc unboxes a
+                // `Double!` with `doubleValue()` whatever it converts to.
+                let receiver = source_type.platform_lower_bound();
+                let operand = if source_type.is_platform_nullable()
+                    && receiver.is_jvm_scalar()
+                    && receiver != to.get()
+                {
+                    self.lower_numeric_conversion(expression, receiver)
+                } else {
+                    expression
+                };
+                self.lower_numeric_conversion(operand, to.get())
             }
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit
@@ -2049,6 +2063,15 @@ impl BodyLowering<'_> {
                             .collect(),
                         placement: crate::ir::IrSamPlacement::ThisFile,
                     };
+                    let (impl_id, result, declared) =
+                        (*impl_fn, target.result, target.declared_result);
+                    Self::give_lambda_flexible_sam_result(
+                        &mut self.ir.functions,
+                        impl_id,
+                        result,
+                        declared,
+                        target.suspend,
+                    );
                     self.ir.lambda_sam_signature.insert(
                         *impl_fn,
                         (target.declared_parameters.clone(), target.declared_result),
@@ -2417,6 +2440,7 @@ impl BodyLowering<'_> {
             branches: vec![(Some(condition), null_result), (None, selector)],
             origin: crate::ir::IrWhenOrigin::SafeCallGuard {
                 guarded_local: temporary,
+                chain_line: 0,
             },
         });
         // The checker already selected the safe-call result. Record that semantic join on the
@@ -2433,7 +2457,7 @@ impl BodyLowering<'_> {
         Ok(block)
     }
 
-    fn storage_class(
+    pub(super) fn storage_class(
         &self,
         owner: crate::fir::DeclarationId,
     ) -> Result<crate::ir::ClassId, FirLoweringFailure> {
@@ -2661,9 +2685,6 @@ impl BodyLowering<'_> {
             });
         }
         let class = self.storage_class(owner)?;
-        if self.ir.checked_enum_entry_classes.contains_key(&owner) {
-            receiver = self.apply_enum_entry_receiver(owner, receiver)?.0;
-        }
         self.capture_field_read(receiver, class, field)
     }
 

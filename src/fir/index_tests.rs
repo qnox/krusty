@@ -846,7 +846,17 @@ fn enum_entry_override_edge_is_owned_by_the_stable_entry() {
                 && index.declaration_name(*declaration) == Some("ONLY")
         })
         .expect("ONLY entry");
-    let [edge] = index.function_overrides(entry) else {
+    let entry_class = index
+        .owned_declarations(entry)
+        .iter()
+        .copied()
+        .find(|&owned| {
+            index
+                .declaration_header(owned)
+                .is_some_and(|header| header.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS))
+        })
+        .expect("ONLY declares a class");
+    let [edge] = index.function_overrides(entry_class) else {
         let declarations = (0..index.declaration_count())
             .map(|raw| DeclarationId::from_raw(raw as u32))
             .filter_map(|declaration| {
@@ -1162,7 +1172,10 @@ fn a_dependency_extension_publishes_its_kotlin_name() {
         };
         let kotlin = realization.callable.name.clone();
         if matches!(kotlin.as_str(), "downTo" | "until") {
-            published.push((kotlin, realization.callable.physical_name().to_string()));
+            published.push((
+                kotlin.to_string(),
+                realization.callable.physical_name().to_string(),
+            ));
         }
     }
     published.sort();
@@ -1490,7 +1503,7 @@ fn dependency_superclass_publishes_its_dispatch_shape() {
             .expect("a dependency member's realization")
             .callable
             .name
-            .clone()
+            .to_string()
     };
     let members = superclass
         .members
