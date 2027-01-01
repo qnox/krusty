@@ -1,6 +1,7 @@
 //! Conditional-result joining and branch-value discovery.
 
 use super::{Checker, CheckerScope, Wanted};
+pub(super) use crate::ast::terminal_value_expressions;
 use crate::ast::{Expr, ExprId, File, Stmt};
 use crate::diag::Span;
 use crate::fx_hash::HashMap;
@@ -139,11 +140,15 @@ pub(super) fn join_adapted_branches(
     right: BranchValue,
     expression: ExprId,
 ) -> Ty {
+    let facets = checker.branch_join_facets(
+        scope,
+        &[(left.expression, left.ty), (right.expression, right.ty)],
+    );
     let adapted = adapted_branch_types(
         checker,
         scope,
         (expression, expected),
-        &[(left.expression, left.ty), (right.expression, right.ty)],
+        &[(left.expression, facets[0]), (right.expression, facets[1])],
     );
     // A constant conditional that took its sibling's primitive adapts its own leaves.
     for (branch, adapted) in [(left, adapted[0]), (right, adapted[1])] {
@@ -246,6 +251,18 @@ pub(super) fn join_results(
     results: impl IntoIterator<Item = (Ty, ExprId)>,
 ) -> Option<Ty> {
     let results = results.into_iter().collect::<Vec<_>>();
+    let facets = checker.branch_join_facets(
+        scope,
+        &results
+            .iter()
+            .map(|(ty, expression)| (*expression, *ty))
+            .collect::<Vec<_>>(),
+    );
+    let results = facets
+        .into_iter()
+        .zip(results)
+        .map(|(facet, (_, expression))| (facet, expression))
+        .collect::<Vec<_>>();
     let adapted = adapted_branch_types(
         checker,
         scope,
@@ -394,50 +411,6 @@ pub(super) fn unit_expected_values(file: &File, expression: ExprId, out: &mut Ve
         _ => out.push(expression),
     }
 }
-
-/// The expressions whose values `expression` can produce: a block's trailing value, each branch of
-/// an `if` with an `else` or an exhaustive `when`, both sides of an elvis, and a `try`'s body and
-/// catches, recursively. Any other expression is its own value.
-pub(super) fn terminal_value_expressions(
-    file: &File,
-    expression: ExprId,
-    is_exhaustive: &impl Fn(ExprId) -> bool,
-    out: &mut Vec<ExprId>,
-) {
-    match file.expr(expression) {
-        Expr::Block {
-            trailing: Some(trailing),
-            ..
-        } => terminal_value_expressions(file, *trailing, is_exhaustive, out),
-        Expr::If {
-            then_branch,
-            else_branch: Some(else_branch),
-            ..
-        } => {
-            terminal_value_expressions(file, *then_branch, is_exhaustive, out);
-            terminal_value_expressions(file, *else_branch, is_exhaustive, out);
-        }
-        Expr::When { arms, .. }
-            if is_exhaustive(expression) || arms.iter().any(|arm| arm.conditions.is_empty()) =>
-        {
-            for arm in arms {
-                terminal_value_expressions(file, arm.body, is_exhaustive, out);
-            }
-        }
-        Expr::Elvis { lhs, rhs } => {
-            terminal_value_expressions(file, *lhs, is_exhaustive, out);
-            terminal_value_expressions(file, *rhs, is_exhaustive, out);
-        }
-        Expr::Try { body, catches, .. } => {
-            terminal_value_expressions(file, *body, is_exhaustive, out);
-            for catch in catches {
-                terminal_value_expressions(file, catch.body, is_exhaustive, out);
-            }
-        }
-        _ => out.push(expression),
-    }
-}
-
 /// The branch value expressions of a conditional used as a call argument, or `None` when
 /// `argument` is not an `if` with an `else`. Each branch is its own lower bound on the formal, as
 /// kotlinc's constraint system sees it: `mk(if (c) 1L else 2)` against `<T : Number>` solves `T`
@@ -616,6 +589,29 @@ impl Checker<'_> {
             || self.conditional_call_result_signature(argument).is_some()
     }
 
+    /// The signature of the unconstrained producer a call's lambda returns as the call's whole
+    /// result (`run { make() }`, whose result variable only the lambda speaks about). The call
+    /// recorded that variable's provisional completion, which is no evidence: a sibling branch
+    /// constrains the producer, and the call's result is whatever the producer then returns.
+    fn lambda_result_producer_signature(&self, branch: ExprId) -> Option<GenericSig> {
+        let call = branch_value_expression(self.file, branch);
+        let Expr::Call { args, .. } = self.file.expr(call) else {
+            return None;
+        };
+        let signature = self.selected_result_signature(call)?;
+        let formal = signature.ret.non_null().ty_param_name()?;
+        let index = signature
+            .formals
+            .iter()
+            .position(|candidate| candidate.as_str() == formal)?;
+        let solution = self
+            .selected_call_type_arguments(call)?
+            .get(index)
+            .copied()
+            .flatten()?;
+        self.lambda_result_open_producer(args, solution)
+    }
+
     /// Whether the call selected at `call` recorded no solution for its `formal` at `index`. A
     /// record that is the formal itself, as a receiver lambda leaves it, is no solution either:
     /// that commitment keeps the formal as a type parameter, not as the call's inference variable,
@@ -645,6 +641,62 @@ impl Checker<'_> {
                         && self.recorded_solution_is_absent(call, index, formal)
                 })
             })
+    }
+
+    /// The type each branch brings to a join. A smart cast to an unrelated type leaves the value
+    /// both that type and its declared one, and kotlinc joins the whole intersections: a branch
+    /// whose cast type is related to nothing some sibling is takes a constituent that is, and a
+    /// read of the declared type then needs no cast.
+    pub(super) fn branch_join_facets(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        branches: &[(ExprId, Ty)],
+    ) -> Vec<Ty> {
+        let constituents = branches
+            .iter()
+            .map(|&(branch, ty)| {
+                let value = branch_value_expression(self.file, branch);
+                let flow = self.smart_cast_intersection(scope, value);
+                // The value was tested non-null where its branch type is (an elvis left side).
+                let flow = flow.into_iter().map(|constituent| {
+                    if ty.is_nullable() {
+                        Ty::nullable(constituent.non_null())
+                    } else {
+                        constituent.non_null()
+                    }
+                });
+                std::iter::once(ty).chain(flow).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let related = |checker: &Self, index: usize, candidate: Ty| {
+            constituents.iter().enumerate().all(|(other, sibling)| {
+                other == index
+                    || matches!(sibling[0].non_null(), Ty::Nothing | Ty::Error)
+                    || sibling[0] == Ty::Null
+                    || sibling.iter().any(|sibling| {
+                        checker.receiver_is_assignable(candidate.non_null(), sibling.non_null())
+                            || checker
+                                .receiver_is_assignable(sibling.non_null(), candidate.non_null())
+                    })
+            })
+        };
+        let facets = constituents
+            .iter()
+            .enumerate()
+            .map(|(index, own)| {
+                own.iter()
+                    .copied()
+                    .find(|&candidate| related(self, index, candidate))
+                    .unwrap_or(own[0])
+            })
+            .collect::<Vec<_>>();
+        for (&(branch, ty), &facet) in branches.iter().zip(&facets) {
+            if facet != ty {
+                let value = branch_value_expression(self.file, branch);
+                self.record_unnarrowed_argument(scope, value, ty, facet);
+            }
+        }
+        facets
     }
 
     /// A branch's type as evidence for its siblings. An open branch offers no type to rebind a
@@ -1061,27 +1113,36 @@ impl Checker<'_> {
         {
             return current;
         }
-        let Some(signature) = self
+        // The call's own result is open, or only the lambda's returned producer is: then the
+        // sibling constrains the producer and the call's result is what the producer returns.
+        let expectation = match self
             .conditional_call_result_signature(branch)
             .map(std::borrow::Cow::into_owned)
-        else {
-            return current;
-        };
-        // Equal constructors, a subtype result (`linkedSetOf()` beside `hashSetOf<T>()`), a more
-        // specific sibling (`emptyList()` beside `mutableListOf("a")`), or a shared generic
-        // supertype (`linkedSetOf()` beside `arrayListOf<T>()`). The expectation is a face of the
-        // sibling, not a collection-specific approximation.
-        let expectation = {
-            let source = self.fed_source();
-            let Some(expectation) = crate::symbol_resolver::generic_return_expectation_from_sibling(
-                &source,
-                &signature,
-                sibling,
-                |actual, bound| self.receiver_is_assignable(actual, bound),
-            ) else {
-                return current;
-            };
-            expectation
+        {
+            Some(signature) => {
+                // Equal constructors, a subtype result (`linkedSetOf()` beside `hashSetOf<T>()`),
+                // a more specific sibling (`emptyList()` beside `mutableListOf("a")`), or a shared
+                // generic supertype (`linkedSetOf()` beside `arrayListOf<T>()`). The expectation is
+                // a face of the sibling, not a collection-specific approximation.
+                let source = self.fed_source();
+                let Some(expectation) =
+                    crate::symbol_resolver::generic_return_expectation_from_sibling(
+                        &source,
+                        &signature,
+                        sibling,
+                        |actual, bound| self.receiver_is_assignable(actual, bound),
+                    )
+                else {
+                    return current;
+                };
+                expectation
+            }
+            None => {
+                let Some(producer) = self.lambda_result_producer_signature(branch) else {
+                    return current;
+                };
+                self.open_producer_result(sibling, producer.ret, &producer.formals)
+            }
         };
         crate::trace_compiler!(
             "expected_call",

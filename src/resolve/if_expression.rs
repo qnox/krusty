@@ -243,6 +243,7 @@ impl Checker<'_> {
         };
         if let Some(else_branch) = else_branch {
             self.publish_conditional_intersection(
+                scope,
                 e,
                 [
                     (then_branch, self.expr_types[then_branch.0 as usize]),

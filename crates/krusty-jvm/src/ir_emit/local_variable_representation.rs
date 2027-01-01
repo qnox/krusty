@@ -36,6 +36,9 @@ pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
     if let Some(element) = spliced_cell_element(ir, declaration) {
         return crate::shared_captures::holder_ty(&element);
     }
+    if let Some(wrapper) = enhanced_scalar_elvis_wrapper(ir, declaration, semantic) {
+        return wrapper;
+    }
     let declared = ir
         .deferred_local_types
         .get(&declaration)
@@ -62,6 +65,33 @@ fn spliced_cell_element(ir: &IrFile, declaration: ExprId) -> Option<Ty> {
     matches!(ir.expr(*initializer), IrExpr::GetField { .. })
         .then(|| ir.shared_cell_element(*initializer))
         .flatten()
+}
+
+/// kotlinc's JVM type mapper keeps a primitive carrying `EnhancedNullability` at its wrapper
+/// (`java/lang/Integer` for `Int`). An elvis temporary over such a call therefore holds the
+/// wrapper reference so the null check runs against the Java result before unboxing.
+fn enhanced_scalar_elvis_wrapper(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Option<Ty> {
+    if !ir.elvis_temporaries.contains_key(&declaration) {
+        return None;
+    }
+    let wrapper = semantic.jvm_boxed_ref()?;
+    let IrExpr::Variable {
+        init: Some(initializer),
+        ..
+    } = ir.expr(declaration)
+    else {
+        return None;
+    };
+    let produced = match ir.expr(*initializer) {
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } => *arg,
+        _ => *initializer,
+    };
+    let physical = ir.physical_type(produced)?;
+    (ir.is_enhanced_value(produced) && ir_ty_to_jvm(&physical).is_reference()).then_some(wrapper)
 }
 
 /// A safe cast snapshots an object cell's field before testing it, without narrowing that field
@@ -403,6 +433,22 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
+        let before = self.operand_lines.discarded_values.enter_initializer();
+        self.emit_local_variable_body(declaration, index, semantic_ty, initializer, named, code);
+        self.operand_lines
+            .discarded_values
+            .leave_initializer(index, named, before);
+    }
+
+    fn emit_local_variable_body(
+        &mut self,
+        declaration: ExprId,
+        index: u32,
+        semantic_ty: Ty,
+        initializer: Option<ExprId>,
+        named: bool,
+        code: &mut CodeBuilder,
+    ) {
         // The checked value is the initializer itself, or the same value under the declared
         // type's coercion.
         self.declared_assertion = initializer.and_then(|initializer| {
@@ -423,6 +469,9 @@ impl Emitter<'_> {
             )
             .then_some(checked)
         });
+        if self.ir.safe_cast_temporaries.contains(&declaration) {
+            self.safe_cast_locals.insert(index);
+        }
         // A guard receiver's declaration ends here however it is emitted, so the guard state is
         // taken before an operand binding that shares its local returns.
         let guard = self
@@ -835,7 +884,23 @@ impl Emitter<'_> {
                                         },
                                     )
                                 }
-                                None => {
+                                None => 'plain: {
+                                    // A smart cast is kotlinc's implicit cast, which the slot's
+                                    // store materializes at its own declared type.
+                                    if slot_ty.is_reference()
+                                        && !krusty::jvm::names::same_type_descriptor(
+                                            self.value_ty(initializer),
+                                            slot_ty,
+                                        )
+                                    {
+                                        if let Some(uncast) =
+                                            self.uncast_for_declared_consumer(initializer)
+                                        {
+                                            break 'plain PendingInitializerAdaptation::Slot(
+                                                self.emit_consumed_operand(uncast, code),
+                                            );
+                                        }
+                                    }
                                     let value_class_receiver = self
                                         .loads_value_class_local_receiver(declaration, initializer);
                                     let saved = self.operand_lines.suppress_unsigned_local_line;
@@ -1184,6 +1249,24 @@ impl Emitter<'_> {
                 self.emit_deferred_coercion(initializer, call, code);
                 return PendingInitializerAdaptation::Slot(slot);
             }
+            if slot_ty.is_reference() {
+                if let IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } = self.ir.expr(initializer)
+                {
+                    if self.ir.is_enhanced_value(*arg)
+                        && self
+                            .ir
+                            .physical_type(*arg)
+                            .is_some_and(|physical| ir_ty_to_jvm(&physical).is_reference())
+                    {
+                        self.emit_deferred_coercion(initializer, *arg, code);
+                        return PendingInitializerAdaptation::Slot(self.value_ty(*arg));
+                    }
+                }
+            }
             if let Some((arg, type_operand)) =
                 self.deferrable_initializer_coercion(initializer, code.stack_height())
             {
@@ -1348,7 +1431,7 @@ impl Emitter<'_> {
             let anchor = self
                 .safe_call_chain_start_anchor(candidate)
                 .unwrap_or(candidate);
-            if let Some(line) = self.expression_start_line(anchor, code) {
+            if let Some(line) = self.expression_start_line(anchor) {
                 code.mark_line(line);
                 return;
             }

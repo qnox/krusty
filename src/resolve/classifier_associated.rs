@@ -640,7 +640,7 @@ impl Checker<'_> {
                 function.callable.name
             )
         } else {
-            function.callable.name.clone()
+            function.callable.name.to_string()
         };
         let declaration = Self::associated_candidate_display(&name, function);
         let container = if written {
@@ -743,9 +743,9 @@ impl Checker<'_> {
             return Some(match functions.as_slice() {
                 [selected] => {
                     let ty = if selected.callable.suspend {
-                        Ty::fun_suspend(selected.callable.params.clone(), selected.callable.ret)
+                        Ty::fun_suspend(selected.callable.params.to_vec(), selected.callable.ret)
                     } else {
-                        Ty::fun(selected.callable.params.clone(), selected.callable.ret)
+                        Ty::fun(selected.callable.params.to_vec(), selected.callable.ret)
                     };
                     self.record_top_level_function_ref(expression, name, selected, ty)
                 }
