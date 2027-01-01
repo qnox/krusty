@@ -120,6 +120,10 @@ pub struct ResolvedInheritedDefault {
     /// on them (a scalar over a type parameter) reads them here. A setter and a dependency
     /// declaration, whose provider publishes its physical shape, leave them empty.
     pub overridden_results: Box<[Ty]>,
+    /// The type-safe role of the collection declaration a function overrides (`contains` below
+    /// `Collection`), as override selection found it in the declaring interface's closure. A
+    /// realization that republishes the member checks the argument the way that declaration does.
+    pub collection_barrier: Option<crate::libraries::CollectionBarrier>,
     /// The same parameters and result as the classifier sees them through its applied supertype
     /// (`f(value: String): String` for `I<String>`). A realization that specializes the inherited
     /// member declares these; a call to the inherited declaration still uses the declared shape.

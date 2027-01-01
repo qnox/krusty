@@ -43,6 +43,14 @@ pub(super) type PlannedOverrides = (
 );
 
 impl ClassifierPlan<'_> {
+    /// `classifier` as the planned classifier's supertypes apply it.
+    fn applied(&self, source: &dyn SymbolSource, classifier: TypeName) -> Ty {
+        self.hierarchy
+            .iter()
+            .find(|entry| actualized(source, entry.classifier) == classifier)
+            .map_or_else(|| Ty::obj_name(classifier), |entry| entry.applied.get())
+    }
+
     /// The results the members `accessor` overrides declare, by the edges the module interface
     /// `declaring` has for its own declaration.
     fn overridden_results(
@@ -103,12 +111,7 @@ pub(super) fn inherited_defaults(
     if closure.is_empty() {
         return Vec::new();
     }
-    let applied = |classifier: TypeName| {
-        plan.hierarchy
-            .iter()
-            .find(|entry| actualized(source, entry.classifier) == classifier)
-            .map_or_else(|| Ty::obj_name(classifier), |entry| entry.applied.get())
-    };
+    let applied = |classifier: TypeName| plan.applied(source, classifier);
     // The classifier's own declarations occupy their slots first.
     let mut selected = Vec::new();
     if let Some(own) = source.classifier(owner) {
@@ -239,6 +242,7 @@ pub(super) fn inherited_defaults(
                     )
                 })
                 .collect::<Vec<_>>();
+            let collection_barrier = collection_barrier(index, source, plan, interface, &slot);
             selected.push(slot);
             let dispatch_interface = ancestors
                 .iter()
@@ -275,6 +279,7 @@ pub(super) fn inherited_defaults(
                         parameter_identities: accessor.parameter_identities,
                         result: accessor.result,
                         overridden_results,
+                        collection_barrier,
                         applied_parameters,
                         applied_result,
                         type_parameters: accessor.type_parameters,
@@ -289,6 +294,31 @@ pub(super) fn inherited_defaults(
     // The sort is stable: each group keeps its closure order.
     defaults.sort_by_key(|(after_superclass_scope, _)| *after_superclass_scope);
     defaults.into_iter().map(|(_, default)| default).collect()
+}
+
+/// The type-safe role `slot`, declared by `declaring`, takes from the collection declaration it
+/// overrides: the first one an interface of `declaring`'s closure declares for the same slot.
+fn collection_barrier(
+    index: &ResolvedModuleIndex,
+    source: &dyn SymbolSource,
+    plan: &ClassifierPlan<'_>,
+    declaring: TypeName,
+    slot: &Slot,
+) -> Option<crate::libraries::CollectionBarrier> {
+    if !matches!(slot, Slot::Function(_)) {
+        return None;
+    }
+    sorted_closure(source, &[declaring])
+        .into_iter()
+        .flat_map(|interface| {
+            interface_surface(index, source, interface, plan.applied(source, interface))
+        })
+        .find_map(|member| match &member.slot {
+            Slot::Function(function) if slot.same_slot(source, &member.slot) => {
+                function.callable.collection_barrier
+            }
+            _ => None,
+        })
 }
 
 /// Resolve metadata inheritance in the superclass's existing semantic member scope, independently

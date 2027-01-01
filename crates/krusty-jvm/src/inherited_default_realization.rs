@@ -212,7 +212,7 @@ pub(crate) fn inherited_default_bridges(
             kind,
             target_function: None,
             overridden_owner: Some(default.declaring_interface),
-            collection_barrier: None,
+            collection_barrier: default.collection_barrier,
             parameters: default
                 .parameter_identities
                 .iter()
