@@ -125,6 +125,9 @@ pub fn normalize_statement_try_results(ir: &mut IrFile, expression: ExprId, stat
                 if let IrExpr::Try { result, .. } = &mut ir.exprs[expression as usize] {
                     *result = Ty::Unit;
                 }
+                // The node now produces nothing; a type recorded beside it, such as the
+                // erased `T` of an expanded inline body, would claim a value to discard.
+                ir.set_logical_type(expression, Ty::Unit);
             }
             for region in std::iter::once(body)
                 .chain(catches.into_iter().map(|catch| catch.body))

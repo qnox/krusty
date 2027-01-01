@@ -95,6 +95,14 @@ impl Emitter<'_> {
             .filter(|_| ir_ty_to_jvm(&jt).is_reference())
         {
             self.emit_consumed_operand(boxed, code)
+        } else if let Some(operand) = (jt.is_reference()
+            && !krusty::jvm::names::same_type_descriptor(self.value_ty(value), jt))
+        .then(|| self.uncast_for_declared_consumer(value))
+        .flatten()
+        {
+            // A smart cast is kotlinc's implicit cast, which the slot materializes at its own
+            // declared type.
+            self.emit_consumed_operand(operand, code)
         } else {
             self.emit_consumed_operand(value, code)
         };
@@ -199,6 +207,18 @@ impl Emitter<'_> {
         let mut distributed = false;
         let source = if self.consumer_narrows_erased_result(expression, expected) {
             self.emit_consumed_operand(expression, code)
+        } else if let Some(operand) = (ir_ty_to_jvm(&expected).is_reference()
+            && !krusty::jvm::names::same_type_descriptor(
+                self.value_ty(expression),
+                ir_ty_to_jvm(&expected),
+            ))
+        .then(|| self.uncast_for_declared_consumer(expression))
+        .flatten()
+        {
+            // A smart cast is kotlinc's implicit cast, which its consumer materializes at its own
+            // declared type: the value is cast once, to what the consumer needs.
+            distributed = self.emit_value_distributing(operand, expected, code);
+            self.value_ty(operand)
         } else {
             distributed = self.emit_value_distributing(expression, expected, code);
             self.value_ty(expression)
@@ -230,6 +250,29 @@ impl Emitter<'_> {
         self.ir.declaration_result_coercions.contains(&coercion)
             || (matches!(self.ir.expr(checked), IrExpr::Call { .. })
                 && self.ir.physical_type(checked).is_some())
+    }
+
+    /// The generic call whose erased reference slot `expression` reads as a scalar.
+    pub(super) fn scalar_read_of_erased_call(
+        &self,
+        expression: krusty::ir::ExprId,
+    ) -> Option<krusty::ir::ExprId> {
+        match self.ir.expr(expression) {
+            krusty::ir::IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if self.is_call_result_boundary(expression, *arg)
+                && self
+                    .ir
+                    .physical_type(*arg)
+                    .is_some_and(|slot| ir_ty_to_jvm(&slot).is_reference())
+                && !ir_ty_to_jvm(&self.value_ty(expression)).is_reference() =>
+            {
+                Some(*arg)
+            }
+            _ => None,
+        }
     }
 
     /// The value beneath every null assertion over `expression`: the slot those checks read.
@@ -450,8 +493,8 @@ impl Emitter<'_> {
         }
         match self.ir.expr(expression) {
             IrExpr::Block {
-                stmts,
                 value: Some(result),
+                stmts,
             } if stmts.is_empty() => match self.erased_reference_result(*result) {
                 Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::BlockValue {
                     result: *result,
@@ -1088,7 +1131,12 @@ impl Emitter<'_> {
     /// A Unit-valued operation leaves nothing on the stack (`V`). A reference consumer receives the
     /// `kotlin/Unit` singleton, as kotlinc's `StackValue.coerce` from `VOID_TYPE` does. Answers
     /// whether it pushed it.
-    fn materialize_unit(&mut self, source: Ty, physical: Ty, code: &mut CodeBuilder) -> bool {
+    pub(super) fn materialize_unit(
+        &mut self,
+        source: Ty,
+        physical: Ty,
+        code: &mut CodeBuilder,
+    ) -> bool {
         if source != Ty::Unit || !physical.is_reference() {
             return false;
         }
