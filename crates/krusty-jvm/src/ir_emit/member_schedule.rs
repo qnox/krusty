@@ -48,6 +48,11 @@ pub(super) fn facade_source_ordered_members(
             if let Some(&order) = annotation_markers.get(&function) {
                 return ((order, 2), FacadeMember::Function(function));
             }
+            // kotlinc appends the markers of the file's typealiases after every declared member,
+            // in the order it met the aliases.
+            if ir.is_jvm_type_alias_annotation_marker(function) {
+                return ((u32::MAX - 1, 0), FacadeMember::Function(function));
+            }
             let order = ir
                 .facts(function)
                 .source_order
@@ -553,6 +558,30 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
         lambdas,
         plugin_generated,
     }
+}
+
+/// An enum's source-ordered members: the declared ones, and the `by` delegation forwarders, which
+/// kotlinc adds after the enum's `values`/`valueOf`/`entries`.
+pub(super) fn enum_source_members<'a>(
+    ir: &'a IrFile,
+    class: &'a IrClass,
+    schedule: &EnumMemberSchedule,
+    env: &EmitEnv,
+) -> (Vec<SourceOrderedMember<'a>>, Vec<SourceOrderedMember<'a>>) {
+    let forwards = |function: &u32| ir.interface_delegation_forwarders.contains(function);
+    delegated_members_in_java_order(ir, class, None, env)
+        .into_iter()
+        .filter(|member| {
+            !matches!(member, SourceOrderedMember::Function(function) if !schedule.declared.contains(function))
+        })
+        .partition(|member| match member {
+            SourceOrderedMember::Function(function) => !forwards(function),
+            SourceOrderedMember::Property(property) => !property
+                .getter
+                .or(property.setter)
+                .is_some_and(|accessor| forwards(&accessor)),
+            _ => true,
+        })
 }
 
 /// Where kotlinc writes the no-argument constructor an all-default primary constructor gets: before

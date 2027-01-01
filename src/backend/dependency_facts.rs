@@ -70,6 +70,8 @@ pub struct BackendCallableFact {
     /// Exact declarations this declaration overrides, as checked FIR froze them from the member
     /// hierarchy. A target keys a specially implemented language declaration on them.
     pub overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
+    /// The type-safe collection role the provider read for this declaration.
+    pub collection_barrier: Option<crate::libraries::CollectionBarrier>,
     /// The slot identities of the interface members a serialized class member overrides, from the
     /// serialized declaration. A final class member that implements an interface member is
     /// reached through that member's stub by any receiver of the class, including an object a
@@ -418,6 +420,7 @@ mod tests {
             multifile_facade: None,
             physical_owner: TypeName::ROOT,
             visibility: crate::types::Visibility::Public,
+            collection_barrier: None,
             declaration_owner: None,
             singleton_dispatch: None,
             kind: ExternalCallableKind::Extension,
@@ -921,6 +924,7 @@ mod tests {
             multifile_facade: None,
             physical_owner: owner,
             visibility: crate::types::Visibility::Public,
+            collection_barrier: None,
             declaration_owner: Some(SemanticCallableOwner::Classifier(crate::types::type_name(
                 "kotlin/Float",
             ))),
@@ -1491,9 +1495,9 @@ impl CheckedBackendCallables {
                 identity,
                 DependencyMemberHeader {
                     physical_owner: callable.owner,
-                    name: callable.name,
-                    physical_name: callable.physical_name,
-                    descriptor: callable.descriptor,
+                    name: callable.name.to_string(),
+                    physical_name: callable.physical_name.map(|text| text.to_string()),
+                    descriptor: callable.descriptor.to_string(),
                 },
             );
         }
@@ -1633,8 +1637,8 @@ impl CheckedBackendCallables {
         self.freeze_callables(dependencies.conversions, |identity| {
             provider.external_callable(identity)
         })?;
-        for size in dependencies.sizes {
-            self.freeze_property(size, provider)?;
+        for property in dependencies.properties {
+            self.freeze_property(property, provider)?;
         }
         Ok(())
     }
@@ -1900,12 +1904,12 @@ impl CheckedBackendCallables {
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
                 let contract = callable.contract.clone();
-                let annotations = callable.annotations.into_boxed_slice();
+                let annotations = callable.annotations.to_vec().into_boxed_slice();
                 slot.insert(BackendCallableFact {
-                    name: callable.name,
+                    name: callable.name.to_string(),
                     klib_body_accessor,
-                    physical_name: callable.physical_name,
-                    reflection_name: callable.reflection_name,
+                    physical_name: callable.physical_name.map(|text| text.to_string()),
+                    reflection_name: callable.reflection_name.map(|text| text.to_string()),
                     physical_owner: callable.owner,
                     multifile_facade: callable.multifile_facade,
                     visibility: callable.visibility,
@@ -1916,16 +1920,17 @@ impl CheckedBackendCallables {
                     compiler_intrinsic: callable.compiler_intrinsic,
                     semantic_role: callable.semantic_role,
                     overridden_declarations: Box::new([]),
+                    collection_barrier: callable.collection_barrier,
                     overridden_interface_slots: Box::new([]),
                     builtin_implementations: Box::new([]),
                     member_realization: callable.member_realization,
-                    params: callable.params,
-                    physical_params: callable.physical_params,
+                    params: callable.params.to_vec(),
+                    physical_params: callable.physical_params.to_vec(),
                     parameter_identities,
                     physical_parameter_plan: callable.physical_parameter_plan,
                     ret: callable.ret,
                     physical_ret: callable.physical_ret,
-                    descriptor: callable.descriptor,
+                    descriptor: callable.descriptor.to_string(),
                     inline: callable.inline,
                     source_receiver: callable.source_receiver,
                     context_count: callable.context_count,
@@ -1935,7 +1940,9 @@ impl CheckedBackendCallables {
                     default_realization: callable.default_realization,
                     nonvirtual_realization: callable.nonvirtual_realization,
                     overridden_call_realizations: callable.overridden_call_realizations,
-                    generic_sig: callable.generic_sig,
+                    generic_sig: callable
+                        .generic_sig
+                        .map(|signature| Box::new(signature.into_owned())),
                     reified_type_parameter_ordinals: callable.reified_type_parameter_ordinals,
                     declaration_signature,
                     dependency_callable,

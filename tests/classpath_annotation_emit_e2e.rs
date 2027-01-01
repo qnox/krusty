@@ -157,3 +157,26 @@ fn a_java_annotation_without_retention_is_emitted_as_kotlinc_emits_it() {
         &[library],
     );
 }
+
+/// Without a `@Target`, a Java annotation keeps kotlinc's default targets: a constructor `val` also
+/// annotates its property, and a property needs no backing field to take it.
+#[test]
+fn a_java_annotation_without_a_target_is_placed_on_properties_as_kotlinc_places_it() {
+    let java = [(
+        "Anywhere.java".to_string(),
+        "package lib;\npublic @interface Anywhere {}\n".to_string(),
+    )];
+    let (library, _) =
+        common::javac_compile(&java, &[]).expect("javac compiles the Java annotation");
+    common::assert_classes_identical_to_kotlinc_against_jdk(
+        "Placed",
+        "package demo\n\
+         import lib.Anywhere\n\
+         class Placed(@Anywhere val constructed: Int) {\n\
+             @Anywhere val computed get() = 2\n\
+             @Anywhere val stored = 1\n\
+         }\n",
+        &["demo/Placed"],
+        &[library],
+    );
+}

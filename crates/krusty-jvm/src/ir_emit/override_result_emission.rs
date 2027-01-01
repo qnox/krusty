@@ -16,9 +16,7 @@ use super::{
 };
 use crate::collection_override_signatures::OverrideSignature;
 use crate::override_results::OverrideResults;
-use crate::read_only_collection_stubs::star_projected;
 use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
-use krusty::jvm::mapped_builtin_declarations::CollectionSignaturePolicy;
 use krusty::types::Ty;
 
 const NOT_NULL: &str = "Lorg/jetbrains/annotations/NotNull;";
@@ -230,6 +228,15 @@ impl Emitter<'_> {
                 return;
             }
         }
+        // A smart cast to a primitive returned at a reference is the box it tested.
+        if let Some(boxed) = self
+            .smart_cast_box_read(value)
+            .filter(|_| !ir_ty_to_jvm(&ret).is_jvm_scalar())
+        {
+            let source = self.emit_consumed_operand(boxed, code);
+            self.adapt_physical_operand_for(value, source, ret, code);
+            return;
+        }
         let returned = self.value_ty(value);
         if returned.is_jvm_scalar()
             && !returned.is_unsigned()
@@ -256,9 +263,52 @@ impl Emitter<'_> {
             if !self.emit_erased_invocation_wrapper(value, primitive, ret, code) {
                 self.emit_value_as(value, ret, code);
             }
+        } else if let Some(declared) = self.suspend_declared_reference_result(ret, value) {
+            // A suspend function returns an erased `Object`, which asks for no cast: the
+            // conditional's branches are cast to the type the function declares, as kotlinc casts
+            // them to the type it gave the conditional.
+            self.emit_value_distributing(self.suspend_result_conditional(value), declared, code);
         } else {
             self.emit_value_as(value, ret, code);
         }
+    }
+
+    /// The reference type a suspend function declares for its result, when `value` is a
+    /// conditional whose branches convert to it where the return's erased `Object` asks for none.
+    fn suspend_declared_reference_result(&self, ret: Ty, value: ExprId) -> Option<Ty> {
+        if !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&ret)) {
+            return None;
+        }
+        let function = self.function?;
+        let (_, declared) = self.ir.suspend_declared_sigs.get(&function)?;
+        if self.is_value_class_ty(declared) {
+            return None;
+        }
+        let target = ir_ty_to_jvm(declared);
+        (!crate::ir_emit::declaration_types::jvm_is_erased_top(target)
+            && self
+                .conditional_distributing_to(self.suspend_result_conditional(value), target)
+                .is_some())
+        .then_some(*declared)
+    }
+
+    /// The value a suspend return hands to the erased `Object` result: the coercion to the
+    /// erased top is what the physical return writes, not a step of the value itself.
+    fn suspend_result_conditional(&self, value: ExprId) -> ExprId {
+        let mut value = value;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = self.ir.expr(value)
+        {
+            if !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(type_operand)) {
+                break;
+            }
+            value = *arg;
+        }
+        value
     }
 
     /// Return a function value's invocation as the wrapper this return declares. `invoke` already
@@ -521,16 +571,29 @@ pub(super) fn placed_declared_method_signature(
     function: u32,
     is_holder: bool,
 ) -> Option<String> {
-    let declaration = &ir.functions[function as usize];
     // A value class's static replacement (`addAll-impl`) overrides nothing: kotlinc signs it as
-    // any member, its moved receiver first, and the policy shapes only the override it backs.
+    // any member, its moved receiver first, and the policy shapes only the override it backs. A
+    // `$DefaultImpls` holder's static overrides nothing either.
     let policy = override_results
         .collection_signatures
         .policy(function)
-        .filter(|_| !ir.jvm_value_class_receiver_impls.contains(&function));
+        .filter(|_| !is_holder && !ir.jvm_value_class_receiver_impls.contains(&function));
     if let Some(policy) = policy {
         return collection_override_signature(formatter, ir, function, policy);
     }
+    declared_types_signature(formatter, ir, override_results, function, is_holder)
+}
+
+/// The signature of `function`'s own declared types, which a static that only forwards to the
+/// member writes: it overrides nothing, so no collection declaration's policy shapes it.
+pub(super) fn declared_types_signature(
+    formatter: &JvmSignatureFormatter<'_>,
+    ir: &IrFile,
+    override_results: &OverrideResults,
+    function: u32,
+    is_holder: bool,
+) -> Option<String> {
+    let declaration = &ir.functions[function as usize];
     // The unboxed shape decides whether a signature is needed at all; boxing a primitive result
     // never adds generic structure.
     method_signature(formatter, ir, function, declaration)?;
@@ -658,20 +721,10 @@ fn policy_signature(
     result: Ty,
     policy: OverrideSignature,
 ) -> Option<String> {
-    match policy {
-        OverrideSignature::Policy(CollectionSignaturePolicy::ErasedCollectionParameter(index)) => {
-            let parameter = &mut parameters[usize::from(index)];
-            *parameter = star_projected(*parameter);
-            formatter.method_positions(&parameters, &result)
-        }
-        OverrideSignature::Policy(CollectionSignaturePolicy::DeclarationSiteWildcards) => {
-            formatter.method_positions_with_declaration_site_wildcards(&parameters, &result)
-        }
-        OverrideSignature::ErasedCheckedParameters(checked) => {
-            for &index in checked {
-                parameters[usize::from(index)] = Ty::nullable(Ty::obj("kotlin/Any"));
-            }
-            formatter.method_positions(&parameters, &result)
-        }
+    policy.shape_parameters(&mut parameters, true);
+    if policy.writes_declaration_site_wildcards() {
+        formatter.method_positions_with_declaration_site_wildcards(&parameters, &result)
+    } else {
+        formatter.method_positions(&parameters, &result)
     }
 }

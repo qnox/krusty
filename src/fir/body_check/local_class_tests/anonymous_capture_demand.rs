@@ -261,6 +261,8 @@ fn anonymous_delegate_operands_follow_the_enclosing_construction_lifetime() {
     }
     let constructor_owner = constructor_owner.expect("initializer retains its constructor owner");
     let later_owner = later_owner.expect("later invocation retains the outer storage owner");
+    // Each delegating object captures the value from its own lexical storage, and reads it
+    // in its constructor from the parameter alone.
     let delegates = bodies
         .iter()
         .flat_map(|body| {
@@ -270,47 +272,30 @@ fn anonymous_delegate_operands_follow_the_enclosing_construction_lifetime() {
                 else {
                     return None;
                 };
-                (object.delegate_arguments.len() == 1).then_some((body, object))
+                let owner = object.declaration;
+                (owner != constructor_owner && owner != later_owner).then_some(object)
             })
+        })
+        .filter(|object| {
+            index
+                .classifier_header(object.declaration)
+                .is_some_and(|header| header.interface_delegations.len() == 1)
         })
         .collect::<Vec<_>>();
     assert_eq!(delegates.len(), 2);
     let mut constructor_reads = 0;
     let mut stored_reads = 0;
-    for (body, object) in delegates {
-        assert!(
-            object.captures.is_empty(),
-            "no phantom body capture: {object:?}"
-        );
-        let [argument] = object.delegate_arguments.as_ref() else {
-            unreachable!("one delegate argument was selected")
+    for object in delegates {
+        let [capture] = object.captures.as_ref() else {
+            panic!("the delegate operand is captured: {object:?}")
         };
-        assert_eq!(argument.delegation, 0);
-        assert_eq!(
-            index
-                .classifier_header(object.declaration)
-                .unwrap()
-                .interface_delegations[0]
-                .source,
-            crate::fir::ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(0)
-        );
-        match &body
-            .expr(argument.value)
-            .expect("checked delegate operand")
-            .kind
-        {
-            FirExprKind::ConstructorCaptureRead {
-                owner,
-                field,
-                shared_cell,
-                site,
-            } => {
+        assert!(!capture.stored);
+        match &capture.source {
+            FirLocalClassCaptureSource::ConstructorCapture { owner, field, .. } => {
                 assert_eq!((*owner, *field), (constructor_owner, 0));
-                assert!(!shared_cell);
-                assert_eq!(*site, crate::fir::FirConstructorCaptureSite::Parameter);
                 constructor_reads += 1;
             }
-            FirExprKind::ClassStorageRead { owner, field } => {
+            FirLocalClassCaptureSource::ClassStorage { owner, field, .. } => {
                 assert_eq!((*owner, *field), (later_owner, 0));
                 stored_reads += 1;
             }
@@ -788,8 +773,8 @@ fn a_local_constructor_in_a_lambda_captures_the_method_parameter_beside_outer_st
     );
 }
 
-// Common FIR source/lifetime contracts. The whole official range/map input already has runtime
-// coverage under extensionFunctions/kt23675.kt in the shared versioned corpus inventory.
+// Common FIR source/lifetime contracts. The upstream corpus runs a construction that reads a
+// lambda's receiver on every backend, as extensionFunctions/kt23675.kt.
 fn checked_receiver_constructor_bodies(source: &str) -> (ResolvedModuleIndex, Vec<FirBody>) {
     let inputs =
         [crate::source::SourceInput::kotlin(source).with_file_stem("ReceiverConstruction")];
@@ -982,7 +967,7 @@ fn an_inner_same_typed_receiver_keeps_its_own_constructor_source() {
 
 #[test]
 fn a_local_superclass_closure_keeps_its_selected_outer_class_role() {
-    // The complete official corpus case retains its runtime coverage under
+    // The upstream corpus runs this shape on every backend, as
     // closures/captureInSuperConstructorCall/kt4174.kt.
     let source = include_str!("fixtures/localSuperclassOuterCapture.kt");
     let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("LocalOuterCapture")];
@@ -1023,12 +1008,12 @@ fn a_local_superclass_closure_keeps_its_selected_outer_class_role() {
                 .classifier_identity(**local)
                 .expect("local classifier")
         ),
-        Some(vec![crate::types::type_name("C")])
+        Some(vec![crate::types::type_name("Step")])
     );
     let [capture] = captures.as_ref() else {
         panic!("one enclosing-class capture: {captures:?}")
     };
-    let outer = crate::types::type_name("B");
+    let outer = crate::types::type_name("Pipeline");
     let (transient, _) = prepared
         .active
         .class(&prepared.file, **local)
@@ -1065,12 +1050,11 @@ fn a_local_superclass_closure_keeps_its_selected_outer_class_role() {
         capture.receiver,
         Some(crate::fir::FirCapturedReceiver::Enclosing {
             classifier: outer,
-            owner: Some(crate::fir::EnclosingInstanceOwner {
-                declaration: index
+            owner: Some(
+                index
                     .classifier_declaration(outer)
-                    .expect("selected outer declaration"),
-                kind: crate::fir::EnclosingInstanceKind::Classifier,
-            }),
+                    .expect("selected outer declaration")
+            ),
         })
     );
 }

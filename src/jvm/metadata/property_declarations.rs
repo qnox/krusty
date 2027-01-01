@@ -9,7 +9,7 @@ use crate::types::TyKind;
 /// class, the REAL getter/setter JVM method names + descriptors (from the `JvmPropertySignature`
 /// extension — so a caller need not guess `getX`), and the source facts a resolver needs (visibility,
 /// `const`). The property analogue of [`MetaFn`].
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct MetaProp {
     pub name: String,
     /// The Kotlin return-type class name (`kotlin/String`), if it is a class type; `None` for a bare

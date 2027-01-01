@@ -17,7 +17,7 @@ pub(crate) fn publish_checked_declaration_annotations(
     table: &mut SymbolTable,
     diags: &mut DiagSink,
 ) {
-    let mut constructor_properties = Vec::new();
+    let mut pending_properties = Vec::new();
     let mut application_retentions = Vec::new();
     let mut annotation_uses = Vec::new();
     // The header default is published once, here, before a declared `@Retention` replaces it.
@@ -45,6 +45,7 @@ pub(crate) fn publish_checked_declaration_annotations(
             })
             .collect::<Vec<_>>();
         let top_level = top_level_annotated_declarations(table, file_index as u32, file);
+        let aliases = annotated_type_aliases(table, file_index as u32, file);
         let selected = declarations
             .iter()
             .filter_map(|(_, _, declaration)| match file.decl(*declaration) {
@@ -52,6 +53,7 @@ pub(crate) fn publish_checked_declaration_annotations(
                 _ => None,
             })
             .chain(top_level.iter().map(|&(_, _, span)| span))
+            .chain(aliases.iter().map(|&(_, span)| span))
             .collect::<crate::fx_hash::HashSet<_>>();
         if selected.is_empty() {
             continue;
@@ -180,7 +182,7 @@ pub(crate) fn publish_checked_declaration_annotations(
                 class,
                 &info,
                 file.language.property_annotation_default_target_mode,
-                &mut constructor_properties,
+                &mut pending_properties,
             );
             if let Some(defaults) = info.annotation_element_defaults(internal) {
                 index.publish_annotation_element_defaults(owner, defaults.to_vec());
@@ -215,9 +217,41 @@ pub(crate) fn publish_checked_declaration_annotations(
                 }
                 Decl::Property(property) => {
                     publish_accessor_annotations(index, stable, property, &info);
+                    pending_properties.extend(PendingPropertyAnnotations::of_body_property(
+                        index,
+                        stable,
+                        property,
+                        false,
+                        file.language.property_annotation_default_target_mode,
+                        &info,
+                    ));
                 }
                 Decl::Class(_) => {}
             }
+        }
+        for &(ordinal, span) in &aliases {
+            let Some(alias) = file.type_alias_decls.get(ordinal as usize) else {
+                continue;
+            };
+            debug_assert_eq!(alias.span, span);
+            let Some(stable) = index
+                .source_inventory(source)
+                .iter()
+                .copied()
+                .find(|stable| {
+                    index.declaration_anchor(*stable).is_some_and(|anchor| {
+                        anchor.owner.is_none()
+                            && anchor.kind == DeclarationKind::TypeAlias
+                            && anchor.sibling == ordinal
+                    })
+                })
+            else {
+                continue;
+            };
+            index.publish_declaration_applied_annotations(
+                stable,
+                checked_applications(&info, &alias.annotations),
+            );
         }
     }
     // An application's source annotation class may be declared in this file or a later one.
@@ -233,7 +267,7 @@ pub(crate) fn publish_checked_declaration_annotations(
         };
         index.publish_checked_annotation_retention(classifier, retention);
     }
-    for property in constructor_properties {
+    for property in pending_properties {
         property.publish(index);
     }
     for class in table.class_declarations() {
@@ -313,6 +347,22 @@ fn top_level_annotated_declarations(
         .collect()
 }
 
+/// The top-level typealiases of `file` whose annotations Pass 1 bound, each with its position
+/// among the file's aliases, the sibling ordinal of its stable identity, and its span.
+fn annotated_type_aliases(table: &SymbolTable, file_index: u32, file: &File) -> Vec<(u32, Span)> {
+    file.type_alias_decls
+        .iter()
+        .enumerate()
+        .filter(|(_, alias)| {
+            alias
+                .annotations
+                .iter()
+                .any(|annotation| table.resolved_annotation(file_index, annotation).is_some())
+        })
+        .filter_map(|(ordinal, alias)| Some((u32::try_from(ordinal).ok()?, alias.span)))
+        .collect()
+}
+
 /// A function's own annotations, then those of its value parameters.
 fn function_annotations(function: &FunDecl) -> impl Iterator<Item = &crate::ast::AnnotationRef> {
     function.annotations.iter().chain(
@@ -351,35 +401,91 @@ fn checked_applications<'a>(
         .collect()
 }
 
-/// Retain checked values and declaration policy, not syntax or TypeInfo. Select destinations only
-/// after every source annotation classifier has published its target policy.
-struct PendingConstructorPropertyAnnotations {
+/// A property's applications until their destinations can be selected. Retain checked values and
+/// declaration policy, not syntax or TypeInfo: a destination depends on the target policy of each
+/// annotation classifier, which a later file may publish.
+struct PendingPropertyAnnotations {
     declaration: crate::fir::DeclarationId,
     host: crate::types::PropertyAnnotationHost,
     mode: crate::types::PropertyAnnotationDefaultTargetMode,
+    /// A constructor property's declaration lists the applications that land on the property;
+    /// any other property's already lists all it wrote.
+    constructor_parameter: bool,
     applications: Vec<(
         Option<crate::types::PropertyAnnotationSite>,
         crate::types::AppliedAnnotation,
     )>,
 }
 
-impl PendingConstructorPropertyAnnotations {
+impl PendingPropertyAnnotations {
+    /// The annotations of a property that is no constructor parameter, when it wrote any.
+    fn of_body_property(
+        index: &crate::fir::ResolvedModuleIndex,
+        declaration: crate::fir::DeclarationId,
+        property: &PropDecl,
+        in_annotation_class: bool,
+        mode: crate::types::PropertyAnnotationDefaultTargetMode,
+        info: &TypeInfo,
+    ) -> Option<Self> {
+        let header = index.declaration_header(declaration)?;
+        (!property.annotations.is_empty()).then(|| Self {
+            declaration,
+            host: crate::types::PropertyAnnotationHost {
+                constructor_parameter: false,
+                has_backing_field: !in_annotation_class
+                    && super::finalized_projection::has_backing_field(header.flags),
+            },
+            mode,
+            constructor_parameter: false,
+            applications: Self::applications(&property.annotations, info),
+        })
+    }
+
+    /// The applications `info` checked on a property that wrote `annotations`.
+    fn applications(
+        annotations: &[crate::ast::AnnotationRef],
+        info: &TypeInfo,
+    ) -> Vec<(
+        Option<crate::types::PropertyAnnotationSite>,
+        crate::types::AppliedAnnotation,
+    )> {
+        annotations
+            .iter()
+            .filter_map(|annotation| {
+                Some((
+                    annotation.property_site,
+                    info.applied_annotation(annotation)?.clone(),
+                ))
+            })
+            .collect()
+    }
+
     fn publish(self, index: &mut crate::fir::ResolvedModuleIndex) {
-        let applications: Vec<_> = self
+        use crate::types::PropertyAnnotationSite as Site;
+        let selected: Vec<_> = self
             .applications
             .into_iter()
-            .filter_map(|(explicit_site, annotation)| {
+            .map(|(explicit_site, annotation)| {
                 let targets = index
                     .annotation_targets()
                     .semantic(annotation.internal)
                     .unwrap_or(annotation.targets);
                 let sites = targets.property_declaration_sites(self.host, self.mode, explicit_site);
-                sites
-                    .contains(crate::types::PropertyAnnotationSite::Property)
-                    .then(|| annotation.resolved())
+                (sites, annotation.resolved())
             })
             .collect();
-        index.publish_declaration_applied_annotations(self.declaration, applications);
+        let on = |site| {
+            selected
+                .iter()
+                .filter(move |(sites, _)| sites.contains(site))
+                .map(|(_, annotation)| annotation.clone())
+        };
+        if self.constructor_parameter {
+            index.publish_declaration_applied_annotations(self.declaration, on(Site::Property));
+        }
+        for site in [Site::ValueParameter, Site::Property, Site::Field] {
+            index.publish_property_site_applied_annotations(self.declaration, site, on(site));
+        }
     }
 }
 
@@ -391,7 +497,7 @@ fn publish_classifier_member_annotations(
     class: &ClassDecl,
     info: &TypeInfo,
     default_target_mode: crate::types::PropertyAnnotationDefaultTargetMode,
-    constructor_properties: &mut Vec<PendingConstructorPropertyAnnotations>,
+    pending_properties: &mut Vec<PendingPropertyAnnotations>,
 ) {
     for (ordinal, entry) in class.enum_entries.iter().enumerate() {
         let Some(declaration) = u32::try_from(ordinal).ok().and_then(|ordinal| {
@@ -447,6 +553,14 @@ fn publish_classifier_member_annotations(
             checked_applications(info, &property.annotations),
         );
         publish_accessor_annotations(index, declaration, property, info);
+        pending_properties.extend(PendingPropertyAnnotations::of_body_property(
+            index,
+            declaration,
+            property,
+            class.kind == crate::ast::ClassKind::Annotation,
+            default_target_mode,
+            info,
+        ));
     }
     for (sibling, parameter) in class.props.iter().enumerate() {
         let Some(declaration) = u32::try_from(sibling)
@@ -476,23 +590,15 @@ fn publish_classifier_member_annotations(
         else {
             continue;
         };
-        constructor_properties.push(PendingConstructorPropertyAnnotations {
+        pending_properties.push(PendingPropertyAnnotations {
             declaration,
             host: crate::types::PropertyAnnotationHost {
                 constructor_parameter: true,
                 has_backing_field: class.kind != crate::ast::ClassKind::Annotation,
             },
             mode: default_target_mode,
-            applications: parameter
-                .annotations
-                .iter()
-                .filter_map(|annotation| {
-                    Some((
-                        annotation.property_site,
-                        info.applied_annotation(annotation)?.clone(),
-                    ))
-                })
-                .collect(),
+            constructor_parameter: true,
+            applications: PendingPropertyAnnotations::applications(&parameter.annotations, info),
         });
         publish_property_accessor_applications(
             index,
@@ -979,6 +1085,53 @@ impl Checker<'_> {
         }
         self.applied_annotations
             .record_element_defaults(owner, defaults);
+    }
+
+    /// Validate file-scope typealias declaration type-parameter annotations and fold selected
+    /// typealias annotation applications, since a typealias has no `Decl` node.
+    pub(super) fn check_type_alias_file_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        selected_declarations: Option<&crate::fx_hash::HashSet<Span>>,
+    ) {
+        if self.discover_anonymous_captures {
+            return;
+        }
+        let file = self.file;
+        if !self.fragment.publishes_annotation_metadata() {
+            for &declaration_start in &file.type_alias_declaration_starts {
+                self.check_declaration_type_parameter_annotations(scope, declaration_start);
+            }
+        }
+        if self.fragment.is_declaration_annotations() {
+            for alias in &file.type_alias_decls {
+                if selected_declarations.is_some_and(|selected| selected.contains(&alias.span)) {
+                    self.fold_type_alias_annotations(scope, alias);
+                }
+            }
+        }
+    }
+
+    /// Fold a typealias's bound annotations. The diagnostics wait for the alias's own check, once
+    /// every annotation classifier has published its target policy.
+    fn fold_type_alias_annotations(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        alias: &crate::ast::TypeAliasDecl,
+    ) {
+        if !alias
+            .annotations
+            .iter()
+            .any(|annotation| self.has_bound_annotation(annotation))
+        {
+            return;
+        }
+        let diagnostics_before = self.diags.diags.len();
+        let depth =
+            self.push_declaration_policies(scope, &alias.annotations, &alias.annotation_args);
+        self.check_type_alias_annotation_applications(scope, alias);
+        self.active_lexical_policies.truncate(depth);
+        self.diags.diags.truncate(diagnostics_before);
     }
 
     /// Fold a top-level function's or property's annotations for the declaration-annotation

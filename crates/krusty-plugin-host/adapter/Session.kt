@@ -1,3 +1,5 @@
+@file:OptIn(org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi::class)
+
 package krusty.pluginhost
 
 import org.jetbrains.kotlin.backend.common.extensions.DeclarationFinder
@@ -20,8 +22,14 @@ import org.jetbrains.kotlin.com.intellij.openapi.Disposable
 import org.jetbrains.kotlin.com.intellij.openapi.util.Disposer
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.config.Services
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
+import org.jetbrains.kotlin.cli.pipeline.jvm.JvmFrontendPipelineArtifact
+import org.jetbrains.kotlin.cli.extensionsStorage
 import org.jetbrains.kotlin.fir.pipeline.Fir2IrActualizedResult
+import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationWithName
 import org.jetbrains.kotlin.ir.declarations.IrFile
@@ -33,6 +41,7 @@ import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
+import org.jetbrains.kotlin.ir.types.SimpleTypeNullability
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrStarProjection
 import org.jetbrains.kotlin.ir.types.IrType
@@ -70,7 +79,7 @@ internal class SessionRequest(
  * classpath alone, which gives the [Fir2IrActualizedResult] whose plugin context and builtins IR
  * plugins work with. The module's own sources are not part of it; krusty supplies their IR.
  */
-private class Session(private val resources: Disposable, val ir: Fir2IrActualizedResult) {
+private class Session(private val resources: Disposable, val request: SessionRequest, val ir: Fir2IrActualizedResult) {
     /** Whether the module's IR is built: a session builds one module, as a compilation does. */
     var generated = false
 
@@ -93,6 +102,23 @@ internal fun openSession(request: SessionRequest) {
             throw Refused("classpath entry $entry contains the path separator ${File.pathSeparator}")
         }
     }
+    val resources = Disposer.newDisposable("krusty plugin host session")
+    try {
+        val ir = inPipeline(request, resources) {
+            finished(JvmFir2IrPipelinePhase.executePhase(frontend(emptyList()), emptyList()), "fir2ir")
+        }
+        session = Session(resources, request, ir.result)
+    } catch (error: Throwable) {
+        Disposer.dispose(resources)
+        throw error
+    }
+}
+
+/**
+ * Runs [run] over kotlinc's K2 JVM pipeline for [request] with no source files, its configuration
+ * phase done. kotlinc's errors refuse the request, in kotlinc's words; its warnings go to stderr.
+ */
+private fun <T> inPipeline(request: SessionRequest, resources: Disposable, run: Pipeline.() -> T): T {
     val arguments = K2JVMCompilerArguments().apply {
         classpath = request.classpath.joinToString(File.pathSeparator)
         jdkHome = request.jdkHome
@@ -107,35 +133,53 @@ internal fun openSession(request: SessionRequest) {
     }
     val messages = Messages()
     val collector = GroupingMessageCollector(messages, false, false)
-    val resources = Disposer.newDisposable("krusty plugin host session")
     try {
         val performance = PerformanceManagerImpl(JvmPlatforms.defaultJvmPlatform, "krusty plugin host")
         val input = ArgumentsPipelineArtifact(arguments, Services.EMPTY, resources, collector, performance)
         // Some supported compilers declare the configuration phase's result nullable.
         val configured: ConfigurationPipelineArtifact? = JvmConfigurationPipelinePhase.executePhase(input)
-        val configuration = finished(configured, "configuration", configured?.configuration, collector, messages)
-        val frontend = finished(
-            JvmFrontendPipelinePhase.executePhase(configuration),
-            "frontend",
-            configuration.configuration,
-            collector,
-            messages,
-        )
-        val ir = finished(
-            JvmFir2IrPipelinePhase.executePhase(frontend, emptyList()),
-            "fir2ir",
-            configuration.configuration,
-            collector,
-            messages,
-        )
-        session = Session(resources, ir.result)
-    } catch (error: Throwable) {
-        Disposer.dispose(resources)
-        if (error is PipelineStepException) {
-            collector.flush()
-            throw Refused(messages.errors())
+        return Pipeline(configured, collector, messages).run()
+    } catch (error: PipelineStepException) {
+        collector.flush()
+        throw Refused(messages.errors())
+    }
+}
+
+/** One [inPipeline] run: the phases after configuration, each refusing what kotlinc reports. */
+private class Pipeline(
+    configured: ConfigurationPipelineArtifact?,
+    private val collector: GroupingMessageCollector,
+    private val messages: Messages,
+) {
+    /** Where the phases report their diagnostics, which kotlinc renders to the message collector. */
+    private val configuration = configured?.configuration
+    private val configured = finished(configured, "configuration")
+
+    /** kotlinc's frontend, its session configured with the FIR extensions of [registrars]. */
+    fun frontend(registrars: List<FirExtensionRegistrar>): JvmFrontendPipelineArtifact {
+        val storage = configured.configuration.extensionsStorage
+            ?: error("kotlinc made a configuration without an extension storage")
+        for (registrar in registrars) with(storage) { FirExtensionRegistrarAdapter.registerExtension(registrar) }
+        return finished(JvmFrontendPipelinePhase.executePhase(configured), "frontend")
+    }
+
+    fun <T : Any> finished(result: T?, phase: String): T =
+        finished(result, phase, configuration, collector, messages)
+}
+
+/**
+ * Runs [run] over a kotlinc source session of the open session's compilation, configured with the
+ * FIR extensions of [registrars] and holding no sources yet. It lives only for [run].
+ */
+internal fun <T> withSourceSession(registrars: List<FirExtensionRegistrar>, run: (FirSession) -> T): T {
+    val open = session ?: throw Refused("no session is open")
+    val resources = Disposer.newDisposable("krusty plugin host source session")
+    try {
+        return inPipeline(open.request, resources) {
+            run(frontend(registrars).frontendOutput.outputs.single().session)
         }
-        throw error
+    } finally {
+        Disposer.dispose(resources)
     }
 }
 
@@ -146,7 +190,6 @@ internal fun openSession(request: SessionRequest) {
 private fun <T : Any> finished(
     result: T?,
     phase: String,
-    /** Where the phase reported its diagnostics, which kotlinc renders to the message collector. */
     configuration: CompilerConfiguration?,
     collector: GroupingMessageCollector,
     messages: Messages,
@@ -260,6 +303,8 @@ internal class ClassType(
 internal class TypeParameterType(
     val owner: ClassName?,
     val index: Int,
+    /** Written `T & Any`. */
+    val definitelyNonNull: Boolean,
     override val nullable: Boolean,
     override val annotations: List<ClassName>,
 ) : TypeIdentity
@@ -341,7 +386,14 @@ internal fun resolveFunction(
     ir: Fir2IrActualizedResult,
     identity: CallableIdentity,
     remappedClasses: MutableMap<ClassId, ClassId>? = null,
-): IrSimpleFunction = match(ir, identity, remappedClasses).second as IrSimpleFunction
+    moduleClasses: Map<ClassId, IrClassSymbol> = emptyMap(),
+): IrSimpleFunction = match(ir, identity, remappedClasses, moduleClasses).second as IrSimpleFunction
+
+internal fun resolveConstructor(
+    ir: Fir2IrActualizedResult,
+    identity: CallableIdentity,
+    remappedClasses: MutableMap<ClassId, ClassId>? = null,
+): IrConstructor = match(ir, identity, remappedClasses).second as IrConstructor
 
 /**
  * Records a round-trip mapping when kotlinc's JVM session resolves a KLIB/common class alias (such
@@ -366,6 +418,7 @@ private fun match(
     ir: Fir2IrActualizedResult,
     identity: CallableIdentity,
     remappedClasses: MutableMap<ClassId, ClassId>? = null,
+    moduleClasses: Map<ClassId, IrClassSymbol> = emptyMap(),
 ): Pair<IrElement, IrFunction> {
     val context = ir.pluginContext
     val owner = identity.classes.takeIf { it.isNotEmpty() }?.let { ClassName(identity.packageName, it).classId }
@@ -373,7 +426,8 @@ private fun match(
     // A class's members are its declarations as the class sees them: its own and the fake
     // overrides of what it inherits, which is what a call through that class names.
     val members = owner?.let {
-        val symbol = context.referenceClass(it) ?: throw Refused("$identity names no class on the session's classpath")
+        // The module's own classes, whose inherited members a call may name, are not on the classpath.
+        val symbol = moduleClasses[it] ?: context.referenceClass(it) ?: throw Refused("$identity names no class on the session's classpath")
         if (remappedClasses != null) {
             recordRemappedClass(remappedClasses, it, symbol.owner.classId)
         }
@@ -486,7 +540,8 @@ private fun typeIs(
                         (actualClassId != null && context.referenceClass(owner.classId)?.owner?.classId == actualClassId)
                 }
             }
-            parameter.index == identity.index && ownedHere
+            val definitelyNonNull = (type as? IrSimpleType)?.nullability == SimpleTypeNullability.DEFINITELY_NOT_NULL
+            parameter.index == identity.index && ownedHere && definitelyNonNull == identity.definitelyNonNull
         }
     }
 }
@@ -545,7 +600,7 @@ internal fun DataInputStream.readType(): TypeIdentity = when (val tag = readByte
             else -> throw Refused("unknown type parameter owner $tag")
         }
         val index = readInt()
-        TypeParameterType(owner, index, readBoolean(), readList { readClassName() })
+        TypeParameterType(owner, index, readBoolean(), readBoolean(), readList { readClassName() })
     }
     else -> throw Refused("unknown type kind $tag")
 }

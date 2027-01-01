@@ -63,7 +63,6 @@ impl super::IrFile {
         implementation: super::FunId,
     ) {
         let entries = self.lifting_sequences.entry(sequence.clone()).or_default();
-        let position = entries.keys().max().map_or(0, |last| last + 1);
         let written_through = declaring_function(container);
         let order = entries
             .values()
@@ -77,6 +76,83 @@ impl super::IrFile {
             .map(|entry| entry.order + 1)
             .max()
             .unwrap_or(0);
+        self.lifting_sequence_source_order
+            .entry(sequence.clone())
+            .or_insert(source_order);
+        self.insert_generated_lambda(sequence, Vec::new(), None, order, container, implementation);
+    }
+
+    /// Place `implementation`, a lambda a compiler plugin generates at a call in the body of
+    /// `enclosing`, where kotlinc's lowering would meet it: nested in `enclosing` when that is a
+    /// lifted callable itself, and before the callables of `following`, those written after the
+    /// call in that body. A declaration that lifts nothing has no sequence to join, and the lambda
+    /// keeps the name its origin gives it.
+    pub(crate) fn place_generated_call_lambda(
+        &mut self,
+        enclosing: super::FunId,
+        following: &[super::FunId],
+        written: &[super::FunId],
+        implementation: super::FunId,
+    ) {
+        let (sequence, parent) = match self.lifted_functions.get(&enclosing) {
+            Some((sequence, site)) => (sequence.clone(), site.path.to_vec()),
+            None => {
+                let Some((sequence, _)) = written
+                    .iter()
+                    .filter_map(|function| self.lifted_functions.get(function))
+                    .find(|(_, site)| site.path.len() == 1)
+                else {
+                    return;
+                };
+                (sequence.clone(), Vec::new())
+            }
+        };
+        let scope = parent
+            .iter()
+            .rev()
+            .find(|step| step.kind == crate::lifting_provenance::LiftingCallableKind::Lambda)
+            .map(|step| step.position);
+        let following = following
+            .iter()
+            .filter_map(|function| self.lifted_functions.get(function))
+            .filter(|(written, _)| *written == sequence)
+            .filter_map(|(_, site)| site.path.last())
+            .filter_map(|step| {
+                let entries = self.lifting_sequences.get(&sequence)?;
+                Some(entries.get(&step.position)?.order)
+            })
+            .min();
+        let entries = self.lifting_sequences.entry(sequence.clone()).or_default();
+        let order = following.unwrap_or_else(|| {
+            entries
+                .values()
+                .map(|entry| entry.order + 1)
+                .max()
+                .unwrap_or(0)
+        });
+        // Nested in a lambda, it is written in the declaration that lambda is written in.
+        let container = scope
+            .and_then(|position| {
+                self.lifting_sequences
+                    .get(&sequence)?
+                    .get(&position)?
+                    .container
+            })
+            .unwrap_or(super::IrEnclosure::Function(enclosing));
+        self.insert_generated_lambda(sequence, parent, scope, order, container, implementation);
+    }
+
+    fn insert_generated_lambda(
+        &mut self,
+        sequence: IrLiftingSequence,
+        mut path: Vec<crate::fir::FirLiftingStep>,
+        scope: Option<u32>,
+        order: u32,
+        container: super::IrEnclosure,
+        implementation: super::FunId,
+    ) {
+        let entries = self.lifting_sequences.entry(sequence.clone()).or_default();
+        let position = entries.keys().max().map_or(0, |last| last + 1);
         for entry in entries.values_mut().filter(|entry| entry.order >= order) {
             entry.order += 1;
         }
@@ -86,15 +162,17 @@ impl super::IrFile {
                 kind: crate::lifting_provenance::LiftingCallableKind::Lambda,
                 name: None,
                 lifted: true,
-                scope: None,
+                scope,
                 container: Some(container),
                 order,
                 added_member: None,
             },
         );
-        self.lifting_sequence_source_order
-            .entry(sequence.clone())
-            .or_insert(source_order);
+        path.push(crate::fir::FirLiftingStep {
+            kind: crate::lifting_provenance::LiftingCallableKind::Lambda,
+            name: None,
+            position,
+        });
         self.lifted_functions.insert(
             implementation,
             (
@@ -102,11 +180,7 @@ impl super::IrFile {
                 crate::fir::FirLiftingSite {
                     owner: sequence.owner,
                     container: sequence.container,
-                    path: Box::new([crate::fir::FirLiftingStep {
-                        kind: crate::lifting_provenance::LiftingCallableKind::Lambda,
-                        name: None,
-                        position,
-                    }]),
+                    path: path.into_boxed_slice(),
                     lifted: true,
                     in_parameter_default: false,
                 },
@@ -217,21 +291,35 @@ impl super::IrFile {
             }
         }
         for (other_sequence, other_site) in self.lifted_functions.values_mut() {
-            if *other_sequence == sequence
-                && other_site
-                    .path
-                    .iter()
-                    .any(|step| step.position == spliced_position)
-            {
-                other_site.path = other_site
-                    .path
-                    .iter()
-                    .filter(|step| step.position != spliced_position)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
+            if *other_sequence == sequence {
+                leave_scope(other_site, spliced_position);
             }
         }
+        // A delegated local's accessors are lifted by the target from these recorded sites.
+        for plan in &mut self.local_delegate_plans {
+            let source = plan.reference.source.source;
+            for accessor in std::iter::once(&mut plan.getter).chain(plan.setter.as_mut()) {
+                if source == sequence.source
+                    && accessor.site.owner == sequence.owner
+                    && accessor.site.container == sequence.container
+                {
+                    leave_scope(&mut accessor.site, spliced_position);
+                }
+            }
+        }
+    }
+}
+
+/// Drop the step at `position` from the path of a callable written inside it.
+fn leave_scope(site: &mut crate::fir::FirLiftingSite, position: u32) {
+    if site.path.iter().any(|step| step.position == position) {
+        site.path = site
+            .path
+            .iter()
+            .filter(|step| step.position != position)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
     }
 }
 

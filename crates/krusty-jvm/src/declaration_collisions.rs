@@ -584,6 +584,12 @@ fn report_platform_declaration_clashes(
         let mut groups: krusty::fx_hash::HashMap<(String, String), Vec<MemberMethodDeclaration>> =
             krusty::fx_hash::HashMap::default();
         for &method in &class.methods {
+            // A function whose body was expanded where it is called is no method of the class: a
+            // lambda invoked where it is written keeps the spelling of the method it would have
+            // been, which another lifted callable of the sequence may take.
+            if ir.inline_only_fns.contains(&method) {
+                continue;
+            }
             let Some(function) = ir.functions.get(method as usize) else {
                 continue;
             };
