@@ -1349,14 +1349,15 @@ impl Parser<'_> {
                 lambda
             }
             TokenKind::Ident => {
+                let escaped = self.escaped_ident();
                 let mut n = self.text().to_string();
                 let reserved_underscores =
-                    !n.is_empty() && n.bytes().all(|byte| byte == b'_') && !self.escaped_ident();
+                    !n.is_empty() && n.bytes().all(|byte| byte == b'_') && !escaped;
                 self.bump();
                 // A TYPED super (`super<Base>.foo()`): the `<Base>` type qualifier selects WHICH
                 // supertype's method to dispatch to. Encode it on the name (`super<Base>`) so the
                 // checker/lowerer pick that interface's default; may be followed by a `@label`.
-                if n == "super" && self.at(TokenKind::Lt) {
+                if !escaped && n == "super" && self.at(TokenKind::Lt) {
                     self.bump(); // '<'
                     let ty = self.parse_qualified_name();
                     let simple = ty.rsplit('.').next().unwrap_or(&ty).to_string();
@@ -1366,7 +1367,8 @@ impl Parser<'_> {
                 // A LABELED `this`/`super` (`this@Outer`, `super@Base`): the `@label` qualifies which
                 // enclosing receiver / supertype it denotes. Capture it on the name (`this@Outer`) so the
                 // checker/lowerer can resolve the label; a bare `this`/`super` stays unchanged.
-                if (n == "this" || n == "super" || n.starts_with("super<"))
+                if !escaped
+                    && (n == "this" || n == "super" || n.starts_with("super<"))
                     && self.at_label_reference()
                     && self
                         .t
@@ -1381,6 +1383,9 @@ impl Parser<'_> {
                 }
                 let span = self.super_reference_span(&n, span);
                 let name = self.file.add_expr(Expr::Name(n), span);
+                if escaped {
+                    self.file.escaped_name_exprs.insert(name.0);
+                }
                 if reserved_underscores {
                     self.file.unescaped_underscore_names.record_reference(name);
                 }

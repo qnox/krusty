@@ -34,7 +34,7 @@ mod unsupported;
 pub use unsupported::Unsupported;
 mod construct_names;
 mod dispatch;
-mod dominated_null_checks;
+mod dominated_checks;
 mod entry;
 mod enums;
 mod equality;
@@ -61,6 +61,7 @@ mod leaf_inlining;
 mod lists;
 pub(super) use classifier_shapes::represents_dependency_classifier;
 pub(super) use lists::{leaves_represented_member_to_library, realizes_dependency_getter};
+mod list_reads;
 mod local_delegates;
 mod maps;
 mod member_calls;
@@ -1014,7 +1015,7 @@ impl<'a> FileLowering<'a> {
         let carried = self.carrier(result);
         let frontend_config = self.module.target_config();
         let propagates;
-        let null_checks;
+        let checks;
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -1041,7 +1042,7 @@ impl<'a> FileLowering<'a> {
                     handlers: Vec::new(),
                     propagate: None,
                     check_failures: check_failures::CheckFailures::default(),
-                    null_checks: dominated_null_checks::NullChecks::default(),
+                    checks: dominated_checks::Checks::default(),
                     finallys: Vec::new(),
                     dead: Vec::new(),
                     unresolved_reified: Vec::new(),
@@ -1077,12 +1078,12 @@ impl<'a> FileLowering<'a> {
                 // Last, because the two above may still be emitting into a dead block — the final
                 // `trap` just above is emitted into one whenever the body ended terminated.
                 body.seal_dead_blocks();
-                null_checks = std::mem::take(&mut body.null_checks);
+                checks = std::mem::take(&mut body.checks);
             }
             builder.seal_all_blocks();
             builder.finalize(frontend_config);
         }
-        null_checks.drop_dominated(&mut context.func);
+        checks.drop_dominated(&mut context.func);
         // The emitted function, for when a compiled program answers wrongly and the IR that made it
         // reads correctly — the difference is then in this, and nothing else shows it.
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
@@ -1256,8 +1257,8 @@ struct BodyLowering<'a, 'b, 'c> {
     propagate: Option<Block>,
     /// The blocks this frame's failed checks raise their exceptions in.
     check_failures: check_failures::CheckFailures,
-    /// The null tests this frame has emitted, for the pass that drops the dominated ones.
-    null_checks: dominated_null_checks::NullChecks,
+    /// The checks this frame has emitted, for the pass that drops the dominated ones.
+    checks: dominated_checks::Checks,
     /// The `finally` blocks the current position sits inside, innermost last. Every way out of a
     /// `try` runs them, so `return`, `break` and `continue` consult this before jumping.
     finallys: Vec<PendingFinally>,
@@ -1365,20 +1366,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     fn func_ref(&mut self, id: FuncId) -> FuncRef {
         self.file.module.declare_func_in_func(id, self.builder.func)
-    }
-
-    /// Call a runtime function by symbol.
-    fn runtime_call(
-        &mut self,
-        symbol: &str,
-        params: &[Ty],
-        ret: Ty,
-        arguments: &[Value],
-    ) -> Result<Option<Value>, Unsupported> {
-        let id = self.file.import(symbol, params, ret)?;
-        let func_ref = self.func_ref(id);
-        let call = self.emit_call(func_ref, arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// The current block has been terminated: move to a block nothing reaches, so that anything

@@ -40,7 +40,7 @@ mod use_site_annotations;
 mod value_class_syntax;
 pub use backing_field_reads::{accessor_uses_backing_field, getter_declares_field};
 pub use binary_reference_tokens::BinaryReferenceTokens;
-pub(crate) use call_shape::explicit_call_receiver;
+pub(crate) use call_shape::{explicit_call_receiver, terminal_value_expressions};
 pub use call_shape::{first_lambda_param_or_it, lambda_params_or_implicit};
 pub use constructors::{
     parenless_base_supertype, CtorDelegation, CtorDelegationCall, PrimaryConstructorModifiers,
@@ -1793,6 +1793,9 @@ pub struct File {
     /// Exact parser identities of `::class` expressions. A backticked callable named `class` is a
     /// different syntax form and is intentionally absent.
     pub class_literal_references: crate::fx_hash::HashSet<u32>,
+    /// `ExprId`s of `Expr::Name` expressions written with backticks (such as `` `this` ``).
+    /// Backticked identifiers are ordinary names and never the `this`/`super` keywords.
+    pub escaped_name_exprs: crate::fx_hash::HashSet<u32>,
     /// Dot spans for member expressions with trivia between `.` and the member name.
     pub non_adjacent_member_dot_spans: Vec<(u32, Span)>,
     /// `ExprId`s of `Expr::Call`s whose LAST argument is a SYNTACTIC trailing lambda (`f(a) { … }` /
@@ -1859,6 +1862,9 @@ pub struct File {
     /// stable source range. This transient structural edge is consumed while declaration headers
     /// receive stable identities; it never survives Pass 1 or becomes semantic identity itself.
     pub enum_entry_nested_classifier_owners: crate::fx_hash::HashMap<DeclId, Span>,
+    /// The classifiers that are enum entry bodies. Such a classifier is not a type source can name,
+    /// and the enum constructs it.
+    pub enum_entry_classes: crate::fx_hash::HashSet<DeclId>,
     /// Nested types hoisted out of a local class during its parse, named by the path from that
     /// class (`Local.Inner`). They are requalified with it when it is given its final name.
     pub local_class_nested: crate::fx_hash::HashMap<StmtId, Vec<DeclId>>,
@@ -2112,6 +2118,7 @@ impl File {
         self.anon_fun_receivers = Default::default();
         self.suspend_lambdas = Default::default();
         self.unescaped_underscore_names.clear();
+        self.escaped_name_exprs = Default::default();
         self.lambda_labels = Default::default();
         self.lambda_call_labels = Default::default();
         self.destructuring = Default::default();
@@ -2119,6 +2126,10 @@ impl File {
         self.anon_fun_ret = Default::default();
         self.file_annotations = Default::default();
         self.spread_arg_stars = Default::default();
+    }
+
+    pub fn is_escaped_name_expr(&self, id: ExprId) -> bool {
+        self.escaped_name_exprs.contains(&id.0)
     }
 
     pub fn expr_span(&self, id: ExprId) -> Option<Span> {
@@ -2251,6 +2262,21 @@ impl File {
             Decl::Class(body) => body,
             Decl::Fun(_) | Decl::Property(_) => unreachable!("an enum-entry body is a class"),
         })
+    }
+
+    /// The enum class whose entry wrote `body`, and that entry's position.
+    pub fn enum_entry_of_body(&self, body: DeclId) -> (&ClassDecl, usize) {
+        self.decls
+            .iter()
+            .find_map(|&declaration| match self.decl(declaration) {
+                Decl::Class(class) => class
+                    .enum_entries
+                    .iter()
+                    .position(|entry| entry.body == Some(body))
+                    .map(|index| (class, index)),
+                Decl::Fun(_) | Decl::Property(_) => None,
+            })
+            .expect("an entry's body has an enum entry")
     }
 
     /// The methods an enum entry's body declares.

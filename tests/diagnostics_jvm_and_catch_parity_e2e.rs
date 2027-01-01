@@ -678,6 +678,18 @@ suspend fun Peer.use() {
     peer.run()
     this * 1
 }
+
+@RestrictsSuspension
+class EscapedThis {
+    val `this`: EscapedThis get() = this
+    suspend fun call() {}
+}
+
+suspend fun EscapedThis.useEscaped() {
+    `this`.call()
+    this.call()
+    this@useEscaped.call()
+}
 "#;
     let stdlib = common::stdlib_jar();
     let result =
@@ -686,5 +698,5 @@ suspend fun Peer.use() {
     krusty_errors.extend(errors(&result.krusty_stdout));
     let kotlinc_errors = errors(&result.reference_stderr);
     assert_eq!(krusty_errors, kotlinc_errors);
-    assert_eq!(krusty_errors.len(), 75);
+    assert_eq!(krusty_errors.len(), 76);
 }

@@ -94,6 +94,8 @@ pub(super) struct LambdaReturnScopes {
     /// expression can become the lambda result; nested blocks remain ordinary expressions.
     active_bodies: Vec<ExprId>,
     active_constraints: Vec<LambdaResultConstraint>,
+    /// Literals that an active lambda with a [`LambdaResultConstraint::Bounded`] result returns.
+    bounded_literals: HashSet<ExprId>,
     /// Parallel to `active_chain`: whether each active lambda is inlined into the frame around it,
     /// which is kotlinc's `InlineStatus.returnAllowed`. A return may leave only through lambdas
     /// passed to a plain (neither `crossinline` nor `noinline`) parameter of an inline callee.
@@ -134,6 +136,7 @@ impl Default for LambdaReturnScopes {
             active_chain: Vec::new(),
             active_bodies: Vec::new(),
             active_constraints: Vec::new(),
+            bounded_literals: HashSet::default(),
             active_inlined: Vec::new(),
             collected_returns: None,
             exits: HashMap::default(),
@@ -192,6 +195,16 @@ impl LambdaReturnScopes {
             .zip(self.active_bodies.last().copied())
             .zip(self.active_constraints.last().copied())
             .map(|((lambda, body), constraint)| (lambda, body, constraint))
+    }
+
+    /// Whether the call around the active `lambda` only bounds its result.
+    pub(super) fn result_is_bounded(&self, lambda: ExprId) -> bool {
+        self.active_chain
+            .iter()
+            .zip(&self.active_constraints)
+            .rev()
+            .find(|(active, _)| **active == lambda)
+            .is_some_and(|(_, constraint)| matches!(constraint, LambdaResultConstraint::Bounded(_)))
     }
 
     /// The lower bound the body of the active `lambda` is typed under, if that is its constraint.
@@ -1024,9 +1037,11 @@ impl Checker<'_> {
             };
         }
         match result_constraint {
-            LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected) => {
-                self.expr_declared(scope, body, expected)
-            }
+            LambdaResultConstraint::Fixed(expected) => self.expr_declared(scope, body, expected),
+            LambdaResultConstraint::Bounded(expected) => self
+                .with_bounded_literals(body, |checker| {
+                    checker.expr_declared(scope, body, expected)
+                }),
             // The hint is only the other function type's result, which a literal does not adopt:
             // the lambda returns `Int` and the two function types join.
             LambdaResultConstraint::Hinted(_)
@@ -1386,6 +1401,96 @@ impl Checker<'_> {
             },
             label,
         )
+    }
+
+    /// Check the lambda argument `lambda` of an extension call against the parameter it was
+    /// shaped for. The parameter's function type, when it has the lambda's arity and a settled result, is
+    /// the lambda's whole expectation: a lambda its body returns takes its receiver and parameters from the
+    /// result. Without such a type only the parameter types shape the lambda.
+    pub(super) fn check_lambda_against_selected_parameter(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        (lambda, receiver, parameters, expected): (ExprId, Option<Ty>, &[Ty], Option<Ty>),
+        site: (
+            Option<&crate::symbol_resolver::LambdaCallShape>,
+            usize,
+            ExprId,
+        ),
+        label: &str,
+    ) -> Ty {
+        match expected.map(|ty| ty.non_null().kind()) {
+            Some(TyKind::Fun(signature))
+                if signature.params.len() == parameters.len()
+                    && signature.has_receiver == receiver.is_some()
+                    && !signature.ret.mentions_ty_param()
+                    && !signature.ret.mentions_pending()
+                    && !signature.ret.mentions_error() =>
+            {
+                self.check_shaped_lambda_literal(
+                    scope,
+                    lambda,
+                    (signature, parameters),
+                    site,
+                    Some(label),
+                )
+            }
+            _ => match receiver {
+                Some(receiver) => self.check_lambda_with_receiver_labeled(
+                    scope,
+                    lambda,
+                    receiver,
+                    parameters.get(1..).unwrap_or_default(),
+                    Some(label),
+                ),
+                None => {
+                    self.check_lambda_with_types_labeled(scope, lambda, parameters, Some(label))
+                }
+            },
+        }
+    }
+
+    /// Check a lambda literal where a function type is expected of its value. A literal that a
+    /// lambda with a bounded result returns has that bound as its own expectation, so its result
+    /// is bounded too and stays what its body produces.
+    pub(super) fn check_literal_under_expected_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        signature: &'static crate::types::FnSig,
+        label: Option<&str>,
+    ) -> Ty {
+        if !self.checking_under_lower_bound()
+            && self.lambda_returns.bounded_literals.contains(&lambda)
+            && Checker::type_is_lexically_fixed(scope, signature.ret)
+        {
+            return self.check_lambda_against_expected_result(
+                scope,
+                lambda,
+                (signature, signature.has_receiver, true),
+                label,
+            );
+        }
+        self.check_lambda_with_function_type_labeled(scope, lambda, signature, false, label)
+    }
+
+    /// Check `value`, a value a lambda with a bounded result returns: every literal it can produce
+    /// is bounded by that result.
+    pub(super) fn with_bounded_literals<R>(
+        &mut self,
+        value: ExprId,
+        check: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let mut values = Vec::new();
+        crate::ast::terminal_value_expressions(self.file, value, &|_| true, &mut values);
+        values.retain(|value| {
+            matches!(self.file.expr(*value), Expr::Lambda { .. })
+                && self.lambda_returns.bounded_literals.insert(*value)
+        });
+        let checked = check(self);
+        for value in values {
+            self.lambda_returns.bounded_literals.remove(&value);
+        }
+        checked
     }
 
     /// The constraint a lambda's result takes under `result`. A result that only the call's
