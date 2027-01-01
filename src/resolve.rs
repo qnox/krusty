@@ -166,6 +166,7 @@ mod call_mapping_failure;
 mod call_result_constraint;
 mod call_result_templates;
 mod callable_candidate_selection;
+mod callable_reference_candidates;
 mod callable_reference_constraints;
 mod callable_reference_lhs;
 mod callable_reference_outer_selection;
@@ -437,7 +438,7 @@ mod lambda_exit_checks;
 mod package_qualifier_forms;
 mod package_qualifier_type_arguments;
 mod receiver_tower;
-use receiver_tower::receiver_label_identity;
+use receiver_tower::{receiver_label_identity, ConstructorHeader};
 mod tower_facts;
 pub use receiver_tower::ImplicitReceiverSelection;
 mod null_inference;
@@ -564,6 +565,7 @@ use crate::integer_constant::IntegerConstant;
 use call_constraints::CallConstraints;
 use call_diagnostics::{InapplicableTopLevelCall, RejectedCallOwner};
 use call_result_constraint::CallResultConstraint;
+use callable_reference_candidates::CallableRefCandidates;
 pub use callable_reference_selection::AdaptedRefArgument;
 use callable_reference_selection::CallableRefSpecialization;
 use capture_analysis::{
@@ -2572,18 +2574,6 @@ enum NestedConstructorRefSelection {
     Missing,
 }
 
-/// Every callable-reference facet published by one receiver/name lookup. Keeping the provider's one
-/// answer intact prevents property, method, and extension rungs from independently rediscovering the
-/// same name and accidentally selecting from different candidate snapshots.
-#[derive(Clone)]
-struct CallableRefCandidates {
-    property: Option<crate::symbol_resolver::ResolvedPropertyRef>,
-    method: Option<crate::libraries::LibraryMember>,
-    overloads: Vec<crate::libraries::FunctionInfo>,
-    inaccessible_extensions: Vec<crate::libraries::FunctionInfo>,
-    extension_property: Option<crate::symbol_resolver::ResolvedPropertyRef>,
-}
-
 enum BoundCallableRefSelection {
     Property(Box<crate::symbol_resolver::ResolvedPropertyRef>),
     Member(Box<crate::libraries::LibraryMember>),
@@ -2593,18 +2583,6 @@ enum BoundCallableRefSelection {
         type_arguments: Vec<Ty>,
         expected: &'static crate::types::FnSig,
     },
-}
-
-impl CallableRefCandidates {
-    fn none() -> Self {
-        Self {
-            property: None,
-            method: None,
-            overloads: Vec::new(),
-            inaccessible_extensions: Vec::new(),
-            extension_property: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -4477,7 +4455,7 @@ impl<'a> Checker<'a> {
                     let span = self.span(expression);
                     self.expect_assignable(declared, actual, span, "extension receiver");
                 }
-                self.record_extension_property_get(expression, access);
+                self.record_guarded_extension_property_get(expression, access);
             }
         }
         ty
@@ -12774,7 +12752,7 @@ impl<'a> Checker<'a> {
     fn stmt(&mut self, scope: &CheckerScope<'_>, s: StmtId) {
         let policy_depth = self.push_statement_policies(scope, s);
         self.stmt_inner(scope, s);
-        self.check_statement_missing_supertypes(s);
+        self.check_statement_usage(scope, s);
         self.active_lexical_policies.truncate(policy_depth);
     }
 
@@ -13049,8 +13027,7 @@ impl<'a> Checker<'a> {
                     .unwrap_or(it.approximate_captures()),
                 _ => it.approximate_captures(),
             },
-            // A stored type cannot name a capture made while checking the initializer.
-            None => it.approximate_captures(),
+            None => self.smart_cast_initializer_declared_ty(scope, init, it),
         };
         if declared.is_none() {
             self.narrow_enhanced_value(bind, init);
@@ -13112,6 +13089,7 @@ impl<'a> Checker<'a> {
             self.local_properties
                 .record_initializer_narrowing(flow_identity, bind);
         }
+        self.keep_smart_cast_local(scope, &name, flow_identity, (declared, is_var), (bind, it));
         if deferred {
             self.local_initialization.declare_deferred(s, flow_identity);
         }
@@ -22339,7 +22317,7 @@ fn member_extension_function_with(
         candidates.push(member_extension_selection::candidate(&shape, instantiated));
     }
     member_extension_selection::retain_selected(&mut candidates, selection);
-    let mut maximal =
+    let maximal =
         member_extension_selection::maximal_member_extensions(oracle, &candidates, |candidate| {
             candidate.priority
         });
@@ -22354,12 +22332,10 @@ fn member_extension_function_with(
             },
         ));
     }
-    let best = maximal
-        .iter()
-        .map(|index| candidates[*index].score.rank)
-        .max()
-        .unwrap_or_default();
-    maximal.retain(|index| candidates[*index].score.rank == best);
+    let maximal =
+        member_extension_selection::retain_ranked(source, &candidates, maximal, |candidate| {
+            &candidate.ranked
+        });
     match maximal.as_slice() {
         [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
         _ => MemberExtensionFunctionSelection::Ambiguous(
@@ -22612,7 +22588,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         imports,
         import_levels,
         function_import_scope,
-        this_unavailable: false,
+        this_unavailable: None,
         suppress_receiver_capture_accounting: false,
         static_companion_this: None,
         static_singleton_this: None,
@@ -24036,7 +24012,7 @@ pub(crate) struct MemberExtensionFunctionCandidate {
     diagnostic_candidate: crate::libraries::FunctionInfo,
     priority: MemberExtensionPriority,
     dispatch_receiver: ImplicitReceiver,
-    score: member_extension_selection::CandidateScore,
+    ranked: member_extension_instantiation::RankedMemberExtension,
     physical_receiver: Ty,
     extension_receiver: Ty,
     /// Full semantic parameters (contexts first) and the source-visible subset.
@@ -24370,7 +24346,7 @@ struct Checker<'a> {
     import_levels: Vec<crate::symbol_resolver::ClassifierImportLevel>,
     function_import_scope: crate::symbol_resolver::FunctionImportScope,
     /// Implicit `this` is unavailable: constructor delegation arguments and parameter defaults.
-    this_unavailable: bool,
+    this_unavailable: Option<ConstructorHeader>,
     /// Anonymous super-constructor arguments are evaluated at the construction site. Receiver
     /// selections inside them must not count as uses of the anonymous object's enclosing instance.
     suppress_receiver_capture_accounting: bool,
@@ -24836,7 +24812,7 @@ struct BodyState {
     local_function_execution: Option<StmtId>,
     loop_labels: Vec<String>,
     loop_depth: usize,
-    this_unavailable: bool,
+    this_unavailable: Option<ConstructorHeader>,
     suppress_receiver_capture_accounting: bool,
     this_extension_receiver: Option<Span>,
     static_companion_this: Option<crate::symbol_resolver::ClassifierCompanionInstance>,
@@ -25251,7 +25227,7 @@ impl<'a> Checker<'a> {
             // A nested classifier starts a distinct body whose own dispatch receiver is
             // initialized. An enclosing constructor-header restriction still applies at the
             // construction expression, but must not leak into the classifier's member bodies.
-            this_unavailable: std::mem::replace(&mut self.this_unavailable, false),
+            this_unavailable: self.this_unavailable.take(),
             suppress_receiver_capture_accounting: std::mem::replace(
                 &mut self.suppress_receiver_capture_accounting,
                 false,
@@ -25439,17 +25415,6 @@ impl<'a> Checker<'a> {
 
     fn with_ret<R>(&mut self, ret_ty: Ty, f: impl FnOnce(&mut Self) -> R) -> R {
         self.with_ret_allowed(ret_ty, true, f)
-    }
-
-    /// Evaluate a constructor-header region before a dispatch receiver exists. Centralizing the
-    /// save/restore transition keeps primary defaults, secondary defaults, and delegation arguments
-    /// on one rule and prevents an early return in one caller from leaking the state into a body where
-    /// `this` is initialized.
-    fn with_this_unavailable<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let previous = std::mem::replace(&mut self.this_unavailable, true);
-        let result = f(self);
-        self.this_unavailable = previous;
-        result
     }
 
     fn with_ret_allowed<R>(
@@ -29872,20 +29837,7 @@ impl<'a> Checker<'a> {
             // Compiler plugins' own class rules read the applications checked just above.
             self.check_plugin_class_rules(scope, cl);
         }
-        // Duplicate primary-constructor parameter names are illegal (kotlinc reports a
-        // conflicting declaration). `cl.props` holds every primary-ctor parameter (property
-        // and plain) in order.
-        {
-            let mut seen = crate::fx_hash::HashSet::default();
-            for pp in &cl.props {
-                if !seen.insert(pp.name.as_str()) {
-                    self.diags.error(
-                        cl.span,
-                        format!("conflicting declaration: constructor parameter '{}' is declared more than once", pp.name),
-                    );
-                }
-            }
-        }
+        self.record_primary_constructor_parameter_declarations(scope, d, current_owner, cl);
         // A `data class`'s primary-constructor parameters must all be `val`/`var` (kotlinc:
         // "data class primary constructor must have only property (val / var) parameters").
         if cl.is_data {
@@ -31669,95 +31621,97 @@ impl<'a> Checker<'a> {
                     let delegation_scope = &delegation_scope;
                     let previous_static_this =
                         std::mem::replace(&mut checker.static_companion_this, static_this);
-                    checker.with_this_unavailable(|c| match &sc.delegation {
-                        CtorDelegation::This(delegation) => {
-                            c.type_delegation_arguments(delegation_scope, &delegation.args);
-                            // An unboxed value class has no ordinary `$default` constructor. A boxed
-                            // full value class does, so `this(x)` may omit a parameter that has one.
-                            // The delegating constructor stays a candidate: selecting it is a cycle.
-                            let supports_default_abi = !cl.is_value
-                                || current_owner.is_some_and(|owner| {
-                                    c.resolved_index.is_some_and(|index| {
-                                        index
-                                            .classifier_declaration(owner)
-                                            .and_then(|declaration| {
-                                                index.declaration_header(declaration)
-                                            })
-                                            .is_some_and(|header| {
-                                                header
-                                                    .flags
-                                                    .has(crate::fir::DeclarationFlags::FULL_VALUE)
-                                            })
-                                    })
-                                });
-                            let candidates = c.this_ctor_delegation_candidates(
-                                delegation_scope,
-                                cl,
-                                stable_classifier_header,
-                                &primary_params,
-                                &secondary_params,
-                                supports_default_abi,
-                            );
-                            c.select_ctor_delegation(
-                                delegation_scope,
-                                CtorDelegationSite {
-                                    class: d,
-                                    secondary: sc_index,
-                                    span: if sc.delegation_keyword.lo == 0 {
-                                        sc.span
-                                    } else {
-                                        sc.delegation_keyword
+                    checker.with_this_unavailable(ConstructorHeader::Secondary, |c| {
+                        match &sc.delegation {
+                            CtorDelegation::This(delegation) => {
+                                c.type_delegation_arguments(delegation_scope, &delegation.args);
+                                // An unboxed value class has no ordinary `$default` constructor. A boxed
+                                // full value class does, so `this(x)` may omit a parameter that has one.
+                                // The delegating constructor stays a candidate: selecting it is a cycle.
+                                let supports_default_abi = !cl.is_value
+                                    || current_owner.is_some_and(|owner| {
+                                        c.resolved_index.is_some_and(|index| {
+                                            index
+                                                .classifier_declaration(owner)
+                                                .and_then(|declaration| {
+                                                    index.declaration_header(declaration)
+                                                })
+                                                .is_some_and(|header| {
+                                                    header.flags.has(
+                                                        crate::fir::DeclarationFlags::FULL_VALUE,
+                                                    )
+                                                })
+                                        })
+                                    });
+                                let candidates = c.this_ctor_delegation_candidates(
+                                    delegation_scope,
+                                    cl,
+                                    stable_classifier_header,
+                                    &primary_params,
+                                    &secondary_params,
+                                    supports_default_abi,
+                                );
+                                c.select_ctor_delegation(
+                                    delegation_scope,
+                                    CtorDelegationSite {
+                                        class: d,
+                                        secondary: sc_index,
+                                        span: if sc.delegation_keyword.lo == 0 {
+                                            sc.span
+                                        } else {
+                                            sc.delegation_keyword
+                                        },
+                                        delegates_to_this: true,
+                                        keyword: sc.delegation_keyword,
+                                        argument_names: &sc.delegation_argument_name_spans,
+                                        class_name: &cl.name,
+                                        label: "this",
                                     },
-                                    delegates_to_this: true,
-                                    keyword: sc.delegation_keyword,
-                                    argument_names: &sc.delegation_argument_name_spans,
-                                    class_name: &cl.name,
-                                    label: "this",
-                                },
-                                delegation,
-                                candidates,
-                            );
+                                    delegation,
+                                    candidates,
+                                );
+                            }
+                            CtorDelegation::Super(delegation) => {
+                                c.type_delegation_arguments(delegation_scope, &delegation.args);
+                                let candidates = c.super_ctor_delegation_candidates(current_owner);
+                                c.select_ctor_delegation(
+                                    delegation_scope,
+                                    CtorDelegationSite {
+                                        class: d,
+                                        secondary: sc_index,
+                                        span: sc.span,
+                                        delegates_to_this: false,
+                                        keyword: sc.delegation_keyword,
+                                        argument_names: &sc.delegation_argument_name_spans,
+                                        class_name: &cl.name,
+                                        label: "super",
+                                    },
+                                    delegation,
+                                    candidates,
+                                );
+                            }
+                            // An enum secondary constructor implicitly reaches `Enum(name, ordinal)` with
+                            // compiler-supplied arguments that do not exist in the source argument list.
+                            // There is therefore no source constructor call to select or record here.
+                            CtorDelegation::None if cl.is_enum() => {}
+                            CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
+                                c.delegate_omitted_superclass(
+                                    delegation_scope,
+                                    CtorDelegationSite {
+                                        class: d,
+                                        secondary: sc_index,
+                                        span: sc.span,
+                                        delegates_to_this: false,
+                                        keyword: sc.delegation_keyword,
+                                        argument_names: &sc.delegation_argument_name_spans,
+                                        class_name: &cl.name,
+                                        label: "super",
+                                    },
+                                    current_owner,
+                                );
+                            }
+                            CtorDelegation::None => {}
                         }
-                        CtorDelegation::Super(delegation) => {
-                            c.type_delegation_arguments(delegation_scope, &delegation.args);
-                            let candidates = c.super_ctor_delegation_candidates(current_owner);
-                            c.select_ctor_delegation(
-                                delegation_scope,
-                                CtorDelegationSite {
-                                    class: d,
-                                    secondary: sc_index,
-                                    span: sc.span,
-                                    delegates_to_this: false,
-                                    keyword: sc.delegation_keyword,
-                                    argument_names: &sc.delegation_argument_name_spans,
-                                    class_name: &cl.name,
-                                    label: "super",
-                                },
-                                delegation,
-                                candidates,
-                            );
-                        }
-                        // An enum secondary constructor implicitly reaches `Enum(name, ordinal)` with
-                        // compiler-supplied arguments that do not exist in the source argument list.
-                        // There is therefore no source constructor call to select or record here.
-                        CtorDelegation::None if cl.is_enum() => {}
-                        CtorDelegation::None if cl.primary_ctor_annotations.is_none() => {
-                            c.delegate_omitted_superclass(
-                                delegation_scope,
-                                CtorDelegationSite {
-                                    class: d,
-                                    secondary: sc_index,
-                                    span: sc.span,
-                                    delegates_to_this: false,
-                                    keyword: sc.delegation_keyword,
-                                    argument_names: &sc.delegation_argument_name_spans,
-                                    class_name: &cl.name,
-                                    label: "super",
-                                },
-                                current_owner,
-                            );
-                        }
-                        CtorDelegation::None => {}
                     });
                     for argument in match &sc.delegation {
                         CtorDelegation::This(call) | CtorDelegation::Super(call) => {
@@ -31878,65 +31832,14 @@ impl<'a> Checker<'a> {
                     && check_primary_constructor_body
                     && !cl.interface_delegations.is_empty()
                 {
-                    // An object expression's synthetic class is parser-hoisted, but its supertype
-                    // and interface-delegate expressions are evaluated at the lexical construction
-                    // site, before the anonymous dispatch instance exists. Consequently `super.m()`
-                    // here denotes the enclosing class's super, as in
-                    // `object : I by super.makeI() {}`. Hide only the labels introduced by this
-                    // synthetic declaration; named-class initialization keeps its ordinary class
-                    // receiver behavior.
-                    let anonymous_labels = is_anonymous_object
-                        .then(|| self.this_labels.split_off(enclosing_label_depth));
-                    let delegation_scope = if is_anonymous_object {
-                        enclosing_declaration_scope
-                    } else {
-                        scope
-                    };
-                    let finalized_delegation_interfaces =
-                        self.finalized_delegation_interfaces(d, current_owner, cl);
-                    for (delegation_index, delegation) in
-                        cl.interface_delegations.iter().enumerate()
-                    {
-                        let expected = finalized_delegation_interfaces
-                            .get(delegation_index)
-                            .copied();
-                        let actual = match expected {
-                            Some(expected) => {
-                                let nominal = self.expr_expected(
-                                    delegation_scope,
-                                    delegation.value,
-                                    expected,
-                                );
-                                self.recorded_expression_type_for_expected(
-                                    delegation_scope,
-                                    delegation.value,
-                                    nominal,
-                                    expected,
-                                )
-                            }
-                            None => self.expr(delegation_scope, delegation.value),
-                        };
-                        if let Some(expected) = expected {
-                            self.expect_assignable(
-                                expected,
-                                actual,
-                                self.span(delegation.value),
-                                "interface delegation",
-                            );
-                            self.record_delegate_calls(
-                                d,
-                                delegation_index,
-                                delegation.value,
-                                actual,
-                            );
-                        }
-                        if !is_anonymous_object {
-                            self.finish_executable_root(delegation.value);
-                        }
-                    }
-                    if let Some(labels) = anonymous_labels {
-                        self.this_labels.extend(labels);
-                    }
+                    self.check_interface_delegations(interface_delegate_calls::DelegationCheck {
+                        declaration: d,
+                        owner: current_owner,
+                        class: cl,
+                        constructor_scope: scope,
+                        object_construction: is_anonymous_object
+                            .then_some((enclosing_declaration_scope, enclosing_label_depth)),
+                    });
                 }
                 // Constructor properties are stored before body initializers and `init` blocks.
                 // Start those regions from the dispatch rung and add only plain parameters; the
@@ -38749,12 +38652,9 @@ impl<'a> Checker<'a> {
     }
 
     /// An UNBOUND callable/property reference on a classifier named by its FULLY-QUALIFIED path
-    /// (`pkg.Cls::method`). The reference's first parameter is the receiver, exactly as for the simple
-    /// name an import would bind — this differs only in how the classifier is named, so it resolves
-    /// the path to ONE identity and then runs the same member/property rungs against it.
-    ///
-    /// An `object` is deliberately excluded: `pkg.Obj::m` is BOUND to the singleton, which emit does
-    /// not model, and typing it as unbound would miscompile rather than reject.
+    /// (`pkg.Cls::method`). The reference's first parameter is the receiver, exactly as for the
+    /// simple name an import would bind, so it resolves the path to ONE identity and then runs the
+    /// same rungs against it. An `object` is excluded: `pkg.Obj::m` is BOUND to its singleton.
     fn select_unbound_ref(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -38768,6 +38668,9 @@ impl<'a> Checker<'a> {
         else {
             return UnboundRefSelection::NotClassifier;
         };
+        if receiver_ty == Ty::Error {
+            return UnboundRefSelection::Selected(Ty::Error);
+        }
         // `C::name` naming one of `C`'s associated declarations binds no receiver.
         let associated = {
             let resolver = self.resolver();
@@ -39111,6 +39014,16 @@ impl<'a> Checker<'a> {
             if let Some(target) = inner_alias_receiver_mismatch {
                 if self.report_inner_alias_mismatch(expression, name, target, receiver_ty) {
                     return Some(Ty::Error);
+                }
+            }
+            if nullable_receiver {
+                if let Some(error) = self.report_member_on_nullable_receiver(
+                    expression,
+                    receiver_ty,
+                    extension_receiver_ty,
+                    name,
+                ) {
+                    return Some(error);
                 }
             }
             let levels = expected_function
