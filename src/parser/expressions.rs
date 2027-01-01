@@ -2088,10 +2088,23 @@ impl Parser<'_> {
         let mut depth = 0i32;
         // Parentheses opening the entry may wrap the whole function type (`((A) -> R)`), so its
         // arrow sits as deep as they do; a type argument's arrow is below a `<` as well.
-        let wrappers = self.t[self.i..]
-            .iter()
-            .take_while(|token| token.kind == TokenKind::LParen)
-            .count() as i32;
+        let suspends = usize::from(self.at(TokenKind::Ident) && self.keyword_text("suspend"));
+        // Annotations may stand before each of those parentheses (`(@A () -> R)`).
+        let mut wrappers = 0i32;
+        let mut head = self.i + suspends;
+        loop {
+            match self.t.get(head).map(|token| token.kind) {
+                Some(TokenKind::LParen) => {
+                    wrappers += 1;
+                    head += 1;
+                }
+                Some(TokenKind::At) => match self.lookahead_after_type_annotation(head) {
+                    Some(after) => head = after,
+                    None => break,
+                },
+                _ => break,
+            }
+        }
         let mut brackets = 0i32;
         loop {
             // A bodyless declaration is complete at a line break that starts another declaration.
