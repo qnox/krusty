@@ -83,7 +83,8 @@ pub(super) fn realize(
             );
             if b.target_name.is_none()
                 && target_mentions_vc
-                && b.kind != krusty::ir::BridgeKind::PropertyGetter
+                && (b.kind != krusty::ir::BridgeKind::PropertyGetter
+                    || b.property_implementation.is_some())
             {
                 let mut mangle_params = b.concrete_params.clone();
                 if mangle_params.len() == 1
