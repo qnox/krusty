@@ -3,6 +3,7 @@
 use krusty::compilation_target::CompilationTarget;
 use krusty::features::Session;
 mod box_execution;
+mod cargo_profile;
 mod compiler_threads;
 mod java_runner;
 pub use box_execution::run_box;
@@ -120,10 +121,8 @@ pub fn krusty_binary() -> PathBuf {
             }
 
             let current = std::env::current_exe().expect("locate current test executable");
-            let profile_dir = current
-                .parent()
-                .and_then(Path::parent)
-                .expect("test executable must be under target/<profile>/deps");
+            let profile_dir = cargo_profile::profile_directory(&current)
+                .expect("test executable must be in a Cargo profile directory");
             let binary = profile_dir.join(format!("krusty{}", std::env::consts::EXE_SUFFIX));
             let profile = profile_dir
                 .file_name()
