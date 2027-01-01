@@ -167,3 +167,126 @@ fn super_member_access_from_public_inline_function_matches_kotlinc_exactly() {
     ];
     assert_error_parity(&cases);
 }
+
+#[test]
+fn contravariant_receiver_empty_intersection_loses_to_more_general_overload() {
+    use super::common;
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    // Empty-intersection candidate deprioritization (`FixApplicabilityOfEmptyIntersection`) is a 2.5.0 feature.
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+
+    let source = "\
+interface A<T>\n\
+interface B<T> : A<T>\n\
+fun <T : Comparable<T>, S : T?> B<in S>.foo(t: T) = 1\n\
+fun <T : Comparable<T>, S : T?> A<in S>.foo(other: A<in S>) = 2\n\
+interface C<T> : B<T>, Comparable<C<*>>\n\
+fun test(x: C<Long?>): Int = x.foo(x)\n\
+fun box(): String {\n\
+    val value = object : C<Long?> {\n\
+        override fun compareTo(other: C<*>): Int = 0\n\
+    }\n\
+    return if (test(value) == 2) \"OK\" else \"FAIL\"\n\
+}\n";
+    let diagnostics = common::compiler_diagnostics_with_shared_args(
+        &[("Kt51016.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+    assert_eq!(
+        diagnostics.reference_code, 0,
+        "{}",
+        diagnostics.reference_stderr
+    );
+    assert_eq!(diagnostics.krusty_code, 0, "{}", diagnostics.krusty_stderr);
+    assert!(
+        diagnostics.reference_stderr.is_empty(),
+        "{}",
+        diagnostics.reference_stderr
+    );
+    diagnostics.assert_identical_stderr("Kt51016.kt");
+    common::expect_box_same_as_kotlinc(source, "Kt51016");
+}
+
+#[test]
+fn single_contravariant_receiver_empty_intersection_matches_kotlinc_diagnostics() {
+    use super::common;
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+
+    let source = "\
+interface A<T>\n\
+interface B<T> : A<T>\n\
+fun <T : Comparable<T>, S : T?> B<in S>.foo(t: T) = 1\n\
+interface C<T> : B<T>, Comparable<C<*>>\n\
+fun test(x: C<Long?>): Int = x.foo(x)\n";
+    let diagnostics = common::compiler_diagnostics_with_shared_args(
+        &[("Kt51016Single.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+    assert_eq!(
+        diagnostics.reference_code, 0,
+        "{}",
+        diagnostics.reference_stderr
+    );
+    assert_eq!(diagnostics.krusty_code, 0, "{}", diagnostics.krusty_stderr);
+    assert_eq!(common::compiler_errors(&diagnostics.reference_stderr), []);
+    assert_eq!(common::compiler_errors(&diagnostics.krusty_stderr), []);
+
+    let warning_headers = |stderr: &str| -> Vec<(String, usize, usize, String, String)> {
+        stderr
+            .lines()
+            .filter_map(|line| {
+                let (location, rest) = line.split_once(": warning: ")?;
+                let mut fields = location.rsplitn(3, ':');
+                let column = fields.next()?.trim().parse().ok()?;
+                let line_no = fields.next()?.trim().parse().ok()?;
+                let path = fields.next()?.trim();
+                let file = std::path::Path::new(path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(path)
+                    .to_string();
+                let rest = rest.strip_prefix('[')?;
+                let (factory, message) = rest.split_once("] ")?;
+                Some((
+                    file,
+                    line_no,
+                    column,
+                    factory.to_string(),
+                    message.trim().to_string(),
+                ))
+            })
+            .collect()
+    };
+
+    let reference = warning_headers(&diagnostics.reference_stderr);
+    let krusty = warning_headers(&diagnostics.krusty_stderr);
+    assert_eq!(
+        reference,
+        vec![(
+            "Kt51016Single.kt".to_string(),
+            5,
+            32,
+            "INFERRED_TYPE_VARIABLE_INTO_POSSIBLE_EMPTY_INTERSECTION".to_string(),
+            "Type argument for type parameter 'S' has possible incompatible upper bounds: Long?, C<Long?>? (final class and interface: kotlin/Long, C<kotlin/Long?>).".to_string(),
+        )]
+    );
+    assert_eq!(
+        krusty,
+        vec![(
+            "Kt51016Single.kt".to_string(),
+            5,
+            32,
+            "INFERRED_TYPE_VARIABLE_INTO_POSSIBLE_EMPTY_INTERSECTION".to_string(),
+            "Type argument for type parameter 'S' has possible incompatible upper bounds: C<Long?>, Long (final class and interface).".to_string(),
+        )]
+    );
+}

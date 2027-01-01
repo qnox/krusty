@@ -40,13 +40,17 @@ pub(crate) fn inferred_empty_intersections(
             let (_, argument_upper) = denotable_uppers
                 .iter()
                 .find(|(name, _)| name == formal.as_str())?;
-            if bindings.get(formal).is_some_and(|ty| ty != argument_upper) {
-                return None;
-            }
+            let current = bindings.get(formal).copied();
             let declared = signature.formal_bounds.get(index)?;
+            let adjusted_bindings = current.filter(|ty| ty != argument_upper).map(|_| {
+                let mut adjusted = bindings.clone();
+                adjusted.insert(*formal, *argument_upper);
+                adjusted
+            });
+            let bound_bindings = adjusted_bindings.as_ref().unwrap_or(bindings);
             let bounds = declared
                 .iter()
-                .map(|&bound| ty_subst_keep_unbound_closed(bound, bindings))
+                .map(|&bound| ty_subst_keep_unbound_closed(bound, bound_bindings))
                 .filter(|bound| !bound.is_semantic_top())
                 .collect::<Vec<_>>();
             if bounds.is_empty() || bounds.iter().any(|bound| bound.mentions_ty_param()) {
@@ -64,6 +68,17 @@ pub(crate) fn inferred_empty_intersections(
                     .chain(std::iter::once(*argument_upper))
                     .collect::<Vec<_>>(),
             );
+            if let Some(current) = current {
+                // `meet_upper_constrained_bindings` can already fold unsatisfied declaration
+                // bounds into `bindings[formal]` in `[argument_upper, bounds...]` order before
+                // empty-intersection diagnostics run; compare semantically against `solution`.
+                let is_upper_only_solution = current == *argument_upper
+                    || (resolution_subtype(source, current, solution)
+                        && resolution_subtype(source, solution, current));
+                if !is_upper_only_solution {
+                    return None;
+                }
+            }
             let TyKind::Intersection(parts) = solution.non_null().kind() else {
                 return None;
             };
