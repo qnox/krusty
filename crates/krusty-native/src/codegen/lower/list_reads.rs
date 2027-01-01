@@ -1,11 +1,12 @@
-//! Calls into the runtime, and the step of a list's iterator taken in place of one.
+//! Calls into the runtime, and the reads of a list taken in place of one.
 //!
-//! A `for` over a list asks its iterator `hasNext()` and `next()` once per element. Where the
-//! iterator is one of the runtime's list iterators the answer is a few loads and compares, so the
-//! call site does them itself. The runtime is still called for every other iterator, and for
-//! everything a step can raise: a list changed during the walk, a cursor outside the list, an
-//! element that is not what the site reads. The site writes the iterator only once it knows none
-//! of those apply, so the runtime always starts from the iterator as it was.
+//! A `for` over a list asks its iterator `hasNext()` and `next()` once per element, and an indexed
+//! loop asks the list for its size and its elements. Where the list is one of the runtime's that
+//! holds its own storage, or the iterator one over such a list, the answer is a few loads and
+//! compares, so the call site does them itself. The runtime is still called for every other
+//! receiver, and for everything a read can raise: a list changed during the walk, an index outside
+//! the list, an element that is not what the site reads. A site writes an iterator only once it
+//! knows none of those apply, so the runtime always starts from the iterator as it was.
 //!
 //! The offsets and the descriptors read here are those of `runtime/krusty_collections.c`, which
 //! asserts the offsets.
@@ -33,32 +34,42 @@ const ARRAY_ELEMENTS: i64 = 16;
 /// A boxed `Int`'s value.
 const BOXED_INT: i32 = 8;
 
-/// The runtime entry points a list iterator's step answers.
+/// The runtime entry points a site answers itself. An `Int` entry reads an element as a number not
+/// boxed.
 #[derive(Clone, Copy)]
-enum Step {
+enum InPlace {
     HasNext,
-    /// `next()` answering a reference.
-    Next,
-    /// `next()` answering an `Int` not boxed.
-    NextInt,
+    Next { int: bool },
+    Size,
+    Get { int: bool },
 }
 
-impl Step {
+impl InPlace {
     fn of(symbol: &str) -> Option<Self> {
         Some(match symbol {
             "kt_iterator_has_next" => Self::HasNext,
-            "kt_iterator_next" => Self::Next,
-            "kt_iterator_next_int" => Self::NextInt,
+            "kt_iterator_next" => Self::Next { int: false },
+            "kt_iterator_next_int" => Self::Next { int: true },
+            "kt_list_size" | "kt_collection_size" => Self::Size,
+            "kt_list_get" => Self::Get { int: false },
+            "kt_list_get_int" => Self::Get { int: true },
             _ => return None,
         })
     }
 }
 
-/// The blocks a step leaves by: `slow` calls the runtime, `done` receives the answer either way.
+/// The blocks a read leaves by: `slow` calls the runtime, `done` receives the answer either way.
 #[derive(Clone, Copy)]
 struct Exits {
     slow: Block,
     done: Block,
+}
+
+/// A read's cursor or index, and for a walk the modification count of the list when it began.
+#[derive(Clone, Copy)]
+struct Position {
+    at: Value,
+    began: Option<Value>,
 }
 
 impl BodyLowering<'_, '_, '_> {
@@ -70,11 +81,11 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
         arguments: &[Value],
     ) -> Result<Option<Value>, Unsupported> {
-        match (Step::of(symbol), arguments) {
-            (Some(step), &[iterator]) => self
-                .list_iterator_step(step, symbol, params, ret, iterator)
+        match InPlace::of(symbol) {
+            Some(read) => self
+                .read_in_place(read, symbol, params, ret, arguments)
                 .map(Some),
-            _ => self.imported_call(symbol, params, ret, arguments),
+            None => self.imported_call(symbol, params, ret, arguments),
         }
     }
 
@@ -91,18 +102,18 @@ impl BodyLowering<'_, '_, '_> {
         Ok(self.builder.inst_results(call).first().copied())
     }
 
-    fn list_iterator_step(
+    fn read_in_place(
         &mut self,
-        step: Step,
+        read: InPlace,
         symbol: &str,
         params: &[Ty],
         ret: Ty,
-        iterator: Value,
+        arguments: &[Value],
     ) -> Result<Value, Unsupported> {
         let answer = self
             .carrier(ret)
             .clif()
-            .expect("an iterator's step answers a value");
+            .expect("a list's read answers a value");
         let exits = Exits {
             slow: self.builder.create_block(),
             done: self.builder.create_block(),
@@ -110,17 +121,32 @@ impl BodyLowering<'_, '_, '_> {
         self.builder.set_cold_block(exits.slow);
         self.builder.append_block_param(exits.done, answer);
 
-        self.require_list_iterator(iterator, exits)?;
-        match step {
-            Step::HasNext => self.list_has_next(iterator, exits)?,
-            Step::Next => self.list_next(false, iterator, exits)?,
-            Step::NextInt => self.list_next(true, iterator, exits)?,
+        let receiver = arguments[0];
+        let null = self.is_null(receiver);
+        let present = self.builder.ins().bxor_imm_u(null, 1);
+        self.step_requires(present, exits.slow);
+        match read {
+            InPlace::HasNext => {
+                self.require_list_iterator(receiver, exits)?;
+                self.list_has_next(receiver, exits)?;
+            }
+            InPlace::Next { int } => {
+                self.require_list_iterator(receiver, exits)?;
+                self.list_next(int, receiver, exits)?;
+            }
+            InPlace::Size => {
+                let size_known = |body: &mut Self, size: Value| {
+                    body.builder.ins().jump(exits.done, &[size.into()]);
+                };
+                self.list_size(receiver, exits.slow, size_known)?;
+            }
+            InPlace::Get { int } => self.list_get(int, receiver, arguments[1], exits)?,
         }
 
         self.continue_in(exits.slow);
         let called = self
-            .imported_call(symbol, params, ret, &[iterator])?
-            .expect("an iterator's step answers a value");
+            .imported_call(symbol, params, ret, arguments)?
+            .expect("a list's read answers a value");
         self.builder.ins().jump(exits.done, &[called.into()]);
         self.continue_in(exits.done);
         Ok(self.builder.block_params(exits.done)[0])
@@ -149,9 +175,6 @@ impl BodyLowering<'_, '_, '_> {
     }
 
     fn require_list_iterator(&mut self, iterator: Value, exits: Exits) -> Result<(), Unsupported> {
-        let null = self.is_null(iterator);
-        let present = self.builder.ins().bxor_imm_u(null, 1);
-        self.step_requires(present, exits.slow);
         let class = self.step_load(types::I64, iterator, 0);
         let first = self.runtime_type(ITERATOR_TYPES)?;
         let offset = self.builder.ins().isub(class, first);
@@ -165,10 +188,14 @@ impl BodyLowering<'_, '_, '_> {
         Ok(())
     }
 
-    /// `cursor < size` for a list that holds its own storage, as `kt_list_iterator_has_next`
-    /// answers it. A view of a list asks the runtime.
-    fn list_has_next(&mut self, iterator: Value, exits: Exits) -> Result<(), Unsupported> {
-        let list = self.step_load(types::I64, iterator, ITERATOR_LIST);
+    /// Hand `known` the size of a list that holds its own storage. A view of a list, and any other
+    /// collection, asks the runtime.
+    fn list_size(
+        &mut self,
+        list: Value,
+        slow: Block,
+        known: impl Fn(&mut Self, Value),
+    ) -> Result<(), Unsupported> {
         let class = self.step_load(types::I64, list, 0);
         let growable = self.builder.create_block();
         let other = self.builder.create_block();
@@ -179,37 +206,78 @@ impl BodyLowering<'_, '_, '_> {
 
         self.continue_in(growable);
         let size = self.step_load(types::I32, list, LIST_SIZE);
-        self.answer_has_next(iterator, size, exits.done);
+        known(self, size);
 
         self.continue_in(other);
         let is_read_only = self.is_exactly(class, "kt_type_list")?;
-        self.step_requires(is_read_only, exits.slow);
+        self.step_requires(is_read_only, slow);
         let elements = self.step_load(types::I64, list, LIST_ELEMENTS);
         let length = self.step_load(types::I32, elements, ARRAY_LENGTH);
-        self.answer_has_next(iterator, length, exits.done);
+        known(self, length);
         Ok(())
     }
 
-    fn answer_has_next(&mut self, iterator: Value, size: Value, done: Block) {
-        let at = self.step_load(types::I32, iterator, ITERATOR_AT);
-        let more = self.builder.ins().icmp(IntCC::SignedLessThan, at, size);
-        self.builder.ins().jump(done, &[more.into()]);
+    /// `cursor < size`, as `kt_list_iterator_has_next` answers it.
+    fn list_has_next(&mut self, iterator: Value, exits: Exits) -> Result<(), Unsupported> {
+        let list = self.step_load(types::I64, iterator, ITERATOR_LIST);
+        self.list_size(list, exits.slow, |body, size| {
+            let at = body.step_load(types::I32, iterator, ITERATOR_AT);
+            let more = body.builder.ins().icmp(IntCC::SignedLessThan, at, size);
+            body.builder.ins().jump(exits.done, &[more.into()]);
+        })
     }
 
     /// The element at the cursor of an unchanged list, with the cursor moved past it.
-    fn list_next(
+    fn list_next(&mut self, int: bool, iterator: Value, exits: Exits) -> Result<(), Unsupported> {
+        let list = self.step_load(types::I64, iterator, ITERATOR_LIST);
+        let position = Position {
+            at: self.step_load(types::I32, iterator, ITERATOR_AT),
+            began: Some(self.step_load(types::I32, iterator, ITERATOR_MODIFICATIONS)),
+        };
+        self.element_of(int, list, position, exits.slow, |body, element| {
+            body.builder
+                .ins()
+                .store(trusted(), position.at, iterator, ITERATOR_LAST);
+            let next = body.builder.ins().iadd_imm_s(position.at, 1);
+            body.builder
+                .ins()
+                .store(trusted(), next, iterator, ITERATOR_AT);
+            body.builder.ins().jump(exits.done, &[element.into()]);
+        })
+    }
+
+    fn list_get(
         &mut self,
-        as_int: bool,
-        iterator: Value,
+        int: bool,
+        list: Value,
+        index: Value,
         exits: Exits,
     ) -> Result<(), Unsupported> {
-        let list = self.step_load(types::I64, iterator, ITERATOR_LIST);
+        let position = Position {
+            at: index,
+            began: None,
+        };
+        self.element_of(int, list, position, exits.slow, |body, element| {
+            body.builder.ins().jump(exits.done, &[element.into()]);
+        })
+    }
+
+    /// Hand `found` the element at `position` of a list that holds its own storage, as a reference
+    /// or, for an `int` read, as the number. A position outside the list, and for a walk a list
+    /// changed since it began, goes to `slow`.
+    fn element_of(
+        &mut self,
+        int: bool,
+        list: Value,
+        position: Position,
+        slow: Block,
+        found: impl Fn(&mut Self, Value),
+    ) -> Result<(), Unsupported> {
+        let Position { at, began } = position;
         let class = self.step_load(types::I64, list, 0);
-        let at = self.step_load(types::I32, iterator, ITERATOR_AT);
-        let began = self.step_load(types::I32, iterator, ITERATOR_MODIFICATIONS);
         let growable = self.builder.create_block();
         let other = self.builder.create_block();
-        // Both shapes meet here with the storage array, the cursor known to be inside the list.
+        // Both shapes meet here with the storage array, the position known to be inside the list.
         let read = self.builder.create_block();
         self.builder.append_block_param(read, types::I64);
         let is_growable = self.is_exactly(class, "kt_type_mutable_list")?;
@@ -218,47 +286,51 @@ impl BodyLowering<'_, '_, '_> {
             .brif(is_growable, growable, &[], other, &[]);
 
         self.continue_in(growable);
-        let now = self.step_load(types::I32, list, LIST_MODIFICATIONS);
-        let unchanged = self.builder.ins().icmp(IntCC::Equal, now, began);
-        self.step_requires(unchanged, exits.slow);
+        if let Some(began) = began {
+            let now = self.step_load(types::I32, list, LIST_MODIFICATIONS);
+            let unchanged = self.builder.ins().icmp(IntCC::Equal, now, began);
+            self.step_requires(unchanged, slow);
+        }
         let size = self.step_load(types::I32, list, LIST_SIZE);
-        // Unsigned, so that a negative cursor is outside the list too.
+        // Unsigned, so that a negative position is outside the list too.
         let inside = self.builder.ins().icmp(IntCC::UnsignedLessThan, at, size);
-        self.step_requires(inside, exits.slow);
+        self.step_requires(inside, slow);
         let elements = self.step_load(types::I64, list, LIST_ELEMENTS);
         self.builder.ins().jump(read, &[elements.into()]);
 
         self.continue_in(other);
         let is_read_only = self.is_exactly(class, "kt_type_list")?;
-        self.step_requires(is_read_only, exits.slow);
-        let unchanged = self.builder.ins().icmp_imm_s(IntCC::Equal, began, 0);
-        self.step_requires(unchanged, exits.slow);
+        self.step_requires(is_read_only, slow);
+        if let Some(began) = began {
+            let unchanged = self.builder.ins().icmp_imm_s(IntCC::Equal, began, 0);
+            self.step_requires(unchanged, slow);
+        }
         let elements = self.step_load(types::I64, list, LIST_ELEMENTS);
         let length = self.step_load(types::I32, elements, ARRAY_LENGTH);
         let inside = self.builder.ins().icmp(IntCC::UnsignedLessThan, at, length);
-        self.step_requires(inside, exits.slow);
+        self.step_requires(inside, slow);
         self.builder.ins().jump(read, &[elements.into()]);
 
         self.continue_in(read);
         let elements = self.builder.block_params(read)[0];
-        if as_int {
-            return self.read_int_element(iterator, elements, at, exits);
+        if int {
+            return self.int_element(elements, at, slow, found);
         }
         let kind = self.step_load(types::I64, elements, 0);
         let references = self.is_exactly(kind, "kt_type_array")?;
-        self.step_requires(references, exits.slow);
+        self.step_requires(references, slow);
         let element = self.element_at(types::I64, elements, at, 3);
-        self.commit_step(iterator, at, element, exits.done);
+        found(self, element);
         Ok(())
     }
 
     /// An `Int` element, from whichever storage the list has: the number itself, or a box of one.
-    fn read_int_element(
+    fn int_element(
         &mut self,
-        iterator: Value,
         elements: Value,
         at: Value,
-        exits: Exits,
+        slow: Block,
+        found: impl Fn(&mut Self, Value),
     ) -> Result<(), Unsupported> {
         let kind = self.step_load(types::I64, elements, 0);
         let numbers = self.builder.create_block();
@@ -270,20 +342,20 @@ impl BodyLowering<'_, '_, '_> {
 
         self.continue_in(numbers);
         let number = self.element_at(types::I32, elements, at, 2);
-        self.commit_step(iterator, at, number, exits.done);
+        found(self, number);
 
         self.continue_in(boxes);
         let references = self.is_exactly(kind, "kt_type_array")?;
-        self.step_requires(references, exits.slow);
+        self.step_requires(references, slow);
         let element = self.element_at(types::I64, elements, at, 3);
         let null = self.is_null(element);
         let present = self.builder.ins().bxor_imm_u(null, 1);
-        self.step_requires(present, exits.slow);
+        self.step_requires(present, slow);
         let class = self.step_load(types::I64, element, 0);
         let boxed = self.is_exactly(class, "kt_type_int")?;
-        self.step_requires(boxed, exits.slow);
+        self.step_requires(boxed, slow);
         let number = self.step_load(types::I32, element, BOXED_INT);
-        self.commit_step(iterator, at, number, exits.done);
+        found(self, number);
         Ok(())
     }
 
@@ -294,17 +366,5 @@ impl BodyLowering<'_, '_, '_> {
         let offset = self.builder.ins().iadd_imm_s(offset, ARRAY_ELEMENTS);
         let address = self.builder.ins().iadd(elements, offset);
         self.step_load(ty, address, 0)
-    }
-
-    /// Move the cursor past `at`, remember it for `set`, and answer `value`.
-    fn commit_step(&mut self, iterator: Value, at: Value, value: Value, done: Block) {
-        self.builder
-            .ins()
-            .store(trusted(), at, iterator, ITERATOR_LAST);
-        let next = self.builder.ins().iadd_imm_s(at, 1);
-        self.builder
-            .ins()
-            .store(trusted(), next, iterator, ITERATOR_AT);
-        self.builder.ins().jump(done, &[value.into()]);
     }
 }
