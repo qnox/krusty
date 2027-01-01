@@ -394,6 +394,12 @@ internal class ModuleWriter(
         writeModality(function, function.modality)
         writeBoolean(function.isOperator)
         writeBoolean(function.isInfix)
+        val generated = function.origin as? IrDeclarationOrigin.GeneratedByPlugin
+        writeBoolean(generated != null)
+        if (generated != null) {
+            val key = generated.pluginKey ?: throw uncovered(function, "a generated function without a key")
+            writeString(DeclarationKeys.token(key))
+        }
         if (function.typeParameters.isNotEmpty()) throw uncovered(function, "a function with type parameters")
         // What a member overrides follows from its class's supertypes and is not sent.
         if (ownerClass == null && function.overriddenSymbols.isNotEmpty()) {

@@ -494,6 +494,7 @@ fn sample() -> ModuleIr {
         modality: Modality::Final,
         is_operator: false,
         is_infix: false,
+        generated_by: None,
         parameters: vec![parameter(26, 32, "x", kotlin("Int", false))],
         return_type: kotlin("Int", false),
         annotations: Vec::new(),
@@ -536,6 +537,7 @@ fn sample() -> ModuleIr {
         modality: Modality::Final,
         is_operator: false,
         is_infix: false,
+        generated_by: None,
         parameters: vec![
             parameter(87, 93, "a", kotlin("Int", false)),
             parameter(95, 101, "b", kotlin("Int", false)),
@@ -570,6 +572,7 @@ fn sample() -> ModuleIr {
         modality: Modality::Final,
         is_operator: false,
         is_infix: false,
+        generated_by: None,
         parameters: vec![parameter(123, 135, "name", kotlin("String", false))],
         return_type: kotlin("Unit", false),
         annotations: Vec::new(),
