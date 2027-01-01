@@ -356,7 +356,7 @@ impl Emitter<'_> {
     }
 
     /// The expression under any implicit coercions wrapped around it.
-    fn without_implicit_coercions(&self, mut expression: u32) -> u32 {
+    pub(super) fn without_implicit_coercions(&self, mut expression: u32) -> u32 {
         while let IrExpr::TypeOp {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
@@ -482,6 +482,7 @@ impl Emitter<'_> {
         } else {
             self.diverges(body)
         };
+        let exceptions_before = code.exception_count();
         self.protected_regions.push(ProtectedRegion {
             finalizer: finally,
             first_body_frame: self.next_inline_frame_identity,
@@ -492,7 +493,7 @@ impl Emitter<'_> {
         if let Some(finalizer) = finally {
             self.return_finalizers.push(finalizer);
             if inline_cleanup_result {
-                if let Some(line) = self.expression_start_line(expression, code) {
+                if let Some(line) = self.expression_start_line(expression) {
                     self.inlined_finalizer_lines.insert(finalizer, line);
                 }
             }
@@ -541,7 +542,7 @@ impl Emitter<'_> {
             // every line to. A lambda whose value closes on that line already left it on the
             // `nop` that anchors its frame's end, which the cleanup removes onto this store.
             if inline_cleanup_result {
-                if let Some(line) = self.expression_start_line(expression, code) {
+                if let Some(line) = self.expression_start_line(expression) {
                     let line = line.min(u32::from(u16::MAX)) as u16;
                     if !code.line_anchored_by_trailing_nop(line)
                         && !code.line_marked_at_cursor(line)
@@ -822,6 +823,13 @@ impl Emitter<'_> {
             // keyword — mark it before the store so both copies open on the same line.
             self.mark_finalizer_handler_entry(f, code);
             store(thr_ty, tslot, code);
+            if saves_stack && self.transformer_owns_method() {
+                // In a method with a coroutine machine the saved operands come back before the
+                // finalizer copy as they do in a typed catch; they stay beneath the rethrown
+                // exception.
+                code.restore_stack_in_try_catch();
+                code.restore_stack(&entry_stack);
+            }
             // kotlinc protects the handler's own entry — everything ahead of the copy of the
             // finalizer it introduces — with a range of its own.
             let handler_protected_end = code.new_label();
@@ -849,6 +857,11 @@ impl Emitter<'_> {
             for (rs, re) in fin_ranges {
                 code.add_exception(rs, re, fin_handler, 0);
             }
+        }
+        if finally.is_some()
+            && (inline_cleanup_result || self.ir.inline_copy_provenance(expression).is_some())
+        {
+            code.sort_exceptions_from(exceptions_before);
         }
 
         if after_reachable {
