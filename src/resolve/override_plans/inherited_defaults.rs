@@ -31,6 +31,64 @@ pub(super) struct ClassifierPlan<'a> {
     pub(super) superclass_interfaces: &'a [TypeName],
     pub(super) functions: &'a [ResolvedFunctionOverride],
     pub(super) properties: &'a [ResolvedPropertyOverride],
+    /// The plans of every classifier planned with this one, not yet published in the index.
+    pub(super) planned: &'a [PlannedOverrides],
+}
+
+/// One classifier's override edges, before the index publishes them.
+pub(super) type PlannedOverrides = (
+    DeclarationId,
+    Vec<ResolvedPropertyOverride>,
+    Vec<ResolvedFunctionOverride>,
+);
+
+impl ClassifierPlan<'_> {
+    /// `classifier` as the planned classifier's supertypes apply it.
+    fn applied(&self, source: &dyn SymbolSource, classifier: TypeName) -> Ty {
+        self.hierarchy
+            .iter()
+            .find(|entry| actualized(source, entry.classifier) == classifier)
+            .map_or_else(|| Ty::obj_name(classifier), |entry| entry.applied.get())
+    }
+
+    /// The results the members `accessor` overrides declare, by the edges the module interface
+    /// `declaring` has for its own declaration.
+    fn overridden_results(
+        &self,
+        index: &ResolvedModuleIndex,
+        declaring: TypeName,
+        accessor: &SurfaceAccessor,
+    ) -> Box<[Ty]> {
+        let Some(declaring) = index.classifier_declaration(declaring) else {
+            return Box::default();
+        };
+        let (properties, functions) = self
+            .planned
+            .iter()
+            .find(|(classifier, _, _)| *classifier == declaring)
+            .map_or_else(
+                || {
+                    (
+                        index.property_overrides(declaring),
+                        index.function_overrides(declaring),
+                    )
+                },
+                |(_, properties, functions)| (properties.as_slice(), functions.as_slice()),
+            );
+        match (&accessor.name, accessor.function, accessor.target) {
+            (InheritedMemberName::Function(_), Some(target), _) => functions
+                .iter()
+                .filter(|edge| edge.implementation == target)
+                .map(|edge| edge.declared_result.get())
+                .collect(),
+            (InheritedMemberName::PropertyGetter(_), _, Some(target)) => properties
+                .iter()
+                .filter(|edge| edge.implementation == target)
+                .map(|edge| edge.declared_type.get())
+                .collect(),
+            _ => Box::default(),
+        }
+    }
 }
 
 /// The interface defaults `plan.classifier` inherits without overriding, in closure order.
@@ -53,12 +111,7 @@ pub(super) fn inherited_defaults(
     if closure.is_empty() {
         return Vec::new();
     }
-    let applied = |classifier: TypeName| {
-        plan.hierarchy
-            .iter()
-            .find(|entry| actualized(source, entry.classifier) == classifier)
-            .map_or_else(|| Ty::obj_name(classifier), |entry| entry.applied.get())
-    };
+    let applied = |classifier: TypeName| plan.applied(source, classifier);
     // The classifier's own declarations occupy their slots first.
     let mut selected = Vec::new();
     if let Some(own) = source.classifier(owner) {
@@ -189,6 +242,7 @@ pub(super) fn inherited_defaults(
                     )
                 })
                 .collect::<Vec<_>>();
+            let collection_barrier = collection_barrier(index, source, plan, interface, &slot);
             selected.push(slot);
             let dispatch_interface = ancestors
                 .iter()
@@ -211,6 +265,7 @@ pub(super) fn inherited_defaults(
                     applied_parameters,
                     applied_result,
                 );
+                let overridden_results = plan.overridden_results(index, interface, &accessor);
                 defaults.push((
                     !in_superclass_scope,
                     ResolvedInheritedDefault {
@@ -223,6 +278,8 @@ pub(super) fn inherited_defaults(
                         parameters: accessor.parameters,
                         parameter_identities: accessor.parameter_identities,
                         result: accessor.result,
+                        overridden_results,
+                        collection_barrier,
                         applied_parameters,
                         applied_result,
                         type_parameters: accessor.type_parameters,
@@ -237,6 +294,31 @@ pub(super) fn inherited_defaults(
     // The sort is stable: each group keeps its closure order.
     defaults.sort_by_key(|(after_superclass_scope, _)| *after_superclass_scope);
     defaults.into_iter().map(|(_, default)| default).collect()
+}
+
+/// The type-safe role `slot`, declared by `declaring`, takes from the collection declaration it
+/// overrides: the first one an interface of `declaring`'s closure declares for the same slot.
+fn collection_barrier(
+    index: &ResolvedModuleIndex,
+    source: &dyn SymbolSource,
+    plan: &ClassifierPlan<'_>,
+    declaring: TypeName,
+    slot: &Slot,
+) -> Option<crate::libraries::CollectionBarrier> {
+    if !matches!(slot, Slot::Function(_)) {
+        return None;
+    }
+    sorted_closure(source, &[declaring])
+        .into_iter()
+        .flat_map(|interface| {
+            interface_surface(index, source, interface, plan.applied(source, interface))
+        })
+        .find_map(|member| match &member.slot {
+            Slot::Function(function) if slot.same_slot(source, &member.slot) => {
+                function.callable.collection_barrier
+            }
+            _ => None,
+        })
 }
 
 /// Resolve metadata inheritance in the superclass's existing semantic member scope, independently
@@ -452,7 +534,7 @@ impl Slot {
             )],
             Slot::Property(property) => std::iter::once(&property.getter)
                 .chain(property.setter.as_deref())
-                .map(|accessor| (accessor.params.clone().into_boxed_slice(), accessor.ret))
+                .map(|accessor| (accessor.params.as_slice().into(), accessor.ret))
                 .collect(),
         }
     }
@@ -1007,7 +1089,7 @@ fn dependency_function(
             .external_identity
             .map(crate::fir::ResolvedFunctionOverrideTarget::External),
         target: None,
-        parameters: callable.params.clone().into_boxed_slice(),
+        parameters: callable.params.as_slice().into(),
         parameter_identities: function
             .call_sig
             .physical_parameter_identities(
@@ -1064,7 +1146,7 @@ fn dependency_accessor(
         target: callable
             .external_identity
             .map(crate::fir::ResolvedPropertyOverrideTarget::External),
-        parameters: callable.params.clone().into_boxed_slice(),
+        parameters: callable.params.as_slice().into(),
         parameter_identities: identities.into_boxed_slice(),
         result: callable.ret,
         type_parameters,

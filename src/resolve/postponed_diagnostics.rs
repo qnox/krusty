@@ -17,6 +17,9 @@ pub(super) struct PostponedDiagnostics {
     entries: Vec<(ExprId, Vec<Diagnostic>)>,
     captured: crate::fx_hash::HashSet<ExprId>,
     open_types: Vec<(ExprId, OpenPostponedType)>,
+    /// Calls seen with a receiver still typed by a builder variable. A later recheck reads the
+    /// variable's solution, but kotlinc completes such a call with the builder, not on its own.
+    pub(super) builder_receiver_calls: std::cell::RefCell<crate::fx_hash::HashSet<ExprId>>,
 }
 
 impl PostponedDiagnostics {
