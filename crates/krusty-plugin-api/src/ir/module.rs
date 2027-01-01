@@ -103,7 +103,28 @@ pub struct AnnotationIr {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnnotationArgumentIr {
     pub name: String,
-    pub value: ExpressionIr,
+    pub value: AnnotationValueIr,
+}
+
+/// An annotation argument, or an element of an array one, with the offsets of its expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationValueIr {
+    pub span: Span,
+    pub kind: AnnotationValueKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnnotationValueKind {
+    Constant(Constant),
+    /// A class literal, `T::class`, with the class type it names.
+    Class(TypeIdentity),
+    EnumEntry {
+        class: ClassName,
+        entry: String,
+    },
+    Annotation(AnnotationIr),
+    /// An array or vararg argument. The annotation's parameter says the element type.
+    Array(Vec<AnnotationValueIr>),
 }
 
 /// A primary constructor: it calls `Any`'s and runs the class's initializers.

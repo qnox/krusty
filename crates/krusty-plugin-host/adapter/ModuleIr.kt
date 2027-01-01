@@ -25,6 +25,13 @@ import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrVariable
+import org.jetbrains.kotlin.ir.expressions.impl.IrClassReferenceImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrGetEnumValueImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrVarargImpl
+import org.jetbrains.kotlin.ir.declarations.IrEnumEntry
+import org.jetbrains.kotlin.ir.util.getArrayElementType
+import org.jetbrains.kotlin.ir.types.typeWith
+import org.jetbrains.kotlin.ir.util.render
 import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.expressions.impl.IrAnnotationImpl
 import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
@@ -1096,14 +1103,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     /** An annotation: the call of its class's one constructor with the arguments it names. */
     private fun DataInputStream.readAnnotation(start: Int, end: Int): () -> IrAnnotation {
         val name = readClassName()
-        val arguments = readList {
-            val parameter = readString()
-            val argumentStart = readInt()
-            val argumentEnd = readInt()
-            val kind = readByte().toInt()
-            if (kind != 0) throw Refused("an annotation argument of expression kind $kind")
-            parameter to readConstant(argumentStart, argumentEnd)
-        }
+        val arguments = readList { readString() to readAnnotationValue() }
         return {
             val annotationClass = ir.pluginContext.referenceClass(name.classId)
                 ?: throw Refused("the annotation $name names no class on the session's classpath")
@@ -1113,9 +1113,57 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             for ((parameter, value) in arguments) {
                 val index = symbol.owner.parameters.indexOfFirst { it.name.asString() == parameter }
                 if (index < 0) throw Refused("the annotation $name has no parameter $parameter")
-                call.arguments[index] = value(null)
+                val declared = symbol.owner.parameters[index]
+                call.arguments[index] = value(declared.type, declared.varargElementType)
             }
             call
+        }
+    }
+
+    /**
+     * An annotation argument, built once the parameter or array that takes it gives its type, and
+     * its element type when it is a vararg.
+     */
+    private fun DataInputStream.readAnnotationValue(): (IrType, IrType?) -> IrExpression {
+        val start = readInt()
+        val end = readInt()
+        return when (val kind = readByte().toInt()) {
+            0 -> {
+                val constant = readConstant(start, end)
+                return { _, _ -> constant(null) }
+            }
+            1 -> {
+                val named = readTypeNode()
+                return { _, _ ->
+                    val type = named(null)
+                    val classifier = type.classOrNull ?: throw Refused("a class literal of ${type.render()}")
+                    IrClassReferenceImpl(start, end, builtIns.kClassClass.typeWith(type), classifier, type)
+                }
+            }
+            2 -> {
+                val name = readClassName()
+                val entry = readString()
+                return { _, _ ->
+                    val enum = ir.pluginContext.referenceClass(name.classId)
+                        ?: throw Refused("the enum $name names no class on the session's classpath")
+                    val symbol = enum.owner.declarations.filterIsInstance<IrEnumEntry>()
+                        .singleOrNull { it.name.asString() == entry }?.symbol
+                        ?: throw Refused("the enum $name has no entry $entry")
+                    IrGetEnumValueImpl(start, end, enum.defaultType, symbol)
+                }
+            }
+            3 -> {
+                val annotation = readAnnotation(start, end)
+                return { _, _ -> annotation() }
+            }
+            4 -> {
+                val elements = readList { readAnnotationValue() }
+                return { type, varargElement ->
+                    val element = varargElement ?: type.getArrayElementType(builtIns)
+                    IrVarargImpl(start, end, type, element, elements.map { it(element, null) })
+                }
+            }
+            else -> throw Refused("an annotation argument of kind $kind")
         }
     }
 
