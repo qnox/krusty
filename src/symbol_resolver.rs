@@ -52,7 +52,6 @@ pub use member_property_selection::{SelectedMemberProperty, ShadowingKotlinPrope
 pub(crate) mod member_specialization;
 mod overload_selection;
 pub(super) use overload_selection::parameter_at_least_as_specific;
-pub(crate) use overload_selection::select_by_priority_tier;
 pub(crate) mod postponed_lambda_selection;
 mod property_candidates;
 mod property_references;
@@ -152,8 +151,8 @@ use member_specialization::{
 use overload_selection::fun_return_compatible;
 pub(crate) use overload_selection::{
     best_by_args, callable_tower_rank, extension_tower_rank, generic_call_admission, hides_members,
-    site_tower_rank, tower_receiver_rank, CallAdmission, CandidateSelectionWithTies,
-    ReceiverFunctionSelection, SelectedReceiverFunction,
+    select_by_priority_tier, site_tower_rank, tower_receiver_rank, CallAdmission,
+    CandidateSelectionWithTies, ReceiverFunctionSelection, SelectedReceiverFunction,
 };
 use overload_selection::{
     generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
