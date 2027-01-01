@@ -313,6 +313,14 @@ pub(crate) fn local_function_in_inline() -> NamedMessage {
     }
 }
 
+/// `NOT_YET_SUPPORTED_IN_INLINE` for a class declared inside an `inline` body.
+pub(crate) fn local_class_in_inline() -> NamedMessage {
+    NamedMessage {
+        name: names::NOT_YET_SUPPORTED_IN_INLINE,
+        message: "Local classes are not yet supported in inline functions.".to_owned(),
+    }
+}
+
 /// `INAPPLICABLE_JVM_FIELD`. Kotlin 2.5 quotes annotation names and rewords some reasons.
 pub(crate) fn inapplicable_jvm_field(
     reference: ReferenceProfile,
@@ -431,6 +439,14 @@ pub fn unresolved_reference(name: &str) -> NamedMessage {
         name: names::UNRESOLVED_REFERENCE,
         message: format!("Unresolved reference '{name}'."),
     }
+}
+
+/// The name an `UNRESOLVED_REFERENCE` message reports, the inverse of [`unresolved_reference`] and
+/// [`unresolved_reference_on`], which format it. kotlinc's rendering of the error type such a
+/// reference leaves behind (`??? (Unresolved name: x)`) names it.
+pub(crate) fn unresolved_reference_subject(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("Unresolved reference '")?;
+    rest.split_once('\'').map(|(name, _)| name)
 }
 
 /// The report for a type reference whose `segment` bound to no classifier: the `_` placeholder is

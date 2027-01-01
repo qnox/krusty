@@ -158,15 +158,23 @@ impl Checker<'_> {
             }
         }
 
-        let mut result = body_ty;
+        let written_types = std::iter::once((body, body_ty))
+            .chain(
+                checked_catches
+                    .iter()
+                    .map(|checked| (checked.body, checked.ty)),
+            )
+            .collect::<Vec<_>>();
+        let facets = self.branch_join_facets(scope, &written_types);
+        let mut result = facets[0];
         let mut branch_types = vec![(body, body_ty)];
         let mut exits = vec![body_exit];
         let mut all_exit_writes = TryBodyWrites::default();
-        for checked in checked_catches {
-            let ht = checked.ty;
+        for (checked, &facet) in checked_catches.into_iter().zip(&facets[1..]) {
+            let ht = facet;
             all_exit_writes.extend(checked.writes);
             exits.push(checked.exit);
-            branch_types.push((checked.body, ht));
+            branch_types.push((checked.body, checked.ty));
             // In VALUE position, REFERENCE branches use the same full join as other conditional
             // expressions: `try { x } catch { null }` is `T?`, and different reference classes
             // join to `Any`. Two primitive branches deliberately do not take it: an integer
@@ -195,10 +203,14 @@ impl Checker<'_> {
             &branch_types,
             result,
         );
-        let joined = result;
-        let result = self.try_result_under_expectation(e, wanted, result);
-        if result != joined {
-            self.record_widened_try_flow_type(e, joined);
+        if wanted.value_required {
+            result = conditional_branch::declared_conditional_result(
+                self,
+                e,
+                fixed,
+                result,
+                conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+            );
         }
         let result = self.complete_conditional_branches(
             scope,
@@ -213,7 +225,7 @@ impl Checker<'_> {
             result,
             false,
         );
-        self.publish_conditional_intersection(e, branch_types.iter().copied(), result);
+        self.publish_conditional_intersection(scope, e, branch_types.iter().copied(), result);
         self.publish_joined_local_flow(scope, &locals, &entry_reads, &exits);
         let normal_continuation = scope.flow_snapshot();
         all_exit_writes.extend(written);
@@ -240,89 +252,6 @@ impl Checker<'_> {
             }
         }
         self.set(e, result)
-    }
-
-    /// kotlinc types a `try` in value position as the type it is expected to have when every
-    /// branch fits it: each branch is then converted to that type, which a narrower joined type
-    /// (`MutableResponse<T>` for an expected `Response<Any>`) would not do.
-    fn try_result_under_expectation(&self, e: ExprId, wanted: Wanted, joined: Ty) -> Ty {
-        if !self.try_takes_declared_expectation(e) {
-            return joined;
-        }
-        let Some(expected) = wanted.expected.filter(|expected| {
-            wanted.value_required
-                && !expected.is_nullable()
-                && expected.is_reference()
-                && expected.obj_internal().is_some()
-                && !expected.contains_error()
-        }) else {
-            return joined;
-        };
-        // A flexible join keeps its platform mark so the expectation can still report it.
-        let reference = joined.is_reference()
-            && !joined.is_nullable()
-            && !joined.contains_error()
-            && !matches!(joined.kind(), crate::types::TyKind::PlatformNullable(_));
-        let narrower = joined.obj_internal().is_some() && joined != expected;
-        let fits =
-            crate::assignable::is_subtype(&crate::assignable::TyCtx::new(), self, joined, expected);
-        if reference && narrower && fits {
-            expected
-        } else {
-            joined
-        }
-    }
-
-    /// Whether `e` receives a genuinely declared expectation rather than a call-argument
-    /// expectation or an inferred lambda's upper bound.
-    fn try_takes_declared_expectation(&self, e: ExprId) -> bool {
-        let mut frames = self.expectation_frames.iter().rev();
-        let Some(first) = frames.next() else {
-            return false;
-        };
-        if first.expression() != e {
-            return false;
-        }
-        let mut current = e;
-        let mut declared_root = first.is_declared().then_some(e);
-        if declared_root.is_none() {
-            for parent in frames.by_ref() {
-                if !matches!(
-                    self.file.expr(parent.expression()),
-                    crate::ast::Expr::Elvis { rhs, .. } if *rhs == current
-                ) {
-                    return false;
-                }
-                current = parent.expression();
-                if parent.is_declared() {
-                    declared_root = Some(current);
-                    break;
-                }
-            }
-        }
-        let Some(mut root) = declared_root else {
-            return false;
-        };
-        if self.lambda_returns.inferred_expression_body_expr() == Some(root) {
-            return false;
-        }
-        if let Some((_, body, super::lambda_returns::LambdaResultConstraint::Bounded(_))) =
-            self.lambda_returns.active_result()
-        {
-            for parent in frames {
-                if !matches!(
-                    self.file.expr(parent.expression()),
-                    crate::ast::Expr::Block { trailing, .. } if *trailing == Some(root)
-                ) {
-                    break;
-                }
-                root = parent.expression();
-            }
-            if root == body {
-                return false;
-            }
-        }
-        true
     }
 
     /// The type a catch clause binds, reporting a parameter that is not a non-null `Throwable`.
