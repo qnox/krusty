@@ -362,7 +362,7 @@ impl JvmLibraries {
                 };
                 let constant = constant.map(|constant| LibraryConst { ty, ..constant });
                 let guarded_read = !ci.meta.is_present()
-                    && java_field_read_is_guarded(ty, f.access, constant.is_some());
+                    && java_field_read_is_guarded(ty, &f.descriptor, f.access, constant.is_some());
                 let mut field = JvmStaticField {
                     external_identity: None,
                     owner: cur,
