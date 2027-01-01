@@ -93,6 +93,7 @@ use field_nullability::{
     declared_field_annotation, declared_property_annotation, declared_static_annotation,
     field_nullability_kind, is_nonnull_reference_field, nullability_annotation,
 };
+mod discarded_value_lines;
 mod discarding;
 use discarding::discard;
 mod diverging_value_type;

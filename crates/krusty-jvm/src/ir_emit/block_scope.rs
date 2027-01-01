@@ -162,6 +162,9 @@ impl Emitter<'_> {
                     .push_lambda_frame(frame_depth, body);
                 frame_depth
             });
+        // What an inlined lambda body drops is not dropped by the block that calls it.
+        let outer_dropped =
+            lambda_body_frame.map(|_| self.operand_lines.discarded_values.enter_initializer());
         let EmittedBlock {
             discard_after_close,
             retains_postfix_temporary,
@@ -173,6 +176,9 @@ impl Emitter<'_> {
             close_discarded_provider_frame,
             discard_after_scope,
         } = self.emit_open_block_with_frame_body(input, terminal_target, entry, code);
+        if let Some(outer) = outer_dropped {
+            self.operand_lines.discarded_values.restore(outer);
+        }
         let mut discard_after_frame = discard_after_frame;
         if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
             // The guard restores the caller's line after the copied selector discards its result.
@@ -371,6 +377,7 @@ impl Emitter<'_> {
                 // The lambda-frame line owns any caller-stack stores that FixStack inserts at the
                 // opening marker. Emit the line first so those stores, not only the marker local
                 // that follows them, start the mapped inline interval.
+                self.mark_dropped_chain_start(statement, code);
                 self.mark_statement_line(statement, code);
                 // An inlined lambda's body is its own codegen in kotlinc, outside the condition its
                 // call stands in; the call's own mark after the body keeps the caller's state.
@@ -403,7 +410,7 @@ impl Emitter<'_> {
                 self.operand_lines.binds_external_operand = enclosing_operands.is_some()
                     && !lambda_frame_open
                     && self.feeds_lambda_receiver(&stmts[index..], value);
-                self.emit(statement, code);
+                self.emit_safe_call_statement(statement, code);
                 self.operand_lines.binds_external_operand = false;
                 if self.discarding_diverges(statement) {
                     self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
@@ -1878,6 +1885,7 @@ impl Emitter<'_> {
             self.open_parameterless_lambda(&stmts[..index], statement, code);
             // FixStack replaces the opening marker with the saved caller stack. Keep that
             // generated store inside the lambda frame's mapped line interval.
+            self.mark_dropped_chain_start(statement, code);
             self.mark_statement_line(statement, code);
             // A statement that states its own line before its operands (a safe call, an
             // intrinsic call) keeps that entry where an operand marks another line.
@@ -1928,7 +1936,7 @@ impl Emitter<'_> {
             self.operand_lines.binds_external_operand = enclosing_operands.is_some()
                 && !lambda_frame_open
                 && self.feeds_lambda_receiver(&stmts[index..], value);
-            self.emit(statement, code);
+            self.emit_safe_call_statement(statement, code);
             self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
                 self.record_dead_lambda_locals(&stmts[index + 1..], value, code);

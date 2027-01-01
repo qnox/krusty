@@ -1,6 +1,6 @@
 //! JVM layout for safe-call guards and chains.
 
-use super::{when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Label, Ty};
+use super::{slot_words, when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Label, Ty};
 use krusty::fx_hash::{HashMap, HashSet};
 
 /// Folded safe-call chain state tracked across one method body.
@@ -163,6 +163,43 @@ impl Emitter<'_> {
             });
         }
         false
+    }
+
+    /// A safe call is dropped as one value, coerced to `Unit` where the statement starts. That
+    /// coercion is what the check of an enclosing block's result takes its line from, after
+    /// whatever the chain's own selectors dropped inside it.
+    pub(super) fn note_dropped_safe_call(&mut self, expression: u32, statement: Option<u32>) {
+        if self.ir.safe_calls.contains(&expression) && slot_words(self.value_ty(expression)) > 0 {
+            let line = statement.or_else(|| self.ir.start_line(expression));
+            self.note_dropped_value(expression, line);
+        }
+    }
+
+    /// A dropped chain written over several lines starts on the line a chain read for its value
+    /// does, ahead of the line its statement restates before the operands. `statement` may be the
+    /// `Unit` block the drop is lowered to.
+    pub(super) fn mark_dropped_chain_start(&mut self, statement: u32, code: &mut CodeBuilder) {
+        let dropped = match self.ir.expr(statement) {
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if matches!(self.ir.expr(*value), IrExpr::UnitInstance) => match stmts.as_slice() {
+                [only] => *only,
+                _ => statement,
+            },
+            _ => statement,
+        };
+        if self.ir.safe_calls.contains(&dropped) {
+            self.mark_value_entry_lines(dropped, code);
+        }
+    }
+
+    /// Emit a safe call a block runs as a statement, whose value is dropped.
+    pub(super) fn emit_safe_call_statement(&mut self, statement: u32, code: &mut CodeBuilder) {
+        // The line the statement starts on, recorded just before it is emitted.
+        let line = self.statement_line;
+        self.emit(statement, code);
+        self.note_dropped_safe_call(statement, line);
     }
 
     /// Emit a discarded safe call. A nullable scalar can survive to the branch join before

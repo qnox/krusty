@@ -24,6 +24,11 @@ pub struct IrNodeTypes {
     /// the declarations it overrides (`ArrayList<Int>.get`). The checker decides it; a target maps
     /// it to its representation. A copy of the node keeps it.
     pub enhanced: bool,
+    /// The node reads a binding narrowed by a smart cast that its consumer takes unnarrowed.
+    /// kotlinc's implicit-not-null lowering repositions its shared builder at every type operator
+    /// it visits inside a checked value, so the check of such a value reads at this node's line.
+    /// A copy of the node keeps it.
+    pub smart_cast_read: bool,
 }
 
 /// The types of every expression node, by [`ExprId`].
@@ -78,9 +83,11 @@ impl InheritedFacts for IrNodeTypeColumn {
             logical,
             physical,
             enhanced,
+            smart_cast_read,
         } = self.get(source);
         let copy = self.get_mut(target);
         copy.enhanced |= enhanced;
+        copy.smart_cast_read |= smart_cast_read;
         if logical.is_some() {
             copy.logical = logical;
         }
@@ -140,6 +147,15 @@ impl IrFile {
 
     pub fn mark_enhanced_value(&mut self, expression: ExprId) {
         self.types.get_mut(expression).enhanced = true;
+    }
+
+    /// Whether `expression` is a smart-cast read its consumer takes unnarrowed.
+    pub fn is_smart_cast_read(&self, expression: ExprId) -> bool {
+        self.types.get(expression).smart_cast_read
+    }
+
+    pub fn mark_smart_cast_read(&mut self, expression: ExprId) {
+        self.types.get_mut(expression).smart_cast_read = true;
     }
 
     pub fn set_logical_type(&mut self, expression: ExprId, ty: Ty) {

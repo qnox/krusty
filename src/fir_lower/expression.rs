@@ -235,6 +235,9 @@ impl BodyLowering<'_> {
                         self.ir.binding_read_stability.insert(read, stability);
                     }
                     self.record_crossinline_read(read, self.crossinline_parameter_slot(*value));
+                    if self.body.is_smart_cast_read(expression_id) {
+                        self.ir.mark_smart_cast_read(read);
+                    }
                     read
                 }
             }

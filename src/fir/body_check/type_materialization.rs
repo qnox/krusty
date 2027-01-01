@@ -489,6 +489,13 @@ impl BodyFirChecker<'_> {
             .get(&source)
             .copied()
             .unwrap_or_else(|| self.info.semantic_ty(source));
+        let flow = self.info.semantic_ty(source);
+        if !flow.mentions_error()
+            && flow.non_null() != Ty::Nothing
+            && flow.without_enhanced_spelling() != declared_ty.get().without_enhanced_spelling()
+        {
+            self.body.mark_smart_cast_read(value);
+        }
         let result_ty = if semantic.mentions_error()
             || semantic.without_enhanced_spelling() == declared_ty.get().without_enhanced_spelling()
         {
