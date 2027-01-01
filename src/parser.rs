@@ -14,6 +14,7 @@ use crate::types::Visibility;
 
 mod annotation_classes;
 mod annotation_values;
+mod anonymous_classes;
 mod anonymous_functions;
 mod class_recovery;
 pub(crate) mod comment_binding;
@@ -46,6 +47,7 @@ mod qualified_type_arguments;
 mod qualified_type_name;
 mod return_labels;
 mod scripts;
+mod statement_separators;
 mod statements;
 mod superclass_references;
 mod syntax_features;
@@ -324,9 +326,7 @@ fn hoist_local_classes(file: &mut File) {
                         );
                     }
                 }
-                // An enum entry's anonymous subclass is a real lexical classifier scope even though
-                // it has no standalone `Decl`. Preserve both its naming path and its exact classifier
-                // owner so a hoisted local class can see entry-local nested declarations.
+                // An entry's arguments are evaluated on its body classifier's lexical scope.
                 for entry in &c.enum_entries {
                     let entry_scope = format!("{}.{}", c.name, entry.name);
                     for expression in entry.args.iter().copied() {
@@ -338,52 +338,6 @@ fn hoist_local_classes(file: &mut File) {
                             Some(declaration),
                             &mut owners,
                         );
-                    }
-                    for method in &entry.methods {
-                        for default in method
-                            .params
-                            .iter()
-                            .filter_map(|parameter| parameter.default)
-                        {
-                            record(
-                                file,
-                                &FunBody::Expr(default),
-                                format!("{entry_scope}.{}", method.name),
-                                Some(entry_scope.clone()),
-                                Some(declaration),
-                                &mut owners,
-                            );
-                        }
-                        record(
-                            file,
-                            &method.body,
-                            format!("{entry_scope}.{}", method.name),
-                            Some(entry_scope.clone()),
-                            Some(declaration),
-                            &mut owners,
-                        );
-                    }
-                    for property in &entry.props {
-                        record_property(
-                            file,
-                            property,
-                            entry_scope.clone(),
-                            Some(entry_scope.clone()),
-                            Some(declaration),
-                            &mut owners,
-                        );
-                    }
-                    for step in &entry.init_order {
-                        if let crate::ast::ClassInit::Block(body) = step {
-                            record(
-                                file,
-                                &FunBody::Block(*body),
-                                entry_scope.clone(),
-                                Some(entry_scope.clone()),
-                                Some(declaration),
-                                &mut owners,
-                            );
-                        }
                     }
                 }
             }
@@ -583,6 +537,9 @@ struct Parser<'a> {
     /// direct, ordinary-expression args are kept (array/nested-annotation args record an empty vec), which
     /// is all an extension reading a value annotation (`@SerialName("x")`) needs.
     pending_annotation_args: Vec<Vec<ExprId>>,
+    /// The token index where each annotation or following modifier ends, to the `@` that opened
+    /// the modifier list it belongs to.
+    annotation_list_ends: crate::fx_hash::HashMap<usize, u32>,
     /// Context parameters parsed at a declaration prefix (`context(a: A)`), consumed by the next
     /// `parse_fun` (mirrors `pending_annotations`). Cleared when taken.
     pending_context_params: Vec<Param>,
@@ -737,6 +694,7 @@ impl<'a> Parser<'a> {
             lexical_type_parameters: LexicalTypeParameters::default(),
             pending_annotations: Vec::new(),
             pending_annotation_args: Vec::new(),
+            annotation_list_ends: Default::default(),
             pending_context_params: Vec::new(),
             in_expect_classifier: false,
             pending_context_span: None,
@@ -862,31 +820,6 @@ impl<'a> Parser<'a> {
         } else {
             self.report_missing_token(what);
             false
-        }
-    }
-    /// True when the current token is an explicit `;`. Used to detect an EMPTY loop body
-    /// (`while (c);`), which must not swallow the following statement as the body.
-    fn at_semicolon(&self) -> bool {
-        self.at(TokenKind::Semicolon)
-    }
-    /// Parse a loop body after the header's closing `)`. An explicit `;` is an EMPTY body (`while (c);`,
-    /// `for (…);`) — consumed here so the following statement is NOT mistaken for the body; otherwise the
-    /// body is the next statement/expression (possibly on the next line, so plain line breaks are skipped
-    /// first). `parse_branch` handles a bare statement body (`while (c) i++`), not just an expression.
-    fn parse_loop_body(&mut self) -> ExprId {
-        if self.at_semicolon() {
-            let sp = self.tok().span;
-            self.bump();
-            self.file.add_expr(
-                Expr::Block {
-                    stmts: Vec::new(),
-                    trailing: None,
-                },
-                sp,
-            )
-        } else {
-            self.skip_semicolons();
-            self.parse_branch(false)
         }
     }
     // ---- file / decls ----
@@ -1587,7 +1520,9 @@ impl<'a> Parser<'a> {
     fn parse_accessor_body(&mut self) -> FunBody {
         if self.eat(TokenKind::Eq) {
             self.skip_semicolons();
-            FunBody::Expr(self.parse_expr())
+            let expression = self.parse_expr();
+            self.eat(TokenKind::Semicolon);
+            FunBody::Expr(expression)
         } else if self.at(TokenKind::LBrace) {
             FunBody::Block(self.parse_block_expr(false))
         } else {
@@ -1815,7 +1750,7 @@ impl<'a> Parser<'a> {
             params = merged;
         }
         let ret = if self.eat(TokenKind::Colon) {
-            Some(self.parse_type())
+            Some(self.parse_declared_type())
         } else {
             None
         };
@@ -1831,7 +1766,10 @@ impl<'a> Parser<'a> {
         self.skip_semicolons();
         let body = if self.eat(TokenKind::Eq) {
             self.skip_semicolons();
-            FunBody::Expr(self.parse_expr())
+            let expression = self.parse_expr();
+            // kotlinc's function body takes the `;` that ends it.
+            self.eat(TokenKind::Semicolon);
+            FunBody::Expr(expression)
         } else if self.at(TokenKind::LBrace) {
             FunBody::Block(self.parse_block_expr(false))
         } else {
@@ -2137,7 +2075,7 @@ impl<'a> Parser<'a> {
         // one. Other classifier kinds ignore an inapplicable `inner` modifier rather than acquiring
         // class-only capture metadata.
         if is_inner && supports_inner && enclosing_instance_exists {
-            nested.inner_of = Some(outer.to_string());
+            self.attach_inner_class(&mut nested, outer);
         }
         self.register_hoisted_nested_classifier(outer, start, nested, modifiers);
         true
@@ -2443,10 +2381,10 @@ impl<'a> Parser<'a> {
                             // implicitly open when it has a default body. Publish that language
                             // modality in the declaration itself so every later phase—including
                             // dependency metadata—observes the same override semantics.
-                            f.flags = f
-                                .flags
-                                .with_is_open(true)
-                                .with_is_abstract(matches!(f.body, crate::ast::FunBody::None));
+                            f.flags = f.flags.with_is_open(true).with_is_abstract(
+                                matches!(f.body, crate::ast::FunBody::None)
+                                    && !self.is_expect_member_written_open(&imods),
+                            );
                         }
                         methods.push(f);
                     }
@@ -2462,7 +2400,7 @@ impl<'a> Parser<'a> {
                         );
                         Self::mark_inline_accessors(&mut p, &imods);
                         if p.init.is_none() && p.getter.is_none() {
-                            p.is_abstract = true;
+                            p.is_abstract = !self.is_expect_member_written_open(&imods);
                         }
                         p.visibility = visibility_of(&imods);
                         p.has_visibility_modifier = has_visibility_modifier(&imods);
@@ -2614,52 +2552,21 @@ impl<'a> Parser<'a> {
         let hoisted_from = self.file.decls.len();
         let (methods, body_props, init_order, type_aliases) = self.parse_object_body(&name);
         let end = self.t[self.i.saturating_sub(1)].span;
-        let synth = ClassDecl {
-            primary_ctor_modifiers: PrimaryConstructorModifiers::default(),
-            name: name.clone(),
-            name_span: span,
-            visibility: Visibility::Public,
-            annotations: Vec::new(),
-            annotation_args: Vec::new(),
-            type_parameters: crate::ast::ClassTypeParameters::default(),
-            context_params: Vec::new(),
-            rejected_context: None,
-            lexical_type_parameter_captures: self.current_lexical_type_params(),
-            props: Vec::new(),
-            methods,
-            companion: None,
-            body_props,
-            init_order,
-            is_data: false,
-            is_value: false,
-            value_modifier_span: None,
-            primary_constructor_parameters_span: None,
-            primary_constructor_signature_span: None,
-            kind: ClassKind::Class,
-            singleton: false,
-            enum_entries: Vec::new(),
-            is_fun_interface: false,
-            is_external: false,
-            modality: crate::ast::Modality::Final,
-            final_modifier: false,
-            inner_of: None,
-            supertypes,
-            interface_delegations,
-            base_class,
-            base_class_span,
-            base_type_args,
-            base_args,
-            secondary_ctors: Vec::new(),
-            type_aliases,
-            primary_ctor_annotations: Some(Vec::new()),
-            primary_ctor_annotation_args: Vec::new(),
-            span: Span::new(span.lo, end.hi),
-            primary_ctor_lines: PrimaryCtorLines::default(),
-            companion_block_members: Vec::new(),
-            decl_line: 0,
-            decl_start_line: 0,
-            decl_end_line: 0,
-        };
+        let synth = anonymous_classes::anonymous_class(
+            anonymous_classes::AnonymousClass {
+                name: name.clone(),
+                name_span: span,
+                span: Span::new(span.lo, end.hi),
+                supertypes,
+                interface_delegations,
+                base_class,
+                base_class_span,
+                base_type_args,
+                base_args,
+                lexical_type_parameter_captures: self.current_lexical_type_params(),
+            },
+            (methods, body_props, init_order, type_aliases),
+        );
         let did = self.file.add_decl(Decl::Class(synth));
         self.file.decls.push(did);
         let callee = self.file.add_expr(Expr::Name(name), span);
@@ -3507,7 +3414,7 @@ mod tests {
         );
         assert_eq!(
             anonymous_object_type_parameters(
-                "fun <T> build(): Any { class T; fun <T> nested(): Any = object {}; return nested<String>() }"
+                "fun <T> build(): Any { class T; fun <T> nested(): Any = object {}\n return nested<String>() }"
             ),
             vec!["T"]
         );

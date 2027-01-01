@@ -518,23 +518,26 @@ impl Emitter<'_> {
         if let Some(erased) = self.erased_dispatch_receiver(receiver) {
             ops[0] = erased;
         }
-        // A member the JVM names on `java/lang/Object` takes its receiver in an `Object` slot,
-        // which a smart cast is never materialized for.
-        let smart_cast = matches!(
-            self.ir.expr(ops[0]),
-            krusty::ir::IrExpr::TypeOp {
-                flow_proven: true,
-                ..
-            }
-        );
-        let leading = usize::from(!(smart_cast && owner == "java/lang/Object"));
-        let ops = self.slot_operands(
-            &ops,
+        // An `Object` member (`hashCode`, `toString`) takes any reference as its receiver, so a
+        // smart cast of that receiver writes no cast. A receiver the declaration itself narrows,
+        // such as an enhanced Java result, keeps its cast.
+        let smart_cast_object_receiver = owner_ty == Ty::obj("java/lang/Object")
+            && matches!(
+                self.ir.expr(ops[0]),
+                IrExpr::TypeOp {
+                    flow_proven: true,
+                    ..
+                }
+            );
+        let kept = if smart_cast_object_receiver {
+            KeptSmartCasts::None
+        } else {
             KeptSmartCasts::CallReceivers {
                 call: call_expression,
-                leading,
-            },
-        );
+                leading: 1,
+            }
+        };
+        let ops = self.slot_operands(&ops, kept);
         let ops = self.boxed_scalar_arguments(&ops, 1);
         let mut index = 0usize;
         self.emit_operands_at_slots(None, &ops, &physical, code, |this, source, code| {

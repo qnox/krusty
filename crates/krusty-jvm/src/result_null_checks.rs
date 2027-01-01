@@ -254,7 +254,7 @@ fn materialize_unnamed_checks_before_result_coercion(ir: &mut IrFile) {
                     arg: yielded,
                     type_operand: yielded_type,
                     ..
-                } if yielded_type == type_operand => {
+                } if yielded_type.non_null() == type_operand.non_null() => {
                     let IrExpr::GetValue(yielded_value) = ir.exprs.get(*yielded as usize)? else {
                         return None;
                     };

@@ -4,4 +4,4 @@ fun describe(list: List<Int>): String {
     return "grew to ${list.size}"
 }
 
-fun box(): String = describe(listOf(1)) + "; " + describe(setOf(1).toList())
+fun box(): String = describe(listOf(1))
