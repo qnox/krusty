@@ -98,6 +98,11 @@ impl<'s> Linker<'_, 's> {
             args: operands,
         });
         ir.set_logical_type(call, ret);
+        // A suspend member's forwarder suspends at the call, whose source result is the member's.
+        if matches!(&linked.callee, Callee::External { target, .. } if self.is_suspend_callable(*target))
+        {
+            ir.suspend_calls.insert(call, ret);
+        }
         // A body returns its result explicitly; a `Unit` one ends after the call.
         let last = match ret {
             Ty::Unit => call,

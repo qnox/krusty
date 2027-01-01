@@ -66,6 +66,9 @@ impl PreparedProperty {
 
 struct PreparedField {
     flags: u64,
+    /// The type of a delegated property's `$delegate` field, which holds the delegate; `None` for
+    /// a backing field, which has the property's type.
+    delegate: Option<Ty>,
     /// The applications of annotations the field's declaration states.
     annotations: Vec<super::annotation_ir::PreparedAnnotation>,
     initializer: FieldInitializer,
@@ -212,11 +215,61 @@ pub(super) fn default_property(
         ty,
         field: Some(PreparedField {
             flags: (1 << 1) | ((1 - is_var) << 4) | static_field,
+            delegate: None,
             annotations: Vec::new(),
             initializer,
         }),
         getter,
         setter,
+        source_order,
+        annotations: Vec::new(),
+    }
+}
+
+/// A member `val` delegated to the value `initializer` computes, of type `delegate`, and read
+/// through `getter`, which asks the delegate for the value.
+pub(super) struct DelegatedProperty<'a> {
+    pub(super) signature: KlibPublicIdSignature,
+    pub(super) name: &'a str,
+    pub(super) visibility: Visibility,
+    /// Kotlin IR's modality value: 0 for `final`, 1 for `open`.
+    pub(super) modality: u64,
+    pub(super) ty: Ty,
+    pub(super) delegate: Ty,
+    pub(super) initializer: FieldInitializer,
+    pub(super) getter: PreparedFunction,
+    pub(super) source_order: u32,
+}
+
+pub(super) fn delegated_property(declaration: DelegatedProperty<'_>) -> PreparedProperty {
+    let DelegatedProperty {
+        signature,
+        name,
+        visibility,
+        modality,
+        ty,
+        delegate,
+        initializer,
+        getter,
+        source_order,
+    } = declaration;
+    let visibility =
+        crate::metadata::declaration_flags::declaration_visibility_bits(visibility) << 1;
+    PreparedProperty {
+        signature,
+        name: name.to_owned(),
+        // `hasGetter` (bit 9) and `isDelegated` (bit 15).
+        flags: visibility | (modality << 4) | (1 << 9) | (1 << 15),
+        ty,
+        // The `$delegate` field is private and final.
+        field: Some(PreparedField {
+            flags: (1 << 1) | (1 << 4),
+            delegate: Some(delegate),
+            annotations: Vec::new(),
+            initializer,
+        }),
+        getter,
+        setter: None,
         source_order,
         annotations: Vec::new(),
     }
@@ -519,14 +572,23 @@ pub(super) fn write_property(
         let field_symbol = symbol(field_signature, FIELD_SYMBOL);
         let mut field_base = Pb::new();
         field_base.field_varint(1, field_symbol);
-        field_base.field_varint(2, u64::from(tables.string("PROPERTY_BACKING_FIELD")));
+        let origin = if stored.delegate.is_some() {
+            "PROPERTY_DELEGATE"
+        } else {
+            "PROPERTY_BACKING_FIELD"
+        };
+        field_base.field_varint(2, u64::from(tables.string(origin)));
         field_base.field_varint(4, stored.flags);
         for annotation in &stored.annotations {
             let encoded =
                 BodyEncoder::new(tables, 0, &[], &[]).annotation(&annotation.body, annotation.call);
             field_base.repeated_message(5, &encoded);
         }
-        let ty = tables.ty(property.ty, &[]);
+        let ty = tables.ty(stored.delegate.unwrap_or(property.ty), &[]);
+        let name = match stored.delegate {
+            Some(_) => tables.string(&format!("{}$delegate", property.name)),
+            None => name,
+        };
         let initializer = match (&stored.initializer, class) {
             (FieldInitializer::Parameter(parameter), Some(class)) => {
                 let (parameter_symbol, parameter_ty) = class.primary_parameters[*parameter];

@@ -835,13 +835,31 @@ fn a_library_is_produced_packed_or_unpacked_and_a_program_runs_against_it() {
 const NESTED_INLINE_SPLICE: &str =
     include_str!("box_regressions/multimodule/DependencyInlinePassesItsLambdaToAnotherInline.kt");
 
-#[test]
-fn a_program_expands_an_inline_library_function_that_splices_its_lambda_into_another_inline() {
+/// Writes the program's library module as a KLIB with krusty, compiles its user module against
+/// that file, and runs the result, which must answer `OK`: the route a box program through the
+/// kotlinc-native-written library does not reach.
+fn expect_box_through_written_library(program: &str) {
     if !native_compiler_available() {
         return;
     }
-    let modules = krusty::conformance::split_modules(NESTED_INLINE_SPLICE)
+    let modules = krusty::conformance::split_modules(program)
         .expect("the program is a valid // MODULE: graph");
+    // The JVM and kotlinc decide the answer first: both modules are one program there, each file
+    // compiled as its own file.
+    let files = modules
+        .iter()
+        .flat_map(|module| {
+            module
+                .files
+                .iter()
+                .map(|(name, text)| (format!("{}_{name}", module.name), text.as_str()))
+        })
+        .collect::<Vec<_>>();
+    let whole = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), *text))
+        .collect::<Vec<_>>();
+    common::expect_box_ok_files_with_stdlib(&whole, "writtenLibraryProgram");
     let [library, user] = modules.as_slice() else {
         panic!("the program is a library and its user");
     };
@@ -901,6 +919,49 @@ fn a_program_expands_an_inline_library_function_that_splices_its_lambda_into_ano
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
 
+#[test]
+fn a_program_expands_an_inline_library_function_that_splices_its_lambda_into_another_inline() {
+    expect_box_through_written_library(NESTED_INLINE_SPLICE);
+}
+
+/// A library whose functions use lambdas with a receiver (`run`, `with`, `apply`, and an inline
+/// function taking one) is written, and its consumer runs it.
+const LAMBDAS_WITH_RECEIVERS: &str =
+    include_str!("box_regressions/multimodule/DependencyWritesLambdasWithReceivers.kt");
+
+#[test]
+fn a_library_whose_functions_use_lambdas_with_a_receiver_is_written_and_runs() {
+    if native_compiler_available() {
+        // kotlinc-native builds and runs the same whole program first.
+        if let Some(oracle) = common::kotlin_native_multimodule_outcome(LAMBDAS_WITH_RECEIVERS) {
+            assert_eq!(
+                oracle,
+                common::NativeModulesOutcome::Answer("OK".to_string())
+            );
+        }
+    }
+    expect_box_through_written_library(LAMBDAS_WITH_RECEIVERS);
+}
+
+/// A library whose classes declare delegated properties, one of them overriding an interface's
+/// property and subclassed by the consumer, is written and its consumer runs it.
+const DELEGATED_PROPERTIES: &str =
+    include_str!("box_regressions/multimodule/DependencyWritesDelegatedProperties.kt");
+
+#[test]
+fn a_library_with_delegated_properties_is_written_and_runs() {
+    if native_compiler_available() {
+        // kotlinc-native builds and runs the same whole program first.
+        if let Some(oracle) = common::kotlin_native_multimodule_outcome(DELEGATED_PROPERTIES) {
+            assert_eq!(
+                oracle,
+                common::NativeModulesOutcome::Answer("OK".to_string())
+            );
+        }
+    }
+    expect_box_through_written_library(DELEGATED_PROPERTIES);
+}
+
 /// A library the KLIB writer cannot serialize completely is refused, and the refusal names the
 /// first declaration it declines instead of every kind of top-level declaration.
 #[test]
@@ -909,8 +970,14 @@ fn a_library_the_writer_declines_names_the_declaration() {
         return;
     }
     let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
-    let source = "class Declined {\n    fun length(text: String): Int = run { text.length }\n}\n";
-    std::fs::write(scratch.join("lib.kt"), source).expect("write lib.kt");
+    let first = scratch.join("first.kt");
+    let second = scratch.join("second.kt");
+    std::fs::write(
+        &first,
+        "class Declined {\n    fun one(): Int = same(1)\n}\n",
+    )
+    .expect("write first.kt");
+    std::fs::write(&second, "fun <T> same(value: T): T = value\n").expect("write second.kt");
     let produced = Command::new(common::krusty_binary())
         .args([
             "kotlinc-native",
@@ -921,7 +988,8 @@ fn a_library_the_writer_declines_names_the_declaration() {
             "-o",
         ])
         .arg(scratch.join("lib"))
-        .arg(scratch.join("lib.kt"))
+        .arg(&first)
+        .arg(&second)
         .output()
         .expect("run krusty kotlinc-native -p library");
     let (code, stdout, stderr) = completed(produced);
@@ -929,7 +997,7 @@ fn a_library_the_writer_declines_names_the_declaration() {
     assert_eq!(stdout, "");
     assert_eq!(
         stderr.replace(&scratch.display().to_string(), "<dir>"),
-        "<dir>/lib.kt:1:1: error: krusty: the KLIB writer does not support a library whose \
+        "<dir>/first.kt:1:1: error: krusty: the KLIB writer does not support a library whose \
          complete executable IR it cannot serialize: the class `Declined`\nclass Declined {\n^\n"
     );
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
@@ -942,8 +1010,14 @@ fn a_library_the_writer_declines_names_the_overload() {
         return;
     }
     let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
-    let source = "fun length(): Int = 0\n\nfun length(text: String): Int = text.run { length }\n";
-    std::fs::write(scratch.join("lib.kt"), source).expect("write lib.kt");
+    let first = scratch.join("first.kt");
+    let second = scratch.join("second.kt");
+    std::fs::write(
+        &first,
+        "fun length(): Int = 0\n\nfun length(value: Int): Int = same(value)\n",
+    )
+    .expect("write first.kt");
+    std::fs::write(&second, "fun <T> same(value: T): T = value\n").expect("write second.kt");
     let produced = Command::new(common::krusty_binary())
         .args([
             "kotlinc-native",
@@ -954,7 +1028,8 @@ fn a_library_the_writer_declines_names_the_overload() {
             "-o",
         ])
         .arg(scratch.join("lib"))
-        .arg(scratch.join("lib.kt"))
+        .arg(&first)
+        .arg(&second)
         .output()
         .expect("run krusty kotlinc-native -p library");
     let (code, stdout, stderr) = completed(produced);
@@ -962,7 +1037,7 @@ fn a_library_the_writer_declines_names_the_overload() {
     assert_eq!(stdout, "");
     assert_eq!(
         stderr.replace(&scratch.display().to_string(), "<dir>"),
-        "<dir>/lib.kt:1:1: error: krusty: the KLIB writer does not support a library whose \
+        "<dir>/first.kt:1:1: error: krusty: the KLIB writer does not support a library whose \
          complete executable IR it cannot serialize: the function `length`\nfun length(): Int = 0\n^\n"
     );
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
