@@ -47,6 +47,15 @@ fn operand_nonnull(
         // The same read as a property: its declared type is what says whether the value can be null.
         IrExpr::PropertyRead { ty, .. } => non_null_ty(ty),
         IrExpr::NotNullAssert { .. } => true,
+        // A `try` completes with its body's value or a handler's.
+        IrExpr::Try { .. } => krusty::ir::selected_values(&exprs[id as usize]).all(|branch| {
+            let mut tails = Vec::new();
+            krusty::ir::value_tails(exprs, branch, &mut tails);
+            tails.into_iter().all(|tail| {
+                matches!(exprs[tail as usize], IrExpr::Throw { .. })
+                    || operand_nonnull(exprs, rets, fields, slots, constructs_value_class, tail)
+            })
+        }),
         // A successful cast to a non-null reference has a non-null result; `CastNonNull` states the
         // same contract directly. This matters for a non-null generic value class whose unboxed
         // carrier itself may contain null (`Ag<T>(null)` is still not a null `Ag<T>`).

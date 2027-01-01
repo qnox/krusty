@@ -97,6 +97,7 @@ impl Emitter<'_> {
         let name = instance_field_jvm_name(self.ir, self.run, class_decl, index as usize);
         let field_ty = jvm_value_ty(&field.ty);
         let owner = class_decl.fq_name();
+        let value = self.stored_operand(value, field_ty);
         let reader = (!self.export_private_calls)
             .then_some(self.static_owner)
             .flatten();

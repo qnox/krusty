@@ -49,6 +49,20 @@ impl Emitter<'_> {
         )
     }
 
+    /// Pop the `words` a discarded statement pushed, and remember the line it was dropped on.
+    fn drop_pushed_value(&mut self, statement: u32, words: i32, code: &mut CodeBuilder) {
+        if words > 0 {
+            self.operand_lines
+                .discarded_values
+                .dropped(self.ir.source_line(statement));
+        }
+        match words {
+            1 => code.pop(),
+            2 => code.pop2(),
+            _ => {}
+        }
+    }
+
     pub(super) fn emit_discarding(&mut self, expression: u32, code: &mut CodeBuilder) {
         let node = self.ir.expr(expression).clone();
         self.emitting(expression, |emitter| {
@@ -129,7 +143,7 @@ impl Emitter<'_> {
                         // returns by, ahead of the `nop` the return owes it.
                         let on_jump = owned
                             && self
-                                .expression_start_line(expression, code)
+                                .expression_start_line(expression)
                                 .is_some_and(|line| code.mark_line_on_trailing_jump(line));
                         if !on_jump {
                             self.mark_expression_start(expression, code);
@@ -244,11 +258,7 @@ impl Emitter<'_> {
                     if carried {
                         code.pop();
                     } else {
-                        match code.stack_height() - before {
-                            1 => code.pop(),
-                            2 => code.pop2(),
-                            _ => {}
-                        }
+                        self.drop_pushed_value(*arg, code.stack_height() - before, code);
                     }
                     return;
                 }
@@ -269,11 +279,20 @@ impl Emitter<'_> {
                     }
                     let before = code.stack_height();
                     self.emit_value(*arg, code);
-                    match code.stack_height() - before {
-                        2 => code.pop2(),
-                        1 => code.pop(),
-                        _ => {}
-                    }
+                    self.drop_pushed_value(*arg, code.stack_height() - before, code);
+                    return;
+                }
+                // A discarded `x!! as Any` checks nothing past the assertion.
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::Cast | krusty::ir::IrTypeOp::CastNonNull,
+                    arg,
+                    type_operand,
+                    ..
+                } if matches!(self.ir.expr(*arg), IrExpr::NotNullAssert { .. })
+                    && krusty::jvm::physical_type::ir_ty_to_jvm(type_operand)
+                        == Ty::obj("java/lang/Object") =>
+                {
+                    self.emit_discarding(*arg, code);
                     return;
                 }
                 // The unnamed implicit check reads its temporary and consumes it: there is no
@@ -282,7 +301,9 @@ impl Emitter<'_> {
                     operand,
                     check: krusty::ir::NullCheck::Unnamed { .. },
                 } => {
-                    self.emit_value(*operand, code);
+                    if !self.emit_check_read_at_dropped_value_line(*operand, code) {
+                        self.emit_value(*operand, code);
+                    }
                     let check = self.cw.methodref(
                         "kotlin/jvm/internal/Intrinsics",
                         "checkNotNull",
@@ -309,6 +330,18 @@ impl Emitter<'_> {
                     ) =>
                 {
                     self.emit_discarded_comparison(expression, code);
+                    return;
+                }
+                // A smart cast is kotlinc's implicit cast, which a discarded value never
+                // materializes: only the operand's own effects remain.
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::Cast,
+                    flow_proven: true,
+                    ..
+                } if self.implicit_reference_cast_operand(expression).is_some() => {
+                    if let Some(operand) = self.implicit_reference_cast_operand(expression) {
+                        self.emit_discarding(operand, code);
+                    }
                     return;
                 }
                 IrExpr::TypeOp {
@@ -350,6 +383,9 @@ impl Emitter<'_> {
                 _ => {}
             }
         }
+        if self.emit_discarded_reference_read(expression, node, code) {
+            return;
+        }
         if self.emit_discarded_boxed_call(expression, node, code) {
             return;
         }
@@ -364,9 +400,14 @@ impl Emitter<'_> {
                     && !self.machine_suspensions.contains_key(&expression)
                     && self.transformed_result(expression).is_none()
         );
-        if discarded_erased_invocation {
+        // A discarded `!!` checks the reference the call left and pops it: narrowing it to the
+        // substituted type exists only for a consumer.
+        let discarded_assertion = matches!(node, IrExpr::NotNullAssert { .. })
+            && self.transformed_result(expression).is_none();
+        if discarded_erased_invocation || discarded_assertion {
             self.erased_results.insert(expression);
         }
+        let height = code.stack_height();
         let suspension = self.machine_before(expression, code);
         self.open_transformed_suspension(expression, code);
         self.emit_value_node_after_operand_marks(expression, node, code);
@@ -405,18 +446,50 @@ impl Emitter<'_> {
                 ..
             }
         ) && self.value_ty(expression) == krusty::types::Ty::Nothing;
-        discard(
-            if discarded_erased_invocation || discarded_nothing_cast {
-                krusty::types::Ty::obj("java/lang/Object")
-            } else {
-                self.value_ty(expression)
-            },
-            code,
-        );
+        // An unread assertion leaves whatever reference it checked, not its substituted type.
+        if discarded_assertion {
+            match code.stack_height() - height {
+                2 => code.pop2(),
+                1 => code.pop(),
+                _ => {}
+            }
+            return;
+        }
+        let discarded_ty = if discarded_erased_invocation || discarded_nothing_cast {
+            krusty::types::Ty::obj("java/lang/Object")
+        } else {
+            self.value_ty(expression)
+        };
+        if slot_words(discarded_ty) > 0 {
+            self.operand_lines
+                .discarded_values
+                .dropped(self.ir.source_line(expression));
+        }
+        discard(discarded_ty, code);
     }
 }
 
 impl Emitter<'_> {
+    /// The call beneath the coercions that read its erased result at the substituted type, or
+    /// `value` where it is no such read.
+    pub(super) fn unread_call_result(&self, mut value: u32) -> u32 {
+        while let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(value)
+        {
+            if !self.is_call_result_boundary(value, *arg)
+                || self.diverges(*arg)
+                || self.transformed_result(*arg).is_some()
+            {
+                break;
+            }
+            value = *arg;
+        }
+        value
+    }
+
     fn is_discarded_boolean_expression(&self, expression: u32) -> bool {
         if self.machine_suspensions.contains_key(&expression) {
             return false;
@@ -469,6 +542,67 @@ impl Emitter<'_> {
             return;
         }
         self.emit_discarding(operand, code);
+    }
+
+    /// A value the JVM holds as a reference is dropped as that reference: an unboxing exists only
+    /// for a consumer. An array element stays its wrapper, `!!` checks a generic call's erased
+    /// result, and a cast checks and casts without unboxing. `false`, having emitted nothing, for
+    /// anything else.
+    fn emit_discarded_reference_read(
+        &mut self,
+        expression: u32,
+        node: &IrExpr,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        if self.machine_suspensions.contains_key(&expression)
+            || self.transformed_result(expression).is_some()
+        {
+            return false;
+        }
+        if self.emit_retained_array_element(expression, code).is_some() {
+            code.pop();
+            return true;
+        }
+        match node {
+            IrExpr::NotNullAssert {
+                operand,
+                check: krusty::ir::NullCheck::Source,
+            } => {
+                let Some(call) = self.scalar_read_of_erased_call(*operand) else {
+                    return false;
+                };
+                self.emit_value(call, code);
+                code.dup();
+                let check = self.cw.methodref(
+                    "kotlin/jvm/internal/Intrinsics",
+                    "checkNotNull",
+                    "(Ljava/lang/Object;)V",
+                );
+                code.invokestatic(check, 1, 0);
+                code.pop();
+                true
+            }
+            IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::CastNonNull,
+                ..
+            } if self.value_ty(expression).is_jvm_scalar() => {
+                let before = code.stack_height();
+                let inserted = self.erased_results.insert(expression);
+                self.emit_value(expression, code);
+                if inserted {
+                    self.erased_results.remove(&expression);
+                }
+                if !self.diverges(expression) && !code.is_dead() {
+                    match code.stack_height() - before {
+                        2 => code.pop2(),
+                        1 => code.pop(),
+                        _ => {}
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Kotlin's polymorphic signature lowering propagates a discarded result through its
