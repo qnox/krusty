@@ -416,7 +416,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if ty.is_none_or(|ty| self.carrier(ty) == Carrier::Ref) {
             let is_null = self.is_null(value);
             let (branch, passed) = self.fail_if(is_null, CheckFailure::NullReceiver, &[])?;
-            self.null_checks.record(branch, value, passed);
+            self.checks
+                .record(branch, dominated_checks::Fact::NotNull(value), passed);
         }
         // `!!` changes the semantic occurrence from nullable to non-null even when both happen to
         // use a reference carrier. That distinction matters for value classes: `Outer?` may be a

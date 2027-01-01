@@ -76,7 +76,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             (passed, &[]),
             miss,
         );
-        self.null_checks.record(branch, object, present);
+        self.checks
+            .record(branch, dominated_checks::Fact::NotNull(object), present);
         self.continue_in(miss);
         self.runtime_call(helper, &[any(), any()], any(), &[object, descriptor])?;
         self.builder.ins().jump(passed, &[]);
@@ -117,7 +118,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             (answered, &[BlockArg::Value(yes)]),
             miss,
         );
-        self.null_checks.record(branch, object, present);
+        self.checks
+            .record(branch, dominated_checks::Fact::NotNull(object), present);
         self.continue_in(miss);
         let result = self.ask_is_instance(object, descriptor)?;
         self.builder
