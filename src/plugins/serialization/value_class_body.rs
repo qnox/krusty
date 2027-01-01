@@ -9,7 +9,6 @@
 use super::declared_serializer::build_field_serializer_instance;
 use super::deserialize_body::narrowed;
 use super::element_serializer;
-use super::synthesized_accessor::GetterReference;
 use super::type_argument_serializers::declared_type_spelling;
 use super::type_parameter_serializers::TypeParameterSerializers;
 use super::value_class_types::inline_prim_methods;
@@ -153,9 +152,8 @@ impl ValueClassBody<'_> {
             value,
             owner,
             name,
-            GetterReference::Described(getter_descriptor),
+            getter_descriptor,
             (self.serialized_class, 0),
-            None,
         );
         // kotlinc calls the encoder `encodeInline` returns through a safe call.
         let temporary = 3;
