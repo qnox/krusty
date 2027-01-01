@@ -164,7 +164,8 @@ impl BodyFirChecker<'_> {
                     self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
                 })
             };
-            let conversion = self.published_sam_conversion(span, &sam, false, source_suspend)?;
+            let conversion =
+                self.published_sam_conversion(expression, &sam, false, source_suspend)?;
             let parameters = function
                 .params
                 .iter()
