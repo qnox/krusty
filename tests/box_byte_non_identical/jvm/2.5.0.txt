@@ -70,7 +70,6 @@ callableReference/property/kt12044.kt
 callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
 casts/asForConstants.kt
-casts/dontCreateInconsistentTypeDuringStarProjectionSubstitution.kt
 casts/functions/reifiedAsFunKSmall.kt
 casts/genericLambdaBridgeCast.kt
 casts/isNullablePrimitive.kt
