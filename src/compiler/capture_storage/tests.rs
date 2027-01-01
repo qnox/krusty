@@ -1,5 +1,5 @@
 use super::*;
-use crate::fir::{DeclarationId, EnclosingInstanceKind, EnclosingInstanceOwner};
+use crate::fir::DeclarationId;
 use crate::ir::{IrCapturedReceiver, IrConstructorCapture, IrCtorArg, IrField, IrFunction};
 use crate::types::Ty;
 
@@ -35,10 +35,7 @@ fn captured_class() -> IrFile {
             source_name: "receiver".into(),
             receiver: Some(IrCapturedReceiver::Enclosing {
                 classifier: "p/Outer".into(),
-                owner: Some(EnclosingInstanceOwner {
-                    declaration: DeclarationId::from_raw(2),
-                    kind: EnclosingInstanceKind::Classifier,
-                }),
+                owner: Some(DeclarationId::from_raw(2)),
             }),
             crossinline_parameter: None,
             inlined: false,
@@ -368,7 +365,7 @@ fn legacy_implicit_field_mapping_keeps_the_entire_owner_layout() {
 
 #[test]
 fn receiver_owner_must_be_the_exact_declared_classifier() {
-    for kind in 0..3 {
+    for kind in 0..2 {
         let mut ir = captured_class();
         let capture = ir.classes[0].ctor_args[0].capture.as_mut().unwrap();
         let Some(IrCapturedReceiver::Enclosing { owner, .. }) = capture.receiver.as_mut() else {
@@ -376,8 +373,7 @@ fn receiver_owner_must_be_the_exact_declared_classifier() {
         };
         match kind {
             0 => *owner = None,
-            1 => owner.as_mut().unwrap().declaration = DeclarationId::from_raw(1),
-            _ => owner.as_mut().unwrap().kind = EnclosingInstanceKind::EnumEntry,
+            _ => *owner = Some(DeclarationId::from_raw(1)),
         }
         retire_fixture(&mut ir);
         assert_eq!(ir.classes[0].fields.len(), 1);
@@ -527,8 +523,9 @@ fn completed_source_with_features(source: &str, extra_features: &[&str]) -> IrFi
 
 #[test]
 fn whole_constructor_lambda_has_no_field_and_keeps_the_exact_receiver_operand() {
-    // This complete official program already has its shared runtime-corpus obligation. Here the
-    // real compiler stream additionally checks the completed common-IR storage/transport contract.
+    // The upstream corpus runs this shape on every backend (closures/captureInSuperConstructorCall/
+    // kt4174.kt). Here the real compiler stream additionally checks the completed common-IR
+    // storage/transport contract.
     let ir = completed_source(include_str!(
         "../../fir/body_check/local_class_tests/fixtures/localSuperclassOuterCapture.kt"
     ));

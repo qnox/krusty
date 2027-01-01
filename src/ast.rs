@@ -40,7 +40,7 @@ mod use_site_annotations;
 mod value_class_syntax;
 pub use backing_field_reads::{accessor_uses_backing_field, getter_declares_field};
 pub use binary_reference_tokens::BinaryReferenceTokens;
-pub(crate) use call_shape::explicit_call_receiver;
+pub(crate) use call_shape::{explicit_call_receiver, terminal_value_expressions};
 pub use call_shape::{first_lambda_param_or_it, lambda_params_or_implicit};
 pub use constructors::{
     parenless_base_supertype, CtorDelegation, CtorDelegationCall, PrimaryConstructorModifiers,
@@ -575,6 +575,17 @@ pub struct AnnotationRef {
     pub property_site: Option<crate::types::PropertyAnnotationSite>,
 }
 
+/// Where kotlinc reports a type annotation that repeats one before it on the same type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeAnnotationRepeatSite {
+    /// Nowhere: the type is not part of a declared type.
+    Unchecked,
+    /// At the repeated annotation: it is written on the declared type itself.
+    Written,
+    /// At the start of the whole declared type that holds the annotated one.
+    Within(u32),
+}
+
 /// Source annotations on one declaration type parameter (`<@Ann("x") T>`). The parameter and every
 /// annotation retain exact spans; semantic resolution keys annotation identities by those spans.
 #[derive(Clone, Debug)]
@@ -1014,14 +1025,9 @@ pub struct AstEnumEntry {
     /// Per-argument name for a NAMED argument (`RED(rgb = 0xFF0000)`), parallel to `args`; `None` for
     /// a positional argument. Lets the lowering reorder named/omitted arguments to constructor order.
     pub arg_names: Vec<Option<String>>,
-    /// Per-entry class-body method overrides (`RED { override fun m() = … }`) — the anonymous subclass
-    /// kotlinc emits as `Enum$RED`. Empty when the entry has no body.
-    pub methods: Vec<FunDecl>,
-    /// Per-entry class-body properties (`RED { val y = … }`) — backing fields + getters on the
-    /// `Enum$RED` subclass. Empty when the entry has none.
-    pub props: Vec<PropDecl>,
-    /// Source-ordered property initializers and `init` blocks of the entry's anonymous subclass.
-    pub init_order: Vec<ClassInit>,
+    /// The class body `RED { … }` wrote: the anonymous subclass of the enum that kotlinc emits as
+    /// `Enum$RED`. Its declaration lives in the arena and is not listed in `File::decls`.
+    pub body: Option<DeclId>,
 }
 
 pub type ClassTypeParameters = crate::types::TypeParameters<Vec<(String, TypeRef)>>;
@@ -1313,6 +1319,8 @@ pub struct InitBlockHeader {
 
 #[derive(Clone, Debug)]
 pub struct ExplicitBackingField {
+    /// The `field` keyword.
+    pub keyword: Span,
     pub ty: Option<TypeRef>,
 }
 
@@ -1785,6 +1793,8 @@ pub struct File {
     /// range value or membership test, and the `in`/`!in` a `contains` call (and its negation)
     /// stands for, which marks that call as kotlinc's `IN`/`NOT_IN` origin. Kept sparse.
     pub operator_token_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The `in`/`!in` of each range membership test, whose operator span above is the range's.
+    pub membership_token_spans: crate::fx_hash::HashMap<u32, Span>,
     /// The assignment tokens kotlinc's binary-expression diagnostic positioning searches.
     pub binary_reference_tokens: BinaryReferenceTokens,
     /// Callable references whose classifier receiver was written nullable (`A?::member`). The
@@ -1808,6 +1818,10 @@ pub struct File {
     /// ordinary `Member { receiver: a, name: "foo" }`, but resolver/lowering need the source form for
     /// primitive builtin names where Kotlin treats `a rem b` differently from `a.rem(b)`.
     pub infix_calls: crate::fx_hash::HashSet<u32>,
+    /// `ExprId`s of `Expr::Call`s written with a lambda literal and no value-argument list: `f { … }`
+    /// and `a f { … }`, as opposed to `f() { … }`, `f({ … })` or `a f ({ … })`. A type-argument list
+    /// is not a value-argument list, so `f<T> { … }` is one of them.
+    pub lambda_only_calls: crate::fx_hash::HashSet<u32>,
     /// Explicit type arguments on a call or classifier segment (`Foo<Int>()`, `E<Int>.entries`),
     /// keyed by the expression that owns the written list. Keeping its type references and exact
     /// `<…>` span in one retained value prevents compaction from remapping semantic input while
@@ -1856,6 +1870,9 @@ pub struct File {
     /// stable source range. This transient structural edge is consumed while declaration headers
     /// receive stable identities; it never survives Pass 1 or becomes semantic identity itself.
     pub enum_entry_nested_classifier_owners: crate::fx_hash::HashMap<DeclId, Span>,
+    /// The classifiers that are enum entry bodies. Such a classifier is not a type source can name,
+    /// and the enum constructs it.
+    pub enum_entry_classes: crate::fx_hash::HashSet<DeclId>,
     /// Nested types hoisted out of a local class during its parse, named by the path from that
     /// class (`Local.Inner`). They are requalified with it when it is given its final name.
     pub local_class_nested: crate::fx_hash::HashMap<StmtId, Vec<DeclId>>,
@@ -1942,6 +1959,9 @@ pub struct File {
     /// the start offset of the class's `base_class_span`. The call's access diagnostic is reported
     /// there, apart from the type reference's own.
     pub base_class_callee_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The parenthesized arguments of each supertype written as a constructor call, by the
+    /// supertype's span start.
+    pub supertype_call_spans: crate::fx_hash::HashMap<u32, Span>,
     /// Declared return type of an anonymous function (`fun (…): T = …`), keyed by the desugared
     /// lambda's `ExprId.0`. A block body that ends in `return` has body type `Nothing`, so the checker
     /// must take the function's type from this annotation, not from the (diverging) body value.
@@ -1995,6 +2015,11 @@ pub struct File {
     /// reference retains its complete source spelling and own span until name resolution commits it
     /// to a canonical classifier identity.
     pub type_annotations: crate::fx_hash::HashMap<u32, Vec<AnnotationRef>>,
+    /// The annotations that continue a modifier list: an application's span start to the `@` that
+    /// opened its list. An application with no entry opens its own list.
+    pub annotation_list_continuations: crate::fx_hash::HashMap<u32, u32>,
+    /// Where each type-use annotation is checked for repetition, keyed by its span start.
+    pub type_annotation_repeat_sites: crate::fx_hash::HashMap<u32, TypeAnnotationRepeatSite>,
     /// Argument expressions of the type-use annotations in [`Self::type_annotations`] written with
     /// a non-empty argument list, keyed by the annotation reference's span.
     pub type_annotation_arguments: crate::fx_hash::HashMap<(u32, u32), Vec<ExprId>>,
@@ -2068,6 +2093,7 @@ impl File {
         self.empty_call_open_paren_spans = Default::default();
         self.exact_member_name_spans = Default::default();
         self.operator_token_spans = Default::default();
+        self.membership_token_spans = Default::default();
         self.binary_reference_tokens = Default::default();
         self.nullable_callable_ref_receivers = Default::default();
         self.class_literal_references = Default::default();
@@ -2075,6 +2101,7 @@ impl File {
         self.call_has_trailing_lambda = Default::default();
         self.trailing_call_close_paren_ends = Default::default();
         self.infix_calls = Default::default();
+        self.lambda_only_calls = Default::default();
         self.call_type_args = Default::default();
         self.parenthesized_expression_spans = Default::default();
         self.annotation_type_references = Default::default();
@@ -2237,6 +2264,47 @@ impl File {
         id
     }
 
+    /// The declaration of an enum entry's class body.
+    pub fn enum_entry_body(&self, entry: &AstEnumEntry) -> Option<&ClassDecl> {
+        entry.body.map(|declaration| match self.decl(declaration) {
+            Decl::Class(body) => body,
+            Decl::Fun(_) | Decl::Property(_) => unreachable!("an enum-entry body is a class"),
+        })
+    }
+
+    /// The enum class whose entry wrote `body`, and that entry's position.
+    pub fn enum_entry_of_body(&self, body: DeclId) -> (&ClassDecl, usize) {
+        self.decls
+            .iter()
+            .find_map(|&declaration| match self.decl(declaration) {
+                Decl::Class(class) => class
+                    .enum_entries
+                    .iter()
+                    .position(|entry| entry.body == Some(body))
+                    .map(|index| (class, index)),
+                Decl::Fun(_) | Decl::Property(_) => None,
+            })
+            .expect("an entry's body has an enum entry")
+    }
+
+    /// The methods an enum entry's body declares.
+    pub fn enum_entry_methods(&self, entry: &AstEnumEntry) -> &[FunDecl] {
+        self.enum_entry_body(entry)
+            .map_or(&[], |body| body.methods.as_slice())
+    }
+
+    /// The properties an enum entry's body declares.
+    pub fn enum_entry_properties(&self, entry: &AstEnumEntry) -> &[PropDecl] {
+        self.enum_entry_body(entry)
+            .map_or(&[], |body| body.body_props.as_slice())
+    }
+
+    /// The property initializers and `init` blocks of an enum entry's body, in source order.
+    pub fn enum_entry_init_order(&self, entry: &AstEnumEntry) -> &[ClassInit] {
+        self.enum_entry_body(entry)
+            .map_or(&[], |body| body.init_order.as_slice())
+    }
+
     /// Evaluate the narrow AST-only string-constant language shared by lowering and native plugins.
     ///
     /// Keeping this traversal on [`File`] gives both consumers one definition of which syntax is
@@ -2280,7 +2348,7 @@ impl File {
     ) -> bool {
         match self.decl(declaration) {
             Decl::Fun(function) => any_fun_decl_expr(function, predicate),
-            Decl::Class(class) => any_class_decl_expr(class, predicate),
+            Decl::Class(class) => any_class_decl_expr(self, class, predicate),
             Decl::Property(property) => any_property_decl_expr(property, predicate),
         }
     }

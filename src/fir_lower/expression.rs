@@ -140,7 +140,7 @@ impl BodyLowering<'_> {
                             // consumes this producer-owned type rather than rediscovering it.
                             let ty = self.converted_type(part.value, part.conversion)?;
                             self.ir.set_logical_type(lowered, ty);
-                            Ok(lowered)
+                            Ok(self.unboxed_part(lowered, part.unboxed_as))
                         }
                     })
                     .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
@@ -324,8 +324,7 @@ impl BodyLowering<'_> {
                 target,
                 dispatch_receiver,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::LateinitFieldRead {
                         target: *target,
@@ -337,8 +336,7 @@ impl BodyLowering<'_> {
                 target,
                 dispatch_receiver,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::BackingFieldRead {
                         target: *target,
@@ -352,8 +350,7 @@ impl BodyLowering<'_> {
                 value,
                 conversion,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 let value = self.expression_with_conversion(*value, *conversion)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::BackingFieldWrite {
@@ -392,7 +389,7 @@ impl BodyLowering<'_> {
                 if self.body.is_enhanced_result(expression_id) {
                     self.ir.mark_enhanced_value(lowered);
                 }
-                let declared_result = if let Some(forwarder_id) = call.delegated_forwarder {
+                let declared_result = if let Some(forwarder_id) = call.dispatched_forwarder() {
                     self.index
                         .delegated_function(forwarder_id)
                         .map(|function| function.call.result.get())
@@ -405,8 +402,23 @@ impl BodyLowering<'_> {
                             ))
                             .and_then(|callable| self.index.signature(callable.declaration))
                             .map(|signature| signature.result.get()),
-                        crate::fir::FirCallTarget::External { result, .. }
-                        | crate::fir::FirCallTarget::Intrinsic { result, .. }
+                        // Only a declaration that returns a bare type parameter hands the call an
+                        // erased reference to read at the substituted type. An expanded inline body
+                        // leaves its result at the call-site type: no erased slot remains.
+                        crate::fir::FirCallTarget::External {
+                            result,
+                            declared_result,
+                            inline,
+                            ..
+                        } => Some(
+                            declared_result
+                                .filter(|declared| {
+                                    !inline.can_inline() && declared.get().non_null().is_ty_param()
+                                })
+                                .unwrap_or(result)
+                                .get(),
+                        ),
+                        crate::fir::FirCallTarget::Intrinsic { result, .. }
                         | crate::fir::FirCallTarget::Classifier { result, .. } => {
                             Some(result.get())
                         }
@@ -1073,6 +1085,10 @@ impl BodyLowering<'_> {
                         init: Some(lhs_value),
                         named: false,
                     });
+                    // The temporary is a variable declaration: kotlinc restores its line before
+                    // the store, so an inlined call's result adaptation belongs to it, as to a
+                    // source initializer.
+                    self.ir.mark_early_safe_call_result_adaptation(lhs_value);
                     // fir2ir declares the temporary where the elvis starts: for a later link of a
                     // chain, where the chain starts. Its store marks that line, after a multi-line left
                     // side has marked its own.
@@ -1272,7 +1288,8 @@ impl BodyLowering<'_> {
                 source,
             } => self.captured_value(*enclosing_depth, *source)?,
             FirExprKind::ClassStorageRead { owner, field } => {
-                self.class_storage_read(*owner, *field)?
+                let read = self.class_storage_read(*owner, *field)?;
+                self.capture_read_at_narrowed_type(read, expression.ty.get())
             }
             FirExprKind::ConstructorCaptureRead {
                 owner,
@@ -1287,7 +1304,12 @@ impl BodyLowering<'_> {
                         holder,
                     })
                 } else {
-                    holder
+                    self.constructor_capture_read_at_narrowed_type(
+                        holder,
+                        *owner,
+                        *field,
+                        expression.ty.get(),
+                    )?
                 }
             }
             FirExprKind::ClassStorageCaptureRead {
@@ -1795,7 +1817,7 @@ impl BodyLowering<'_> {
         } = conversion.kind
         {
             let converted = self
-                .function_value_conversion(from, to, ordinal, keeps_null, expression)
+                .function_value_conversion(from, to, ordinal, keeps_null, expression, from.get())
                 .ok_or(FirLoweringFailure::UnsupportedConversion {
                     origin: conversion_origin,
                 })?;
@@ -1819,6 +1841,7 @@ impl BodyLowering<'_> {
                         operand.ordinal,
                         operand.keeps_null,
                         expression,
+                        source_type,
                     )
                     .ok_or(FirLoweringFailure::UnsupportedConversion {
                         origin: conversion_origin,
@@ -1831,7 +1854,22 @@ impl BodyLowering<'_> {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
             | FirConversionKind::NumericClassConversion { to } => {
-                self.lower_numeric_conversion(expression, to.get())
+                // Unbox a platform receiver or scalar-bounded parameter to its scalar first.
+                let receiver = source_type.platform_lower_bound();
+                let scalar = source_type.through_scalar_bound();
+                let operand = if source_type.is_platform_nullable()
+                    && receiver.is_jvm_scalar()
+                    && receiver != to.get()
+                {
+                    self.lower_numeric_conversion(expression, receiver)
+                } else {
+                    self.coerce_to_declared(expression, source_type, scalar)
+                };
+                if scalar != source_type && scalar == to.get() {
+                    operand
+                } else {
+                    self.lower_numeric_conversion(operand, to.get())
+                }
             }
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit
@@ -2037,6 +2075,15 @@ impl BodyLowering<'_> {
                             .collect(),
                         placement: crate::ir::IrSamPlacement::ThisFile,
                     };
+                    let (impl_id, result, declared) =
+                        (*impl_fn, target.result, target.declared_result);
+                    Self::give_lambda_flexible_sam_result(
+                        &mut self.ir.functions,
+                        impl_id,
+                        result,
+                        declared,
+                        target.suspend,
+                    );
                     self.ir.lambda_sam_signature.insert(
                         *impl_fn,
                         (target.declared_parameters.clone(), target.declared_result),
@@ -2135,6 +2182,8 @@ impl BodyLowering<'_> {
 
     pub(super) fn short_circuit_and(&mut self, lhs: ExprId, rhs: ExprId) -> ExprId {
         let false_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        // As in fir2ir, the constant that decides the result is written where that operand is.
+        self.ir.copy_position(rhs, false_value);
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), rhs), (None, false_value)],
             origin: crate::ir::IrWhenOrigin::Synthesized,
@@ -2148,6 +2197,7 @@ impl BodyLowering<'_> {
 
     pub(super) fn short_circuit_or(&mut self, lhs: ExprId, rhs: ExprId) -> ExprId {
         let true_value = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        self.ir.copy_position(lhs, true_value);
         let when = self.ir.add_expr(IrExpr::When {
             branches: vec![(Some(lhs), true_value), (None, rhs)],
             origin: crate::ir::IrWhenOrigin::Synthesized,
@@ -2344,6 +2394,10 @@ impl BodyLowering<'_> {
             .ty
             .get();
         let (variable, temporary) = self.value_temporary(receiver_value, receiver_type);
+        // The receiver temporary is a variable declaration: its initializer's inlined result is
+        // adapted after the line comes back, as for the elvis temporary.
+        self.ir
+            .mark_early_safe_call_result_adaptation(receiver_value);
         // The selector executes only on the non-null branch. Publish that data-flow fact as an
         // explicit conversion so nullable primitive receivers are unboxed before their selected
         // operation; a raw nullable-slot read would put a wrapper into a primitive local.
@@ -2398,6 +2452,7 @@ impl BodyLowering<'_> {
             branches: vec![(Some(condition), null_result), (None, selector)],
             origin: crate::ir::IrWhenOrigin::SafeCallGuard {
                 guarded_local: temporary,
+                chain_line: 0,
             },
         });
         // The checker already selected the safe-call result. Record that semantic join on the
@@ -2414,7 +2469,7 @@ impl BodyLowering<'_> {
         Ok(block)
     }
 
-    fn storage_class(
+    pub(super) fn storage_class(
         &self,
         owner: crate::fir::DeclarationId,
     ) -> Result<crate::ir::ClassId, FirLoweringFailure> {
@@ -2642,9 +2697,6 @@ impl BodyLowering<'_> {
             });
         }
         let class = self.storage_class(owner)?;
-        if self.ir.checked_enum_entry_classes.contains_key(&owner) {
-            receiver = self.apply_enum_entry_receiver(owner, receiver)?.0;
-        }
         self.capture_field_read(receiver, class, field)
     }
 

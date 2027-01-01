@@ -1,5 +1,6 @@
 //! Backend-neutral local-class naming contracts retained by common IR.
 
+mod delegate_reference;
 mod reachable;
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -583,6 +584,9 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
         }
         IrCheckedOperation::ForeignStructCall {
             parameters, result, ..
+        }
+        | IrCheckedOperation::IndirectCCall {
+            parameters, result, ..
         } => {
             tys(parameters, names);
             *result = ty(*result, names);
@@ -726,7 +730,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                 } => *classifier = ty(*classifier, names),
                 super::IrIntrinsic::Assert { .. }
                 | super::IrIntrinsic::ArrayGet { .. }
-                | super::IrIntrinsic::ArraySet
+                | super::IrIntrinsic::ArraySet { .. }
                 | super::IrIntrinsic::ArraySize
                 | super::IrIntrinsic::StringGet
                 | super::IrIntrinsic::StringLength
