@@ -2071,7 +2071,7 @@ impl<'a> Parser<'a> {
         // one. Other classifier kinds ignore an inapplicable `inner` modifier rather than acquiring
         // class-only capture metadata.
         if is_inner && supports_inner && enclosing_instance_exists {
-            nested.inner_of = Some(outer.to_string());
+            self.attach_inner_class(&mut nested, outer);
         }
         self.register_hoisted_nested_classifier(outer, start, nested, modifiers);
         true
@@ -2377,10 +2377,10 @@ impl<'a> Parser<'a> {
                             // implicitly open when it has a default body. Publish that language
                             // modality in the declaration itself so every later phase—including
                             // dependency metadata—observes the same override semantics.
-                            f.flags = f
-                                .flags
-                                .with_is_open(true)
-                                .with_is_abstract(matches!(f.body, crate::ast::FunBody::None));
+                            f.flags = f.flags.with_is_open(true).with_is_abstract(
+                                matches!(f.body, crate::ast::FunBody::None)
+                                    && !self.is_expect_member_written_open(&imods),
+                            );
                         }
                         methods.push(f);
                     }
@@ -2396,7 +2396,7 @@ impl<'a> Parser<'a> {
                         );
                         Self::mark_inline_accessors(&mut p, &imods);
                         if p.init.is_none() && p.getter.is_none() {
-                            p.is_abstract = true;
+                            p.is_abstract = !self.is_expect_member_written_open(&imods);
                         }
                         p.visibility = visibility_of(&imods);
                         p.has_visibility_modifier = has_visibility_modifier(&imods);
