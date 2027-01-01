@@ -224,6 +224,8 @@ impl Checker<'_> {
         let cyclic_header = self.has_cyclic_supertype_diagnostic(class);
         let diagnostic = match &shape {
             _ if cyclic_header || class.is_enum() => None,
+            // An entry's body is the one subclass its enum admits.
+            _ if self.file.enum_entry_classes.contains(&declaration) => None,
             // An object is reported with the written supertypes, and so is an interface called
             // as a constructor.
             Some(shape)
@@ -237,7 +239,8 @@ impl Checker<'_> {
             Some(shape) if !shape.inheritance.is_extensible => {
                 Some(if shape.kind == crate::libraries::TypeKind::Class {
                     (
-                        class.base_class_span.unwrap_or(class.span),
+                        self.file
+                            .written_type_span(class.base_class_span.unwrap_or(class.span)),
                         FINAL_SUPERTYPE.into(),
                     )
                 } else {
@@ -628,7 +631,7 @@ impl Checker<'_> {
             }
             self.check_written_supertype_validity(
                 parent,
-                span,
+                self.file.written_type_span(span),
                 initialized || classes > 1,
                 requires_init,
             );

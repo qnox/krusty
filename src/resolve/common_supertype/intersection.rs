@@ -109,7 +109,8 @@ pub(super) fn join_intersection_operand(
             })
             .map(Ty::non_null)
             .collect::<Vec<_>>();
-        if joined.len() > 1 {
+        // `Any` is implied by every other part; it stands alone only when no component shares more.
+        if joined.iter().any(|part| *part != any) {
             joined.retain(|part| *part != any);
         }
         return Some(

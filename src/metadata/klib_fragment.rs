@@ -455,6 +455,8 @@ mod tests {
             expansion_spelling: Default::default(),
             decl_order: 2,
             nested: false,
+
+            annotations: Default::default(),
         });
 
         let fragment = package_fragment(&["fixture"], &members, &[], true);
@@ -504,6 +506,8 @@ mod tests {
             expansion_spelling: Default::default(),
             decl_order: 2,
             nested: false,
+
+            annotations: Default::default(),
         });
 
         let fragment = package_fragment(&["fixture"], &members, &[], true);
