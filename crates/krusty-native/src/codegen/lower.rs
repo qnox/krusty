@@ -40,6 +40,7 @@ mod enums;
 mod equality;
 mod exceptions;
 mod expression_types;
+mod extended_classes;
 mod frame_objects;
 mod generated_property_reads;
 mod image_symbols;
@@ -49,6 +50,7 @@ use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
 use construct_names::{callee_kind, describe};
 pub use declared_capabilities::ProgramDeclarations;
+pub(super) use extended_classes::extended_elsewhere;
 mod associated_objects;
 mod atomic_accesses;
 mod functions;
@@ -61,6 +63,7 @@ mod leaf_inlining;
 mod lists;
 pub(super) use classifier_shapes::represents_dependency_classifier;
 pub(super) use lists::{leaves_represented_member_to_library, realizes_dependency_getter};
+mod list_reads;
 mod local_delegates;
 mod maps;
 mod member_calls;
@@ -513,67 +516,6 @@ pub fn lower_file(
         class_descriptors,
         value_boxes,
     })
-}
-
-/// The classes of `ir` another file of the module extends, with their superclasses in this file:
-/// what a later file's subclass names by symbol, so their objects define those symbols for the
-/// link to find. Of a support unit's classes, the dependency classes the module plan numbers are
-/// the ones a source file extends: through a named class, or through the local class of an inline
-/// template a call expands there.
-pub(super) fn extended_elsewhere(
-    ir: &IrFile,
-    unit_kind: krusty::backend::CheckedIrUnitKind,
-    module_facts: &krusty::backend::BackendModuleFacts,
-    classifiers: &dyn krusty::backend::BackendClassifierSource,
-    signatures: &krusty::backend::DependencyExportSignatures,
-) -> Result<krusty::fx_hash::HashSet<krusty::ir::ClassId>, Unsupported> {
-    let mut extended = krusty::fx_hash::HashSet::default();
-    let classes = module_facts.classes();
-    let support = unit_kind != krusty::backend::CheckedIrUnitKind::Source;
-    for (id, class) in ir.classes.iter().enumerate() {
-        if class.is_interface
-            || class.ownership == krusty::ir::ClassOwnership::EarlierUnit
-            || krusty::backend::is_declared_in_executable_code(ir, id as u32)
-        {
-            continue;
-        }
-        // A local class of a later file, which no header names, may extend any class open to
-        // extension, so every such class is laid out for one.
-        if (class.is_open || class.is_abstract)
-            && !class.is_local_class
-            && !class.is_anonymous_object
-        {
-            extended.insert(id as krusty::ir::ClassId);
-        }
-        if support && !classes.is_dependency_class(class.fq_name) {
-            continue;
-        }
-        if classes
-            .subclasses_of(class.fq_name)
-            .any(|subclass| ir.class_id_by_name(subclass).is_none())
-            || (support && classes.is_inline_template_superclass(class.fq_name))
-        {
-            extended.insert(id as krusty::ir::ClassId);
-        }
-        // A public open source classifier can be subclassed by a later KLIB consumer. Its
-        // physical layout and constructor/activation entries therefore need a provider-owned
-        // linkable record even when this source module has no local subclass.
-        let source_identity = match classifiers
-            .classifier(class.fq_name)
-            .filter(|fact| !support && fact.source && fact.is_extensible)
-        {
-            Some(fact) => super::super::laid_out_classes::producer_class_identity(
-                unit_kind,
-                signatures.classifier(id as krusty::ir::ClassId),
-                fact.klib_identity.as_ref(),
-            )?,
-            None => None,
-        };
-        if source_identity.is_some() {
-            extended.insert(id as krusty::ir::ClassId);
-        }
-    }
-    Ok(extended)
 }
 
 struct FileLowering<'a> {
@@ -1164,7 +1106,7 @@ impl<'a> FileLowering<'a> {
                 if let Some(class) = initialized_enum {
                     lowering.root_class_static_storage(class)?;
                 }
-                lowering.frame = lowering.frame_facts(body);
+                lowering.frame = lowering.frame_facts(index as u32, body);
                 lowering.scalar_reads = lowering.scalar_reads(body);
                 lowering.function_body_under_the_lock(index, initialized_enum, body)
             },
@@ -1365,20 +1307,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     fn func_ref(&mut self, id: FuncId) -> FuncRef {
         self.file.module.declare_func_in_func(id, self.builder.func)
-    }
-
-    /// Call a runtime function by symbol.
-    fn runtime_call(
-        &mut self,
-        symbol: &str,
-        params: &[Ty],
-        ret: Ty,
-        arguments: &[Value],
-    ) -> Result<Option<Value>, Unsupported> {
-        let id = self.file.import(symbol, params, ret)?;
-        let func_ref = self.func_ref(id);
-        let call = self.emit_call(func_ref, arguments)?;
-        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// The current block has been terminated: move to a block nothing reaches, so that anything
@@ -2194,6 +2122,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     .collect();
                 let placement = match self.frame.objects.get(&id) {
                     Some(&local) => frame_objects::Placement::Frame { local },
+                    None if self.frame.stacked.contains(&id) => frame_objects::Placement::Stack,
                     None => frame_objects::Placement::Heap,
                 };
                 self.construction(
