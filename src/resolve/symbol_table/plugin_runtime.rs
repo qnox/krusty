@@ -7,14 +7,16 @@
 //! a provider or chooses among overloads, and a request for a function no plugin declared is an
 //! error.
 
-use crate::fir::ExternalCallableId;
-use crate::libraries::{Callables, FnKind, FunctionInfo, PropKind};
+use crate::fir::{ExternalCallableId, SourceFileId};
+use crate::libraries::{Callables, FnKind, FunctionInfo, InlineKind, PropKind};
 use crate::plugins::runtime_declarations::{
-    BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeOverloads, RuntimeRequirement,
+    BoundRuntimeFunction, OverloadDeclaration, RuntimeDeclaration, RuntimeFunction,
+    RuntimeOverload, RuntimeOverloads, RuntimeRequirement,
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{
     ty_canonicalize_params, ty_map_symbols, ty_without_type_use_annotations, Ty, TyKind, TypeName,
+    Visibility,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,7 +26,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(crate) struct PluginRuntimeInventory {
     selected: HashMap<RuntimeRequirement, Result<BoundRuntimeFunction, String>>,
-    overloads: HashMap<RuntimeOverloads, Vec<BoundRuntimeFunction>>,
+    overloads: HashMap<RuntimeOverloads, Vec<RuntimeOverload>>,
 }
 
 impl PluginRuntimeInventory {
@@ -48,37 +50,17 @@ impl PluginRuntimeInventory {
         }
     }
 
-    /// Read every overload of each function a plugin chooses among at the handoff.
+    /// Read every overload of each function a plugin chooses among at the handoff, from what the
+    /// module declares and from its dependencies.
     pub(super) fn with_overloads(
         mut self,
-        source: &dyn SymbolSource,
+        sources: [&dyn SymbolSource; 2],
         required: &[RuntimeOverloads],
     ) -> Self {
         for requirement in required {
-            let overloads = source
-                .symbols(
-                    SymbolNamespace::Package(requirement.package),
-                    &requirement.name,
-                )
-                .callables
-                .functions()
+            let overloads = sources
                 .iter()
-                .filter(|candidate| {
-                    candidate.kind == FnKind::TopLevel && !candidate.flags.deprecated_hidden
-                })
-                .filter_map(|candidate| {
-                    Some(BoundRuntimeFunction {
-                        target: candidate.callable.external_identity?,
-                        type_parameters: candidate
-                            .generic_sig
-                            .as_ref()
-                            .map(|signature| signature.formals.clone())
-                            .unwrap_or_default(),
-                        params: candidate.callable.params.clone(),
-                        ret: declared_result(candidate),
-                        extension_receiver_position: None,
-                    })
-                })
+                .flat_map(|source| declared_top_level(*source, requirement))
                 .collect();
             self.overloads.insert(requirement.clone(), overloads);
         }
@@ -86,7 +68,7 @@ impl PluginRuntimeInventory {
     }
 
     /// The overloads frozen for `package.name`.
-    pub(crate) fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction> {
+    pub(crate) fn overloads(&self, package: TypeName, name: &str) -> Vec<RuntimeOverload> {
         self.overloads
             .get(&RuntimeOverloads {
                 package,
@@ -111,6 +93,49 @@ impl PluginRuntimeInventory {
                 ))
             })
     }
+}
+
+/// The top-level functions `source` declares that a plugin may call in place of one another: a
+/// generic or suspending one is called differently, so it is none of them.
+fn declared_top_level(
+    source: &dyn SymbolSource,
+    requirement: &RuntimeOverloads,
+) -> Vec<RuntimeOverload> {
+    source
+        .symbols(
+            SymbolNamespace::Package(requirement.package),
+            &requirement.name,
+        )
+        .callables
+        .functions()
+        .iter()
+        .filter(|candidate| {
+            candidate.kind == FnKind::TopLevel
+                && !candidate.flags.deprecated_hidden
+                && !candidate.flags.suspend
+                && candidate
+                    .generic_sig
+                    .as_ref()
+                    .is_none_or(|signature| signature.formals.is_empty())
+        })
+        .filter_map(|candidate| {
+            let declaration = match candidate.callable.external_identity {
+                Some(identity) => OverloadDeclaration::Dependency(identity),
+                None => OverloadDeclaration::Module {
+                    declaration: candidate.stable_declaration?,
+                    private_to: (candidate.visibility == Visibility::Private)
+                        .then_some(candidate.source_key?.0)
+                        .map(SourceFileId::from_raw),
+                },
+            };
+            Some(RuntimeOverload {
+                declaration,
+                params: candidate.callable.params.to_vec(),
+                ret: declared_result(candidate),
+                inline: candidate.flags.inline != InlineKind::None,
+            })
+        })
+        .collect()
 }
 
 /// One overload the provider declares for a required runtime function.
@@ -184,7 +209,7 @@ fn declared_overloads(
                 .as_ref()
                 .map(|signature| signature.formals.clone())
                 .unwrap_or_default(),
-            params: candidate.callable.params.clone(),
+            params: candidate.callable.params.to_vec(),
             ret: declared_result(candidate),
             identity: candidate.callable.external_identity,
             extension_receiver_position: (kind == FnKind::Extension)
@@ -241,7 +266,7 @@ fn declared_getters(source: &dyn SymbolSource, owner: TypeName, name: &str) -> V
         .map(|property| Declared {
             deprecated_hidden: property.deprecated_hidden,
             formals: property.formals.clone(),
-            params: property.getter.params.clone(),
+            params: property.getter.params.to_vec(),
             ret: property.ty,
             identity: property.getter.external_identity,
             extension_receiver_position: None,
@@ -268,7 +293,7 @@ fn declared_extension_getters(
         .map(|property| Declared {
             deprecated_hidden: property.deprecated_hidden,
             formals: property.formals.clone(),
-            params: property.getter.params.clone(),
+            params: property.getter.params.to_vec(),
             ret: property.ty,
             identity: property.getter.external_identity,
             extension_receiver_position: None,
@@ -679,7 +704,7 @@ mod tests {
         };
         let candidate = &mut functions.overloads[0];
         // A JVM provider reports the call-site result erased; a KLIB reports the variable.
-        candidate.callable.params = vec![variable];
+        candidate.callable.params = vec![variable].into();
         candidate.callable.ret = Ty::obj("kotlin/Any");
         candidate.generic_sig = Some(GenericSig {
             formals: Vec::new(),
@@ -710,7 +735,7 @@ mod tests {
         let Callables::Functions(functions) = &mut declared.symbols.callables else {
             unreachable!()
         };
-        functions.overloads[0].callable.params = vec![function(declared_variable)];
+        functions.overloads[0].callable.params = vec![function(declared_variable)].into();
         functions.overloads[0].callable.ret = declared_variable;
         let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
         assert_eq!(
@@ -731,7 +756,7 @@ mod tests {
             unreachable!()
         };
         let matching = &mut functions.overloads[0].callable;
-        matching.params = vec![Ty::fun(vec![first], first)];
+        matching.params = vec![Ty::fun(vec![first], first)].into();
         matching.ret = first;
         let mut split = functions.overloads[0].clone();
         split.callable.ret = second;

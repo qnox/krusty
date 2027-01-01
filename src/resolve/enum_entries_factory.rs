@@ -14,7 +14,7 @@ use crate::types::type_name;
 
 /// The one top-level `kotlin.enums.enumEntries` taking a single `Array` of its one type parameter,
 /// or `None` when the platform declares no single one.
-pub(super) fn selected(source: &dyn SymbolSource) -> Option<EnumEntriesFactory> {
+pub(crate) fn selected(source: &dyn SymbolSource) -> Option<EnumEntriesFactory> {
     let symbols = source.symbols(
         SymbolNamespace::Package(type_name("kotlin/enums")),
         "enumEntries",

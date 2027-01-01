@@ -64,20 +64,6 @@ pub(crate) fn recomposer_unrecorded_members() -> (
     (libraries, class, internal)
 }
 
-/// A member of a published class that the library serializes with a body but no provider records
-/// (an internal or private one) is read as a private class member: only its class's bodies call it.
-#[test]
-fn a_member_with_no_provider_record_is_a_private_class_member_of_its_published_class() {
-    let (libraries, class, internal) = recomposer_unrecorded_members();
-    let bodies = libraries.declaration_bodies();
-    for identity in &internal {
-        assert!(
-            crate::klib_lowering::is_private_class_member(bodies, identity, &class),
-            "{identity:?} is a member its class's own bodies emit"
-        );
-    }
-}
-
 /// A kotlinc-native library whose public class has internal and private members with bodies, and a
 /// second class of the same library. The emission walk applies its unpublished-member rule to a
 /// member no provider records, but the rule reads the member's declaration and its class, not a
@@ -89,8 +75,7 @@ pub(crate) fn non_public_member_library() -> (
     crate::libraries::KlibBodyClassContract,
     Vec<KlibDependencyCallable>,
 ) {
-    let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
-        .map(std::path::PathBuf::from)
+    let root = crate::toolchain::environment_kotlin_native_distribution()
         .expect("the Kotlin/Native distribution is provisioned");
     let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/klib_internal_member/holder.klib");

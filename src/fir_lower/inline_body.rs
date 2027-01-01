@@ -26,11 +26,19 @@ pub(super) fn first_body_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u3
         expression = match ir.expr(expression).clone() {
             // A value inline-return frame opens on its result declaration, which has no line of
             // its own: the body's first line is the frame loop's.
-            IrExpr::Block { stmts, value } => stmts
-                .iter()
-                .copied()
-                .find(|statement| !is_frame_result_declaration(ir, *statement))
-                .or(value)?,
+            IrExpr::Block { stmts, value } => {
+                // Statements with no line of their own, such as a destructuring's component
+                // reads, leave the line to the first one that has it.
+                let candidates: Vec<ExprId> = stmts
+                    .iter()
+                    .copied()
+                    .filter(|statement| !is_frame_result_declaration(ir, *statement))
+                    .chain(value)
+                    .collect();
+                return candidates
+                    .iter()
+                    .find_map(|&candidate| first_body_line(ir, candidate));
+            }
             IrExpr::TypeOp { arg, .. } => arg,
             // The frame loop stores the body's result into the frame's result slot.
             IrExpr::SetValue { value, .. } => value,
@@ -546,15 +554,15 @@ impl BodyLowering<'_> {
         let mut capture_declarations = Vec::with_capacity(captures.len());
         let mut formal_slots = Vec::with_capacity(captures.len() + arity);
         for (capture_ordinal, capture) in captures.into_iter().enumerate() {
+            // A shared capture is handed its cell: a caller's local, or the field of the class
+            // whose member splices the lambda, bound to a local of its own below.
             if self.ir.shared_capture_parameters.contains_key(&(
                 implementation,
                 u32::try_from(capture_ordinal).expect("too many inline captures"),
-            )) {
-                let IrExpr::GetValue(slot) = self.ir.expr(capture) else {
-                    return None;
-                };
-                formal_slots.push(*slot);
-                continue;
+            )) && !matches!(self.ir.expr(capture), IrExpr::GetValue(_))
+                && self.ir.shared_cell_element(capture).is_none()
+            {
+                return None;
             }
             // An inlined lambda's plain-local capture reads the caller's local in place:
             // kotlinc's inliner remaps the read instead of copying the value into a frame
@@ -1248,7 +1256,7 @@ impl BodyLowering<'_> {
     }
 
     /// The local that holds an inlined type-parameter value keeps the declaration type.
-    fn record_inlined_type_parameter_slot(
+    pub(super) fn record_inlined_type_parameter_slot(
         &mut self,
         statements: &[ExprId],
         slot: u32,
@@ -1642,15 +1650,15 @@ impl BodyLowering<'_> {
         let mut capture_declarations = Vec::with_capacity(captures.len());
         let mut formal_slots = Vec::with_capacity(captures.len() + arity);
         for (capture_ordinal, capture) in captures.into_iter().enumerate() {
+            // A shared capture is handed its cell: a caller's local, or the field of the class
+            // whose member splices the lambda, bound to a local of its own below.
             if self.ir.shared_capture_parameters.contains_key(&(
                 implementation,
                 u32::try_from(capture_ordinal).expect("too many inline captures"),
-            )) {
-                let IrExpr::GetValue(slot) = self.ir.expr(capture) else {
-                    return None;
-                };
-                formal_slots.push(*slot);
-                continue;
+            )) && !matches!(self.ir.expr(capture), IrExpr::GetValue(_))
+                && self.ir.shared_cell_element(capture).is_none()
+            {
+                return None;
             }
             // A capture that is already a plain local reads that local. kotlinc's inliner
             // remaps the load; copying it would be a second live slot the caller never names.

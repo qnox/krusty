@@ -1001,6 +1001,62 @@ fun a(b: Boolean, x: Int, l: List<Int>) {
                 "UsedAsExpression.kt:8:13: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
             ],
         },
+        // kotlinc parses a missing then-branch (`else` or `;` right after the condition) and a
+        // missing else-branch (`;` right after `else`); used as a value, either is invalid.
+        Case {
+            file: "EmptyIfBranches.kt",
+            source: "\
+fun a(b: Boolean, x: Int?) {
+    if (x != null) else println()
+    if (b);
+    val p = if (b) else 1
+    val q = if (b) 1 else;
+    val r = if (b);
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "EmptyIfBranches.kt:4:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+                "EmptyIfBranches.kt:5:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+                "EmptyIfBranches.kt:6:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
+            ],
+        },
+        // The grammar takes any modifier list before `get`/`set`; a getter or setter may carry
+        // only a visibility, `inline` and `external`.
+        Case {
+            file: "AccessorModifiers.kt",
+            source: "\
+class C {
+    var p: Int = 0
+        final get
+        open set
+    var q: Int = 0
+        private set
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "AccessorModifiers.kt:3:9: error: [WRONG_MODIFIER_TARGET] Modifier 'final' is not applicable to 'getter'.",
+                "AccessorModifiers.kt:4:9: error: [WRONG_MODIFIER_TARGET] Modifier 'open' is not applicable to 'setter'.",
+            ],
+        },
+        // An explicit backing field takes no modifier at all.
+        Case {
+            file: "BackingFieldModifiers.kt",
+            source: "\
+class A {
+    val a: Number
+        abstract field = 1
+    val b: Number
+        const field = 1
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "BackingFieldModifiers.kt:3:9: error: [WRONG_MODIFIER_TARGET] Modifier 'abstract' is not applicable to 'backing field'.",
+                "BackingFieldModifiers.kt:5:9: error: [WRONG_MODIFIER_TARGET] Modifier 'const' is not applicable to 'backing field'.",
+            ],
+        },
         // A runtime type test whose target's arguments the operand does not prove.
         Case {
             file: "Erased.kt",
