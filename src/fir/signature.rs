@@ -49,7 +49,9 @@ pub(crate) use local_type_aliases::{
 };
 pub use postponed_argument_transaction::PostponedArgumentTransaction;
 pub use resolved_types::*;
-pub use selected_result_publication::SelectedResultPublicationSemantics;
+pub use selected_result_publication::{
+    AbbreviatedOperand, CallResultSite, SelectedResultPublicationSemantics,
+};
 pub use selections::*;
 use signature_finalization::finalize_signatures_recovering;
 pub use signature_finalization::{finalize_signatures, SignatureFinalizationError};
@@ -501,6 +503,16 @@ pub struct ResolvedMemberCall {
     /// effect is evaluated. Every other selected call carries `Some`.
     pub ty: Option<ResolvedTy>,
     pub declaration: Option<DeclarationId>,
+}
+
+impl ResolvedMemberCall {
+    /// A call whose result `ty` was computed without selecting a declaration.
+    pub(crate) fn computed(ty: ResolvedTy) -> Self {
+        Self {
+            ty: Some(ty),
+            declaration: None,
+        }
+    }
 }
 
 /// Read-only temporary inputs exposed to the ordinary resolver while explicit headers are checked.

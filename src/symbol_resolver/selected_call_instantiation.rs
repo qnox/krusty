@@ -31,9 +31,10 @@ pub(crate) fn selected_default_callable(base: &FunctionInfo) -> Option<LibraryCa
     };
     let mut callable = base.callable.clone();
     callable.owner = realization.owner;
-    callable.physical_name = (realization.name != callable.name).then(|| realization.name.clone());
-    callable.descriptor = realization.descriptor.clone();
-    callable.physical_params = realization.real_params.clone();
+    callable.physical_name =
+        (realization.name != callable.name).then(|| realization.name.clone().into());
+    callable.descriptor = realization.descriptor.clone().into();
+    callable.physical_params = realization.real_params.clone().into();
     callable.physical_ret = realization.ret;
     callable.suspend = realization.suspend;
     callable.default_call = true;
@@ -381,6 +382,9 @@ impl<'a> SymbolResolver<'a> {
                 }
             }
         }
+        // A result-only formal bounded by a receiver or argument formal (`V1 : V` of
+        // `Map.getValue`) has no other solution than that bound.
+        complete_dependency_instantiated_bound_bindings(&semantic, &mut bindings, type_args);
         if selected.is_extension() || expected_result.is_some() {
             complete_bottom_constraint_bindings(&semantic, &mut bindings, type_args.len());
         }
@@ -480,13 +484,13 @@ impl<'a> SymbolResolver<'a> {
             };
             merge_specialized_return(provider, inferred)
         };
-        ReceiverFunctionSelection::Selected(SelectedReceiverFunction {
+        ReceiverFunctionSelection::Selected(Box::new(SelectedReceiverFunction {
             function: Box::new(selected),
             params,
             ret,
             applied_receiver,
             bindings,
-        })
+        }))
     }
 }
 

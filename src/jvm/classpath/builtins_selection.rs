@@ -168,15 +168,10 @@ impl Classpath {
         (selected.file, compiler_builtin_owner)
     }
 
-    /// The input whose `.kotlin_builtins` declarations are the compiler's builtins. A Kotlin
-    /// distribution's stdlib is identified by its paired common KLIB, so an earlier copy cannot
-    /// claim it. A dependency-resolved stdlib (`kotlin-stdlib-2.3.20.jar` from a repository) has no
-    /// sibling KLIB; like kotlinc, its builtins are then those of the entry that wins selection of
-    /// the `kotlin` package fragment.
+    /// The input whose declarations are the compiler's stdlib: the entry that wins selection of
+    /// the `kotlin` package fragment. A stdlib is recognised by what it declares, under any file
+    /// name, and a later copy takes nothing away from the first, as for kotlinc.
     pub(super) fn builtins_stdlib_entry(&self) -> Option<usize> {
-        if self.common_expectation_klib().is_some() {
-            return self.paired_stdlib_entry();
-        }
         self.selected_builtins_file_for_package(crate::types::wk::kotlin_package())
             .owner
     }

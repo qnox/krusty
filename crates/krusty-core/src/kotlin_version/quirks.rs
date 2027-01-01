@@ -516,6 +516,16 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A `fun interface` constructed through a generic `typealias` does not check an inferred
+    /// alias argument against the interface parameter's bound, so `Alias { "text" }` compiles for
+    /// `typealias Alias<E> = Numbered<E>` over `Numbered<T : Number>`. The JVM program fails to
+    /// link at runtime; Native and Wasm construct the instance.
+    AliasSamConstructorSkipsInferredBound {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
+    }
     /// The JVM backend of kotlinc 2.4 cannot lower a callable reference that binds more than one
     /// value into its carrier: two or more context arguments, or a bound receiver together with a
     /// context argument. `FunctionReferenceLowering` and `PropertyReferenceLowering` fail with an
@@ -899,9 +909,9 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
-    /// Kotlin/Native's `listOf(element)` is `arrayListOf(element)`: a one-element list, and the
-    /// `toList()` of a one-element collection, is an `ArrayList`, so a cast to `MutableList`
-    /// passes and `add` grows it, where `listOf(a, b)` on the same platform is no `MutableList`.
+    /// Kotlin/Native's `listOf(element)` is `arrayListOf(element)`: a one-element list is an
+    /// `ArrayList`, so a cast to `MutableList` passes and `add` grows it, where `listOf(a, b)` on
+    /// the same platform is no `MutableList`.
     /// krusty's Native runtime answers the read-only list it answers for every other `listOf`.
     SingleElementListIsArrayList {
         since: None,
@@ -909,11 +919,22 @@ quirks! {
         kind: NativeRuntime,
         platforms: [Native],
     }
-    /// Kotlin/Native boxes a scalar again each time one is stored into a generic position, even
-    /// when the scalar was just read out of a box: an element read from a list and written back
-    /// into another is a new object. Kotlin promises no identity for a boxed scalar, so krusty's
+    /// Kotlin/Native boxes a scalar that a declaration of a primitive type held again each time it
+    /// is stored into a generic position, even when the scalar was just read out of a box. A
+    /// generic result handed straight to a generic position keeps its box. Kotlin promises no identity for a boxed scalar, so krusty's
     /// Native runtime hands the box it read back instead of allocating a second one.
     NativeUnboxedScalarIsReboxed {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native's `Iterable<T>.toList()` runs the standard library's body: it asks a
+    /// collection its `size`, answers an `ArrayList` copy for two elements or more, and copies a
+    /// list that is already read-only. krusty's Native runtime answers its read-only list: the
+    /// receiver itself when the runtime made it read-only, and otherwise one exact copy, so a cast
+    /// of the result to `MutableList` fails and `toList()` of a `listOf` answers the same object.
+    IterableToListRunsTheStandardLibraryBody {
         since: None,
         fixed_in: None,
         kind: NativeRuntime,
@@ -925,6 +946,28 @@ quirks! {
     /// krusty's Native runtime walks the collection until its iterator ends, and the copying
     /// constructor asks the size once.
     ArrayListAddAllAsksItsArgumentsSize {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native keeps the box a boxed `Int` came in when it is added to a list, so reading it
+    /// back answers the same box (`===`). krusty's Native runtime keeps the numbers of an
+    /// `ArrayList<Int>` in a primitive array and boxes the one element a read answers, so a box
+    /// that was added is not the box that comes back. Kotlin promises nothing about the identity
+    /// of a boxed number.
+    NativeListKeepsBoxedInts {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native runs an expanded library loop such as `filter` over the boxes its receiver
+    /// holds: the element it stores into the destination is the object it read (`===`). krusty's
+    /// Native runtime reads the element as its number, hands the number to the loop's body, and
+    /// boxes it where the destination wants a reference, so the destination holds a second box.
+    /// Kotlin promises nothing about the identity of a boxed number.
+    NativeLibraryLoopHandsOnTheBoxItRead {
         since: None,
         fixed_in: None,
         kind: NativeRuntime,
@@ -1284,7 +1327,8 @@ quirks! {
     /// kotlinc on the JVM keeps no null check on a cast of a nullable boxed value class to a
     /// non-null supertype (`ic as Any` with `ic: ICInt?`): a `null` passes as the `Any` result,
     /// where Kotlin/Native throws `NullPointerException`, as the language rule for a cast to a
-    /// non-null type says. Fixed, the cast keeps its null check.
+    /// non-null type says. The same goes for a cast back from a nullable supertype
+    /// (`ic as Any? as ICInt`). Fixed, the cast keeps its null check.
     NullableBoxedValueClassCastToSupertypeKeepsNull {
         since: None,
         fixed_in: None,

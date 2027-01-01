@@ -320,13 +320,46 @@ fn forwarder(
     let signed = default
         .suspend
         .then(|| crate::value_classes::specialized_member_types(ir, callables, default));
+    let (params, result) = match &signed {
+        Some(applied) => (&applied.semantic_params, applied.semantic_ret),
+        None => (&semantic_params, semantic_ret),
+    };
+    // A value class carried unboxed is signed from the type the class applies, which the
+    // formatter expands with its arguments: the carrier alone still names the value class's own
+    // type parameters. One still typed as a value class (a boxed collection element) stays.
+    let written = |applied: Option<&Ty>, carried: Ty| match applied {
+        Some(applied) if is_value_class(ir, *applied) && !is_value_class(ir, carried) => *applied,
+        _ => carried,
+    };
+    let params = params
+        .iter()
+        .enumerate()
+        .map(|(index, carried)| written(default.applied_parameters.get(index), *carried))
+        .collect::<Vec<_>>();
+    let result = written(
+        (!default.suspend).then_some(&default.applied_result),
+        result,
+    );
+    // The forwarder overrides what the inherited member does, under the same signature policy.
+    let mut params = params;
+    let mut wildcards = Wildcards::Declared;
+    if let Some(policy) = override_results
+        .collection_signatures
+        .inherited_policy(default)
+    {
+        policy.shape_parameters(&mut params, param_tys == jvm_tys(&default.parameters));
+        if policy.writes_declaration_site_wildcards() {
+            wildcards = Wildcards::Generic;
+        }
+    }
     let signature = forwarder_signature(
         formatter,
         class_type_params,
         &default.type_parameters,
-        match &signed {
-            Some(applied) => (&applied.semantic_params, applied.semantic_ret),
-            None => (&semantic_params, semantic_ret),
+        SignedShape {
+            params: &params,
+            result,
+            wildcards,
         },
         (&param_tys, ret),
         default.suspend,
@@ -416,6 +449,19 @@ fn forwarder(
     })
 }
 
+fn is_value_class(ir: &IrFile, ty: Ty) -> bool {
+    ty.non_null().obj_internal().is_some_and(|classifier| {
+        ir.is_value_class_name(classifier) || ir.external_value_class_name(classifier).is_some()
+    })
+}
+
+/// The semantic types a forwarder's signature names, and how their variance is written.
+pub(super) struct SignedShape<'a> {
+    pub(super) params: &'a [Ty],
+    pub(super) result: Ty,
+    pub(super) wildcards: Wildcards,
+}
+
 /// The generic `Signature` of a forwarder whose types have generic structure (`List<String>`, a
 /// class type parameter, a type parameter of its own), or `None` when it would only repeat the
 /// descriptor. A `suspend` member signs its CPS shape, as the member itself does: the declared
@@ -427,11 +473,16 @@ pub(super) fn forwarder_signature(
     formatter: &JvmSignatureFormatter<'_>,
     class_type_params: &[String],
     type_parameters: &[krusty::fir::InheritedTypeParameter],
-    (semantic_params, semantic_ret): (&[Ty], Ty),
+    signed: SignedShape<'_>,
     (param_tys, ret): (&[Ty], Ty),
     suspend: bool,
     vararg: bool,
 ) -> Option<ForwarderSignature> {
+    let SignedShape {
+        params: semantic_params,
+        result: semantic_ret,
+        wildcards,
+    } = signed;
     let known = class_type_params
         .iter()
         .cloned()
@@ -479,7 +530,7 @@ pub(super) fn forwarder_signature(
         let formatted = if vararg_index == Some(index) {
             formatter.vararg_element_ty(parameter, Wildcards::Declared)?
         } else {
-            formatter.method_ty(parameter, Wildcards::Declared)?
+            formatter.method_ty(parameter, wildcards)?
         };
         parameters.push_str(&formatted);
     }

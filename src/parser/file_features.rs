@@ -13,6 +13,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features.deprecation_warning_format("ProhibitVarInJsModuleFile");
     file.language.assertions = features.assertions();
     file.language.explicit_context_arguments = features.has("ExplicitContextArguments");
+    file.language.extension_function_supertypes =
+        features.has("FunctionalTypeWithExtensionAsSupertype");
     file.language.callable_references_to_contextual =
         features.has("CallableReferencesToContextual");
     file.language.contextual_reference_requires_opt_in = features
@@ -60,6 +62,9 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language
         .precise_simplification_to_flexible_lower_constraint =
         features.has("PreciseSimplificationToFlexibleLowerConstraint");
+    file.language
+        .resolve_top_level_lambdas_as_synthetic_call_argument =
+        features.has("ResolveTopLevelLambdasAsSyntheticCallArgument");
     file.language.fix_applicability_of_empty_intersection =
         features.has("FixApplicabilityOfEmptyIntersection");
     file.language
@@ -69,6 +74,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         crate::diag::unsupported_feature(features, "CollectionLiterals");
     file.language.prioritized_enum_entries = features.has("PrioritizedEnumEntries");
     file.language.lateinit_vals = features.has("LateinitVals");
+    file.language.legacy_constructor_header_resolution =
+        !features.has("ImprovedResolutionInSecondaryConstructors");
     file.language.implicit_signed_to_unsigned_integer_conversion =
         features.has("ImplicitSignedToUnsignedIntegerConversion");
     file.language.data_copy_respects_ctor_visibility =
@@ -81,6 +88,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         };
     file.language.numeric_class_conversions =
         features.release() >= crate::kotlin_version::KotlinVersion::V2_5_0;
+    file.language.name_read_keeps_bound_value_reads =
+        features.release() < crate::kotlin_version::KotlinVersion::V2_5_0;
     file.language.unit_conversions_on_arbitrary_expressions =
         features.has("UnitConversionsOnArbitraryExpressions");
     file.language.legacy_captured_type_approximation =
@@ -114,6 +123,11 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         features,
         "ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics",
         crate::diagnostic_wording::SUBCLASS_COMPANION_PROTECTED_MESSAGE,
+    );
+    file.language.jvm_serializable_lambda_on_inlined_literals = feature_deprecation(
+        features,
+        "ForbidJvmSerializableLambdaOnInlinedFunctionLiterals",
+        crate::diagnostic_wording::JVM_SERIALIZABLE_LAMBDA_ON_INLINED_MESSAGE,
     );
     file.language.deprecation_migrations =
         crate::features::DeprecationMigrations::from_features(features);

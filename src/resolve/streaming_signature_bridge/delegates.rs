@@ -731,7 +731,7 @@ mod tests {
             |_, _| {},
             &mut diagnostics,
         );
-        let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        let _ = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
         diagnostics
             .diags
             .iter()

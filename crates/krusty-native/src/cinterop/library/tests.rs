@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::def_file::DefFile;
 use super::super::preprocessor::IncludeDir;
-use super::{interop_library, InteropRequest};
+use super::{interop_library, DefCode, InteropRequest};
 use crate::{Arch, NativeTarget, Os};
 use krusty::klib::write::KlibStamp;
 use krusty::kotlin_version::{KotlinVersion, QuirkFixes};
@@ -35,6 +35,7 @@ const HEADERS: &[(&str, &str)] = &[
     ),
     ("layouts.h", include_str!("testdata/layouts.h")),
     ("types.h", include_str!("testdata/types.h")),
+    ("unmarked.h", include_str!("testdata/unmarked.h")),
 ];
 
 /// The library a `.def` file describes, built for x86-64 Linux and written below a fresh
@@ -50,6 +51,49 @@ fn build_depending_on(name: &str, def: &str, libraries: &[&Path]) -> PathBuf {
 
 /// [`build_depending_on`] reproducing kotlinc-native's cinterop but for the quirks `fixes` names.
 fn build_fixing(name: &str, def: &str, libraries: &[&Path], fixes: QuirkFixes) -> PathBuf {
+    build_annotated(name, def, libraries, fixes, true)
+}
+
+/// [`build_fixing`] of a library that carries `@ExperimentalForeignApi` only when
+/// `experimental_annotation` is set, as `-Xdisable-experimental-annotation` leaves it.
+fn build_annotated(
+    name: &str,
+    def: &str,
+    libraries: &[&Path],
+    fixes: QuirkFixes,
+    experimental_annotation: bool,
+) -> PathBuf {
+    try_build_with(
+        name,
+        def,
+        libraries,
+        fixes,
+        DefCode::Skip,
+        experimental_annotation,
+    )
+    .expect("builds the library")
+}
+
+/// [`build_fixing`] with the C code of the `.def` file treated as `def_code` says, and the
+/// refusal of a build that cannot proceed.
+fn try_build(
+    name: &str,
+    def: &str,
+    libraries: &[&Path],
+    fixes: QuirkFixes,
+    def_code: DefCode,
+) -> Result<PathBuf, super::CinteropError> {
+    try_build_with(name, def, libraries, fixes, def_code, true)
+}
+
+fn try_build_with(
+    name: &str,
+    def: &str,
+    libraries: &[&Path],
+    fixes: QuirkFixes,
+    def_code: DefCode,
+    experimental_annotation: bool,
+) -> Result<PathBuf, super::CinteropError> {
     let def = DefFile::parse(def);
     let depends = def
         .list("depends", "linux", "linux_x64")
@@ -71,12 +115,13 @@ fn build_fixing(name: &str, def: &str, libraries: &[&Path], fixes: QuirkFixes) -
         fixes,
         dependencies: super::super::tool::dependencies(&depends, &libraries)
             .expect("reads the dependencies"),
-    })
-    .expect("builds the library");
+        experimental_annotation,
+        def_code,
+    })?;
     let root = std::env::temp_dir().join(format!("cinterop-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     writer.write_directory(&root).expect("writes the library");
-    root
+    Ok(root)
 }
 
 /// Every directory and file of the library at `root`, in path order, with the manifest and
@@ -214,6 +259,42 @@ fn an_extern_inline_function_is_callable_unless_kotlinc_native_is_reproduced() {
 }
 
 #[test]
+fn building_a_library_whose_def_code_defines_functions_without_a_compiler_says_what_to_install() {
+    let error = try_build(
+        "nocompiler",
+        include_str!("testdata/defcode.def"),
+        &[],
+        QuirkFixes::NONE,
+        DefCode::Compile(None),
+    )
+    .expect_err("a library with C code needs a compiler to build");
+    let message = error.to_string();
+    let (functions, rest) = message
+        .strip_prefix("the .def file defines functions in C (")
+        .and_then(|text| text.split_once("), and building the library needs a C compiler: "))
+        .expect("names the functions and the need");
+    assert!(!functions.is_empty());
+    assert_eq!(
+        rest,
+        "install clang (or gcc, for the host's own target) or set KRUSTY_CINTEROP_CC. A program \
+         that uses the built library needs none"
+    );
+}
+
+#[test]
+fn skipping_the_def_code_builds_the_library_without_a_compiler() {
+    let root = try_build(
+        "skipcode",
+        include_str!("testdata/defcode.def"),
+        &[],
+        QuirkFixes::NONE,
+        DefCode::Skip,
+    )
+    .expect("a library built without its C code needs no compiler");
+    std::fs::remove_dir_all(root).expect("removes the library");
+}
+
+#[test]
 fn structs_enums_typedefs_functions_globals_and_macros() {
     assert_matches_reference(
         "basics",
@@ -299,4 +380,16 @@ fn a_type_of_a_dependencys_header_is_that_librarys_declaration() {
         root,
         include_str!("testdata/dependent.expected"),
     );
+}
+
+#[test]
+fn a_library_made_without_the_experimental_annotation_keeps_it_on_pointer_overloads_only() {
+    let root = build_annotated(
+        "unmarked",
+        include_str!("testdata/unmarked.def"),
+        &[],
+        QuirkFixes::NONE,
+        false,
+    );
+    assert_rendering_matches("unmarked", root, include_str!("testdata/unmarked.expected"));
 }
