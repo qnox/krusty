@@ -28,10 +28,7 @@ fn the_whole_spilled_write_program_captures_the_exact_entry_instance() {
     let entry = index
         .owned_declaration(owner, DeclarationKind::EnumEntry, 0)
         .expect("selected entry declaration");
-    let expected = crate::fir::EnclosingInstanceOwner {
-        declaration: entry_class(&index, entry),
-        kind: crate::fir::EnclosingInstanceKind::Classifier,
-    };
+    let expected = entry_class(&index, entry);
     let classifier = crate::types::type_name("EntryWrites$X");
     let objects = bodies
         .iter()

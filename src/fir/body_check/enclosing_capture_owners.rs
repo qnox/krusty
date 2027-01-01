@@ -4,33 +4,20 @@ use super::*;
 
 pub(super) struct CheckedClassCaptureSource {
     pub(super) source: FirLocalClassCaptureSource,
-    pub(super) instance_owner: Option<crate::fir::EnclosingInstanceOwner>,
+    pub(super) instance_owner: Option<DeclarationId>,
 }
 
 fn checked_instance_owner(
     index: &ResolvedModuleIndex,
     classifier: crate::types::TypeName,
-    prior: Option<crate::fir::EnclosingInstanceOwner>,
-    selected: crate::fir::EnclosingInstanceOwner,
-) -> Option<crate::fir::EnclosingInstanceOwner> {
+    prior: Option<DeclarationId>,
+    selected: DeclarationId,
+) -> Option<DeclarationId> {
     if prior.is_some_and(|prior| prior != selected)
-        || !matches!(
-            (
-                selected.kind,
-                index
-                    .declaration_anchor(selected.declaration)
-                    .map(|anchor| anchor.kind)
-            ),
-            (
-                crate::fir::EnclosingInstanceKind::Classifier,
-                Some(DeclarationKind::Classifier)
-            ) | (
-                crate::fir::EnclosingInstanceKind::EnumEntry,
-                Some(DeclarationKind::EnumEntry)
-            )
-        )
+        || index.declaration_anchor(selected).map(|anchor| anchor.kind)
+            != Some(DeclarationKind::Classifier)
         || index
-            .enclosing_classifier(selected.declaration)
+            .enclosing_classifier(selected)
             .map(|class| class.classifier)
             != Some(classifier)
     {
@@ -43,7 +30,7 @@ impl BodyFirChecker<'_> {
     pub(super) fn checked_capture_receiver(
         &self,
         receiver: Option<&FirCapturedReceiver>,
-        instance_owner: Option<crate::fir::EnclosingInstanceOwner>,
+        instance_owner: Option<DeclarationId>,
         span: Span,
     ) -> Result<Option<FirCapturedReceiver>, BodyCheckFailure> {
         let Some(FirCapturedReceiver::Enclosing { classifier, owner }) = receiver else {
@@ -66,7 +53,7 @@ impl BodyFirChecker<'_> {
         &self,
         path: &[DeclarationId],
         span: Option<Span>,
-    ) -> Result<crate::fir::EnclosingInstanceOwner, BodyCheckFailure> {
+    ) -> Result<DeclarationId, BodyCheckFailure> {
         let owner = match path.last() {
             Some(last) => self
                 .index
@@ -78,72 +65,5 @@ impl BodyFirChecker<'_> {
         self.enclosing_instance(owner)
             .enclosing_owner()
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn same_enum_type_does_not_alias_selected_entry_owners() {
-        let (_, index) = super::super::test_support::checked_function_body(
-            "enum class Choice { X, Y }\nfun token(): Int = 0\n",
-            "token",
-        );
-        let classifier = crate::types::type_name("Choice");
-        let enum_class = index
-            .classifier_declaration(classifier)
-            .expect("enum declaration");
-        let entries = index
-            .owned_declarations(enum_class)
-            .iter()
-            .copied()
-            .filter(|declaration| {
-                index
-                    .declaration_anchor(*declaration)
-                    .is_some_and(|anchor| anchor.kind == DeclarationKind::EnumEntry)
-            })
-            .collect::<Vec<_>>();
-        let [x, y] = entries.as_slice() else {
-            panic!("two declared enum entries")
-        };
-        let owner = |declaration| crate::fir::EnclosingInstanceOwner {
-            declaration,
-            kind: crate::fir::EnclosingInstanceKind::EnumEntry,
-        };
-        assert_eq!(
-            checked_instance_owner(&index, classifier, None, owner(*x)),
-            Some(owner(*x))
-        );
-        assert_eq!(
-            checked_instance_owner(&index, classifier, Some(owner(*x)), owner(*x)),
-            Some(owner(*x))
-        );
-        assert_eq!(
-            checked_instance_owner(&index, classifier, Some(owner(*x)), owner(*y)),
-            None
-        );
-        assert_eq!(
-            checked_instance_owner(
-                &index,
-                Ty::String.obj_internal().expect("String classifier"),
-                None,
-                owner(*x)
-            ),
-            None
-        );
-        assert_eq!(
-            checked_instance_owner(
-                &index,
-                classifier,
-                None,
-                crate::fir::EnclosingInstanceOwner {
-                    declaration: *x,
-                    kind: crate::fir::EnclosingInstanceKind::Classifier,
-                }
-            ),
-            None
-        );
     }
 }

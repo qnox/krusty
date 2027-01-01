@@ -24,7 +24,7 @@ fn enum_receiver_slots(ir: &IrFile) -> Vec<(ClassId, u32)> {
                     };
                     // An entry with a body is its own classifier, so the enclosing instance a
                     // nested declaration captures is an instance of that class.
-                    let &entry = ir.checked_classifier_classes.get(&owner.declaration)?;
+                    let &entry = ir.checked_classifier_classes.get(owner)?;
                     ir.classes[entry as usize]
                         .is_enum_entry
                         .then_some((class as ClassId, parameter as u32))
@@ -129,7 +129,7 @@ fn entry_receiver_roles_require_the_exact_declaration_enum_and_subclass() {
     ));
     for (label, mutation) in mutations {
         let mut ir = copy_transport(&original);
-        mutation(&mut ir, class, parameter, owner.declaration);
+        mutation(&mut ir, class, parameter, *owner);
         assert_eq!(check_supported(&ir, class), expected, "{label}");
     }
 }
@@ -939,8 +939,7 @@ fn enclosing_receiver_owner_type_and_identity_must_agree() {
             else {
                 panic!("source enclosing capture")
             };
-            ir.checked_classifier_classes
-                .insert(owner.declaration, class);
+            ir.checked_classifier_classes.insert(*owner, class);
         }),
         ("ambiguous declaring class", |ir, class, parameter| {
             let Some(IrCapturedReceiver::Enclosing {
@@ -954,7 +953,7 @@ fn enclosing_receiver_owner_type_and_identity_must_agree() {
             else {
                 panic!("source enclosing capture")
             };
-            let declaration = owner.declaration;
+            let declaration = *owner;
             let selected = ir.checked_classifier_classes[&declaration];
             let other = *ir
                 .checked_classifier_classes
@@ -962,20 +961,6 @@ fn enclosing_receiver_owner_type_and_identity_must_agree() {
                 .find(|&&other| other != declaration)
                 .unwrap();
             ir.checked_classifier_classes.insert(other, selected);
-        }),
-        ("wrong owner role", |ir, class, parameter| {
-            let Some(IrCapturedReceiver::Enclosing {
-                owner: Some(owner), ..
-            }) = ir.classes[class as usize].ctor_args[parameter as usize]
-                .capture
-                .as_mut()
-                .unwrap()
-                .receiver
-                .as_mut()
-            else {
-                panic!("source enclosing capture")
-            };
-            owner.kind = krusty::fir::EnclosingInstanceKind::EnumEntry;
         }),
         ("wrong semantic capture type", |ir, class, parameter| {
             ir.classes[class as usize].ctor_args[parameter as usize].ty = Ty::Int;

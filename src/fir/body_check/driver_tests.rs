@@ -1668,12 +1668,8 @@ fn enum_entry_property_initializers_stream_with_the_entry_receiver() {
         panic!("the captured receiver must retain its declared entry owner")
     };
     assert_eq!(*classifier, crate::types::type_name("Test$FOO"));
-    assert_eq!(
-        entry_owner.kind,
-        crate::fir::EnclosingInstanceKind::Classifier
-    );
     let selected_declaration = index
-        .owned_declaration(entry_owner.declaration, DeclarationKind::Property, 0)
+        .owned_declaration(*entry_owner, DeclarationKind::Property, 0)
         .expect("the entry's first declared property");
     let selected_property = index
         .property_for_declaration(selected_declaration)
