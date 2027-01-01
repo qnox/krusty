@@ -239,6 +239,7 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
     owner
         .constructors
         .push(crate::metadata::semantic::KotlinConstructor {
+            deprecated_hidden: false,
             is_primary: true,
             params: Vec::new(),
             param_names: Vec::new(),
@@ -380,10 +381,18 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
             .1
             .constructor
     );
+    // Only the prepared-inline library serializes the caller.
+    assert_eq!(libraries.references.bound_tree_count(), 1);
     let fresh = libraries.for_compilation();
     assert!(
         std::sync::Arc::ptr_eq(&libraries.references, &fresh.references),
         "normalization is not repeated per compilation"
+    );
+    fresh.bind_klib_body_references(&caller);
+    assert_eq!(
+        fresh.references.bound_tree_count(),
+        1,
+        "a tree already bound is not walked again, by any compilation"
     );
     assert_eq!(
         fresh

@@ -8,7 +8,7 @@ use super::{
     conditional_branch, control_flow_join, Checker, CheckerScope, CompletedFlow,
     DeclinedFlowNarrowing, ExprLowering, NarrowPath, ScopeKind, Wanted,
 };
-use crate::ast::{Expr, ExprId, WhenArm};
+use crate::ast::{Expr, ExprId, WhenArm, WhenCondition};
 use crate::diag::{names, Span};
 use crate::fx_hash::HashSet;
 use crate::kotlin_version::KotlinVersion;
@@ -34,6 +34,39 @@ impl ExhaustiveWhens {
 }
 
 impl Checker<'_> {
+    /// The type of one `when` condition, checked where `scope` stands. Subject predicates
+    /// (`is`, `in`, and their negations) are complete Boolean tests, not values to compare with
+    /// the subject through `==`.
+    fn when_condition_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        subject: Option<Ty>,
+        condition: WhenCondition,
+    ) -> Ty {
+        let cnd = condition.expression();
+        match (subject, condition.is_predicate()) {
+            // A call's result is typed as an `==` operand is: the subject's type binds it only
+            // where the call can take that expectation, so a generic `run { "yes" }` stays
+            // `String`. Literals and names keep the expectation the plans are recorded against.
+            (Some(subject), false) if matches!(self.file.expr(cnd), Expr::Call { .. }) => {
+                self.equality_operand_type(scope, subject, cnd)
+            }
+            (Some(subject), false) => {
+                // A literal is typed by the scalar a bound names, wherever it is written among
+                // them, and by the first bound when none does.
+                let bounds = self.when_subject_bounds(subject);
+                let expected = bounds
+                    .iter()
+                    .map(|bound| bound.non_null())
+                    .find(|bound| bound.is_builtin_scalar())
+                    .or_else(|| bounds.first().map(|bound| bound.non_null()))
+                    .unwrap_or(subject);
+                self.expr_expected(scope, cnd, expected)
+            }
+            _ => self.expr(scope, cnd),
+        }
+    }
+
     pub(super) fn expr_inner_when(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -78,6 +111,13 @@ impl Checker<'_> {
             // Carry those false-branch facts into its conditions and body. Arms are alternative
             // edges, so each one is checked from the `when`'s entry facts; a write in an earlier
             // arm must not leak into a later arm.
+            // The first condition is evaluated on every path, so what evaluating it proves (a
+            // `!!`, a smart-casting call) holds in every arm and after the `when`: it is checked
+            // in the `when`'s own scope, ahead of the facts the arms start from.
+            let first_condition = arms
+                .first()
+                .and_then(|arm| arm.conditions.first())
+                .map(|&first| (first, self.when_condition_type(scope, subj_ty, first)));
             let entry = scope.flow_snapshot();
             let locals = self.stable_local_vars(scope);
             let declared = locals
@@ -110,21 +150,10 @@ impl Checker<'_> {
                 let cond_scope = &arm_scope;
                 for &condition in &arm.conditions {
                     let cnd = condition.expression();
-                    // Subject predicates (`is`, `in`, and their negations) are complete Boolean
-                    // tests, not values to compare with the subject through `==`.
                     let is_predicate = condition.is_predicate();
-                    let ct = match (subj_ty, is_predicate) {
-                        // A call's result is typed as an `==` operand is: the subject's type
-                        // binds it only where the call can take that expectation, so a generic
-                        // `run { "yes" }` stays `String`. Literals and names keep the expectation
-                        // the plans below are recorded against.
-                        (Some(subject), false)
-                            if matches!(self.file.expr(cnd), Expr::Call { .. }) =>
-                        {
-                            self.equality_operand_type(cond_scope, subject, cnd)
-                        }
-                        (Some(subject), false) => self.expr_expected(cond_scope, cnd, subject),
-                        _ => self.expr(cond_scope, cnd),
+                    let ct = match first_condition {
+                        Some((first, ct)) if first.expression() == cnd => ct,
+                        _ => self.when_condition_type(cond_scope, subj_ty, condition),
                     };
                     self.record_when_condition_subject_plan(
                         cond_scope, cnd, subject, subj_ty, condition, ct,
@@ -317,7 +346,7 @@ impl Checker<'_> {
             let result = conditional_branch::join_results(
                 self,
                 scope,
-                expected,
+                (e, expected),
                 arm_results.iter().map(|record| (record.ty, record.body)),
             );
             self.record_conditional_flow_type(
@@ -357,7 +386,13 @@ impl Checker<'_> {
                 if !has_else {
                     self.warn_platform_when_without_null(keyword_span, platform_subject, &arms);
                 }
-                result
+                conditional_branch::declared_conditional_result(
+                    self,
+                    e,
+                    fixed,
+                    result,
+                    conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+                )
             } else if needs_else_for_expect {
                 self.diags.error_named(
                     keyword_span,
@@ -386,6 +421,7 @@ impl Checker<'_> {
                     false,
                 );
                 self.publish_conditional_intersection(
+                    scope,
                     e,
                     arm_results.iter().map(|record| (record.body, record.ty)),
                     result_ty,
@@ -504,9 +540,14 @@ impl Checker<'_> {
         }
     }
 
-    /// An actual can add sealed descendants that the common fragment cannot know about.
+    /// An actual can add sealed descendants that the common fragment cannot know about. A type
+    /// parameter is not itself such a subject, whatever bounds it: kotlinc treats its `when` as any
+    /// other non-exhaustive one.
     fn is_expect_sealed_subject(&self, ty: Ty) -> bool {
         use crate::fir::DeclarationFlags;
+        if self.when_subject_bounds(ty) != [ty] {
+            return false;
+        }
         let Some(index) = self.resolved_index else {
             return false;
         };
@@ -546,15 +587,52 @@ impl Checker<'_> {
         subject_ty: Option<Ty>,
         arms: &[WhenArm],
     ) -> Option<Vec<String>> {
+        // Only a type check is read against a type parameter itself. Otherwise its values have
+        // the branches of any one of its bounds, and the ones reported missing are the first
+        // bound's. An `expect sealed` bound lends it none: the actual may add subclasses the
+        // common fragment cannot name.
         self.when_type_check_missing_branches(subject_ty, arms)
             .or_else(|| {
-                self.when_sealed_missing_branches(scope, subject_expression, subject_ty, arms)
+                let bounds = match subject_ty {
+                    Some(subject) => self.when_subject_bounds(subject),
+                    None => Vec::new(),
+                };
+                let through_bounds = subject_ty.is_some_and(|subject| bounds != [subject]);
+                let mut first_missing = None;
+                for (position, &bound) in bounds.iter().enumerate() {
+                    if through_bounds && self.is_expect_sealed_subject(bound) {
+                        continue;
+                    }
+                    let missing = self.when_classifier_missing_branches(
+                        scope,
+                        subject_expression,
+                        bound,
+                        arms,
+                    );
+                    if missing.as_ref().is_some_and(Vec::is_empty) {
+                        return missing;
+                    }
+                    if position == 0 {
+                        first_missing = missing;
+                    }
+                }
+                first_missing
             })
+    }
+
+    /// The branches a sealed hierarchy, an enum or `Boolean` still lacks for `subject`.
+    fn when_classifier_missing_branches(
+        &self,
+        scope: &CheckerScope<'_>,
+        subject_expression: Option<ExprId>,
+        subject: Ty,
+        arms: &[WhenArm],
+    ) -> Option<Vec<String>> {
+        let subject = Some(subject);
+        self.when_sealed_missing_branches(scope, subject_expression, subject, arms)
+            .or_else(|| self.when_enum_missing_branches(scope, subject_expression, subject, arms))
             .or_else(|| {
-                self.when_enum_missing_branches(scope, subject_expression, subject_ty, arms)
-            })
-            .or_else(|| {
-                self.when_boolean_missing_branches(scope, subject_expression, subject_ty, arms)
+                self.when_boolean_missing_branches(scope, subject_expression, subject, arms)
             })
     }
 

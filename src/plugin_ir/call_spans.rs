@@ -10,6 +10,9 @@ use crate::fx_hash::{HashMap, HashSet};
 pub(super) struct CallSpans {
     /// The IR span of each call by the span of its syntax, `None` where two calls share that span.
     spans: HashMap<Span, Option<Span>>,
+    /// The span of the receiver written before the name of a call, read or write, by the span of
+    /// its syntax.
+    receivers: HashMap<Span, Option<Span>>,
     /// Expression spans extended with outer parentheses written around their direct operands, keyed
     /// by raw AST syntax span (`None` where two expressions share that raw span with differing
     /// extensions).
@@ -20,15 +23,22 @@ pub(super) struct CallSpans {
     catch_keywords: HashMap<Span, Option<Span>>,
     /// Source spans of explicit `this` references (`Expr::Name("this")`).
     explicit_this: HashSet<Span>,
+    /// Source spans of the negations `!in` wrote.
+    negated_memberships: HashSet<Span>,
+    /// The span of the `a..b` written inside each `x in a..b`.
+    membership_ranges: HashMap<Span, Option<Span>>,
 }
 
 impl CallSpans {
     pub(super) fn new(file: &File) -> Self {
         let mut spans = HashMap::default();
+        let mut receivers = HashMap::default();
         let mut expanded = HashMap::default();
         let (effective_spans, outer_spans) = compute_expression_spans(file);
         let mut catch_keywords = HashMap::default();
         let mut explicit_this = HashSet::default();
+        let mut negated_memberships = HashSet::default();
+        let mut membership_ranges = HashMap::default();
         for (id, expr) in file.expr_arena.iter().enumerate() {
             let expr_id = ExprId(id as u32);
             if let Expr::Try { catches, .. } = expr {
@@ -46,12 +56,38 @@ impl CallSpans {
             let Some(span) = file.expr_span(expr_id) else {
                 continue;
             };
+            // The parser marks both the `contains` call and the negation of one `!in` with
+            // that operator's token.
+            if let Expr::Unary { operand, .. } = expr {
+                let token = file.operator_token_spans.get(&(id as u32));
+                if token.is_some() && token == file.operator_token_spans.get(&operand.0) {
+                    negated_memberships.insert(span);
+                }
+            }
+            if let Expr::InRange { start, end, .. } = expr {
+                let start = outer_spans[start.0 as usize];
+                let end = outer_spans[end.0 as usize];
+                if let (Some(start), Some(end)) = (start, end) {
+                    record_span(&mut membership_ranges, span, Span::new(start.lo, end.hi));
+                }
+            }
             let effective = effective_spans[id].unwrap_or(span);
             if effective != span {
                 record_span(&mut expanded, span, effective);
             }
             if matches!(expr, Expr::Name(name) if name == "this") {
                 explicit_this.insert(span);
+            }
+            let receiver = match expr {
+                Expr::Call { callee, .. } => match file.expr(*callee) {
+                    Expr::Member { receiver, .. } => Some(*receiver),
+                    _ => None,
+                },
+                Expr::Member { receiver, .. } => Some(*receiver),
+                _ => None,
+            };
+            if let Some(receiver) = receiver.and_then(|id| effective_spans[id.0 as usize]) {
+                record_span(&mut receivers, span, receiver);
             }
             let ir = match expr {
                 Expr::Call { callee, .. } => {
@@ -74,7 +110,7 @@ impl CallSpans {
             record_span(&mut spans, span, ir);
         }
         for (id, stmt) in file.stmt_arena.iter().enumerate() {
-            let Stmt::AssignMember { .. } = stmt else {
+            let Stmt::AssignMember { receiver, .. } = stmt else {
                 continue;
             };
             let (Some(&span), Some(name)) = (
@@ -83,21 +119,38 @@ impl CallSpans {
             ) else {
                 continue;
             };
+            if let Some(receiver) = effective_spans[receiver.0 as usize] {
+                record_span(&mut receivers, span, receiver);
+            }
             let ir = Span::new(name.lo, span.hi);
             record_span(&mut spans, span, ir);
         }
         Self {
             spans,
+            receivers,
             expanded,
             outer_spans,
             catch_keywords,
             explicit_this,
+            negated_memberships,
+            membership_ranges,
         }
     }
 
     /// The IR span of the call written at `span`, or `None` when no single call is written there.
     pub(super) fn get(&self, span: Span) -> Option<Span> {
         self.spans.get(&span).copied().flatten()
+    }
+
+    /// The span of the receiver written in the call, read or write at `span`.
+    pub(super) fn receiver(&self, span: Span) -> Option<Span> {
+        self.receivers.get(&span).copied().flatten()
+    }
+
+    /// The span of the range written in the membership at `span`, `None` when `span` is no
+    /// membership in a range literal.
+    pub(super) fn membership_range(&self, span: Span) -> Option<Span> {
+        self.membership_ranges.get(&span).copied().flatten()
     }
 
     /// `raw` extended with outer parentheses written around its edge operands, when unambiguous.
@@ -113,6 +166,11 @@ impl CallSpans {
     /// The `catch` keyword span for a `catch` clause with `param_span`, if unambiguous.
     pub(super) fn catch_keyword(&self, param_span: Span) -> Option<Span> {
         self.catch_keywords.get(&param_span).copied().flatten()
+    }
+
+    /// Whether the negation at `span` is the one `!in` wrote.
+    pub(super) fn is_negated_membership(&self, span: Span) -> bool {
+        self.negated_memberships.contains(&span)
     }
 
     /// Whether `span` wrote an explicit `this` expression in source.
@@ -145,7 +203,30 @@ fn edge_children(file: &File, id: ExprId) -> (Option<ExprId>, Option<ExprId>) {
             };
             (left, args.last().copied())
         }
+        // `value in container` is `container.contains(value)`: the value is written first.
+        Expr::Call { callee, args } if file.operator_token_spans.contains_key(&id.0) => {
+            match file.expr(*callee) {
+                Expr::Member { receiver, name } if name == "contains" => {
+                    (args.first().copied(), Some(*receiver))
+                }
+                _ => (None, None),
+            }
+        }
+        // The `not` that `!in` wrote shares its operator with the call, and starts where it does.
+        Expr::Unary { operand, .. }
+            if file.operator_token_spans.contains_key(&id.0)
+                && file.operator_token_spans.get(&id.0)
+                    == file.operator_token_spans.get(&operand.0) =>
+        {
+            (Some(*operand), Some(*operand))
+        }
+        // `(receiver).name(…)` starts with the receiver's parentheses.
+        Expr::Call { callee, .. } => match file.expr(*callee) {
+            Expr::Member { receiver, .. } => (Some(*receiver), None),
+            _ => (None, None),
+        },
         Expr::Unary { operand, .. } => (None, Some(*operand)),
+        Expr::InRange { value, end, .. } => (Some(*value), Some(*end)),
         Expr::NotNull { operand } | Expr::Is { operand, .. } | Expr::As { operand, .. } => {
             (Some(*operand), None)
         }
@@ -172,8 +253,11 @@ fn compute_expression_spans(file: &File) -> (Vec<Option<Span>>, Vec<Option<Span>
                 let expr_id = ExprId(id as u32);
                 if let Some(mut eff) = file.expr_span(expr_id) {
                     let (left, right) = edge_children(file, expr_id);
-                    if let Some(left) =
-                        left.and_then(|child| outer.get(child.0 as usize).copied().flatten())
+                    // The operand of a `when (x) { is T -> }` condition is the subject, which is
+                    // written before the condition and is no part of its span.
+                    if let Some(left) = left
+                        .and_then(|child| outer.get(child.0 as usize).copied().flatten())
+                        .filter(|left| left.hi > eff.lo)
                     {
                         eff.lo = eff.lo.min(left.lo);
                     }
