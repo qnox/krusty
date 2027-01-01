@@ -467,7 +467,6 @@ regressions/primitiveArrayStorage.kt
 regressions/propertyReferenceIdentityAcrossModules.kt
 regressions/sourceKCallableNameAcrossFiles.kt
 regressions/sourceKPropertyName.kt
-regressions/suspendLambdaLabeledReturn.kt
 regressions/unitValueMembers.kt
 regressions/unitValuesAndToString.kt
 regressions/unsignedValueBoxes.kt
