@@ -43,7 +43,7 @@ reference compiler are **excluded**, because counting them measures kotlinc's co
 testdata rather than the quality of krusty-authored tests. The excluded set lives in
 `scripts/coverage.sh` (`EXCLUDE=(...)`):
 
-- `conformance` — external corpus/reference-toolchain suites: Kotlin box/codegen, pinned box regressions, IR blockers, vendored box cases, serialization conformance, and KSP real-toolchain checks
+- `conformance` — external corpus/reference-toolchain suites: Kotlin box/codegen, pinned box regressions, IR blockers, serialization conformance, and KSP real-toolchain checks
 
 Everything else counts, including project-authored e2e suites (`feature_box_e2e`, the `metadata_*`
 e2e, ...) whose inputs live in-repo even though they exercise the JVM runtime. Compiler and

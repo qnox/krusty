@@ -533,7 +533,15 @@ extern const KType kt_type_mutable_map_interface;
    `Collection`, an `Iterable` and `RandomAccess`, and not a `MutableList`: Kotlin/Native's
    `listOf(vararg)` answers an anonymous read-only `AbstractList`, which this class stands for. */
 extern const KType kt_type_list;
-extern const KType kt_type_list_iterator;
+/* The classes of the iterators of the runtime's lists, in one array; see its definition. */
+enum {
+    KT_LIST_ITERATOR,
+    KT_ARRAY_LIST_ITERATOR,
+    KT_READ_ONLY_LIST_ITERATOR,
+    KT_ABSTRACT_LIST_ITERATOR,
+    KT_LIST_ITERATOR_TYPE_COUNT,
+};
+extern const KType kt_list_iterator_types[KT_LIST_ITERATOR_TYPE_COUNT];
 /* The view `List.subList` answers: the range of a list, reading the list as it is. A `List`, not a
    `MutableList`; its size is fixed, and a growable parent that changes shape after it was made
    makes each read raise `ConcurrentModificationException`. */
@@ -541,6 +549,8 @@ extern const KType kt_type_sub_list;
 extern const KType kt_type_mutable_sub_list;
 
 KRef kt_list_of(KRef elements);
+/* The same list over an array the program can still write, whose writes the list shows. */
+KRef kt_list_viewing(KRef elements);
 KRef kt_list_empty(void);
 /* `E.entries`: the read-only list over a fresh array of the constants, as a
    `kotlin.enums.EnumEntriesList`. Each enum's initializer builds one and keeps it. An `is` against
@@ -614,6 +624,7 @@ KRef kt_mutable_list_build(KRef self);
 /* A growable list holding a COPY of an array's elements. */
 KRef kt_mutable_list_of(KRef elements);
 KRef kt_mutable_list_single(KRef value);
+KRef kt_iterable_read_only_list(KRef iterable);
 /* `ArrayList(elements)`: a growable list holding a copy of any collection's elements. */
 KRef kt_mutable_list_copy_of(KRef elements);
 kt_boolean kt_mutable_list_add(KRef self, KRef value);
@@ -1053,7 +1064,7 @@ kt_char kt_string_last(KRef self);
 
 /* A string LITERAL, interned: equal literals are ONE object, as Kotlin promises. `slot` is a static
    per distinct text; see the definition for why the root is registered before the allocation. */
-KRef kt_string_literal(const char *bytes, kt_int length, KRef *slot);
+KT_NEVER_THROWS KRef kt_string_literal(const char *bytes, kt_int length, KRef *slot);
 
 /* `Any?.toString()` — also what a string template calls on each interpolated value. */
 KRef kt_to_string(KRef value);
@@ -1417,18 +1428,18 @@ kt_float  kt_parse_float_impl(KRef digits, kt_int exponent);
 kt_float  Kotlin_native_int_bits_to_float(kt_int bits);
 kt_double Kotlin_native_long_bits_to_double(kt_long bits);
 
-KRef kt_box_byte(kt_byte value);
-KRef kt_box_short(kt_short value);
-KRef kt_box_int(kt_int value);
-KRef kt_box_long(kt_long value);
-KRef kt_box_char(kt_char value);
-KRef kt_box_boolean(kt_boolean value);
-KRef kt_box_float(kt_float value);
-KRef kt_box_double(kt_double value);
-KRef kt_box_ubyte(kt_byte value);
-KRef kt_box_ushort(kt_short value);
-KRef kt_box_uint(kt_int value);
-KRef kt_box_ulong(kt_long value);
+KT_NEVER_THROWS KRef kt_box_byte(kt_byte value);
+KT_NEVER_THROWS KRef kt_box_short(kt_short value);
+KT_NEVER_THROWS KRef kt_box_int(kt_int value);
+KT_NEVER_THROWS KRef kt_box_long(kt_long value);
+KT_NEVER_THROWS KRef kt_box_char(kt_char value);
+KT_NEVER_THROWS KRef kt_box_boolean(kt_boolean value);
+KT_NEVER_THROWS KRef kt_box_float(kt_float value);
+KT_NEVER_THROWS KRef kt_box_double(kt_double value);
+KT_NEVER_THROWS KRef kt_box_ubyte(kt_byte value);
+KT_NEVER_THROWS KRef kt_box_ushort(kt_short value);
+KT_NEVER_THROWS KRef kt_box_uint(kt_int value);
+KT_NEVER_THROWS KRef kt_box_ulong(kt_long value);
 
 kt_byte    kt_unbox_byte(KRef value);
 kt_short   kt_unbox_short(KRef value);
@@ -1468,6 +1479,12 @@ KRef kt_ulong_to_string(kt_long value);
 /* An `Int`/`Long` in a radix of 2..36, lowercase, as `Kotlin_Long_toStringRadix` renders it. */
 KRef kt_int_to_string_radix(kt_int value, kt_int radix);
 KRef kt_long_to_string_radix(kt_long value, kt_int radix);
+
+/* The monotonic clock in the unit of `kotlin.system.getTimeMillis`, `getTimeMicros`, `getTimeNanos`. */
+kt_long kt_steady_time_millis(void);
+kt_long kt_wall_clock_nanos(void);
+kt_long kt_steady_time_micros(void);
+kt_long kt_steady_time_nanos(void);
 
 /* Integer division, remainder and shifts. Kotlin defines all three; C leaves the interesting cases
    undefined. Division by zero throws in Kotlin and is undefined in C; `Int.MIN_VALUE / -1` overflows
@@ -1525,6 +1542,50 @@ kt_float Kotlin_math_floorf(kt_float x);
 kt_float Kotlin_math_ceilf(kt_float x);
 kt_double Kotlin_math_round(kt_double x);
 kt_float Kotlin_math_roundf(kt_float x);
+kt_double Kotlin_math_log10(kt_double x);
+kt_float Kotlin_math_log10f(kt_float x);
+kt_double Kotlin_math_log2(kt_double x);
+kt_float Kotlin_math_log2f(kt_float x);
+kt_double Kotlin_math_ln1p(kt_double x);
+kt_float Kotlin_math_ln1pf(kt_float x);
+kt_double Kotlin_math_expm1(kt_double x);
+kt_float Kotlin_math_expm1f(kt_float x);
+kt_double Kotlin_math_cbrt(kt_double x);
+kt_float Kotlin_math_cbrtf(kt_float x);
+kt_double Kotlin_math_sinh(kt_double x);
+kt_float Kotlin_math_sinhf(kt_float x);
+kt_double Kotlin_math_cosh(kt_double x);
+kt_float Kotlin_math_coshf(kt_float x);
+kt_double Kotlin_math_tanh(kt_double x);
+kt_float Kotlin_math_tanhf(kt_float x);
+kt_double Kotlin_math_asinh(kt_double x);
+kt_float Kotlin_math_asinhf(kt_float x);
+kt_double Kotlin_math_acosh(kt_double x);
+kt_float Kotlin_math_acoshf(kt_float x);
+kt_double Kotlin_math_atanh(kt_double x);
+kt_float Kotlin_math_atanhf(kt_float x);
+kt_double Kotlin_math_hypot(kt_double x, kt_double y);
+kt_float Kotlin_math_hypotf(kt_float x, kt_float y);
+kt_double Kotlin_math_sin(kt_double x);
+kt_float Kotlin_math_sinf(kt_float x);
+kt_double Kotlin_math_cos(kt_double x);
+kt_float Kotlin_math_cosf(kt_float x);
+kt_double Kotlin_math_tan(kt_double x);
+kt_float Kotlin_math_tanf(kt_float x);
+kt_double Kotlin_math_asin(kt_double x);
+kt_float Kotlin_math_asinf(kt_float x);
+kt_double Kotlin_math_acos(kt_double x);
+kt_float Kotlin_math_acosf(kt_float x);
+kt_float Kotlin_math_atanf(kt_float x);
+kt_float Kotlin_math_atan2f(kt_float y, kt_float x);
+kt_double Kotlin_math_sqrt(kt_double x);
+kt_float Kotlin_math_sqrtf(kt_float x);
+kt_double Kotlin_math_Double_IEEErem(kt_double x, kt_double divisor);
+kt_float Kotlin_math_Float_IEEErem(kt_float x, kt_float divisor);
+kt_double Kotlin_math_Double_withSign(kt_double x, kt_double sign);
+kt_float Kotlin_math_Float_withSign(kt_float x, kt_float sign);
+kt_double Kotlin_math_Double_nextTowards(kt_double x, kt_double to);
+kt_float Kotlin_math_Float_nextTowards(kt_float x, kt_float to);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);
@@ -1568,7 +1629,7 @@ kt_int kt_compare_double(kt_double a, kt_double b);
    unsigned. The interface dispatcher routes program classes to their linked implementations.
    Two runtime values of different types raise `ClassCastException`, as the JVM does. */
 KT_NEVER_THROWS kt_boolean kt_has_builtin_order(KRef object);
-kt_boolean kt_has_no_interface_table(KRef object);
+KT_NEVER_THROWS kt_boolean kt_has_no_interface_table(KRef object);
 kt_int kt_compare_any(KRef a, KRef b);
 
 /* The `kotlin.Unit` singleton. */
@@ -1665,6 +1726,29 @@ KRef *kt_thread_object_slot(const void *canonical_declaration_token);
    when the foreign call returns. */
 KThread *kt_native_enter(void);
 void kt_native_leave(KThread *thread);
+
+/* ---- unlocked windows ---------------------------------------------------------------------------
+   A thread that holds the lock can open a WINDOW: it lets go of the lock but goes on running runtime
+   and Kotlin code that touches no shared state but the chunks it has leased, so several threads run
+   at once. A window is a stretch of code that allocates from the thread's own leases with
+   `kt_gc_allocate_in_window` and calls `kt_window_poll` often enough that a collection is not kept
+   waiting. It never blocks, never calls foreign code and never takes a runtime entry that needs the
+   lock; a thread that needs any of those closes the window first.
+
+   A collection stops the world with `kt_world_stop`: it asks every thread in a window to park at its
+   next poll and waits until none is open. Only a poll or a close parks a thread, and neither lies
+   inside an allocation, so every object is complete (its slot taken and its type stamped) when the
+   world is stopped. A parked thread has recorded the stack pointer and spilled the callee-saved
+   registers, which makes it a released thread like one in a foreign call; it takes the lock back
+   after the collector, which holds the lock throughout, lets go of it. */
+KThread *kt_window_open(void);
+void kt_window_poll(KThread *thread);
+void kt_window_close(KThread *thread);
+/* The object, or NULL when the thread must close its window and allocate with the lock: the size is
+   large, the lease has no room, or the thread has no lease for the size class. */
+void *kt_gc_allocate_in_window(KThread *thread, const KType *type, uint32_t size);
+/* Add bytes a window allocated to the count that decides when the next collection comes. */
+void kt_gc_count_allocated(uint64_t bytes);
 
 /* What a callback keeps on its own frame between entering Kotlin and leaving it. */
 typedef struct KThreadEntry {

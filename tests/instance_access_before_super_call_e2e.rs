@@ -128,3 +128,47 @@ fn the_class_under_construction_does_not_shadow_an_enclosing_dsl_receiver() {
          }\n",
     );
 }
+
+#[test]
+fn legacy_resolution_leaves_a_primary_constructor_header_to_the_enclosing_scope() {
+    common::assert_accepted_like_kotlinc(
+        "// LANGUAGE: -ImprovedResolutionInSecondaryConstructors\n\
+         abstract class Base(x: Any)\n\
+             interface Named\n\
+             object Unnamed : Named\n\
+             class Host {\n\
+             \x20   private val name = \"outer\"\n\
+             \x20   private val named = Unnamed\n\
+             \x20   private fun label() = 1\n\
+             \x20   inner class D : Named by named {\n\
+             \x20       val named = Unnamed\n\
+             \x20   }\n\
+             \x20   inner class A : Base(name)\n\
+             \x20   inner class B(val v: Any = label()) : Base(label()) {\n\
+             \x20       fun label() = 2\n\
+             \x20   }\n\
+             \x20   val c = object : Base(name) {}\n\
+             }\n",
+    );
+}
+
+#[test]
+fn legacy_resolution_binds_a_secondary_constructor_header_to_its_own_member_first() {
+    let source = "// LANGUAGE: -ImprovedResolutionInSecondaryConstructors\n\
+         abstract class Base(x: Any)\n\
+             class Host {\n\
+             \x20   private val name = \"outer\"\n\
+             \x20   private fun label() = 1\n\
+             \x20   inner class A : Base {\n\
+             \x20       constructor() : super(name)\n\
+             \x20       constructor(a: Int) : super(label()) {}\n\
+             \x20       constructor(a: String, b: Any = name) : super(a)\n\
+             \x20       val name = \"inner\"\n\
+             \x20       fun label() = 2\n\
+             \x20   }\n\
+             }\n";
+    common::assert_errors_match_kotlinc(
+        &[("Main.kt", source)],
+        &common::language_directives::kotlinc_args(source),
+    );
+}

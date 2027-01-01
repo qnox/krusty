@@ -234,8 +234,11 @@ impl RetainedFiles {
         module_name: &str,
         stems: &[String],
         symbols: PassTwoSymbols,
-        facts: BackendModuleFacts,
+        mut facts: BackendModuleFacts,
     ) -> CheckedModule {
+        for file in &self.files {
+            facts.record_transformed_signatures(&file.ir);
+        }
         CheckedModule {
             state: ModuleState {
                 module_name: module_name.to_owned(),
