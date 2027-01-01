@@ -9,11 +9,11 @@ use super::{
     read_class_name, read_type, Payload,
 };
 use krusty_plugin_api::ir::{
-    AnnotationArgumentIr, AnnotationIr, BlockIr, BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin,
-    Callee, CatchIr, ClassIr, ClassKind, Constant, ConstructorIr, ExpressionIr, ExpressionKind,
-    FileIr, FunctionExpressionIr, FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span,
-    StatementIr, TryIr, TypeOperator, TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr,
-    WhenOrigin,
+    AnnotationArgumentIr, AnnotationIr, AnnotationValueIr, AnnotationValueKind, BlockIr,
+    BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin, Callee, CatchIr, ClassIr, ClassKind,
+    Constant, ConstructorIr, ExpressionIr, ExpressionKind, FileIr, FunctionExpressionIr,
+    FunctionIr, Modality, ModuleIr, ParameterIr, PropertyIr, Span, StatementIr, TryIr,
+    TypeOperator, TypeOperatorIr, ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 pub(super) fn put_module(payload: &mut Vec<u8>, module: &ModuleIr) {
@@ -92,6 +92,10 @@ fn put_function(payload: &mut Vec<u8>, function: &FunctionIr) {
     put_modality(payload, function.modality);
     payload.push(u8::from(function.is_operator));
     payload.push(u8::from(function.is_infix));
+    payload.push(u8::from(function.generated_by.is_some()));
+    if let Some(key) = &function.generated_by {
+        put_str(payload, key);
+    }
     put_list(payload, &function.parameters, put_parameter);
     put_type(payload, &function.return_type);
     put_list(payload, &function.annotations, put_annotation);
@@ -105,8 +109,35 @@ fn put_annotation(payload: &mut Vec<u8>, annotation: &AnnotationIr) {
     put_class_name(payload, &annotation.class);
     put_list(payload, &annotation.arguments, |payload, argument| {
         put_str(payload, &argument.name);
-        put_expression(payload, &argument.value);
+        put_annotation_value(payload, &argument.value);
     });
+}
+
+fn put_annotation_value(payload: &mut Vec<u8>, value: &AnnotationValueIr) {
+    put_span(payload, value.span);
+    match &value.kind {
+        AnnotationValueKind::Constant(constant) => {
+            payload.push(0);
+            put_constant(payload, constant);
+        }
+        AnnotationValueKind::Class(class) => {
+            payload.push(1);
+            put_type(payload, class);
+        }
+        AnnotationValueKind::EnumEntry { class, entry } => {
+            payload.push(2);
+            put_class_name(payload, class);
+            put_str(payload, entry);
+        }
+        AnnotationValueKind::Annotation(annotation) => {
+            payload.push(3);
+            put_annotation(payload, annotation);
+        }
+        AnnotationValueKind::Array(elements) => {
+            payload.push(4);
+            put_list(payload, elements, put_annotation_value);
+        }
+    }
 }
 
 fn put_constructor(payload: &mut Vec<u8>, constructor: &ConstructorIr) {
@@ -339,6 +370,8 @@ fn call_origin_tag(origin: CallOrigin) -> u8 {
         CallOrigin::Perc => 14,
         CallOrigin::In => 15,
         CallOrigin::NotIn => 16,
+        CallOrigin::Range => 17,
+        CallOrigin::RangeUntil => 18,
     }
 }
 
@@ -393,6 +426,22 @@ fn put_constant(payload: &mut Vec<u8>, constant: &Constant) {
         Constant::DoubleBits(bits) => {
             payload.push(9);
             payload.extend_from_slice(&bits.to_be_bytes());
+        }
+        Constant::UByte(value) => {
+            payload.push(10);
+            payload.push(*value);
+        }
+        Constant::UShort(value) => {
+            payload.push(11);
+            payload.extend_from_slice(&value.to_be_bytes());
+        }
+        Constant::UInt(value) => {
+            payload.push(12);
+            payload.extend_from_slice(&value.to_be_bytes());
+        }
+        Constant::ULong(value) => {
+            payload.push(13);
+            payload.extend_from_slice(&value.to_be_bytes());
         }
     }
 }
@@ -521,6 +570,10 @@ fn read_function(payload: &mut Payload) -> io::Result<FunctionIr> {
         modality: read_modality(payload)?,
         is_operator: payload.byte()? != 0,
         is_infix: payload.byte()? != 0,
+        generated_by: match payload.byte()? {
+            0 => None,
+            _ => Some(payload.string()?),
+        },
         parameters: payload.list(read_parameter)?,
         return_type: read_type(payload)?,
         annotations: payload.list(read_annotation)?,
@@ -537,9 +590,26 @@ fn read_annotation(payload: &mut Payload) -> io::Result<AnnotationIr> {
         arguments: payload.list(|payload| {
             Ok(AnnotationArgumentIr {
                 name: payload.string()?,
-                value: read_expression(payload)?,
+                value: read_annotation_value(payload)?,
             })
         })?,
+    })
+}
+
+fn read_annotation_value(payload: &mut Payload) -> io::Result<AnnotationValueIr> {
+    Ok(AnnotationValueIr {
+        span: read_span(payload)?,
+        kind: match payload.byte()? {
+            0 => AnnotationValueKind::Constant(read_constant(payload)?),
+            1 => AnnotationValueKind::Class(read_type(payload)?),
+            2 => AnnotationValueKind::EnumEntry {
+                class: read_class_name(payload)?,
+                entry: payload.string()?,
+            },
+            3 => AnnotationValueKind::Annotation(read_annotation(payload)?),
+            4 => AnnotationValueKind::Array(payload.list(read_annotation_value)?),
+            tag => return Err(malformed(format!("unknown annotation value kind {tag}"))),
+        },
     })
 }
 
@@ -693,6 +763,8 @@ fn read_call_origin(tag: u8) -> io::Result<CallOrigin> {
         14 => CallOrigin::Perc,
         15 => CallOrigin::In,
         16 => CallOrigin::NotIn,
+        17 => CallOrigin::Range,
+        18 => CallOrigin::RangeUntil,
         _ => return Err(malformed(format!("unknown call origin {tag}"))),
     })
 }
@@ -720,6 +792,10 @@ fn read_constant(payload: &mut Payload) -> io::Result<Constant> {
         7 => Constant::Char(payload.u16()?),
         8 => Constant::FloatBits(payload.u32()?),
         9 => Constant::DoubleBits(payload.u64()?),
+        10 => Constant::UByte(payload.byte()?),
+        11 => Constant::UShort(payload.u16()?),
+        12 => Constant::UInt(payload.u32()?),
+        13 => Constant::ULong(payload.u64()?),
         tag => return Err(malformed(format!("unknown constant kind {tag}"))),
     })
 }
@@ -769,6 +845,7 @@ mod tests {
                     modality: Modality::Final,
                     is_operator: false,
                     is_infix: false,
+                    generated_by: None,
                     parameters: Vec::new(),
                     return_type: int(),
                     annotations: Vec::new(),
@@ -797,11 +874,11 @@ mod tests {
         put_str(&mut expected, "/a.kt");
         put_str(&mut expected, "");
         put_str(&mut expected, "fun f() = 7");
-        // One function, its offsets, its name, private, final, neither operator nor infix, no
-        // parameters.
+        // One function, its offsets, its name, private, final, neither operator nor infix, not
+        // generated, no parameters.
         expected.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 11]);
         put_str(&mut expected, "f");
-        expected.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0]);
+        expected.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0, 0]);
         put_type(&mut expected, &int);
         // No annotations.
         expected.extend_from_slice(&[0, 0, 0, 0]);
@@ -976,6 +1053,10 @@ mod tests {
             Constant::FloatBits(f32::NAN.to_bits()),
             Constant::DoubleBits((-0.0f64).to_bits()),
             Constant::DoubleBits(f64::NAN.to_bits()),
+            Constant::UByte(u8::MAX),
+            Constant::UShort(u16::MAX),
+            Constant::UInt(u32::MAX),
+            Constant::ULong(u64::MAX),
         ];
         for constant in constants {
             let mut framed = Vec::new();
@@ -1048,6 +1129,7 @@ mod tests {
                 modality: Modality::Final,
                 is_operator: false,
                 is_infix: false,
+                generated_by: None,
                 parameters: Vec::new(),
                 return_type: int.clone(),
                 annotations: Vec::new(),

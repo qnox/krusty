@@ -22,6 +22,7 @@ pub mod language_version;
 pub mod maven_version;
 pub mod name_tree;
 mod qualified_name;
+pub mod shared;
 pub mod span;
 pub mod spelled;
 mod spelling;
