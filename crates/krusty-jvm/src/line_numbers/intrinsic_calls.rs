@@ -72,7 +72,7 @@ fn is_intrinsic_call(ir: &IrFile, expression: ExprId, call: &IrBuiltinCall) -> b
                 Callee::Intrinsic {
                     operation: IrIntrinsic::ArraySize
                         | IrIntrinsic::ArrayGet { .. }
-                        | IrIntrinsic::ArraySet
+                        | IrIntrinsic::ArraySet { .. }
                         | IrIntrinsic::StringGet
                         | IrIntrinsic::PrimitiveCompare { .. },
                     ..
@@ -146,7 +146,7 @@ mod tests {
         let value = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
         let call = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::Intrinsic {
-                operation: IrIntrinsic::ArraySet,
+                operation: IrIntrinsic::array_set(),
                 ret: Ty::Unit,
             }),
             dispatch_receiver: Some(array),

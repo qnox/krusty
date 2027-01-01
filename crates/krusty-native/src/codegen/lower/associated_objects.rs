@@ -6,8 +6,8 @@
 //! function that answers it, so building a row runs nothing and a lookup reads nothing but rows.
 
 use cranelift_module::{DataDescription, Module};
-use krusty::ir::{AnnoValue, ClassId};
-use krusty::types::{wk, Ty};
+use krusty::ir::ClassId;
+use krusty::types::Ty;
 
 use super::*;
 use crate::associated_objects::{ASSOCIATED_OBJECTS_SECTION, ROW_SIZE};
@@ -21,7 +21,11 @@ impl FileLowering<'_> {
             {
                 continue;
             }
-            for (key, object) in self.associated_objects_of(class) {
+            for (key, object) in krusty::backend::associated_objects::associated_objects_of(
+                self.ir,
+                self.classifiers,
+                class,
+            ) {
                 let owner = self.classes[class as usize].descriptor;
                 let key = self.type_descriptor(Ty::obj_name(key))?.ok_or_else(|| {
                     declined!(
@@ -35,30 +39,6 @@ impl FileLowering<'_> {
             }
         }
         Ok(())
-    }
-
-    /// The `(annotation class, object class)` pairs a class's annotations associate with it, in
-    /// declaration order: an application of an `@AssociatedObjectKey` annotation whose argument
-    /// is a class literal.
-    fn associated_objects_of(&self, class: ClassId) -> Vec<(krusty::types::TypeName, Ty)> {
-        self.ir.classes[class as usize]
-            .applied_annotations
-            .applications()
-            .filter(|application| {
-                self.classifiers
-                    .classifier(application.internal)
-                    .is_some_and(|annotation| {
-                        annotation
-                            .annotations
-                            .iter()
-                            .any(|meta| meta.annotation == wk::associated_object_key())
-                    })
-            })
-            .filter_map(|application| match application.values.as_slice() {
-                [(_, AnnoValue::Class(object))] => Some((application.internal, *object)),
-                _ => None,
-            })
-            .collect()
     }
 
     /// The function answering the object `object` names, when this module declares it.
