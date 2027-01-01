@@ -542,6 +542,14 @@ fn a_file_private_class_binds_to_the_name_its_provider_publishes() {
             super::super::same_library_class::classifier_name(module, &signature).unwrap()
         ))
     );
+    // The name alone finds the class again, in its own module only.
+    let name = super::super::same_library_class::classifier_name(module, &signature).unwrap();
+    let named = |module| {
+        super::super::same_library_class::local_class_named(bodies, module, name)
+            .map(|(_, class)| class.base.symbol.signature.clone())
+    };
+    assert_eq!(named(module), Some(signature.clone()));
+    assert_eq!(named("other"), None);
     assert_eq!(
         super::super::private_signature_classes::provider_name(bodies, module, &signature),
         Some(crate::types::type_name("fixture/Hidden"))
