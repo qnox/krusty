@@ -194,6 +194,7 @@ impl<'s> Linker<'_, 's> {
             .symbol;
         let header = super::super::function_lowering::constructor_template_header(class)?;
         let declared = super::super::inline_templates::declare_constructor_template(ir, &header);
+        self.sign_constructor_template(ir, declared, class)?;
         self.functions.insert(identity.clone(), declared);
         self.pending.push_back(PendingBody {
             identity: identity.clone(),
@@ -210,5 +211,56 @@ impl<'s> Linker<'_, 's> {
             abstract_slot: false,
         });
         Ok(Some(declared))
+    }
+
+    /// Signs the constructor template with the formals of the class it constructs, so a call that
+    /// expands it binds them to the construction's type arguments as a call of an inline function
+    /// binds its own: an expansion otherwise leaves the class's formals in the caller's frame.
+    fn sign_constructor_template(
+        &self,
+        ir: &mut IrFile,
+        template: FunId,
+        class: &super::super::class_headers::ClassMemberHeader<'_, '_>,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if class.formals.is_empty() {
+            return Ok(());
+        }
+        if class.class.type_parameters.len() != class.formals.len() {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "a constructor's class formals are not parallel to its serialized type parameters"
+                    .to_owned(),
+            ));
+        }
+        let mut type_params = Vec::with_capacity(class.formals.len());
+        for (name, serialized) in class.formals.iter().zip(&class.class.type_parameters) {
+            let mut bounds = Vec::new();
+            for &bound in class.types.declared_bounds(name).unwrap_or_default() {
+                // A bound naming another type parameter names no classifier.
+                let interface = match bound.non_null().kotlin_class_internal() {
+                    Some(classifier) => self.is_interface(classifier)?,
+                    None => false,
+                };
+                bounds.push((bound, interface));
+            }
+            let erased_upper_bound = crate::ir::erased_upper_bound(&bounds);
+            type_params.push(crate::ir::IrTypeParameter {
+                name: serialized.name.clone(),
+                semantic_name: name.clone(),
+                bounds,
+                variance: class.types.declared_variance(name),
+                reified: false,
+                captured_from_enclosing: false,
+                erased_upper_bound,
+            });
+        }
+        let declared = &ir.functions[template as usize];
+        let signature = crate::ir::IrGenericSig {
+            type_params,
+            params: declared.params.clone(),
+            ret: Some(declared.ret),
+            supers: Vec::new(),
+        };
+        ir.signatures.insert(template, signature);
+        Ok(())
     }
 }

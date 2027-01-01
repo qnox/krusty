@@ -10,8 +10,8 @@
 use std::path::{Path, PathBuf};
 
 use krusty::diag::DiagSink;
-use krusty::klib::backend::KlibBackend;
 use krusty::klib::write::KlibPlatform;
+use krusty::klib_writer::backend::KlibBackend;
 
 use crate::common;
 
@@ -40,6 +40,12 @@ const TRIES: &str = include_str!("box_regressions/multimodule/libraryTryBodies.k
 const LAMBDAS: &str = include_str!("box_regressions/multimodule/libraryLambdaBodies.kt");
 const CLASS_MEMBER_REFERENCES: &str =
     include_str!("box_regressions/multimodule/libraryClassMemberReferences.kt");
+const LAMBDAS_WITH_RECEIVERS: &str =
+    include_str!("box_regressions/multimodule/DependencyWritesLambdasWithReceivers.kt");
+const DELEGATED_PROPERTIES: &str =
+    include_str!("box_regressions/multimodule/DependencyWritesDelegatedProperties.kt");
+const ANNOTATED_DELEGATED_PROPERTIES: &str =
+    include_str!("box_regressions/multimodule/DependencyWritesAnnotatedDelegatedProperties.kt");
 const VARARGS: &str = include_str!("box_regressions/multimodule/libraryVarargBodies.kt");
 const INLINE_FUNCTIONS: &str =
     include_str!("box_regressions/multimodule/libraryInlineFunctionBodies.kt");
@@ -252,6 +258,16 @@ fn kotlinc_reads_krusty_written_class_member_lambdas_as_it_writes_them() {
         "class-member-lambdas",
         &["adder", "bumper", "scaler", "totaler"],
     );
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_lambdas_with_receivers() {
+    kotlinc_native_runs(LAMBDAS_WITH_RECEIVERS, "lambdas-with-receivers");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_delegated_properties() {
+    kotlinc_native_runs(DELEGATED_PROPERTIES, "delegated-properties");
 }
 
 #[test]
@@ -1157,5 +1173,46 @@ fn kotlinc_native_runs_a_program_against_krusty_written_local_generic_calls() {
     kotlinc_native_runs(
         include_str!("box_regressions/multimodule/libraryLocalGenericCalls.kt"),
         "local-generic-calls",
+    );
+}
+
+/// The lines of a dump that declare something: a declaration's bodies are dropped, because kotlinc
+/// first-stage-inlines the calls a delegated accessor's body makes and krusty writes them as calls.
+fn declarations_of(dump: &str) -> String {
+    let mut kept = Vec::new();
+    let mut skipping: Option<usize> = None;
+    for line in dump.lines() {
+        let indent = line.len() - line.trim_start().len();
+        if let Some(depth) = skipping {
+            if indent > depth {
+                continue;
+            }
+            skipping = None;
+        }
+        let text = line.trim_start();
+        if text.starts_with("BLOCK_BODY") || text.starts_with("EXPRESSION_BODY") {
+            skipping = Some(indent);
+            continue;
+        }
+        kept.push(line);
+    }
+    kept.join("\n")
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_delegated_property_annotations_as_it_writes_them() {
+    let (library_files, _) = program_sources(ANNOTATED_DELEGATED_PROPERTIES);
+    let work = scratch("krusty-delegated-property-annotations-dump");
+    let krusty = declarations_of(&dump_ir(&write_library(&work, &library_files)));
+    let kotlinc = declarations_of(&dump_ir(&kotlinc_library(&work, &library_files)));
+    assert_eq!(krusty, kotlinc);
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_delegated_property_annotations() {
+    kotlinc_native_runs(
+        ANNOTATED_DELEGATED_PROPERTIES,
+        "delegated-property-annotations",
     );
 }
