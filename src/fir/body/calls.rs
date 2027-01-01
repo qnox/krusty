@@ -277,6 +277,8 @@ pub struct FirCall {
     pub parameter_types: Box<[ResolvedTy]>,
     pub arguments: Box<[FirCallArgument]>,
     pub substitutions: Box<[FirTypeSubstitution]>,
+    /// The interface-delegation forwarder the call enters, where its class supplies the selected
+    /// member by delegation: by dispatch on the receiver, or outright for a `super` target.
     pub delegated_forwarder: Option<super::super::ResolvedDelegatedMemberId>,
     /// Other inherited declarations merged into the selected intersection fake-override slot.
     pub fake_override_siblings: Box<[super::super::ResolvedFunctionOverrideTarget]>,

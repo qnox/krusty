@@ -97,6 +97,22 @@ impl Checker<'_> {
         applied.ty
     }
 
+    /// The type arguments that shape a call's lambdas before its candidate is selected. A call
+    /// spelling a `typealias` carries them in the alias's expansion, not in its own argument list.
+    pub(super) fn lambda_shape_type_args(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        name: &str,
+        alias: Option<Ty>,
+    ) -> Vec<Ty> {
+        let alias = alias.filter(|_| self.resolver().top_level_candidates(name).is_empty());
+        match self.alias_constructor_fixed_application(call, alias) {
+            Some(applied) => applied.type_args().to_vec(),
+            None => self.resolved_explicit_type_args(scope, call),
+        }
+    }
+
     /// The facet of an alias constructor application that constructor selection may treat as
     /// written type arguments. Every target argument that still mentions one of the alias's open
     /// formals is an inference position of this call and is reported as `Ty::Error`, the marker an
@@ -124,17 +140,10 @@ impl Checker<'_> {
         {
             return Some(applied);
         }
-        let fixed = arguments
-            .iter()
-            .map(|&argument| {
-                if ty_mentions_param(argument, open) {
-                    Ty::Error
-                } else {
-                    argument
-                }
-            })
-            .collect::<Vec<_>>();
-        Some(Ty::obj_args_name(owner, &fixed))
+        Some(Ty::obj_args_name(
+            owner,
+            &alias_classifier_arguments(open, applied),
+        ))
     }
 
     /// An alias whose import rung is above every imported class of `name`.
@@ -188,4 +197,20 @@ impl Checker<'_> {
             .filter(|applied| !applied.mentions_error())
             .or(expected)
     }
+}
+
+/// The type arguments an alias expansion gives its classifier. One that still mentions an alias
+/// formal is left to the call, which `Ty::Error` states as an `_` placeholder does.
+pub(super) fn alias_classifier_arguments(
+    open: &[crate::types::TyParamName],
+    expansion: Ty,
+) -> Vec<Ty> {
+    expansion
+        .type_args()
+        .iter()
+        .map(|&argument| match ty_mentions_param(argument, open) {
+            true => Ty::Error,
+            false => argument,
+        })
+        .collect()
 }

@@ -260,7 +260,6 @@ impl BodyFirChecker<'_> {
                 })
             }
             ReceiverFnValueOrigin::DispatchProperty { .. }
-            | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
             | ReceiverFnValueOrigin::TopLevelProperty => {
                 match property_callee.ok_or_else(|| {
                     self.failure(
@@ -271,41 +270,26 @@ impl BodyFirChecker<'_> {
                     ReceiverFunctionPropertyCallee::Expression(callee) => {
                         self.expression(callee)?
                     }
-                    ReceiverFunctionPropertyCallee::EnumEntry {
+                    ReceiverFunctionPropertyCallee::Selected {
                         property,
                         declared_ty,
-                        receiver,
                     } => {
-                        let span = self.file.expr_span(expression);
-                        let target =
-                            self.selected_enum_entry_property(property).ok_or_else(|| {
+                        let span = self.file.expr_span(expression).ok_or_else(|| {
+                            self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
+                        })?;
+                        let kind = self
+                            .source_property_read_selected(expression, None, Some(*property), None)?
+                            .ok_or_else(|| {
                                 self.failure(
-                                    span,
+                                    Some(span),
                                     BodyCheckFailureKind::MissingStablePropertyTarget,
                                 )
                             })?;
-                        let dispatch_receiver = self
-                            .materialize_implicit_receiver(origin_id, span, &receiver)?
-                            .ok_or_else(|| {
-                                self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
-                            })?;
-                        let ty = self.resolved_type(
-                            span.ok_or_else(|| {
-                                self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
-                            })?,
-                            declared_ty,
-                        )?;
+                        let ty = self.resolved_type(span, declared_ty)?;
                         self.body.add_expr(FirExpr {
                             origin: origin_id,
                             ty,
-                            kind: FirExprKind::PropertyRead {
-                                target: FirPropertyTarget::of_module(target),
-                                dispatch_receiver: Some(dispatch_receiver),
-                                extension_receiver: None,
-                                context_arguments: Box::new([]),
-                                substitutions: Box::new([]),
-                                delegated_forwarder: None,
-                            },
+                            kind,
                         })
                     }
                 }
