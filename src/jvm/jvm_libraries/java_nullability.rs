@@ -508,7 +508,13 @@ pub(super) fn publish_call(
         java_result_enhancement(owner, enhancement_owner, method, scope, declared_result);
     if scope == JavaNullnessScope::Marked {
         if let Some(signature) = &member.generic_sig {
-            member.enhanced_result.marks = marked_result(signature.ret).declared();
+            let marks = marked_result(signature.ret);
+            member.enhanced_result.marks =
+                if method.return_nullability.is_none() && signature.ret.non_null().is_ty_param() {
+                    marks
+                } else {
+                    marks.declared()
+                };
         }
     }
     member.enhanced_result.marks = std::mem::take(&mut member.enhanced_result.marks)
