@@ -96,10 +96,15 @@ impl Checker<'_> {
             .call_type_args
             .get(&target.0)
             .is_some_and(|arguments| !arguments.is_empty());
-        // Written nullable classifier syntax (`A?::class`) is normalized to `A` by the callable-
-        // reference parser. A nullable type here therefore comes from semantic alias expansion
-        // (`typealias Maybe<T> = Box<T>?`), which does not denote a class-literal left side.
-        if ty.is_nullable() {
+        // A written `A?::class` keeps its `?` as a fact of the reference rather than of `A`; a
+        // nullable type comes from alias expansion (`typealias Maybe<T> = Box<T>?`). Neither
+        // denotes a class-literal left side.
+        if ty.is_nullable()
+            || self
+                .file
+                .nullable_callable_ref_receivers
+                .contains(&expression.0)
+        {
             self.diags.error_named(
                 self.span(expression),
                 crate::diag::names::NULLABLE_TYPE_IN_CLASS_LITERAL_LHS,
@@ -156,78 +161,45 @@ impl Checker<'_> {
             Expr::CallableRef { name, .. } if name == "class"
         );
 
-        // Once a segment of the left-hand side writes type arguments, every segment of the
-        // applied inner chain must write its own.
-        let written = segments
-            .iter()
-            .any(|(segment, _)| self.has_type_arguments(*segment));
-        let mut rejected = false;
-        let mut previous: Option<(ExprId, TypeName)> = None;
-
+        // Every segment is bound before any of them is applied: a chain with a wrong type
+        // argument count is reported once and none of its segments is applied.
         let root = self.qualifier_root_step(scope, Some(*root_expression), root_name)?;
-        let (mut prefix, root_alias) = (root.resolved, root.alias);
-        if let Some(binding) = QualifierBinding::of(prefix) {
-            bound.push((*root_expression, binding, root_alias.is_some()));
-        }
-        let (mut applied_parent, mut final_class_literal_arguments_checked) =
-            match (prefix, root_alias) {
-                (ResolvedQualifier::Classifier(internal), alias) => {
-                    if written && alias.is_none() {
-                        previous = Some((*root_expression, internal));
-                        rejected = segments.len() == 1
-                            && !self.check_reference_lhs_arity(*root_expression, internal);
-                    }
-                    if rejected {
-                        return Ok(Some((internal, Ty::Error, false)));
-                    }
-                    let (applied, checked) = self.applied_callable_ref_classifier(
-                        scope,
-                        AppliedCallableRefSegment {
-                            expression: *root_expression,
-                            internal,
-                            display_name: root_name,
-                            alias,
-                            bound_outer: None,
-                        },
-                        diagnostic_site,
-                        class_literal,
-                    );
-                    (Some(applied), checked)
-                }
-                (ResolvedQualifier::Package(_) | ResolvedQualifier::Value, _) => (None, false),
-            };
-
-        for (position, (segment_expression, segment)) in segments.iter().enumerate().skip(1) {
+        let mut prefix = root.resolved;
+        let mut steps = vec![(*root_expression, root_name, prefix, root.alias)];
+        let mut failed = None;
+        for (segment_expression, segment) in segments.iter().skip(1) {
             // The ordinary qualifier step continues the chain with the classifier as written: a
             // JDK class a Kotlin classifier maps onto (`java.lang.String`) keeps its own statics.
             // Only the applied type reads the mapped Kotlin declaration.
-            let step = self.qualifier_step(prefix, Some(*segment_expression), segment)?;
-            let selected_alias = step.alias;
-            prefix = step.resolved;
-            if let Some(binding) = QualifierBinding::of(prefix) {
-                bound.push((*segment_expression, binding, selected_alias.is_some()));
+            match self.qualifier_step(prefix, Some(*segment_expression), segment) {
+                Ok(step) => {
+                    prefix = step.resolved;
+                    steps.push((*segment_expression, segment, prefix, step.alias));
+                }
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
             }
-            let (next_applied, checked) = match prefix {
+        }
+        bound.extend(steps.iter().filter_map(|(segment, _, resolved, alias)| {
+            QualifierBinding::of(*resolved).map(|binding| (*segment, binding, alias.is_some()))
+        }));
+        let miscounted = !class_literal && self.report_reference_chain_arity(bound);
+
+        let mut applied_parent = None;
+        let mut final_class_literal_arguments_checked = false;
+        for (segment_expression, segment, resolved, alias) in steps {
+            let (next_applied, checked) = match resolved {
+                ResolvedQualifier::Classifier(_) if miscounted => (Some(Ty::Error), false),
                 ResolvedQualifier::Classifier(internal) => {
-                    if written && selected_alias.is_none() {
-                        rejected = rejected
-                            || !self.check_reference_lhs_chain_arity(
-                                previous,
-                                (*segment_expression, internal),
-                                position + 1 == segments.len(),
-                            );
-                        previous = Some((*segment_expression, internal));
-                    }
-                    if rejected {
-                        return Ok(Some((internal, Ty::Error, false)));
-                    }
                     let (applied, checked) = self.applied_callable_ref_classifier(
                         scope,
                         AppliedCallableRefSegment {
-                            expression: *segment_expression,
+                            expression: segment_expression,
                             internal,
                             display_name: segment,
-                            alias: selected_alias,
+                            alias,
                             bound_outer: applied_parent,
                         },
                         diagnostic_site,
@@ -239,6 +211,9 @@ impl Checker<'_> {
             };
             applied_parent = next_applied;
             final_class_literal_arguments_checked = checked;
+        }
+        if let Some(error) = failed {
+            return Err(error);
         }
 
         match (prefix, applied_parent) {
@@ -258,26 +233,6 @@ impl Checker<'_> {
             (ResolvedQualifier::Value, _) => Ok(None),
             (ResolvedQualifier::Classifier(_), None) => unreachable!("classifier has applied type"),
         }
-    }
-
-    /// Check `segment` and, when it is an inner class of it, the segment before: the outer one
-    /// first, and `segment` itself only as the last one.
-    fn check_reference_lhs_chain_arity(
-        &mut self,
-        outer: Option<(ExprId, TypeName)>,
-        (expression, classifier): (ExprId, TypeName),
-        last: bool,
-    ) -> bool {
-        if let Some((outer_expression, outer)) = outer {
-            let inner_of_outer = self
-                .fed_source()
-                .classifier(classifier)
-                .is_some_and(|declaration| declaration.outer_instance == Some(outer));
-            if inner_of_outer && !self.check_reference_lhs_arity(outer_expression, outer) {
-                return false;
-            }
-        }
-        !last || self.check_reference_lhs_arity(expression, classifier)
     }
 
     fn applied_callable_ref_classifier(

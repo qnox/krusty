@@ -370,6 +370,17 @@ impl Body<'_> {
             self.code.global_get(instance);
             return Ok(());
         }
+        let getter = self.singleton_getter(classifier)?;
+        self.code.call(getter);
+        Ok(())
+    }
+
+    /// The function answering the instance of the `object` declaration `classifier`: its own
+    /// getter when this file declares it, the entry another file realizes otherwise.
+    pub(super) fn singleton_getter(
+        &self,
+        classifier: krusty::types::TypeName,
+    ) -> Result<u32, Unsupported> {
         if self.ir.class_id_by_name(classifier).is_none() {
             if let Some(entry) =
                 self.calls
@@ -377,23 +388,20 @@ impl Body<'_> {
                         classifier,
                     ))
             {
-                self.code.call(entry);
-                return Ok(());
+                return Ok(entry);
             }
         }
-        let singleton = self
-            .classes
+        self.classes
             .and(self.ir.class_id_by_name(classifier))
             .and_then(|class| self.classes?.forms[class as usize].singleton)
+            .map(|singleton| singleton.getter)
             .ok_or_else(|| {
                 // Boundary conversion for a diagnostic.
                 format!(
                     "the library object `{}`",
                     classifier.render().replace('/', ".")
                 )
-            })?;
-        self.code.call(singleton.getter);
-        Ok(())
+            })
     }
 
     /// `receiver.f(args)` through the slot of `class`'s method `index`.
@@ -1752,8 +1760,8 @@ impl Body<'_> {
     /// interface or an array type of the program or of a library, `String` and `Any` included.
     /// The checker decided the cast is checked and against which type; the test itself is this
     /// generator's, and a classifier it cannot test declines the cast rather than reading the
-    /// value unchecked. A number, a value class and `Unit` are carried as scalars or unboxed
-    /// values, which their own casts read.
+    /// value unchecked. A number, a value class carried as its number and `Unit` are read by their
+    /// own casts; any other value class travels as an object of its class and is tested as one.
     pub(super) fn is_classifier_cast(&self, target: Ty) -> bool {
         let tested = target.non_null();
         if tested.is_array() {
@@ -1765,10 +1773,8 @@ impl Body<'_> {
         matches!(carrier(tested), Ok(Some(ValType::Ref { .. })))
             && tested != Ty::Unit
             && self.classifiers.classifier(name).is_none_or(|fact| {
-                fact.value_declaration.is_none()
-                    && fact.value_underlying.is_none()
-                    // The host owns an external interface's values: `as` leaves them unchecked.
-                    && fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
+                // The host owns an external interface's values: `as` leaves them unchecked.
+                fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
             })
     }
 

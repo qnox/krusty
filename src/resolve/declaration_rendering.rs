@@ -92,6 +92,22 @@ pub(super) fn value_parameter(
     )
 }
 
+/// A member property in a redeclaration diagnostic: `val a: Int`, `var b: String?`.
+pub(super) fn member_property(
+    source: &dyn SymbolSource,
+    name: &str,
+    ty: Ty,
+    mutable: bool,
+    unresolved_name: Option<&str>,
+) -> String {
+    let ty = match (ty == Ty::Error, unresolved_name) {
+        (true, Some(unresolved)) => format!("??? (Unresolved name: {unresolved})"),
+        (true, None) => "???".to_string(),
+        (false, _) => readable_type(source, ty),
+    };
+    format!("{} {name}: {ty}", if mutable { "var" } else { "val" })
+}
+
 /// An enum entry in a redeclaration diagnostic: `enum entry A: E`.
 pub(super) fn enum_entry(source: &dyn SymbolSource, name: &str, enum_class: TypeName) -> String {
     format!(
