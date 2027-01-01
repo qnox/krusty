@@ -20,7 +20,7 @@ use super::scope::{NarrowPath, PathRoot};
 use super::{
     Checker, CheckerScope, Local, ReceiverFnValueOrigin, ResolvedCall, ResolvedConstructor,
 };
-use crate::ast::{Expr, ExprId};
+use crate::ast::{Expr, ExprId, StmtId};
 use crate::fx_hash::HashMap;
 use crate::libraries::{GenericSig, TypeEnhancement};
 use crate::types::{Ty, TyKind, TypeName};
@@ -33,9 +33,9 @@ pub(super) struct EnhancedLocals {
     declarations: HashMap<u32, EnhancedLocalDeclaration>,
     /// The marks of each read of such a local.
     reads: HashMap<ExprId, TypeEnhancement>,
-    /// Reads of a local copied from a lambda's `this` or parameter, each with the initializer whose
-    /// marks it takes. Those marks are known only once the lambda's call is committed.
-    copies: HashMap<ExprId, ExprId>,
+    /// Reads of a local declared from a lambda's `this` or parameter, each with the source of its
+    /// marks. Those marks are known only once the lambda's call is committed.
+    copies: HashMap<ExprId, MarkSource>,
     /// The marks of a checked lambda's terminal result, before the function value is passed to a
     /// generic call. The lambda expression owns this handoff; call substitution consumes it from
     /// the function type's result position without reopening the body.
@@ -56,8 +56,20 @@ struct EnhancedLocalDeclaration {
 enum LocalMarks {
     /// Read from the initializer when the local was declared.
     Known(TypeEnhancement),
-    /// Those of an initializer that reads a lambda input, asked for when the local is read.
+    /// Those of a source that reads a lambda input, asked for when the local is read.
+    Deferred(MarkSource),
+}
+
+/// What an inferred local takes its value, and so its marks, from.
+#[derive(Clone, Copy)]
+enum MarkSource {
     Initializer(ExprId),
+    /// The entry `index` of the destructuring `statement` over `initializer`.
+    Component {
+        initializer: ExprId,
+        statement: StmtId,
+        index: usize,
+    },
 }
 
 impl Checker<'_> {
@@ -69,10 +81,41 @@ impl Checker<'_> {
         initializer: ExprId,
         declared: Ty,
     ) {
+        self.record_local_marks(
+            flow_identity,
+            MarkSource::Initializer(initializer),
+            declared,
+        );
+    }
+
+    /// Record the marks the destructured local at `index` of `statement`, declared without a type,
+    /// takes from its component of `initializer`.
+    pub(super) fn record_enhanced_component(
+        &mut self,
+        flow_identity: u32,
+        initializer: ExprId,
+        statement: StmtId,
+        index: usize,
+        declared: Ty,
+    ) {
+        let source = MarkSource::Component {
+            initializer,
+            statement,
+            index,
+        };
+        self.record_local_marks(flow_identity, source, declared);
+    }
+
+    fn record_local_marks(&mut self, flow_identity: u32, source: MarkSource, declared: Ty) {
+        let initializer = match source {
+            MarkSource::Initializer(initializer) | MarkSource::Component { initializer, .. } => {
+                initializer
+            }
+        };
         let value = if self.reads_lambda_input(initializer) {
-            LocalMarks::Initializer(initializer)
+            LocalMarks::Deferred(source)
         } else {
-            let marks = self.value_enhancement(initializer).declared();
+            let marks = self.source_enhancement(source);
             if marks.is_none() {
                 self.enhanced_locals.declarations.remove(&flow_identity);
                 return;
@@ -82,6 +125,35 @@ impl Checker<'_> {
         self.enhanced_locals
             .declarations
             .insert(flow_identity, EnhancedLocalDeclaration { declared, value });
+    }
+
+    /// The marks a local declared from `source` takes.
+    fn source_enhancement(&self, source: MarkSource) -> TypeEnhancement {
+        match source {
+            MarkSource::Initializer(initializer) => self.value_enhancement(initializer),
+            MarkSource::Component {
+                initializer,
+                statement,
+                index,
+            } => {
+                let Some(target) = self
+                    .resolved_destructure_components
+                    .get(&(statement, index))
+                else {
+                    return TypeEnhancement::NONE;
+                };
+                let receiver = (
+                    self.expr_types[initializer.0 as usize],
+                    self.value_enhancement(initializer),
+                );
+                // A component takes no arguments, so its type parameters are inferred from the
+                // receiver alone, an extension's (`Map.Entry<K, V>.component1()`) included.
+                let none = super::SelectedArgumentCommitment::default();
+                let arguments = target.operator.arguments.as_deref().unwrap_or(&none);
+                self.call_result_enhancement(&target.operator.call, Some(receiver), Some(arguments))
+            }
+        }
+        .declared()
     }
 
     /// Record the marks the loop variable takes from the elements of `iterable`.
@@ -162,10 +234,10 @@ impl Checker<'_> {
                 }
                 self.enhanced_locals.reads.insert(read, marks);
             }
-            &LocalMarks::Initializer(initializer) => {
+            &LocalMarks::Deferred(source) => {
                 self.enhanced_locals.reads.remove(&read);
                 if !proven {
-                    self.enhanced_locals.copies.insert(read, initializer);
+                    self.enhanced_locals.copies.insert(read, source);
                 }
             }
         }
@@ -237,8 +309,8 @@ impl Checker<'_> {
         if let Some(marks) = self.enhanced_locals.reads.get(&e) {
             return marks.clone();
         }
-        if let Some(&initializer) = self.enhanced_locals.copies.get(&e) {
-            return self.value_enhancement(initializer).declared();
+        if let Some(&source) = self.enhanced_locals.copies.get(&e) {
+            return self.source_enhancement(source);
         }
         if let Some(marks) = self
             .lambda_input_enhancement(e)
