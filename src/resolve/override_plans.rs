@@ -400,35 +400,8 @@ pub(super) fn dependency_declaration_signature(
     source: &dyn SymbolSource,
     identity: crate::fir::ExternalCallableId,
 ) -> (Box<[Ty]>, Ty) {
-    realized_dependency_declaration_signature(source, identity)
+    crate::symbol_source::realized_declaration_signature(source, identity)
         .expect("the provider that assigned a dependency identity answers for it")
-}
-
-/// [`dependency_declaration_signature`], or `None` when the provider cannot realize `identity`.
-fn realized_dependency_declaration_signature(
-    source: &dyn SymbolSource,
-    identity: crate::fir::ExternalCallableId,
-) -> Option<(Box<[Ty]>, Ty)> {
-    let realization = source.external_callable(identity)?;
-    let callable = &realization.callable;
-    let parameters = callable
-        .declared_params
-        .clone()
-        .or_else(|| {
-            callable.generic_sig.as_ref().map(|signature| {
-                if realization.kind == crate::libraries::ExternalCallableKind::Extension {
-                    signature.parameters_with_receiver(callable.context_count)
-                } else {
-                    signature.params.clone().into_boxed_slice()
-                }
-            })
-        })
-        .unwrap_or_else(|| callable.params.clone().into_boxed_slice());
-    let result = callable
-        .declared_ret
-        .or_else(|| callable.generic_sig.as_ref().map(|signature| signature.ret))
-        .unwrap_or(callable.ret);
-    Some((parameters, result))
 }
 
 /// The overridden declaration's own parameters and result, before any substitution. A backend
@@ -455,7 +428,7 @@ fn realized_overridden_declaration_signature(
             declared.ret.apply(declared.callable.ret),
         ),
         ResolvedFunctionOverrideTarget::External(identity) => {
-            realized_dependency_declaration_signature(source, identity)?
+            crate::symbol_source::realized_declaration_signature(source, identity)?
         }
     };
     Some((
@@ -567,10 +540,10 @@ fn inherited_superclass_interfaces(
 fn classifier_inherited_defaults(
     index: &ResolvedModuleIndex,
     source: &dyn SymbolSource,
-    classifier: DeclarationId,
-    properties: &[ResolvedPropertyOverride],
-    functions: &[ResolvedFunctionOverride],
+    (classifier, properties, functions): &inherited_defaults::PlannedOverrides,
+    planned: &[inherited_defaults::PlannedOverrides],
 ) -> (DeclarationId, Vec<crate::fir::ResolvedInheritedDefault>) {
+    let classifier = *classifier;
     let hierarchy = with_function_supertypes(
         source,
         index.classifier_hierarchy(classifier).unwrap_or_default(),
@@ -585,6 +558,7 @@ fn classifier_inherited_defaults(
             superclass_interfaces: &superclass_interfaces,
             functions,
             properties,
+            planned,
         },
     );
     (classifier, defaults)
@@ -691,7 +665,10 @@ fn publish_inherited_interface_function_plans(
                     overridden,
                     overridden_owner: supertype.classifier,
                     overridden_semantic_role: declared.callable.semantic_role,
-                    collection_barrier: declared.callable.collection_barrier,
+                    collection_barrier: declared
+                        .callable
+                        .collection_barrier
+                        .filter(|barrier| !barrier.inherited),
                     overridden_is_interface: true,
                     name: name.clone().into_boxed_str(),
                     declared_parameters,
@@ -1348,7 +1325,10 @@ fn append_function_override_edges(
                 overridden,
                 overridden_owner: supertype.classifier,
                 overridden_semantic_role: declared.callable.semantic_role,
-                collection_barrier: declared.callable.collection_barrier,
+                collection_barrier: declared
+                    .callable
+                    .collection_barrier
+                    .filter(|barrier| !barrier.inherited),
                 overridden_is_interface,
                 name: name.into(),
                 declared_parameters,
@@ -1568,7 +1548,7 @@ fn enum_entry_override_plans(
         let implementation_owner = parent_header.classifier.nested_child(entry_name);
         // The entry subclass directly extends the enum. Shift the enum's already-applied hierarchy
         // down one rung so matching sees both enum-declared abstract members and its interfaces.
-        let hierarchy = index
+        let shifted = index
             .classifier_hierarchy(parent)
             .unwrap_or_default()
             .iter()
@@ -1578,6 +1558,9 @@ fn enum_entry_override_plans(
                 depth: supertype.depth.saturating_add(1),
             })
             .collect::<Vec<_>>();
+        // A function-type supertype of the enum stays a callable shape; its `invoke` is declared by
+        // the function classifier, which joins the walk exactly as for any other class.
+        let hierarchy = with_function_supertypes(source, &shifted);
         let mut properties = Vec::new();
         let mut property_seen = HashSet::default();
         let mut functions = Vec::new();
@@ -1770,9 +1753,7 @@ pub(crate) fn publish_checked_local_override_plans(
         let inherited_defaults = plans
             .iter()
             .filter(|(classifier, _, _)| index.inherited_defaults(*classifier).is_none())
-            .map(|(classifier, properties, functions)| {
-                classifier_inherited_defaults(index, &source, *classifier, properties, functions)
-            })
+            .map(|plan| classifier_inherited_defaults(index, &source, plan, &plans))
             .collect::<Vec<_>>();
         (plans, preorders, inherited_defaults)
     };
@@ -2191,9 +2172,7 @@ pub(crate) fn publish_override_plans(index: &mut ResolvedModuleIndex, table: &mu
         let inherited_defaults = plans
             .iter()
             .filter(|(classifier, _, _)| index.classifier_header(*classifier).is_some())
-            .map(|(classifier, properties, functions)| {
-                classifier_inherited_defaults(index, &source, *classifier, properties, functions)
-            })
+            .map(|plan| classifier_inherited_defaults(index, &source, plan, &plans))
             .collect::<Vec<_>>();
         let module_classes = plans
             .iter()

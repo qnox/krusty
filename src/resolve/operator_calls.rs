@@ -639,22 +639,14 @@ impl<'a> Checker<'a> {
                 .call_sig
                 .vararg_index
                 .and_then(|index| index.checked_sub(selected.context_count));
-            if !self.expect_indexed_operator_params(
-                scope,
-                IndexedOperatorParameters {
-                    params: &params,
-                    declared: selected
-                        .generic_sig
-                        .as_ref()
-                        .map(|signature| signature.params.as_slice())
-                        .filter(|declared| declared.len() == params.len()),
-                    vararg_index: vararg,
-                    set: true,
-                },
-                arg_exprs,
-                arg_tys,
-                Default::default(),
-            ) {
+            let signature = selected.semantic_signature();
+            let parameters = IndexedOperatorParameters {
+                params: &params,
+                vararg,
+                signature: Some(&*signature),
+                erased: Default::default(),
+            };
+            if !self.expect_indexed_operator_params(scope, parameters, true, arg_exprs, arg_tys) {
                 return None;
             }
             let semantic = selected.semantic_signature();
@@ -715,7 +707,7 @@ impl<'a> Checker<'a> {
                     actualized_expect_member: false,
                     receiver,
                     declaring_receiver: None,
-                    physical_params: selected.callable.physical_params.clone(),
+                    physical_params: selected.callable.physical_params.to_vec(),
                     context_args: context_args.into_iter().map(Some).collect(),
                     ret,
                     member,
@@ -1198,7 +1190,7 @@ fn selected_member_call(
         actualized_expect_member: false,
         receiver,
         declaring_receiver: None,
-        physical_params: selected.callable.physical_params.clone(),
+        physical_params: selected.callable.physical_params.to_vec(),
         context_args: Vec::new(),
         ret,
         member,

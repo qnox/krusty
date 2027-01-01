@@ -376,6 +376,9 @@ fn emit_stmt(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
                 first = false;
             }
         }
+        // `Unit` is `undefined` here: as a statement it computes nothing, as the arm of a statement
+        // `when` whose value is converted to the join type but never read.
+        IrExpr::UnitInstance => {}
         other => {
             indent(depth, out);
             out.push_str(&emit_expr_node(ir, other, inst));
@@ -883,7 +886,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                         emit_expr(ir, args[0], inst)
                     )
                 }
-                crate::ir::IrIntrinsic::ArraySet => format!(
+                crate::ir::IrIntrinsic::ArraySet { .. } => format!(
                     "({}[{}] = {})",
                     emit_expr(ir, dispatch_receiver.unwrap(), inst),
                     emit_expr(ir, args[0], inst),

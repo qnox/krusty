@@ -651,6 +651,7 @@ pub(super) fn select_receiver_overload_from_functions_tracking(
 
 /// A receiver call's candidates, nearest tower rank first, each with the receiver it binds.
 fn ranked_receiver_candidates<'f>(
+    arguments: &[CallArgKind],
     recv: Ty,
     mode: SelectionMode,
     ext: ExtCtx<'_>,
@@ -704,6 +705,7 @@ fn ranked_receiver_candidates<'f>(
                 .map(|o| (site_rank(callable_tower_rank(o), o), recv, o)),
         );
     }
+    CallArgKind::retain_spread_candidates(arguments, &mut ranked, |(_, _, o)| o.call_sig.vararg);
     ranked.sort_by_key(|(rank, _, _)| *rank);
     ranked
 }
@@ -786,7 +788,7 @@ fn select_separately_mapped_among(
     let mut by_rank: std::collections::BTreeMap<OverloadTowerRank, Vec<(usize, Vec<Ty>)>> =
         std::collections::BTreeMap::new();
     for (tower_rank, binding_receiver, o) in
-        ranked_receiver_candidates(recv, SelectionMode::Receiver, ext, overloads)
+        ranked_receiver_candidates(source, recv, SelectionMode::Receiver, ext, overloads)
     {
         let index = functions
             .iter()
@@ -962,7 +964,7 @@ fn select_among_overloads(
     }
     let mut by_rank: std::collections::BTreeMap<OverloadTowerRank, Vec<(&FunctionInfo, Vec<Ty>)>> =
         std::collections::BTreeMap::new();
-    let ranked = ranked_receiver_candidates(recv, mode, ext, overloads);
+    let ranked = ranked_receiver_candidates(args, recv, mode, ext, overloads);
     for (tower_rank, binding_receiver, o) in ranked {
         let lp = if indexed != IndexedConvention::Ordinary && o.call_sig.vararg_index.is_some() {
             let Some((params, _, _)) = indexed_call_shape(
@@ -1295,9 +1297,23 @@ pub(crate) fn generic_call_admission(
         return CallAdmission::OnlyInputTypes(formal);
     }
     let subtype = |actual: Ty, bound: Ty| resolution_subtype(src, actual, bound);
+    let witnesses = signature
+        .receiver
+        .zip(receiver)
+        .into_iter()
+        .map(|(declared, actual)| (declared, actual, None))
+        .chain(actuals.iter().map(|&(parameter, actual, _)| {
+            (
+                signature.params[parameter],
+                actual,
+                arguments.get(parameter - value_start),
+            )
+        }))
+        .collect::<Vec<_>>();
     if apply_only_input_type_bindings(call, formals, type_args, &mut bindings)
         && (generic_bindings_satisfy_bounds(&signature, &bindings, subtype)
             || generic_bound_failures_wait_on(&signature, &bindings, enclosing, subtype))
+        && generic_witnesses_satisfy_bounds(&signature, &bindings, witnesses, subtype)
     {
         CallAdmission::Admitted
     } else {

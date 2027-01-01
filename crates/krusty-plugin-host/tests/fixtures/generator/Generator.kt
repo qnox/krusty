@@ -8,6 +8,14 @@
 // and reads a classpath class for a generated supertype.
 package fixture
 
+import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
+import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
+import org.jetbrains.kotlin.ir.declarations.IrClass
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
+import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
+import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
+import org.jetbrains.kotlin.ir.expressions.impl.IrConstImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrReturnImpl
 import org.jetbrains.kotlin.GeneratedDeclarationKey
 import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
 import org.jetbrains.kotlin.config.CompilerConfiguration
@@ -124,6 +132,9 @@ class Generator(session: FirSession) : FirDeclarationGenerationExtension(session
         return listOf(
             createMemberFunction(context.owner, Key, callableId.callableName, builtins.stringType.coneType) {
                 valueParameter(Name.identifier("prefix"), builtins.stringType.coneType)
+            }.apply {
+                // The owner's annotations again, so their arguments make the whole round trip.
+                replaceAnnotations(context.owner.fir.annotations)
             }.symbol,
         )
     }
@@ -135,10 +146,34 @@ class GeneratorFir : FirExtensionRegistrar() {
     }
 }
 
+/** Fills each function the generator declared, as a plugin finds it: by its declaration key. */
+private class GeneratorBodies : IrGenerationExtension {
+    override fun generate(moduleFragment: IrModuleFragment, pluginContext: IrPluginContext) {
+        for (file in moduleFragment.files) {
+            for (klass in file.declarations.filterIsInstance<IrClass>()) {
+                for (function in klass.declarations.filterIsInstance<IrSimpleFunction>()) {
+                    val origin = function.origin as? IrDeclarationOrigin.GeneratedByPlugin ?: continue
+                    if (origin.pluginKey != Key) continue
+                    val text = IrConstImpl.string(
+                        function.startOffset, function.endOffset, pluginContext.irBuiltIns.stringType, "described",
+                    )
+                    function.body = pluginContext.irFactory.createBlockBody(function.startOffset, function.endOffset).apply {
+                        statements += IrReturnImpl(
+                            function.startOffset, function.endOffset, pluginContext.irBuiltIns.nothingType,
+                            function.symbol, text,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 class GeneratorRegistrar : CompilerPluginRegistrar() {
     override val pluginId: String = "fixture.generator"
     override val supportsK2: Boolean = true
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
         FirExtensionRegistrarAdapter.registerExtension(GeneratorFir())
+        IrGenerationExtension.registerExtension(GeneratorBodies())
     }
 }
