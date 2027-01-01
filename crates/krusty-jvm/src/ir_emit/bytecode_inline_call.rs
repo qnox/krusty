@@ -1009,6 +1009,19 @@ impl Emitter<'_> {
         if !target.inline_only {
             self.cw.map_inline_callee_signature(target.descriptor);
         }
+        // kotlinc's `InlineCodegen` maps the call's instantiated return type through the type
+        // mapper even when the callee is `@InlineOnly` or returns erased `Object` that the caller
+        // immediately widens to a supertype, so a nested class named only there still gets an
+        // `InnerClasses` row.
+        if let Some(result_ty) = self.ir.checked_type(call_expression) {
+            let jvm_ret = ir_ty_to_jvm(&result_ty);
+            if !matches!(jvm_ret, Ty::Unit | Ty::Nothing | Ty::Null | Ty::Error)
+                && (!self.is_value_class_ty(&result_ty) || result_ty.is_nullable())
+            {
+                self.cw
+                    .map_inline_callee_signature(&type_descriptor(jvm_ret));
+            }
+        }
         // The lambda's body is the caller's own code, and kotlinc's type mapper maps the type of
         // each parameter it declares even though the inliner binds it beside copied instructions.
         for lambda in lambdas {

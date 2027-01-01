@@ -1281,7 +1281,15 @@ impl<'a> FileLowering<'a> {
                                 })?
                             }
                         };
-                        (Some(target), target_params.clone())
+                        // What the parent's constructor carries, as the primary's `super(…)`
+                        // passes it: a captured `var` crosses as its cell.
+                        let parameters = match sibling {
+                            Some(sibling) => {
+                                secondary_constructor_parameters(self.ir, parent, sibling)
+                            }
+                            None => constructor_parameters(self.ir, parent),
+                        };
+                        (Some(target), parameters)
                     }
                     // `kotlin.Any` is the root and declares no state, so `super()` reaching it has
                     // nothing to run — the same reason `define_constructor` calls no parent for a class
