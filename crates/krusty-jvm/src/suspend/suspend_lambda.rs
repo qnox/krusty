@@ -137,6 +137,11 @@ pub(super) fn route(
 
     // The body moves into `invokeSuspend`: `this` takes value 0 and `$result` value 1.
     let expressions = krusty::ir::value_namespace_expressions(ir, body);
+    // The body belongs to the new class: what it reaches of the enclosing class's private members
+    // it reaches from outside.
+    for &expression in &expressions {
+        ir.expression_owners.insert(expression, internal);
+    }
     krusty::ir::shift_value_indices(ir, body, 0, 2);
     let first_parameter = captures.len() as u32 + 2;
     for &expression in &expressions {
@@ -152,16 +157,10 @@ pub(super) fn route(
             };
         }
     }
-    // A shared holder or a `crossinline` capture is read through its own value, not copied.
+    // A `crossinline` capture is read through its own value, not copied.
     let captured_types: Vec<Option<Ty>> = captures
         .iter()
-        .enumerate()
-        .map(|(index, capture)| {
-            let shared = ir
-                .shared_capture_parameters
-                .contains_key(&(fid, index as u32));
-            (!shared && !capture.crossinline).then_some(capture.ty)
-        })
+        .map(|capture| (!capture.crossinline).then_some(capture.ty))
         .collect();
     captured_copies::copy_captures_for_inline_expansions(
         ir,

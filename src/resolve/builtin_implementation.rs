@@ -236,7 +236,7 @@ fn realized_member(
             }
             property.name
         }
-        None => realization.callable.name,
+        None => realization.callable.name.to_string(),
     };
     Ok(Some((owner, name)))
 }
