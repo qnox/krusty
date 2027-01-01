@@ -211,6 +211,12 @@ impl Emitter<'_> {
                                     && self.value_ty(*selector) == Ty::obj("kotlin/Unit"));
                         if selector_to_unit {
                             (Some(Ty::obj("kotlin/Unit")), true)
+                        } else if scalar.is_none() && inlined && !self.diverges(*selector) {
+                            // An inlined selector's reference value joins with the null path and is
+                            // popped after, which kotlinc's pop propagation moves back onto the
+                            // selector's last call, ahead of the inline frame's closing line.
+                            let ty = self.when_value_ty(expression);
+                            (when::keeps_discarded_value(true, ty).then_some(ty), false)
                         } else {
                             (scalar, false)
                         }
