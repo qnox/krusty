@@ -1090,6 +1090,14 @@ impl Emitter<'_> {
         })
     }
 
+    /// Whether `expression` is a call's or property read's result: the call, or the coercion from
+    /// the declared result of either to its use-site type.
+    fn is_call_result(&self, expression: ExprId) -> bool {
+        matches!(self.ir.expr(expression), IrExpr::Call { .. })
+            || self.ir.declaration_result_coercions.contains(&expression)
+            || self.ir.jvm_external_result_coercions.contains(&expression)
+    }
+
     pub(super) fn emit_implicit_coercion(
         &mut self,
         arg: ExprId,
@@ -1112,7 +1120,7 @@ impl Emitter<'_> {
             code.getstatic(unit, 1);
         } else if type_operand == Ty::Unit
             && physical_arg.is_reference()
-            && matches!(self.ir.expr(arg), IrExpr::Call { .. })
+            && self.is_call_result(arg)
         {
             // A `Unit` call's value is `V` to kotlinc whatever its callee returns: the erased
             // result is popped and `Unit.INSTANCE` read in its place (`StackValue.coerce` to
@@ -1321,6 +1329,24 @@ impl Emitter<'_> {
                 .is_some()
     }
 
+    /// Whether `arg`'s class is a proper subclass of the non-null class `type_operand` names: the
+    /// coercion between them is an upcast, which kotlinc leaves to the consumer's own slot.
+    fn upcasts_class_to_supertype(&self, type_operand: Ty, arg: ExprId) -> bool {
+        let source = self
+            .ir
+            .logical_type(arg)
+            .unwrap_or_else(|| self.value_ty(arg));
+        let (Some(class), Some(ancestor)) = (
+            source.non_null().obj_internal(),
+            type_operand.non_null().obj_internal(),
+        ) else {
+            return false;
+        };
+        class != ancestor
+            && crate::member_dispatch::inherits(self.dispatch_classifiers.as_ref(), class, ancestor)
+                .unwrap_or(false)
+    }
+
     /// The operand of `expression` when it is a compiler-inserted reference narrowing of a
     /// reference (a smart cast): kotlinc's `IMPLICIT_CAST`, which its codegen emits as the operand
     /// itself (`ExpressionCodegen.visitTypeOperator`), leaving the consumer to materialize it at its
@@ -1352,7 +1378,8 @@ impl Emitter<'_> {
                 let widens_nullability = type_operand.is_nullable()
                     && self.value_ty(arg).non_null() == type_operand.non_null();
                 (type_operand.is_nullable()
-                    || self.narrows_class_to_type_parameter(type_operand, arg))
+                    || self.narrows_class_to_type_parameter(type_operand, arg)
+                    || self.upcasts_class_to_supertype(type_operand, arg))
                     && !self.ir.jvm_storage_coercions.contains(&expression)
                     && !self.ir.declaration_result_coercions.contains(&expression)
                     && (widens_nullability || self.erased_reference_result(arg).is_none())
@@ -1484,6 +1511,37 @@ impl Emitter<'_> {
             current = operand;
         }
         uncast
+    }
+
+    /// The operand a store into a slot of type `target` evaluates for `value`. A smart cast is
+    /// kotlinc's implicit cast, which the stored slot materializes at its own declared type, so a
+    /// reference slot of another type takes the operand beneath it.
+    pub(super) fn stored_operand(&self, value: ExprId, target: Ty) -> ExprId {
+        let source = self.value_ty(value);
+        (target.is_reference()
+            && source.is_reference()
+            && !krusty::jvm::names::same_type_descriptor(source, target))
+        .then(|| self.uncast_for_declared_consumer(value))
+        .flatten()
+        .unwrap_or(value)
+    }
+
+    /// The value a consumer that casts at its own declared type reads in place of a smart cast of
+    /// `expression`: the operand beneath every smart cast, unless that operand leaves an erased
+    /// slot (a shared cell, a generic or suspension result) whose narrowing the cast itself owns,
+    /// whether `expression` is that narrowing or a cast over it.
+    pub(super) fn uncast_for_declared_consumer(&self, expression: ExprId) -> Option<ExprId> {
+        self.consumed_implicit_cast_operand(expression)
+            .filter(|&operand| {
+                self.erased_reference_result(expression).is_none()
+                    && self.erased_reference_result(operand).is_none()
+                    && self.transformed_result(operand).is_none()
+                    // The success branch of a safe cast writes the cast the safe cast itself is.
+                    && !matches!(
+                        self.ir.expr(operand),
+                        IrExpr::GetValue(slot) if self.safe_cast_locals.contains(slot)
+                    )
+            })
     }
 
     /// The operand of a cast. A function value's `invoke` result reaches the cast in its erased

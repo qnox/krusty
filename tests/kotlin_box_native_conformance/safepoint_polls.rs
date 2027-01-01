@@ -101,6 +101,60 @@ fun box(): String {
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
+/// oracle; kotlinc-native runs the threads in parallel and prints `OK`. Several threads wait for the
+/// lock while the holder loops in Kotlin until all of them have run, so some waiter must always be
+/// timing its wait and ask the holder to hand the lock over, also when the one that did gives up its
+/// claim just as another waiter goes to sleep. The interleaving that loses the claim depends on
+/// scheduling, so this test shows the rule rather than pinning one interleaving: without the
+/// retry of the claim, a run that hits it never ends.
+#[test]
+fn native_a_loop_in_kotlin_hands_the_lock_over_to_every_one_of_several_waiting_threads() {
+    const SOURCE: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlin.experimental.ExperimentalNativeApi::class)
+
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.Worker
+
+val ran = AtomicInt(0)
+val waiters = 6
+
+fun box(): String {
+    val main = Worker.current
+    val holder = Worker.start()
+    val others = Array(waiters) { Worker.start() }
+    var spun = 0L
+    holder.executeAfter(0) {
+        // Never blocks: it ends only when every waiter has been given the lock to run.
+        while (ran.value < waiters) { spun++ }
+        main.executeAfter(0) {}
+    }
+    // The holder takes the lock and loops; the waiters queue up behind it.
+    main.park(20_000, false)
+    for (worker in others) worker.executeAfter(0) { ran.incrementAndGet() }
+    if (!main.park(20_000_000, true)) return "the holder was never asked to hand the lock over"
+    if (ran.value != waiters) return "only ${ran.value} of $waiters waiters ran"
+    holder.requestTermination(true)
+    for (worker in others) worker.requestTermination(true)
+    return "OK"
+}
+"#;
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeLoopHandsOverToEveryWaiter",
+        &[(
+            "nativeLoopHandsOverToEveryWaiter.kt".to_string(),
+            SOURCE.to_string(),
+        )],
+        SOURCE,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeLoopHandsOverToEveryWaiter");
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
 /// oracle; kotlinc-native prints `OK`. Threads that allocate in loops hand the lock to each other
 /// every time slice, so a collection finds each thread parked in a safepoint, with its references in
 /// registers and on its stack: every thread must compute what it computes alone.
