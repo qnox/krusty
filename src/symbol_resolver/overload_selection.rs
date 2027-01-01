@@ -111,10 +111,24 @@ pub(crate) fn hides_members(callable: &crate::libraries::LibraryCallable) -> boo
             .contains(&crate::types::type_name("kotlin/internal/HidesMembers"))
 }
 
+/// The receiver distance that orders candidates of one tower rung. An extension is nearer when its
+/// receiver is nearer. Members of every supertype share one scope in Kotlin: overrides are already
+/// collapsed by the hierarchy, so a member inherited from a farther supertype competes on equal
+/// terms with a nearer one (`AbstractDecoder.f(s, previous)` does not hide `Decoder.f(s)`, and an
+/// inherited `h(Int)` is not hidden by a subclass's `h(Long)`). A classifier's static namespace is
+/// ranked by the class that declares it: a subclass's statics come before an inherited one's.
+pub(crate) fn tower_receiver_rank(overload: &FunctionInfo) -> u32 {
+    if overload.kind == FnKind::Member && !overload.classifier_static {
+        0
+    } else {
+        overload.receiver_rank
+    }
+}
+
 /// The [`OverloadTowerRank`] of a candidate whose `receiver_rank` is already recorded.
 pub(crate) fn callable_tower_rank(overload: &FunctionInfo) -> OverloadTowerRank {
     if overload.kind == FnKind::Member {
-        (MEMBER_PRIORITY, (0, 0), overload.receiver_rank)
+        (MEMBER_PRIORITY, (0, 0), tower_receiver_rank(overload))
     } else {
         extension_tower_rank(overload.receiver_rank, overload)
     }
@@ -637,6 +651,7 @@ pub(super) fn select_receiver_overload_from_functions_tracking(
 
 /// A receiver call's candidates, nearest tower rank first, each with the receiver it binds.
 fn ranked_receiver_candidates<'f>(
+    arguments: &[CallArgKind],
     recv: Ty,
     mode: SelectionMode,
     ext: ExtCtx<'_>,
@@ -690,6 +705,7 @@ fn ranked_receiver_candidates<'f>(
                 .map(|o| (site_rank(callable_tower_rank(o), o), recv, o)),
         );
     }
+    CallArgKind::retain_spread_candidates(arguments, &mut ranked, |(_, _, o)| o.call_sig.vararg);
     ranked.sort_by_key(|(rank, _, _)| *rank);
     ranked
 }
@@ -772,7 +788,7 @@ fn select_separately_mapped_among(
     let mut by_rank: std::collections::BTreeMap<OverloadTowerRank, Vec<(usize, Vec<Ty>)>> =
         std::collections::BTreeMap::new();
     for (tower_rank, binding_receiver, o) in
-        ranked_receiver_candidates(recv, SelectionMode::Receiver, ext, overloads)
+        ranked_receiver_candidates(source, recv, SelectionMode::Receiver, ext, overloads)
     {
         let index = functions
             .iter()
@@ -948,7 +964,7 @@ fn select_among_overloads(
     }
     let mut by_rank: std::collections::BTreeMap<OverloadTowerRank, Vec<(&FunctionInfo, Vec<Ty>)>> =
         std::collections::BTreeMap::new();
-    let ranked = ranked_receiver_candidates(recv, mode, ext, overloads);
+    let ranked = ranked_receiver_candidates(args, recv, mode, ext, overloads);
     for (tower_rank, binding_receiver, o) in ranked {
         let lp = if indexed != IndexedConvention::Ordinary && o.call_sig.vararg_index.is_some() {
             let Some((params, _, _)) = indexed_call_shape(

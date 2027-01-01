@@ -211,6 +211,7 @@ impl Walk<'_, '_> {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => {
                 self.expression(*cond, position.operand());
                 self.expression(*then_branch, position);

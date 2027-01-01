@@ -553,6 +553,7 @@ impl BodyFirChecker<'_> {
     fn selected_argument_conversion(
         &mut self,
         argument: ExprId,
+        value: crate::fir::FirExprId,
         cause: OriginId,
     ) -> Result<Option<FirConversion>, BodyCheckFailure> {
         let Some(selected) = self.info.resolved_sam_conversions.get(&argument).cloned() else {
@@ -560,12 +561,15 @@ impl BodyFirChecker<'_> {
         };
         let span = self.file.expr_span(argument);
         let nullable = self.info.semantic_ty(argument).is_nullable();
-        let conversion = self.published_sam_conversion(
+        let mut conversion = self.published_sam_conversion(
             span,
             &selected.signature,
             nullable,
             selected.source_suspend,
         )?;
+        if let Some(operand) = selected.operand {
+            self.publish_sam_operand(&mut conversion, argument, value, operand)?;
+        }
         let conversion = self.body.add_sam_conversion(conversion);
         Ok(Some(FirConversion {
             origin: cause,
@@ -607,8 +611,9 @@ impl BodyFirChecker<'_> {
                 self.guard_platform_conditional(expression, value, target)?;
             } else {
                 // kotlinc checks a value that is already a subtype of the declared type as its
-                // own non-null type; the widening that follows writes nothing on the JVM.
-                let checked_as = if site.widens_to_expected {
+                // own non-null type, except an array: the check hands its array on as the
+                // declared array type.
+                let checked_as = if site.widens_to_expected && !target.get().is_reference_array() {
                     ResolvedTy::new(actual.get().non_null()).unwrap_or(target)
                 } else {
                     target
@@ -649,7 +654,7 @@ impl BodyFirChecker<'_> {
                 kind: FirConversionKind::NumericClassConversion { to: target },
             }));
         }
-        if let Some(conversion) = self.selected_argument_conversion(expression, cause)? {
+        if let Some(conversion) = self.selected_argument_conversion(expression, value, cause)? {
             return Ok(Some(conversion));
         }
         if let Some((from, to, keeps_null)) = self
@@ -1205,6 +1210,48 @@ impl BodyFirChecker<'_> {
         Ok(checked)
     }
 
+    /// The explicit `receiver` of an extension property accessor, checked: a Java value the
+    /// checker committed to the accessor's receiver parameter, which rejects `null`, is guarded like
+    /// a written extension call's receiver. `cause` is the read or write the guard belongs to.
+    pub(super) fn guard_receiver_at(
+        &mut self,
+        cause: OriginId,
+        receiver: ExprId,
+        parameter: Option<Ty>,
+    ) -> Result<FirReceiver, BodyCheckFailure> {
+        let value = self.expression(receiver)?;
+        let Some(parameter) = parameter else {
+            return Ok(FirReceiver {
+                value,
+                conversion: None,
+            });
+        };
+        if !self.info.platform_narrowings.contains_key(&receiver) {
+            return Ok(FirReceiver {
+                value,
+                conversion: None,
+            });
+        }
+        let span = self
+            .file
+            .expr_span(receiver)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        let target = self.resolved_type(span, parameter)?;
+        let conversion = Some(self.extension_receiver_conversion(receiver, value, cause, target));
+        Ok(FirReceiver { value, conversion })
+    }
+
+    /// [`Self::guard_receiver_at`] for the read `expression`.
+    pub(super) fn guard_receiver(
+        &mut self,
+        expression: ExprId,
+        receiver: ExprId,
+        parameter: Option<Ty>,
+    ) -> Result<FirReceiver, BodyCheckFailure> {
+        let cause = self.expression_origin(expression)?;
+        self.guard_receiver_at(cause, receiver, parameter)
+    }
+
     /// [`Self::platform_producer_conversion`] for a value that reaches an extension receiver. The
     /// guard can narrow inside the value too (a conditional's branches), and every narrowing it
     /// records is a receiver assertion.
@@ -1236,10 +1283,10 @@ impl BodyFirChecker<'_> {
         cause: OriginId,
         target: ResolvedTy,
     ) -> FirConversion {
-        // Reordered named arguments make the call a composite expression: their values are
-        // evaluated in source order into temporaries before the invocation, so the check cannot
-        // name that composite producer.
-        let message = if self.call_reorders_arguments(source) || self.reads_local_storage(value) {
+        // Reordered named arguments, and omitted defaulted arguments (the call becomes the
+        // `$default` stub's), make the call a composite expression, so the check cannot name that
+        // composite producer.
+        let message = if self.call_composes_arguments(source) || self.reads_local_storage(value) {
             None
         } else {
             self.platform_narrowing_message(source)
@@ -1267,7 +1314,7 @@ impl BodyFirChecker<'_> {
         })
     }
 
-    fn call_reorders_arguments(&self, source: ExprId) -> bool {
+    fn call_composes_arguments(&self, source: ExprId) -> bool {
         matches!(self.file.expr(source), Expr::Call { .. })
             && self
                 .info
@@ -1278,6 +1325,11 @@ impl BodyFirChecker<'_> {
                         .argument_bindings
                         .windows(2)
                         .any(|pair| pair[0].parameter > pair[1].parameter)
+                        || commitment
+                            .slots
+                            .iter()
+                            .zip(&commitment.declares_default)
+                            .any(|(slot, declares_default)| slot.is_none() && *declares_default)
                 })
     }
 
@@ -1615,10 +1667,10 @@ impl BodyFirChecker<'_> {
         let conversion = if OMIT_RECORDED_SAM_PUBLICATION.with(|flag| flag.get()) {
             None
         } else {
-            self.selected_argument_conversion(producer, origin)?
+            self.selected_argument_conversion(producer, value, origin)?
         };
         #[cfg(not(test))]
-        let conversion = self.selected_argument_conversion(producer, origin)?;
+        let conversion = self.selected_argument_conversion(producer, value, origin)?;
         let Some(conversion) = conversion else {
             return Err(self.failure(span, BodyCheckFailureKind::UnpublishedRecordedSamConversion));
         };
@@ -1992,6 +2044,7 @@ impl BodyFirChecker<'_> {
         let Some(ExprLowering::SamConstructor {
             sam,
             source_suspend,
+            operand: converted,
             ..
         }) = self.info.expr_lowers.get(&expression).cloned()
         else {
@@ -2001,9 +2054,12 @@ impl BodyFirChecker<'_> {
             return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
         };
         let cause = self.expression_origin(expression)?;
-        let conversion = self.published_sam_conversion(span, &sam, false, source_suspend)?;
-        let conversion = self.body.add_sam_conversion(conversion);
+        let mut conversion = self.published_sam_conversion(span, &sam, false, source_suspend)?;
         let value = self.expression(*operand)?;
+        if let Some((argument, converted)) = converted {
+            self.publish_sam_operand(&mut conversion, argument, value, converted)?;
+        }
+        let conversion = self.body.add_sam_conversion(conversion);
         Ok(FirExprKind::ImplicitConversion {
             value,
             conversion: FirConversion {
@@ -2011,6 +2067,39 @@ impl BodyFirChecker<'_> {
                 kind: FirConversionKind::Sam(conversion),
             },
         })
+    }
+
+    /// Publish the function-value conversion `value`, checked from `argument`, takes before the
+    /// interface of `conversion` wraps it, and name the class it compiles to.
+    fn publish_sam_operand(
+        &mut self,
+        conversion: &mut FirSamConversion,
+        argument: ExprId,
+        value: crate::fir::FirExprId,
+        operand: crate::resolve::SamOperandConversion,
+    ) -> Result<(), BodyCheckFailure> {
+        let span = self.file.expr_span(argument);
+        let info = self.info;
+        let name = info
+            .generated_class_names
+            .conversions
+            .get(&argument)
+            .ok_or_else(|| {
+                self.failure(span, BodyCheckFailureKind::UnnamedFunctionValueConversion)
+            })?;
+        self.record_class_name_provenance(&name.provenance, value);
+        let resolved = |ty| {
+            ResolvedTy::new(ty)
+                .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
+        };
+        conversion.source_suspend = conversion.suspend;
+        conversion.operand = Some(crate::fir::FirSamOperandConversion {
+            from: resolved(operand.from)?,
+            to: resolved(operand.to)?,
+            ordinal: name.ordinal,
+            keeps_null: operand.keeps_null,
+        });
+        Ok(())
     }
 
     /// The checked FIR for a conversion to the functional interface `sam` selected, naming the
@@ -2092,6 +2181,7 @@ impl BodyFirChecker<'_> {
             has_receiver: sam.has_receiver,
             suspend: sam.suspend,
             source_suspend,
+            operand: None,
             requires_object_dispatch: sam.requires_object_dispatch,
             intersection_argument: sam.intersection_argument,
             overridden_results: resolved_all(&sam.overridden_results)?,

@@ -137,3 +137,51 @@ fun check(factory: () -> Leaf) {
     assert_eq!(carets(&result.reference_stderr), [6, 9]);
     assert_eq!(carets(&result.krusty_stderr), [6, 9]);
 }
+
+#[test]
+fn an_annotation_on_a_destructuring_entry_is_resolved_and_checked_like_kotlinc() {
+    let source = r#"@Target(AnnotationTarget.CLASS)
+annotation class OnlyClass
+@Target(AnnotationTarget.LOCAL_VARIABLE)
+annotation class Local(val n: Int)
+
+fun declarations() {
+    val (@Missing a, b) = 1 to 2
+    val (@OnlyClass c, d) = 1 to 2
+    val (@Local("x") e, g) = 1 to 2
+    val (@Local(1) h, i) = 1 to 2
+    for ((@Missing k, v) in mapOf(1 to 2)) { }
+    listOf(1 to 2).forEach { (@OnlyClass x, y) -> }
+}
+"#;
+    let result =
+        common::compiler_diagnostics(&[("EntryAnnotations.kt", source)], &[common::stdlib_jar()]);
+    common::expect_identical_rejection(&result, "destructuring entry annotations");
+    let mut krusty_errors = errors(&result.krusty_stderr);
+    krusty_errors.extend(errors(&result.krusty_stdout));
+    assert_eq!(
+        krusty_errors
+            .iter()
+            .map(|error| (error.line, error.column, error.message.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (7, 11, "unresolved reference 'Missing'."),
+            (
+                8,
+                10,
+                "this annotation is not applicable to target 'local variable'. Applicable targets: class"
+            ),
+            (
+                9,
+                17,
+                "argument type mismatch: actual type is 'String', but 'Int' was expected."
+            ),
+            (11, 12, "unresolved reference 'Missing'."),
+            (
+                12,
+                31,
+                "this annotation is not applicable to target 'local variable'. Applicable targets: class"
+            ),
+        ]
+    );
+}

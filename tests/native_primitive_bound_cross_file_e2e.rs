@@ -1,6 +1,6 @@
 //! kotlinc-native fails a call of a function whose type parameter has a primitive class bound after
 //! an interface bound, whichever file of the module declares the function. krusty reports that one
-//! failure while the defect is reproduced, and compiles the program once it is fixed.
+//! failure while it is kotlinc-compatible, and compiles the program by default, as Native does.
 
 use super::common;
 
@@ -60,7 +60,8 @@ fn compile_and_run(
 #[test]
 fn a_call_of_a_function_declared_in_another_file_reports_the_native_failure() {
     let files = [("A.kt", DECLARATION), ("B.kt", CALL)];
-    let Some((succeeded, diagnostics, _)) = compile_and_run(&files, &[]) else {
+    let compatible = krusty::kotlin_version::KOTLINC_COMPATIBLE;
+    let Some((succeeded, diagnostics, _)) = compile_and_run(&files, &[compatible]) else {
         return;
     };
     assert!(!succeeded, "kotlinc-native fails this program");
@@ -73,16 +74,22 @@ fn a_call_of_a_function_declared_in_another_file_reports_the_native_failure() {
 }
 
 #[test]
-fn the_function_declared_in_another_file_compiles_once_the_defect_is_fixed() {
+fn the_function_declared_in_another_file_compiles_by_default_and_once_the_defect_is_fixed() {
     let files = [("A.kt", DECLARATION), ("B.kt", CALL)];
+    let compatible = krusty::kotlin_version::KOTLINC_COMPATIBLE;
     let fix = krusty::kotlin_version::QuirkKind::Defect
         .fix_argument()
         .expect("a defect flag");
-    let Some((succeeded, diagnostics, printed)) = compile_and_run(&files, &[fix]) else {
-        return;
-    };
-    assert!(succeeded, "fixed, krusty compiles the call:\n{diagnostics}");
-    assert_eq!(printed.as_deref(), Some("OK"));
+    for arguments in [&[][..], &[compatible, fix][..]] {
+        let Some((succeeded, diagnostics, printed)) = compile_and_run(&files, arguments) else {
+            return;
+        };
+        assert!(
+            succeeded,
+            "krusty compiles the call under {arguments:?}:\n{diagnostics}"
+        );
+        assert_eq!(printed.as_deref(), Some("OK"), "{arguments:?}");
+    }
 }
 
 #[test]

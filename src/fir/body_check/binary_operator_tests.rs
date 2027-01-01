@@ -117,21 +117,16 @@ fn a_constant_operand_keeps_its_checked_widening() {
     }
 }
 
-fn assert_numeric_conversion_to(body: &FirBody, expression: FirExprId, target: Ty) {
-    assert!(
-        matches!(
-            kind(body, expression),
-            FirExprKind::ImplicitConversion {
-                conversion: FirConversion {
-                    kind: FirConversionKind::NumericConversion { to },
-                    ..
-                },
-                ..
-            } if to.get() == target
-        ),
-        "expected a checked numeric conversion to {target:?}, found {:?}",
-        kind(body, expression)
-    );
+/// A written constant on a result edge of a selected numeric conditional is adapted where it is
+/// written: it is the target type's constant itself, with no conversion around it.
+fn assert_adapted_constant(
+    body: &FirBody,
+    expression: FirExprId,
+    constant: FirConstant,
+    target: Ty,
+) {
+    assert_eq!(kind(body, expression), &FirExprKind::Constant(constant));
+    assert_eq!(ty(body, expression), target);
 }
 
 #[test]
@@ -152,8 +147,8 @@ fn a_selected_numeric_conditional_converts_each_result_edge_in_checked_fir() {
         panic!("the selected Long operand must remain a checked conditional")
     };
     assert_eq!(ty(&body, rhs), Ty::Long);
-    assert_numeric_conversion_to(&body, *then_branch, Ty::Long);
-    assert_numeric_conversion_to(&body, *else_branch, Ty::Long);
+    assert_adapted_constant(&body, *then_branch, FirConstant::Long(128), Ty::Long);
+    assert_adapted_constant(&body, *else_branch, FirConstant::Long(0), Ty::Long);
 
     let (body, _) = checked_function_body(
         "fun bits(v: Long, n: Int): Long = v or when (n) { 0 -> 128; else -> 0 }\n",
@@ -165,9 +160,8 @@ fn a_selected_numeric_conditional_converts_each_result_edge_in_checked_fir() {
     };
     assert_eq!(ty(&body, rhs), Ty::Long);
     assert_eq!(branches.len(), 2);
-    for branch in branches {
-        assert_numeric_conversion_to(&body, branch.result, Ty::Long);
-    }
+    assert_adapted_constant(&body, branches[0].result, FirConstant::Long(128), Ty::Long);
+    assert_adapted_constant(&body, branches[1].result, FirConstant::Long(0), Ty::Long);
 }
 
 /// `UInt? == UInt` stays a source-order equality. The non-null operand is a carrier in a

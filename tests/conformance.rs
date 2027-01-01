@@ -21,6 +21,8 @@ mod box_byte_ratchet;
 #[path = "box_byte_score.rs"]
 mod box_byte_score;
 mod box_inventory;
+#[path = "box_junit.rs"]
+mod box_junit;
 #[path = "box_jvm_compile.rs"]
 mod box_jvm_compile;
 mod box_klib_bytes;
@@ -40,14 +42,14 @@ mod box_ratchet;
 mod box_reference_classes;
 #[path = "box_selection_reference.rs"]
 mod box_selection_reference;
-#[path = "box_vendored.rs"]
-mod box_vendored;
 #[path = "bytecode_corpus.rs"]
 mod bytecode_corpus;
 mod class_initialization_order;
 mod dependency_template_rejections;
 #[path = "diagnostic_markers.rs"]
 mod diagnostic_markers;
+#[path = "common/reference_targets/fixture_klib.rs"]
+mod fixture_klib_support;
 #[path = "kotlin_box_ir_jvm_conformance.rs"]
 mod kotlin_box_ir_jvm_conformance;
 #[path = "kotlin_box_native_conformance.rs"]
@@ -74,8 +76,26 @@ mod krusty_case_workers;
 mod mock_runtime_support;
 #[path = "native_dependency_body_conversions.rs"]
 mod native_dependency_body_conversions;
+#[path = "native_dependency_crossinline_storage.rs"]
+mod native_dependency_crossinline_storage;
+#[path = "native_dependency_default_lambda_twice.rs"]
+mod native_dependency_default_lambda_twice;
 #[path = "native_dependency_delegated_property_setter.rs"]
 mod native_dependency_delegated_property_setter;
+#[path = "native_dependency_file_private_class_properties.rs"]
+mod native_dependency_file_private_class_properties;
+#[path = "native_dependency_generic_member_reference.rs"]
+mod native_dependency_generic_member_reference;
+#[path = "native_dependency_inherited_stable_property.rs"]
+mod native_dependency_inherited_stable_property;
+#[path = "native_dependency_initializer_captures.rs"]
+mod native_dependency_initializer_captures;
+#[path = "native_dependency_local_function_reference.rs"]
+mod native_dependency_local_function_reference;
+#[path = "native_dependency_range_loop_mixed_bounds.rs"]
+mod native_dependency_range_loop_mixed_bounds;
+#[path = "native_dependency_super_secondary_constructor.rs"]
+mod native_dependency_super_secondary_constructor;
 #[path = "native_dependency_suspend_value_when_in_try.rs"]
 mod native_dependency_suspend_value_when_in_try;
 #[path = "plugin_box_corpus.rs"]

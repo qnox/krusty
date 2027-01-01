@@ -39,13 +39,18 @@ impl ProductionSignatureSemantics<'_> {
         use crate::symbol_resolver::selected_constructor::unlisted_constructor_type;
         let member = &selected.declaration;
         let owner = member.owner.ok_or_else(Self::failure)?;
-        let Some(class) = self.table.class_by_type_name(owner) else {
-            let result =
-                unlisted_constructor_type(selected, owner, explicit_type_arguments, expected);
-            return crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure());
-        };
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
+        let Some(class) = self.table.class_by_type_name(owner) else {
+            let result = unlisted_constructor_type(
+                &source,
+                selected,
+                owner,
+                explicit_type_arguments,
+                expected,
+            );
+            return crate::fir::ResolvedTy::new(result).map_err(|_| Self::failure());
+        };
         // A projected argument (a lambda returning `Box<*>`) relates through its capture.
         let captures =
             crate::resolve::receiver_capture::projection_capture::CallCaptures::new(&source);
@@ -144,21 +149,15 @@ impl ProductionSignatureSemantics<'_> {
             expected,
             &mut bindings,
         );
-        let mut result_arguments = class
-            .type_params
-            .iter()
-            .enumerate()
-            .map(|(index, formal)| {
-                bindings.get(formal.as_str()).copied().unwrap_or_else(|| {
-                    class
-                        .type_param_bounds
-                        .get(index)
-                        .copied()
-                        .filter(|bound| *bound != Ty::Error)
-                        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
-                })
-            })
-            .collect::<Vec<_>>();
+        let mut result_arguments =
+            crate::symbol_resolver::selected_constructor::constructor_result_arguments(
+                selected,
+                owner,
+                &class.type_params,
+                &class.type_param_bounds,
+                &bindings,
+                explicit_type_arguments.is_empty() && expected.is_none(),
+            );
         if !class.captured_type_parameters.type_params.is_empty() {
             let receivers = bound_outer
                 .into_iter()

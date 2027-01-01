@@ -31,6 +31,9 @@ mod dependency_access_policy;
 mod dependency_body_contract;
 mod dependency_body_modifiers;
 mod dependency_callable_signature;
+mod floating_point_text;
+pub use floating_point_text::FloatingPointText;
+pub mod forward_declarations;
 pub mod function_classifiers;
 mod generic_signature;
 mod inline_body;
@@ -148,8 +151,8 @@ pub(crate) use array_factories::{
 pub(crate) use class_name_property::{realize_class_is_instance, realize_class_name_property};
 pub use compiler_intrinsic::{
     AdjacentDirection, AtomicOperation, CharArrayRange, ClassNameKind, CompilerIntrinsic,
-    IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SurrogateHalf,
-    ZeroDivisorCheck,
+    IndicesReceiver, ListStorageConstruction, ResultFailureIntrinsic, SteadyTimeUnit,
+    SurrogateHalf, ZeroDivisorCheck,
 };
 pub(crate) use core_builtins::add_core_builtin_declarations;
 pub use generic_signature::{GenericReturnPolicy, GenericSig};
@@ -161,8 +164,8 @@ pub use inline_body::{
 #[cfg(test)]
 pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
-    c_struct_var_type, CStructVarType, CompiledConstructorEntry, KlibBodyClassContract,
-    KlibBodyClassParameters, KlibClassStorage, KlibStoredField, STRUCT_TYPE,
+    c_struct_var_type, CStructLayout, CStructScalar, CStructVarType, CompiledConstructorEntry,
+    KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage, KlibStoredField, STRUCT_TYPE,
 };
 pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;
@@ -273,6 +276,9 @@ pub enum CollectionBarrierOutcome {
 pub struct CollectionBarrier {
     pub checked_parameters: &'static [u16],
     pub outcome: CollectionBarrierOutcome,
+    /// The role is that of the declaration this class member overrides (`AbstractList.contains`,
+    /// `TreeMap.get`). A call takes it; an override takes it from that declaration's own edge.
+    pub inherited: bool,
 }
 
 /// One member (constructor, member function/property accessor, or companion member) of a library
@@ -371,6 +377,11 @@ pub struct LibraryMember {
     pub default_values: Vec<Option<DefaultValue>>,
     /// Opaque default-argument bridge coupled to this selected declaration.
     pub default_realization: Option<Box<DefaultCallRealization>>,
+    /// The constructor fills its own omitted arguments: a dependency constructor whose defaults
+    /// belong to its declaring module, where that module's compilation realizes them as one entry
+    /// taking every operand and a mask of the omitted ones. See
+    /// [`LibraryCallable::defaults_from_declaration`].
+    pub defaults_from_declaration: bool,
     /// Exact nonvirtual target when the declaration's own entry point is not callable directly: a
     /// constructor behind a public marker accessor, or a `super` call to a legacy interface body
     /// that lives on a receiver-first static holder. Ordinary calls still dispatch as declared.
@@ -912,6 +923,7 @@ impl LibraryMember {
             return_value_status: None,
             default_values: Vec::new(),
             default_realization: None,
+            defaults_from_declaration: false,
             nonvirtual_realization: None,
             declared_ret: None,
             result_alias: None,
@@ -978,6 +990,10 @@ pub struct LibraryCallable {
     /// semantics from their physical target spelling.
     pub declaration_owner: Option<SemanticCallableOwner>,
     pub owner: TypeName,
+    /// The public multifile facade named by `owner`'s own Kotlin metadata, when `owner` is a
+    /// package-private multifile part that only an inliner can read. A reference to the function
+    /// reflects on this facade, as kotlinc does. `None` when `owner` is the owner a call names.
+    pub multifile_facade: Option<TypeName>,
     /// Kotlin/source name used for selection.
     pub name: String,
     /// Target method/field spelling when it differs from [`Self::name`]. Backends consume this only
@@ -1268,6 +1284,9 @@ pub struct CallSig {
     pub vararg_index: Option<usize>,
     /// A callable-reference specialization's note that the result is the callable's own type parameter.
     pub result_is_own_type_parameter: bool,
+    /// A callable-reference specialization's note of which declaration parameters are the
+    /// callable's own type parameter specialized to a flexible type.
+    pub flexible_formal_params: Box<[bool]>,
     /// A callable-reference specialization's reading of the vararg, never published by a provider:
     /// kotlinc mapped the last input onto the vararg as its whole array, then bound the element type
     /// to it (`Quirk::VarargReferenceTakesTypeVariableInputAsElement`, KT-90169). The adapter still
@@ -1279,7 +1298,7 @@ pub struct CallSig {
     pub non_stable_parameter_names: bool,
 }
 
-#[derive(Clone, Default, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Default, Debug, PartialEq, Eq)]
 pub struct ParamList {
     pub visibility: Visibility,
     pub names: Vec<String>,
@@ -1759,7 +1778,7 @@ impl Default for PropertyAccessorAvailability {
 /// Whether repeated reads of a selected property are semantically guaranteed to observe the same
 /// value. Providers derive this from declaration facts; the checker combines an overridable read
 /// with the receiver's finality instead of reopening provider-specific declarations.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PropertyReadStability {
     /// A context-dependent read or a dependency property with no usable stability facts.
     #[default]
@@ -2013,6 +2032,9 @@ pub struct LibraryType {
     /// substitutes an applied receiver into these templates before its single hierarchy BFS.
     pub supertype_templates: Vec<Ty>,
     pub constructors: Vec<LibraryMember>,
+    /// `HIDDEN`-deprecated constructors. They are never resolution candidates, but a rule that
+    /// reads a classifier's declared constructors still sees them, and may delegate to one.
+    pub hidden_constructors: Vec<LibraryMember>,
     /// Physical names that block an inherited Kotlin property without denoting one themselves,
     /// such as a private or static Java field.
     pub hidden_member_properties: HashSet<String>,
@@ -2228,6 +2250,7 @@ impl LibraryType {
             supertype_templates: Vec::new(),
             constructors: Vec::new(),
             hidden_member_properties: HashSet::default(),
+            hidden_constructors: Vec::new(),
             hidden_deprecated_callables: HashSet::default(),
             declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
@@ -2587,6 +2610,7 @@ mod tests {
             supertype_templates: Vec::new(),
             constructors: vec![],
             hidden_member_properties: HashSet::default(),
+            hidden_constructors: Vec::new(),
             hidden_deprecated_callables: HashSet::default(),
             declared_callables: Default::default(),
             declared_callable_order: Vec::new(),

@@ -25,6 +25,9 @@ mod constructor_result_seed;
 mod postponed_result;
 mod receiver_constraints;
 pub(crate) use receiver_constraints::unify_receiver_from_symbols;
+mod result_classifier_reachability;
+pub(crate) use result_classifier_reachability::result_classifier_reaches;
+use result_classifier_reachability::{matched_result_shapes, return_shape_at_expected_owner};
 
 use bound_relations::complete_dependent_bound_bindings;
 pub(crate) use bound_relations::{
@@ -1047,6 +1050,28 @@ pub(crate) fn merge_generic_upper_bindings(
     }
 }
 
+/// Whether the applied receiver still fits its declared shape once `formal` is `widened`. Evidence
+/// from arguments and from an expected result may replace what the receiver bound only then.
+fn applied_receiver_fits(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    receiver_bindings: &GSigBinds,
+    formal: crate::types::TyParamName,
+    widened: Ty,
+) -> bool {
+    let Some(shape) = signature.receiver else {
+        return true;
+    };
+    let mut trial = receiver_bindings.clone();
+    trial.insert(formal, widened);
+    crate::assignable::is_assignable(
+        &crate::assignable::TyCtx::new(),
+        &SourceOracle(source),
+        ty_subst_keep_unbound(shape, receiver_bindings),
+        ty_subst_keep_unbound(shape, &trial),
+    )
+}
+
 /// Merge value-argument constraints with receiver evidence. A widened binding is retained only when
 /// the already-applied receiver remains assignable to the receiver shape under that binding. This
 /// preserves invariant receiver equality while allowing covariant receiver occurrences to contribute
@@ -1090,20 +1115,13 @@ pub(crate) fn merge_call_argument_bindings(
                     crate::types::TypeVariance::In => actual,
                     crate::types::TypeVariance::Invariant => receiver,
                 };
-                let candidate_binding = crate::fx_hash::HashMap::from_iter([(formal, candidate)]);
-                let receiver_shape = signature
-                    .receiver
-                    .map(|receiver| ty_subst_keep_unbound(receiver, &candidate_binding))
-                    .unwrap_or(receiver);
                 if variance == crate::types::TypeVariance::Out
-                    || crate::assignable::is_assignable(
-                        &crate::assignable::TyCtx::new(),
-                        &SourceOracle(source),
-                        signature
-                            .receiver
-                            .map(|declared| ty_subst_keep_unbound(declared, receiver_bindings))
-                            .unwrap_or(receiver),
-                        receiver_shape,
+                    || applied_receiver_fits(
+                        source,
+                        signature,
+                        receiver_bindings,
+                        formal,
+                        candidate,
                     )
                 {
                     candidate
@@ -1785,94 +1803,6 @@ pub(crate) fn infer_generic_call_bindings_with_receiver_from_symbols(
     inferred.bindings
 }
 
-/// Specialize a fully typed call against one semantic declaration signature.
-///
-/// Signature-graph evaluation reaches this operation after postponed arguments have acquired their
-/// semantic types. It must use the same constraint solver and source hierarchy as ordinary overload
-/// selection: comparing an argument directly with a `TyParam` only checks its erased inline bound,
-/// loses the inferred substitution, and can reject a source subtype such as `Token : Marker`.
-pub(crate) fn specialize_typed_call_signature(
-    source: &dyn SymbolSource,
-    signature: &GenericSig,
-    arguments: &[Ty],
-    type_arguments: &[Ty],
-    expected: Option<Ty>,
-) -> Option<(Vec<Ty>, Ty)> {
-    if arguments.len() != signature.params.len() || type_arguments.len() > signature.formals.len() {
-        return None;
-    }
-
-    let mut bindings = seeded_gsig_binds(signature, type_arguments);
-    let inferred = infer_generic_call_bindings_from_symbols(
-        source,
-        signature,
-        arguments
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(parameter, actual)| (parameter, actual, true)),
-        None,
-    );
-    merge_call_argument_bindings(
-        source,
-        signature,
-        type_arguments,
-        &GSigBinds::default(),
-        &mut bindings,
-        inferred,
-    );
-    if let Some(expected) = expected {
-        if let Some(inferred) = infer_generic_return_bindings_from_symbols(
-            source,
-            signature,
-            expected,
-            |actual, bound| resolution_subtype(source, actual, bound),
-        ) {
-            for (formal, actual) in inferred {
-                bindings.entry(formal).or_insert(actual);
-            }
-        }
-    }
-    if !generic_bindings_satisfy_bounds(signature, &bindings, |actual, bound| {
-        resolution_subtype(source, actual, bound)
-    }) {
-        return None;
-    }
-
-    let parameters = signature
-        .params
-        .iter()
-        .map(|parameter| {
-            super::instantiate_slot(
-                source,
-                Some(signature),
-                *parameter,
-                &bindings,
-                super::TypePosition::In,
-                super::UnboundSpecialization::Preserve,
-            )
-        })
-        .collect::<Vec<_>>();
-    if !parameters
-        .iter()
-        .zip(arguments)
-        .all(|(parameter, actual)| resolution_subtype(source, *actual, *parameter))
-    {
-        return None;
-    }
-    Some((
-        parameters,
-        super::instantiate_slot(
-            source,
-            Some(signature),
-            signature.ret,
-            &bindings,
-            super::TypePosition::Out,
-            super::UnboundSpecialization::Preserve,
-        ),
-    ))
-}
-
 /// One call's `@OnlyInputTypes` evidence: the declaration signature, its receiver, each mapped
 /// value argument, and the expected result. These occurrences travel together into the search that
 /// keeps a solution only when every input admits it.
@@ -2543,64 +2473,17 @@ fn platform_flexible_upper_bound(source: Option<&dyn SymbolSource>, ty: Ty) -> O
     (upper != lower).then(|| wrap(upper))
 }
 
-/// Pair the declared result with the face of the expectation it reaches. Binding and occurrence
-/// classification use the same pair so a real constraint from a Java collection's read-only
-/// face does not disappear when the selected call commits its result.
-fn matched_result_shapes(
-    source: &dyn SymbolSource,
-    declared: Ty,
-    expected: Ty,
-) -> Option<(Ty, Ty)> {
-    if let Some(declared) = return_shape_at_expected_owner(source, declared, expected) {
-        return Some((declared, expected));
-    }
-    let upper = platform_flexible_upper_bound(Some(source), expected)?;
-    Some((
-        return_shape_at_expected_owner(source, declared, upper)?,
-        upper,
-    ))
+/// What a call's expected result asks of its formals: the bindings the expected type spells for
+/// them, and that type.
+pub(crate) struct ExpectedResult<'a> {
+    bindings: &'a GSigBinds,
+    ty: Ty,
 }
 
-/// The declared return restated at the expected type's own constructor. `MutableReply<T>` used where
-/// `Reply<Any>` is expected relates through the applied supertype `Reply<T>`; equal constructors are
-/// already comparable, and an unrelated constructor has no relation to report.
-fn return_shape_at_expected_owner(
-    source: &dyn SymbolSource,
-    declared: Ty,
-    expected: Ty,
-) -> Option<Ty> {
-    match (declared.non_null().kind(), expected.non_null().kind()) {
-        (TyKind::Obj(declared_owner, _), TyKind::Obj(expected_owner, _))
-            if declared_owner != expected_owner =>
-        {
-            receiver_hierarchy(source, declared.non_null())
-                .into_iter()
-                .map(|(ty, _)| ty)
-                .find(|ty| {
-                    ty.obj_internal()
-                        .is_some_and(|owner| owner == expected_owner)
-                })
-        }
-        // A functional interface produced where its function type is expected (a signature-stage
-        // expectation for a SAM parameter) relates through its single abstract method's shape:
-        // `Comparator<T>` against `(J, J) -> Int` binds `T`.
-        (TyKind::Obj(..), TyKind::Fun(_)) => Some(
-            super::sam::semantic_sam_signature(source, declared.non_null())
-                .map_or(declared, |signature| signature.function_shape()),
-        ),
-        _ => Some(declared),
+impl<'a> ExpectedResult<'a> {
+    pub(crate) fn new(bindings: &'a GSigBinds, ty: Ty) -> Self {
+        Self { bindings, ty }
     }
-}
-
-/// Whether the declared result `declared` is, or is a subtype of, the classifier `expected` names.
-/// A result or expectation that is not a plain classifier (a type variable, a function type) is
-/// not decided here and reaches.
-pub(crate) fn result_classifier_reaches(
-    source: &dyn SymbolSource,
-    declared: Ty,
-    expected: Ty,
-) -> bool {
-    return_shape_at_expected_owner(source, declared, expected).is_some()
 }
 
 /// Widen argument-derived bindings that an expected result fixes invariantly. Value arguments only
@@ -2609,18 +2492,18 @@ pub(crate) fn result_classifier_reaches(
 /// forces `T = Any` the way kotlinc's constraint solver does. Covariant occurrences keep the narrower
 /// argument solution (`listOf("x")` stays `List<String>` where `List<Any>` is expected), a projected
 /// expectation (`Reply<out Any>`) is a bound rather than an equality, and a widening the argument
-/// itself cannot satisfy — or that breaks a declared bound — is left alone so the call is still
-/// reported against its real type.
+/// itself cannot satisfy, that the applied receiver no longer fits, or that breaks a declared bound
+/// is left alone so the call is still reported against its real type.
 pub(crate) fn widen_invariant_expected_bindings(
     source: &dyn SymbolSource,
     signature: &GenericSig,
     explicit_type_arguments: impl ExplicitTypeArgumentFixity,
+    receiver_bindings: &GSigBinds,
     bindings: &mut GSigBinds,
-    expected_bindings: &GSigBinds,
-    expected: Ty,
+    expected: ExpectedResult<'_>,
     mut admits: impl FnMut(Ty, Ty) -> bool,
 ) {
-    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
+    let Some((declared, shape)) = matched_result_shapes(source, signature.ret, expected.ty) else {
         return;
     };
     // Declaration order, not map order: a widening is accepted against the bindings the earlier
@@ -2629,19 +2512,32 @@ pub(crate) fn widen_invariant_expected_bindings(
         if explicit_type_arguments.fixes(index) {
             continue;
         }
-        let Some((&expected_argument, &inferred)) = expected_bindings
+        let Some((&expected_argument, &inferred)) = expected
+            .bindings
             .get(formal.as_str())
             .zip(bindings.get(formal.as_str()))
         else {
             continue;
         };
-        if !formal_has_unprojected_expected_occurrence(declared, expected, formal) {
+        if !formal_has_unprojected_expected_occurrence(declared, shape, formal) {
             continue;
         }
         if inferred == expected_argument
             || formal_variance_in_type(source, declared, formal)
                 != Some(crate::types::TypeVariance::Invariant)
             || !admits(inferred, expected_argument)
+        {
+            continue;
+        }
+        let formal_name = crate::types::TyParamName::new(formal);
+        if receiver_bindings.contains_key(formal.as_str())
+            && !applied_receiver_fits(
+                source,
+                signature,
+                receiver_bindings,
+                formal_name,
+                expected_argument,
+            )
         {
             continue;
         }

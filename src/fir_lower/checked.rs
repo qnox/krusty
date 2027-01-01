@@ -151,6 +151,9 @@ impl BodyLowering<'_> {
         target: crate::types::Ty,
     ) -> ExprId {
         let read = self.ir.add_expr(IrExpr::GetValue(slot));
+        // Like any checked read, the parameter has its semantic type: a function value is one
+        // the backend reads where it lives instead of copying it.
+        self.ir.set_logical_type(read, source);
         if source != target {
             self.ir.add_expr(IrExpr::type_op(
                 crate::ir::IrTypeOp::ImplicitCoercion,
@@ -1427,7 +1430,7 @@ impl BodyLowering<'_> {
             } => {
                 let target = &super::expect_realization::realized_property(self.index, *target);
                 let (dispatch_receiver, dispatch_class) =
-                    self.module_property_receiver(*target, dispatch_receiver)?;
+                    self.module_property_receiver(dispatch_receiver)?;
                 let operation = IrCheckedOperation::PropertyRead {
                     target: *target,
                     dispatch_receiver,
@@ -1521,7 +1524,7 @@ impl BodyLowering<'_> {
             } => {
                 let target = &super::expect_realization::realized_property(self.index, *target);
                 let (dispatch_receiver, dispatch_class) =
-                    self.module_property_receiver(*target, dispatch_receiver)?;
+                    self.module_property_receiver(dispatch_receiver)?;
                 let operation = IrCheckedOperation::PropertyWrite {
                     target: *target,
                     dispatch_receiver,
@@ -1699,8 +1702,15 @@ impl BodyLowering<'_> {
                             ))
                         })
                         .collect::<Result<Vec<_>, FirLoweringFailure>>()?,
+                    // kotlinc's `IrVararg` begins where its first element's text begins, not at the
+                    // line of that element's selector.
                     source_line: elements.first().map_or(0, |element| {
-                        self.body.expression_debug_lines(element.value).source
+                        let lines = self.body.expression_debug_lines(element.value);
+                        if lines.start != 0 {
+                            lines.start
+                        } else {
+                            lines.source
+                        }
                     }),
                 }),
             })

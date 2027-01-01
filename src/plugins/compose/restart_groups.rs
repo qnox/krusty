@@ -606,6 +606,11 @@ fn add_lambda_composer_parameters(ir: &mut IrFile, lambda: &ComposableLambda) {
     *arity = composer_arity(lambda.parameters.len());
     // The value is called through the runtime's wrapper, never inlined.
     let template = inline_body.take();
+    // The lambda is a function of the values it is called with and the composer and `$changed`.
+    ir.set_logical_type(
+        lambda.lambda,
+        runtime::composable_function(&lambda.parameter_types()),
+    );
     if let Some(template) = template {
         retire_library_calls(ir, template);
     }
@@ -790,7 +795,7 @@ fn instantiate(ir: &mut IrFile, runtime: &ComposeRuntime, lambda: &ComposableLam
     pass_wrapped(ir, lambda, key, created);
 }
 
-/// Replace `lambda` in its call's arguments by `wrapper`, cast to the composable calling
+/// Replace `lambda` where it is used by `wrapper`, cast to the composable calling
 /// convention. `key` is the wrapper's first argument.
 fn pass_wrapped(ir: &mut IrFile, lambda: &ComposableLambda, key: ExprId, wrapper: ExprId) {
     let value = ir.add_expr(IrExpr::type_op(
@@ -804,14 +809,7 @@ fn pass_wrapped(ir: &mut IrFile, lambda: &ComposableLambda, key: ExprId, wrapper
             ir.set_source_line(expression, lambda.opening_line);
         }
     }
-    let IrExpr::Call { args, .. } = &mut ir.exprs[lambda.call as usize] else {
-        unreachable!("a composable lambda is a call's argument");
-    };
-    let argument = args
-        .iter_mut()
-        .find(|argument| **argument == lambda.lambda)
-        .expect("the call passes the lambda");
-    *argument = value;
+    lambda.replace_with(ir, value);
 }
 
 /// The statements a group runs when it executes: `executed`, then `statements` between the trace
@@ -916,6 +914,8 @@ fn intrinsic_remember(
     if let IrExpr::Call { callee, .. } = &mut ir.exprs[cache as usize] {
         if let Callee::External {
             substitutions: cached,
+            params,
+            ret,
             ..
         } = &mut **callee
         {
@@ -923,6 +923,32 @@ fn intrinsic_remember(
                 .into_iter()
                 .map(|substitution| substitution.rebound_to(runtime.cache.target))
                 .collect();
+            // A call checks at its instantiated signature: `cache`'s type variables are bound to
+            // the type arguments `remember` was applied to, by position, and every one of them
+            // has such an argument.
+            let bindings = runtime
+                .cache
+                .type_parameters
+                .iter()
+                .enumerate()
+                .map(|(position, formal)| {
+                    let argument = cached
+                        .iter()
+                        .find(|substitution| {
+                            matches!(
+                                substitution.parameter,
+                                crate::fir::FirTypeParameterRef::External { ordinal, .. }
+                                    if ordinal as usize == position
+                            )
+                        })
+                        .expect("remember applies a type argument to each type parameter of cache");
+                    (*formal, argument.value)
+                })
+                .collect::<crate::fx_hash::HashMap<_, _>>();
+            for parameter in params.iter_mut() {
+                *parameter = crate::types::ty_subst(*parameter, &bindings);
+            }
+            *ret = crate::types::ty_subst(*ret, &bindings);
         }
     }
     // Keep the checked application result of remember with the rebound cache substitutions.
@@ -1979,6 +2005,7 @@ fn update_scope(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableFu
         branches: vec![(Some(condition), null_result), (None, update)],
         origin: crate::ir::IrWhenOrigin::SafeCallGuard {
             guarded_local: temporary,
+            chain_line: 0,
         },
     });
     ir.whens.exhaustive.insert(guarded, Ty::Unit);
@@ -2221,6 +2248,7 @@ mod tests {
             type_parameters: Vec::new(),
             params: vec![Ty::Int],
             ret: Ty::Int,
+            extension_receiver_position: None,
         }
     }
 

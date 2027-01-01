@@ -7,12 +7,4 @@ and the temporary is typed non-null. The selectors exercise a reference, a primi
 function value. The `main` module of the same program checks both receiver paths and that the
 callback executes once.
 
-With the matching `kotlin-stdlib-wasm-js-2.3.20.klib` in `$stdlib`, copy the `lib` module's file to
-`Producer.kt` and regenerate the archive with the Kotlin 2.3.20 command-line distribution from the
-directory that holds it:
-
-```sh
-kotlinc-js -Xwasm -Xwasm-target=wasm-js -Xir-produce-klib-file \
-  -Xklib-relative-path-base="$PWD" -ir-output-dir "$PWD" -ir-output-name smartCastSafe \
-  -libraries "$stdlib" "$PWD/Producer.kt"
-```
+The test builds the archive at run time from the sources here (or the shared program's library module) with Kotlin 2.3.20, `kotlinc-js -Xwasm` and that release's Wasm JS standard library (`tests/common/reference_targets/fixture_klib.rs`). No archive is committed.

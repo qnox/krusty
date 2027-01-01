@@ -14,6 +14,8 @@ done < <(git rev-parse --local-env-vars)
 while IFS= read -r variable; do
     unset "$variable"
 done < <(compgen -e | grep '^KRUSTY_SMOKE_' || true)
+# Nor by a job count the caller exported: the cases below set their own.
+unset CARGO_BUILD_JOBS
 
 source_scripts="$(cd "$(dirname "$0")" && pwd)"
 fixture=$(mktemp -d)
@@ -25,7 +27,9 @@ git config user.email fixture@example.invalid
 mkdir -p scripts tests/box_expected_failures/wasm-js-klib tests/box_expected_failures/native-klib \
     tests/box_expected_failures/jvm crates/krusty-wasm/src docs src/plugins/compose src/plugins/parcelize \
     tests/grouped_e2e
-cp "$source_scripts/smoke.sh" "$source_scripts/memory-workers.sh" "$source_scripts/test-gate-defaults.sh" "$source_scripts/test-deadline.sh" "$source_scripts/build-lock.sh" scripts/
+cp "$source_scripts/smoke.sh" "$source_scripts/memory-workers.sh" "$source_scripts/test-gate-defaults.sh" "$source_scripts/test-deadline.sh" "$source_scripts/build-lock.sh" "$source_scripts/smoke-lint.sh" \
+    "$source_scripts/smoke-preflight.sh" "$source_scripts/require-jdk.sh" \
+    "$source_scripts/rustc-memory-budget.sh" scripts/
 echo a >tests/box_expected_failures/wasm-js-klib/2.4.21.txt
 echo b >tests/box_expected_failures/native-klib/2.4.21.txt
 echo c >tests/box_expected_failures/jvm/2.4.21.txt
@@ -151,24 +155,97 @@ expect_jvm_scope "an older version runs the sample" "2.4.20 2.4.21" sampled
 KRUSTY_SMOKE_BYTE_IDENTITY=0 expect_jvm_scope "the byte-identity run can be turned off" \
     "2.4.21 2.4.21" sampled
 
-# The cargo job count: one per CPU, bounded by the memory free when the build starts. A stand-in
-# machine of 4 CPUs has the given MemAvailable (kB); the 16 GiB, 4-CPU host the budget was measured
-# on stays at 4 jobs, a shared one that others filled gets fewer, and never fewer than one.
+# The memory a build's compiles share: what the machine has free when it starts, less 1 GiB for
+# cargo and the checks beside it. A caller's own figure is kept.
 machine_root="$fixture/machine"
 mkdir -p "$machine_root/proc"
-for i in 0 1 2 3; do printf 'processor\t: %d\n\n' "$i" >>"$machine_root/proc/cpuinfo"; done
-expect_cargo_jobs() {
+printf 'processor\t: 0\n\n' >"$machine_root/proc/cpuinfo"
+unset KRUSTY_RUSTC_MEMORY_MIB
+expect_rustc_memory() {
     local scenario=$1 available_kib=$2 expected=$3 actual
     printf 'MemTotal:       16357892 kB\nMemAvailable:   %s kB\n' "$available_kib" >"$machine_root/proc/meminfo"
-    actual=$(MEMORY_WORKERS_ROOT=$machine_root KRUSTY_SMOKE_PRINT_CARGO_JOBS=1 bash scripts/smoke.sh master)
-    [ "$actual" = "$expected" ] || fail "$scenario: expected '$expected' cargo jobs, got '$actual'"
+    actual=$(MEMORY_WORKERS_ROOT=$machine_root KRUSTY_SMOKE_PRINT_RUSTC_MEMORY=1 bash scripts/smoke.sh master)
+    [ "$actual" = "$expected" ] || fail "$scenario: expected '$expected' MiB, got '$actual'"
 }
-expect_cargo_jobs "an idle 16 GiB host keeps one job per CPU" 15990000 4
-expect_cargo_jobs "8 GiB free holds three jobs beside the reservation" 8388608 3
-expect_cargo_jobs "5 GiB free holds one job" 5242880 1
-expect_cargo_jobs "a full host still builds, one job" 100000 1
-actual=$(CARGO_BUILD_JOBS=2 MEMORY_WORKERS_ROOT=$machine_root KRUSTY_SMOKE_PRINT_CARGO_JOBS=1 bash scripts/smoke.sh master)
-[ "$actual" = 2 ] || fail "an explicit CARGO_BUILD_JOBS is kept: got '$actual'"
+expect_rustc_memory "an idle 16 GiB host" 15990000 14591
+expect_rustc_memory "a host that other builds share" 5242880 4096
+expect_rustc_memory "a full host still has a budget" 100000 1
+actual=$(KRUSTY_RUSTC_MEMORY_MIB=2000 MEMORY_WORKERS_ROOT=$machine_root KRUSTY_SMOKE_PRINT_RUSTC_MEMORY=1 bash scripts/smoke.sh master)
+[ "$actual" = 2000 ] || fail "an explicit KRUSTY_RUSTC_MEMORY_MIB is kept: got '$actual'"
+
+# Smoke builds keep no incremental state unless the caller asks for it.
+actual=$(env -u CARGO_INCREMENTAL KRUSTY_SMOKE_PRINT_INCREMENTAL=1 bash scripts/smoke.sh master)
+[ "$actual" = 0 ] || fail "smoke builds without incremental state: got '$actual'"
+actual=$(CARGO_INCREMENTAL=1 KRUSTY_SMOKE_PRINT_INCREMENTAL=1 bash scripts/smoke.sh master)
+[ "$actual" = 1 ] || fail "an explicit CARGO_INCREMENTAL is kept: got '$actual'"
+
+# Smoke builds the unit-test harness unoptimized unless the caller asks otherwise.
+actual=$(env -u KRUSTY_HARNESS_OPT_LEVEL KRUSTY_SMOKE_PRINT_HARNESS_OPT_LEVEL=1 bash scripts/smoke.sh master)
+[ "$actual" = 0 ] || fail "smoke builds the harness unoptimized: got '$actual'"
+actual=$(KRUSTY_HARNESS_OPT_LEVEL=2 KRUSTY_SMOKE_PRINT_HARNESS_OPT_LEVEL=1 bash scripts/smoke.sh master)
+[ "$actual" = 2 ] || fail "an explicit harness optimization is kept: got '$actual'"
+
+# The diagnostics lane runs for every change that can alter what krusty reports, not only for one
+# that edits its expectations: the merge queue runs it for all of them.
+expect_diagnostics() {
+    local scenario=$1 path=$2 expected=$3 actual
+    reset_branch
+    mkdir -p "$(dirname "$path")"
+    echo changed >>"$path"
+    git add -A
+    git commit -q -m "$scenario"
+    actual=$(KRUSTY_SMOKE_PRINT_DIAGNOSTICS=1 bash scripts/smoke.sh master)
+    [ "$actual" = "$expected" ] || fail "$scenario: diagnostics lane expected $expected, got '$actual'"
+}
+expect_diagnostics "the checker" src/resolve/calls.rs 1
+expect_diagnostics "the classpath the checker reads" src/jvm/jvm_libraries.rs 1
+expect_diagnostics "a core crate" crates/krusty-core/src/names.rs 1
+expect_diagnostics "the JVM backend" crates/krusty-jvm/src/lib.rs 1
+expect_diagnostics "a dependency" Cargo.lock 1
+expect_diagnostics "its expectations" tests/diagnostics_false_accepts/jvm/2.4.21.txt 1
+expect_diagnostics "its test" tests/kotlin_diagnostics_jvm_conformance.rs 1
+expect_diagnostics "the Native backend" crates/krusty-native/src/lib.rs 0
+expect_diagnostics "the KLIB lowering" src/klib_lowering/lib.rs 0
+expect_diagnostics "a box expectation" tests/box_expected_failures/jvm/2.4.21.txt 0
+expect_diagnostics "documentation" docs/guide.md 0
+actual=$(KRUSTY_SMOKE_DIAGNOSTICS=1 KRUSTY_SMOKE_PRINT_DIAGNOSTICS=1 bash scripts/smoke.sh master)
+[ "$actual" = 1 ] || fail "KRUSTY_SMOKE_DIAGNOSTICS=1 forces the lane: got '$actual'"
+
+# The conformance jobs of one version. A change that selects no box lane still runs the diagnostics
+# lane it selects.
+expect_jobs() {
+    local scenario=$1 path=$2 versions=$3 expected=$4 actual
+    reset_branch
+    mkdir -p "$(dirname "$path")"
+    echo changed >>"$path"
+    git add -A
+    git commit -q -m "$scenario"
+    actual=$(KRUSTY_SMOKE_PRINT_JOBS="$versions" bash scripts/smoke.sh master | tr '\n' ' ')
+    [ "$actual" = "$expected" ] || fail "$scenario: expected '$expected', got '$actual'"
+}
+expect_jobs "a change of supported releases" kotlin-versions "2.4.21 2.4.21" "diagnostics "
+expect_jobs "the same on an older release" kotlin-versions "2.4.20 2.4.21" ""
+expect_jobs "a checker change" src/resolve/calls.rs "2.4.21 2.4.21" \
+    "jvm native wasm-js wasm-wasi nonbox native-focus wasm-focus diagnostics "
+expect_jobs "documentation alone" docs/guide.md "2.4.21 2.4.21" ""
+
+# The lint list is read from the merge with origin/master, so a branch behind master runs master's
+# checks, never a list naming a script the merged tree no longer has.
+git checkout -q master
+git branch -q -D change
+printf 'lint_job "removed on master" scripts/check-old.sh\n' >scripts/smoke-lint-checks.sh
+git add scripts/smoke-lint-checks.sh
+git commit -q -m "a lint list"
+git checkout -q -b change
+echo more >>docs/guide.md
+git commit -q -am docs
+git checkout -q master
+printf 'lint_job "added on master" scripts/check-new.sh\n' >scripts/smoke-lint-checks.sh
+git commit -q -am "another lint list"
+git update-ref refs/remotes/origin/master master
+git checkout -q change
+actual=$(KRUSTY_SMOKE_PRINT_LINT=1 bash scripts/smoke.sh master 2>/dev/null)
+[ "$actual" = "added on master" ] || fail "the lint list is the merged tree's: got '$actual'"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "smoke selection tests passed"
