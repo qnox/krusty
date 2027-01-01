@@ -310,6 +310,12 @@ pub(super) enum BodyKind {
     Throw(BodyExprId),
     /// A lambda or callable reference, `IrRichFunctionReference`.
     Lambda(Box<BodyLambda>),
+    /// A delegated property's `KProperty` reference: the property's identity and the local
+    /// function that reads it, which Kotlin IR records as a rich property reference.
+    DelegatedPropertyReference {
+        property: KlibPublicIdSignature,
+        getter: Box<BodyLambda>,
+    },
     /// `return` from the lambda with this body-local id.
     LambdaReturn {
         lambda: u32,
@@ -391,6 +397,9 @@ pub(super) struct BodyLambda {
     /// callable reference.
     pub(super) name: String,
     pub(super) parameters: Vec<(String, Ty)>,
+    /// Whether the first of `parameters` is the lambda's extension receiver (`T.() -> R`), which
+    /// Kotlin IR declares as the local function's extension receiver, not a value parameter.
+    pub(super) extension_receiver: bool,
     /// The `@ParameterName` each parameter's type carries, for a callable reference whose
     /// function type names the referenced declaration's parameters; empty for a lambda.
     pub(super) parameter_names: Vec<Option<String>>,
@@ -1154,6 +1163,11 @@ impl Translation<'_> {
                 defaults,
                 default_prefix_count: 0,
             } => self.constructor_call(expression, *target, args, defaults),
+            IrExpr::GetField {
+                receiver,
+                class,
+                index,
+            } => self.delegate_field_read(*receiver, *class, *index),
             IrExpr::NewArray { array_type, size } => self.new_array(*array_type, *size),
             IrExpr::Vararg {
                 array_type,
@@ -2224,6 +2238,20 @@ impl Translation<'_> {
                 let setter = self.received_on(setter, arguments.first().copied())?;
                 arguments.push(self.expr(*value)?);
                 self.push(Ty::Unit, call(setter, arguments, Some("EQ")))
+            }
+            IrCheckedOperation::PropertyReference {
+                target: crate::fir::FirPropertyReferenceTarget::Module(property),
+                delegated: true,
+                binding: crate::fir::FirCallableReferenceBinding::Unbound,
+                dispatch_receiver: None,
+                extension_receiver: None,
+                context_arguments,
+                mutable: false,
+                substitutions,
+                adaptation: None,
+                function_type: Some(function_type),
+            } if context_arguments.is_empty() && substitutions.is_empty() => {
+                self.delegated_property_reference(*property, *function_type)
             }
             IrCheckedOperation::ExternalPropertyRead {
                 target,

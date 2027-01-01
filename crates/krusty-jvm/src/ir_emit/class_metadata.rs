@@ -593,8 +593,10 @@ impl<'a> JvmClassRealization<'a> {
                     } else {
                         declared_property_accessor_jvm(ir, c, property_index as u32, field)
                     };
-                    (!visibility.is_private() && !is_jvm_field(c, &property.name))
-                        .then(|| (default_getter, format!("(){}", desc(result))))
+                    (!visibility.is_private()
+                        && !is_jvm_field(c, &property.name)
+                        && !super::declared_property_accessor::is_hidden_underlying(c, property))
+                    .then(|| (default_getter, format!("(){}", desc(result))))
                 })
             });
         let getter = if c.is_annotation {
