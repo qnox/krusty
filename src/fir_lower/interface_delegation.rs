@@ -766,7 +766,7 @@ pub(super) fn delegated_call(
                 .zip(&semantic_parameters)
                 .enumerate()
                 .map(|(ordinal, (declared, semantic))| {
-                    let value = ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1));
+                    let value = forwarded_parameter(ir, ordinal, *semantic);
                     if *semantic != declared.get() {
                         ir.add_expr(IrExpr::type_op(
                             IrTypeOp::ImplicitCoercion,
@@ -827,8 +827,10 @@ pub(super) fn delegated_call(
                 extension_receiver_parameter: None,
                 operator: None,
             },
-            (0..semantic_parameters.len())
-                .map(|ordinal| ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1)))
+            semantic_parameters
+                .iter()
+                .enumerate()
+                .map(|(ordinal, semantic)| forwarded_parameter(ir, ordinal, *semantic))
                 .collect(),
             call.result.get(),
         ),
@@ -882,6 +884,15 @@ pub(super) fn delegated_call(
     } else {
         expression
     })
+}
+
+/// The forwarder's own parameter, read at the type the forwarder declares it with, as a source
+/// call's argument is: a backend boxing it for a generic parameter needs that type, which the
+/// carrier of an unsigned number does not tell.
+fn forwarded_parameter(ir: &mut IrFile, ordinal: usize, semantic: crate::types::Ty) -> u32 {
+    let value = ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1));
+    ir.set_logical_type(value, semantic);
+    value
 }
 
 fn prepend_initializers(ir: &mut IrFile, class: crate::ir::ClassId, stores: Vec<u32>) {
