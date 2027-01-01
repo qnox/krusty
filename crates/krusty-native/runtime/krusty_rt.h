@@ -1474,6 +1474,7 @@ KRef kt_long_to_string_radix(kt_long value, kt_int radix);
 
 /* The monotonic clock in the unit of `kotlin.system.getTimeMillis`, `getTimeMicros`, `getTimeNanos`. */
 kt_long kt_steady_time_millis(void);
+kt_long kt_wall_clock_nanos(void);
 kt_long kt_steady_time_micros(void);
 kt_long kt_steady_time_nanos(void);
 

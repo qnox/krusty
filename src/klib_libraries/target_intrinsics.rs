@@ -969,6 +969,24 @@ fn wasm_js_code(
     })
 }
 
+/// `getSystemTimeNanos(): Long` in `kotlin.time`.
+fn wall_clock_nanos(
+    placement: crate::libraries::CallablePlacement,
+    declaration: &KotlinFunction,
+) -> Option<KlibIntrinsicShape> {
+    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin/time"))
+        && declaration.receiver.is_none()
+        && declaration.params.is_empty()
+        && exact_type(&declaration.ret, "kotlin/Long"))
+    .then(|| KlibIntrinsicShape {
+        operation: CompilerIntrinsic::WallClockNanos,
+        kind: ExternalCallableKind::TopLevel,
+        receiver: None,
+        params: vec![],
+        ret: Ty::Long,
+    })
+}
+
 /// `getTimeMillis(): Long`, `getTimeMicros()` and `getTimeNanos()` in `kotlin.system`.
 fn steady_time(
     placement: crate::libraries::CallablePlacement,
@@ -1274,6 +1292,7 @@ fn native(
             "Kotlin_system_getSteadyTimeNanos" => {
                 return steady_time(placement, declaration, SteadyTimeUnit::Nanos)
             }
+            "Kotlin_system_getSystemTimeNanos" => return wall_clock_nanos(placement, declaration),
             "Kotlin_Int_toStringRadix" => return radix_to_string(placement, declaration, Ty::Int),
             "Kotlin_Long_toStringRadix" => {
                 return radix_to_string(placement, declaration, Ty::Long)

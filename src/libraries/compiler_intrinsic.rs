@@ -438,6 +438,9 @@ pub enum CompilerIntrinsic {
     /// Native's runtime read of its monotonic clock in `unit`, the `@GCUnsafeCall` externals of
     /// `kotlin.system` (`getTimeMillis`, `getTimeMicros`, `getTimeNanos`).
     SteadyTime(SteadyTimeUnit),
+    /// Native's runtime read of the wall clock in nanoseconds since 1970-01-01T00:00:00Z, the
+    /// `@GCUnsafeCall` external `kotlin.time.getSystemTimeNanos` behind `Clock.System.now()`.
+    WallClockNanos,
     /// Native's runtime comparison of two `String` ranges' UTF-16 units, whose bounds the stdlib
     /// already checked (`kotlin.text.unsafeRangeEquals`, a private `@GCUnsafeCall` external).
     StringRangeEquals,

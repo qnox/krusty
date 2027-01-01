@@ -1298,6 +1298,7 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::CharIsSurrogate(_)
                 | krusty::libraries::CompilerIntrinsic::RadixToString { .. }
                 | krusty::libraries::CompilerIntrinsic::SteadyTime(_)
+                | krusty::libraries::CompilerIntrinsic::WallClockNanos
                 | krusty::libraries::CompilerIntrinsic::ArrayStorageCopy
                 | krusty::libraries::CompilerIntrinsic::StringRangeEquals
                 | krusty::libraries::CompilerIntrinsic::StringIndexOf { .. }
