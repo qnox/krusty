@@ -23,6 +23,7 @@ mod accessor_property_entries;
 pub(super) mod any_members;
 pub(super) mod array_storage;
 mod arrays;
+pub(super) mod associated_objects;
 mod binary_operations;
 use binary_operations::{opcode, Opcode};
 mod boxing;
@@ -555,6 +556,7 @@ pub(super) fn lower_file(
     }
     if let Some(classes) = &classes {
         objects::define_class_functions(&context, classes, module, runtime)?;
+        associated_objects::register(&context, module, runtime)?;
         objects::define_module_property_functions(
             &context,
             classes,
@@ -1529,6 +1531,9 @@ impl<'a> Body<'a> {
             node => node,
         };
         if let Some(result) = self.class_is_instance_expression(&node) {
+            return result;
+        }
+        if let Some(result) = self.associated_object_expression(&node) {
             return result;
         }
         if let Some(result) = self.library_member_expression(id, &node) {

@@ -324,8 +324,7 @@ impl BodyLowering<'_> {
                 target,
                 dispatch_receiver,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::LateinitFieldRead {
                         target: *target,
@@ -337,8 +336,7 @@ impl BodyLowering<'_> {
                 target,
                 dispatch_receiver,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::BackingFieldRead {
                         target: *target,
@@ -352,8 +350,7 @@ impl BodyLowering<'_> {
                 value,
                 conversion,
             } => {
-                let (dispatch_receiver, _) =
-                    self.module_property_receiver(*target, *dispatch_receiver)?;
+                let (dispatch_receiver, _) = self.module_property_receiver(*dispatch_receiver)?;
                 let value = self.expression_with_conversion(*value, *conversion)?;
                 self.ir.add_expr(IrExpr::Checked(Box::new(
                     crate::ir::IrCheckedOperation::BackingFieldWrite {
@@ -1291,7 +1288,8 @@ impl BodyLowering<'_> {
                 source,
             } => self.captured_value(*enclosing_depth, *source)?,
             FirExprKind::ClassStorageRead { owner, field } => {
-                self.class_storage_read(*owner, *field)?
+                let read = self.class_storage_read(*owner, *field)?;
+                self.capture_read_at_narrowed_type(read, expression.ty.get())
             }
             FirExprKind::ConstructorCaptureRead {
                 owner,
@@ -1306,7 +1304,12 @@ impl BodyLowering<'_> {
                         holder,
                     })
                 } else {
-                    holder
+                    self.constructor_capture_read_at_narrowed_type(
+                        holder,
+                        *owner,
+                        *field,
+                        expression.ty.get(),
+                    )?
                 }
             }
             FirExprKind::ClassStorageCaptureRead {
@@ -2444,7 +2447,7 @@ impl BodyLowering<'_> {
         Ok(block)
     }
 
-    fn storage_class(
+    pub(super) fn storage_class(
         &self,
         owner: crate::fir::DeclarationId,
     ) -> Result<crate::ir::ClassId, FirLoweringFailure> {
@@ -2672,9 +2675,6 @@ impl BodyLowering<'_> {
             });
         }
         let class = self.storage_class(owner)?;
-        if self.ir.checked_enum_entry_classes.contains_key(&owner) {
-            receiver = self.apply_enum_entry_receiver(owner, receiver)?.0;
-        }
         self.capture_field_read(receiver, class, field)
     }
 

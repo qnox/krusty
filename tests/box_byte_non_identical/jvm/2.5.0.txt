@@ -59,7 +59,6 @@ callableReference/function/constructorFromInnerClassWithTypeParam.kt
 callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
 callableReference/function/innerClassConstructorWithTwoReceivers.kt
 callableReference/function/kt32462.kt
-callableReference/function/local/localLocal.kt
 callableReference/function/specialCalls.kt
 callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
@@ -70,7 +69,6 @@ callableReference/property/kt12044.kt
 callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
 casts/asForConstants.kt
-casts/dontCreateInconsistentTypeDuringStarProjectionSubstitution.kt
 casts/functions/reifiedAsFunKSmall.kt
 casts/genericLambdaBridgeCast.kt
 casts/isNullablePrimitive.kt
@@ -135,7 +133,6 @@ coroutines/beginWithExceptionNoHandleException.kt
 coroutines/bridges/interfaceGenericDefault.kt
 coroutines/controlFlow/doWhileWithInline.kt
 coroutines/controlFlow/throwFromCatch.kt
-coroutines/controlFlow/throwFromFinally.kt
 coroutines/createCoroutinesOnManualInstances.kt
 coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/deepRecursiveFunction.kt
@@ -208,7 +205,6 @@ coroutines/unitTypeReturn/inlineUnitFunction.kt
 coroutines/unitTypeReturn/interfaceDelegation.kt
 coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
-coroutines/varSpilling/kt85203_2.kt
 coroutines/varSpilling/refinedIntTypesAnalysis.kt
 coroutines/varargCallFromSuspend.kt
 deadCodeElimination/intersectingVariableRange.kt
@@ -247,7 +243,6 @@ directInvokeOptimization/unboundMemberRef.kt
 elvis/genericElvisWithNullLHS.kt
 elvis/kt87816.kt
 elvis/withNothingConstraintAndExpectedType.kt
-enum/kt7257_anonObjectInit.kt
 evaluate/intrinsicConst/companions.kt
 evaluate/serialization/annotationOnFakeOverride.kt
 evaluate/serialization/annotationSerialization.kt
@@ -336,8 +331,6 @@ inlineClasses/boxUnboxInlineClassesWithOperatorsGetSetGeneric.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/callableReferences/constructorWithInlineClassParameters.kt
 inlineClasses/callableReferences/constructorWithInlineClassParametersGeneric.kt
-inlineClasses/callableReferences/inlineClassInternalPrimaryVal.kt
-inlineClasses/callableReferences/inlineClassInternalPrimaryValGeneric.kt
 inlineClasses/checkBoxingForComplexClassHierarchy.kt
 inlineClasses/checkBoxingForComplexClassHierarchyGeneric.kt
 inlineClasses/checkBoxingForNonLocalAndLabeledReturns.kt
@@ -398,7 +391,6 @@ ktype/nonReified_reifiedUpperBound.kt
 lambda/lambda_kt49360_withFlow.kt
 lateinit/innerIsInitialized.kt
 localClass/localFunctionInLocalClass.kt
-localClasses/closureWithSelfInstantiation.kt
 localClasses/kt10835.kt
 localClasses/kt10835a.kt
 localClasses/kt2700.kt
@@ -408,7 +400,6 @@ localClasses/nameWithWhitespace.kt
 multiplatform/k2/annotations/expectAnnotationCallInLibrary.kt
 multiplatform/k2/annotations/optionalExpectation.kt
 multiplatform/k2/annotations/optionalExpectationAnnotation.kt
-multiplatform/k2/basic/contextInFakeOverride.kt
 multiplatform/k2/basic/removeExpectDeclarationsFromMetadata.kt
 multiplatform/k2/complexMatchings/expectCtorlessFinalToActualUnit.kt
 multiplatform/k2/hmpp/expectActualChainExtra3-3.kt
@@ -467,7 +458,6 @@ regressions/inlineObjectRegeneratesNestedObjectWithSuperArgument.kt
 regressions/inlinePropertyReferenceIdentity.kt
 regressions/interfaceDelegationForwardsHiddenDeprecatedMembers.kt
 regressions/intersectionArgumentFixedByInvariantSibling.kt
-regressions/invisibleJavaFieldYieldsToExtensionProperty.kt
 regressions/klibIndicesBounds.kt
 regressions/knownPrimaryConstructorRoles.kt
 regressions/kt47279.kt
@@ -519,7 +509,6 @@ smartCasts/multipleSmartCast.kt
 smartCasts/smartCastOnSuper.kt
 smartCasts/smartCastedGenericWhenSubjectInRangeCheck.kt
 specialBuiltins/bridges.kt
-specialBuiltins/irrelevantRemoveAtOverride.kt
 specialBuiltins/redundantStubForSize.kt
 specialBuiltins/removeAtTwoSpecialBridges.kt
 statics/incInClassObject.kt
@@ -538,7 +527,6 @@ syntheticAccessors/inline.kt
 traits/doubleGenericDiamond.kt
 traits/receiverOfIntersectionType.kt
 try/returnsDifferentTypes.kt
-typeErasure/funWithTypeParameterContextParameterAndExtensionReceiverInsideClass.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt
 typeErasure/outerClassWithTypeParameterAndInnerClassWithTypeParameter.kt
 typealias/localTypeAliases.kt

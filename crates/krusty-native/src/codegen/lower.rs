@@ -32,8 +32,9 @@ mod conditions;
 mod declared_capabilities;
 mod unsupported;
 pub use unsupported::Unsupported;
+mod construct_names;
 mod dispatch;
-mod dominated_null_checks;
+mod dominated_checks;
 mod entry;
 mod enums;
 mod equality;
@@ -46,6 +47,7 @@ mod initializer_lock;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
+use construct_names::{callee_kind, describe};
 pub use declared_capabilities::ProgramDeclarations;
 mod associated_objects;
 mod atomic_accesses;
@@ -79,6 +81,7 @@ mod static_c_function;
 mod statics;
 mod strings;
 mod struct_members;
+mod thread_state;
 mod type_checks;
 use type_checks::CastFacts;
 mod type_of;
@@ -443,7 +446,7 @@ pub fn lower_file(
     let initialized_enum: HashMap<_, _> = ir
         .enum_initializers()
         .iter()
-        .map(|(&class, &initializer)| (initializer as usize, class))
+        .map(|(&class, initializer)| (initializer.function as usize, class))
         .collect();
     for index in leaf_inlining::first_lowered(ir) {
         lowering.define_function(index, initialized_enum.get(&index).copied())?;
@@ -1011,7 +1014,7 @@ impl<'a> FileLowering<'a> {
         let carried = self.carrier(result);
         let frontend_config = self.module.target_config();
         let propagates;
-        let null_checks;
+        let checks;
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -1038,7 +1041,7 @@ impl<'a> FileLowering<'a> {
                     handlers: Vec::new(),
                     propagate: None,
                     check_failures: check_failures::CheckFailures::default(),
-                    null_checks: dominated_null_checks::NullChecks::default(),
+                    checks: dominated_checks::Checks::default(),
                     finallys: Vec::new(),
                     dead: Vec::new(),
                     unresolved_reified: Vec::new(),
@@ -1074,12 +1077,12 @@ impl<'a> FileLowering<'a> {
                 // Last, because the two above may still be emitting into a dead block — the final
                 // `trap` just above is emitted into one whenever the body ended terminated.
                 body.seal_dead_blocks();
-                null_checks = std::mem::take(&mut body.null_checks);
+                checks = std::mem::take(&mut body.checks);
             }
             builder.seal_all_blocks();
             builder.finalize(frontend_config);
         }
-        null_checks.drop_dominated(&mut context.func);
+        checks.drop_dominated(&mut context.func);
         // The emitted function, for when a compiled program answers wrongly and the IR that made it
         // reads correctly — the difference is then in this, and nothing else shows it.
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
@@ -1253,8 +1256,8 @@ struct BodyLowering<'a, 'b, 'c> {
     propagate: Option<Block>,
     /// The blocks this frame's failed checks raise their exceptions in.
     check_failures: check_failures::CheckFailures,
-    /// The null tests this frame has emitted, for the pass that drops the dominated ones.
-    null_checks: dominated_null_checks::NullChecks,
+    /// The checks this frame has emitted, for the pass that drops the dominated ones.
+    checks: dominated_checks::Checks,
     /// The `finally` blocks the current position sits inside, innermost last. Every way out of a
     /// `try` runs them, so `return`, `break` and `continue` consult this before jumping.
     finallys: Vec<PendingFinally>,
@@ -2911,68 +2914,6 @@ fn parameter_slot(ty: Ty) -> Ty {
         any()
     } else {
         ty
-    }
-}
-
-fn callee_kind(callee: &Callee) -> &'static str {
-    match callee {
-        Callee::Local { .. } => "local",
-        Callee::ClassStatic { .. }
-        | Callee::ClassStaticWithDefaults { .. }
-        | Callee::ClassStaticDefault { .. } => "class-static",
-        Callee::LocalDefault(_) | Callee::LocalWithDefaults { .. } => "defaulted",
-        Callee::Intrinsic { .. } => "intrinsic",
-        Callee::CrossFile { .. } => "cross-file",
-        Callee::Module { .. }
-        | Callee::ModuleWithDefaults { .. }
-        | Callee::ModuleDefaultEntry { .. }
-        | Callee::ModuleConstructorDefaultEntry { .. } => "same-module",
-        Callee::DependencySupportEntry { .. } => "dependency-support",
-        Callee::External { .. } => "dependency",
-        Callee::Static { .. } => "static",
-        Callee::Virtual { .. } => "virtual",
-        Callee::Super { .. } => "super",
-        Callee::ValueClassAdapter { .. } => "value-class adapter",
-        Callee::Special { .. } => "special",
-    }
-}
-
-/// A short phrase naming the construct, for the declining diagnostic.
-fn describe(node: &IrExpr) -> String {
-    // A CHECKED callable reference is one whose invocation common lowering did not turn into an
-    // adapter, so the target is what says which piece of work it is. Reporting the node alone put
-    // every one of them under one line of the backlog, which cannot be worked from.
-    if let IrExpr::CallableReference(reference) = node {
-        use krusty::ir::IrCallableReferenceTarget as Target;
-        return match &reference.target {
-            Target::Module(_) => {
-                "a reference to a declaration of this file, kept as a reflection value".to_string()
-            }
-            Target::Constructor { .. } => "a reference to a CONSTRUCTOR".to_string(),
-            Target::External { .. } => "a reference to a DEPENDENCY declaration".to_string(),
-            Target::Classifier { .. } => {
-                "a reference to a classifier's implicit member".to_string()
-            }
-            Target::Local { .. } => "a reference to a local declaration".to_string(),
-            Target::FunctionValueConversion { .. } => {
-                "a reference adapting another function value".to_string()
-            }
-            Target::FunctionInvoke => {
-                "a reference to a function value's `invoke` declaration".to_string()
-            }
-            Target::Property(_) => "a property reference read as a function value".to_string(),
-        };
-    }
-    // The first two identifiers, not one: `Checked(Call { … })` and `Checked(PropertyRead { … })`
-    // are different pieces of work, and a backlog that lumps them together cannot be worked from.
-    let debug = format!("{node:?}");
-    let mut identifiers = debug
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|piece| !piece.is_empty());
-    let head = identifiers.next().unwrap_or("expression");
-    match (head, identifiers.next()) {
-        ("Checked", Some(operation)) => format!("`Checked({operation})`"),
-        _ => format!("`{head}`"),
     }
 }
 

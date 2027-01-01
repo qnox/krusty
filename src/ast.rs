@@ -1782,6 +1782,8 @@ pub struct File {
     /// range value or membership test, and the `in`/`!in` a `contains` call (and its negation)
     /// stands for, which marks that call as kotlinc's `IN`/`NOT_IN` origin. Kept sparse.
     pub operator_token_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The `in`/`!in` of each range membership test, whose operator span above is the range's.
+    pub membership_token_spans: crate::fx_hash::HashMap<u32, Span>,
     /// The assignment tokens kotlinc's binary-expression diagnostic positioning searches.
     pub binary_reference_tokens: BinaryReferenceTokens,
     /// Callable references whose classifier receiver was written nullable (`A?::member`). The
@@ -1857,6 +1859,9 @@ pub struct File {
     /// stable source range. This transient structural edge is consumed while declaration headers
     /// receive stable identities; it never survives Pass 1 or becomes semantic identity itself.
     pub enum_entry_nested_classifier_owners: crate::fx_hash::HashMap<DeclId, Span>,
+    /// The classifiers that are enum entry bodies. Such a classifier is not a type source can name,
+    /// and the enum constructs it.
+    pub enum_entry_classes: crate::fx_hash::HashSet<DeclId>,
     /// Nested types hoisted out of a local class during its parse, named by the path from that
     /// class (`Local.Inner`). They are requalified with it when it is given its final name.
     pub local_class_nested: crate::fx_hash::HashMap<StmtId, Vec<DeclId>>,
@@ -2072,6 +2077,7 @@ impl File {
         self.empty_call_open_paren_spans = Default::default();
         self.exact_member_name_spans = Default::default();
         self.operator_token_spans = Default::default();
+        self.membership_token_spans = Default::default();
         self.binary_reference_tokens = Default::default();
         self.nullable_callable_ref_receivers = Default::default();
         self.class_literal_references = Default::default();
@@ -2248,6 +2254,21 @@ impl File {
             Decl::Class(body) => body,
             Decl::Fun(_) | Decl::Property(_) => unreachable!("an enum-entry body is a class"),
         })
+    }
+
+    /// The enum class whose entry wrote `body`, and that entry's position.
+    pub fn enum_entry_of_body(&self, body: DeclId) -> (&ClassDecl, usize) {
+        self.decls
+            .iter()
+            .find_map(|&declaration| match self.decl(declaration) {
+                Decl::Class(class) => class
+                    .enum_entries
+                    .iter()
+                    .position(|entry| entry.body == Some(body))
+                    .map(|index| (class, index)),
+                Decl::Fun(_) | Decl::Property(_) => None,
+            })
+            .expect("an entry's body has an enum entry")
     }
 
     /// The methods an enum entry's body declares.
