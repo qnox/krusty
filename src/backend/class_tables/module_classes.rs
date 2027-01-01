@@ -22,6 +22,10 @@ use crate::types::{any_member::AnyMember, SemanticCallRole, Ty, TypeName};
 #[path = "module_classes/forwarder_tests.rs"]
 mod forwarder_tests;
 
+#[cfg(test)]
+#[path = "module_classes/transformed_signature_tests.rs"]
+mod transformed_signature_tests;
+
 /// The named classes of one module, by identity.
 #[derive(Debug, Default)]
 pub struct ModuleClasses {
@@ -78,6 +82,9 @@ pub(crate) struct ModuleForwarder {
     /// The `kotlin.Any` member it realizes: an interface's redeclared `equals`, `hashCode` or
     /// `toString` keeps `kotlin.Any`'s, so its forwarder answers at that fixed slot.
     pub(crate) any_member: Option<AnyMember>,
+    /// Whether it realizes a function type's `invoke`, which a call through the function type
+    /// reaches by its operand count.
+    pub(crate) invoke: bool,
 }
 
 /// A declaration a forwarder realizes.
@@ -236,6 +243,54 @@ impl ModuleInterface {
 }
 
 impl ModuleClasses {
+    /// Give the member `callable` the parameters and result a compiler plugin's transform left its
+    /// function with, so a slot is typed by what the emitted body takes: a plugin appends
+    /// parameters the declaration's header never listed.
+    pub(crate) fn set_transformed_signature(
+        &mut self,
+        callable: CallableId,
+        parameters: &[Ty],
+        result: Ty,
+    ) {
+        let members = self
+            .classes
+            .values_mut()
+            .filter(|class| !class.dependency)
+            .flat_map(|class| class.members.iter_mut());
+        for member in members {
+            if let ModuleMember::Function {
+                callable: ResolvedFunctionOverrideTarget::Module(own),
+                parameters: carried,
+                result: answered,
+                ..
+            } = member
+            {
+                if *own == callable {
+                    *carried = parameters.into();
+                    *answered = result;
+                }
+            }
+        }
+        let members = self
+            .interfaces
+            .iter_mut()
+            .flat_map(|(_, interface)| interface.members.iter_mut());
+        for member in members {
+            if let ModuleInterfaceMember::Function {
+                callable: own,
+                parameters: carried,
+                result: answered,
+                ..
+            } = member
+            {
+                if *own == callable {
+                    *carried = parameters.into();
+                    *answered = result;
+                }
+            }
+        }
+    }
+
     /// Give dispatch the same physical carriers as the emitted bodies and per-file tables.
     fn realize_carriers(&mut self, remap: &crate::ir::IdentityRemap<'_>) {
         let ty = |carrier: &mut Ty| *carrier = crate::ir::remap_type(*carrier, remap);
@@ -870,6 +925,7 @@ fn forwarders(
                             .map(|&p| ForwardedMember::Getter(p))
                             .collect(),
                         any_member: None,
+                        invoke: false,
                     });
                     if property.setter.is_some() {
                         parameters.push(ty);
@@ -883,6 +939,7 @@ fn forwarders(
                                 .map(|&p| ForwardedMember::Setter(p))
                                 .collect(),
                             any_member: None,
+                            invoke: false,
                         });
                     }
                 }
@@ -913,6 +970,13 @@ fn function_forwarder(
             .iter()
             .map(|declaration| ForwardedMember::Function(declaration.target))
             .collect(),
+        invoke: function.overridden.iter().any(|declaration| {
+            declaration.semantic_role == Some(SemanticCallRole::KotlinFunctionInvoke)
+                && matches!(
+                    declaration.target,
+                    ResolvedFunctionOverrideTarget::External(_)
+                )
+        }),
         any_member: function.overridden.iter().find_map(|declaration| {
             AnyMember::declared_by_any(
                 &function.name,

@@ -510,9 +510,9 @@ impl ProductionSignatureSemantics<'_> {
                     None => (function.callable.params.clone(), function.callable.ret),
                 };
             let reference = if function.callable.suspend {
-                Ty::fun_suspend(params, ret)
+                Ty::fun_suspend(params.to_vec(), ret)
             } else {
-                Ty::fun(params, ret)
+                Ty::fun(params.to_vec(), ret)
             };
             return Self::resolved(reference).map(Some);
         }
