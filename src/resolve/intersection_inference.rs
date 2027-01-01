@@ -548,7 +548,7 @@ impl Checker<'_> {
         }
         drop(signature);
         CallableCandidateSelection::Selected(Box::new(SelectedCallable {
-            call_site_params: info.callable.params.clone(),
+            call_site_params: info.callable.params.to_vec(),
             info,
             bindings,
             intersection_bindings,

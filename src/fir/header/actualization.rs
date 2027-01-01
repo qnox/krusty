@@ -178,10 +178,27 @@ pub struct ExpectActualMismatches {
 /// What an `actual` writes differently from its `expect` once the two are paired.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WeakIncompatibility {
+    /// The implementation is open, abstract or final where the `expect` allows another.
+    Modality {
+        expect: CallableModality,
+        actual: CallableModality,
+    },
     /// A value parameter is named otherwise.
     ParameterNames,
+    /// One is a `val` and the other a `var`.
+    PropertyKind,
     /// The written result type is another type.
     ReturnType,
+    /// The implementation is visible otherwise than the `expect` allows.
+    Visibility,
+}
+
+/// Whether a callable or property can be overridden, and whether it must be.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CallableModality {
+    Final,
+    Open,
+    Abstract,
 }
 
 /// Every way one paired `actual` differs from its `expect`, in the order the reference compiler
@@ -743,6 +760,28 @@ pub fn actualization(
         ShapeMismatch::of(bounds_match, inputs_match)
     }
 
+    /// `Some(true)` when both sides are properties and one is a `var` where the other is a `val`.
+    fn property_kinds_differ(
+        headers: &StreamedHeaderModule,
+        pair: ActualizedDeclarationPair,
+    ) -> Option<bool> {
+        let (
+            HeaderDeclarationKind::Property {
+                mutable: expect, ..
+            },
+            HeaderDeclarationKind::Property {
+                mutable: actual, ..
+            },
+        ) = (
+            headers.syntax.declaration(pair.expect)?.kind,
+            headers.syntax.declaration(pair.actual)?.kind,
+        )
+        else {
+            return None;
+        };
+        Some(expect != actual)
+    }
+
     /// `Some(true)` when both sides are callables with as many value parameters and one of them is
     /// named otherwise. Context parameters are not value parameters and are not compared.
     fn parameter_names_differ(
@@ -781,6 +820,96 @@ pub fn actualization(
             value_names(actual_parameters),
         );
         (expect.len() == actual.len()).then(|| expect != actual)
+    }
+
+    /// Whether the class a callable or property is declared in cannot be subclassed. A
+    /// declaration outside any class counts as final.
+    fn owner_is_final(headers: &StreamedHeaderModule, declaration: DeclarationId) -> Option<bool> {
+        Some(
+            headers
+                .declarations
+                .anchor(declaration)?
+                .owner
+                .and_then(|owner| headers.stub(owner))
+                .is_none_or(|owner| {
+                    !(owner.flags.has(DeclarationFlags::OPEN)
+                        || owner.flags.has(DeclarationFlags::ABSTRACT)
+                        || owner.flags.has(DeclarationFlags::SEALED)
+                        || owner.flags.has(DeclarationFlags::INTERFACE))
+                }),
+        )
+    }
+
+    /// `Some(true)` when the `actual` callable or property is visible otherwise than its `expect`
+    /// allows. Beside an `expect` class that is not final the two must be the same; elsewhere the
+    /// `actual` may be more visible, never less and never sideways (`protected` and `internal` are
+    /// not comparable).
+    fn visibility_differs(
+        headers: &StreamedHeaderModule,
+        pair: ActualizedDeclarationPair,
+    ) -> Option<bool> {
+        use crate::types::Visibility::{Internal, PackagePrivate, Private, Protected, Public};
+        let expect = headers.stub(pair.expect)?;
+        let actual = headers.stub(pair.actual)?;
+        if !matches!(
+            expect.kind,
+            DeclarationKind::Function | DeclarationKind::Property
+        ) {
+            return None;
+        }
+        // An `override` that writes no visibility has the visibility of what it overrides, which
+        // the header does not know yet; only a written one is compared.
+        let inherits = |stub: &DeclarationStub| {
+            stub.flags.has(DeclarationFlags::OVERRIDE)
+                && !stub.flags.has(DeclarationFlags::HAS_VISIBILITY_MODIFIER)
+        };
+        if inherits(expect) || inherits(actual) {
+            return None;
+        }
+        let owner_is_final = owner_is_final(headers, pair.expect)?;
+        let compatible = match (expect.visibility, actual.visibility) {
+            (PackagePrivate, _) | (_, PackagePrivate) => return None,
+            (expect, actual) if expect == actual => true,
+            (_, Public) | (Private, _) => owner_is_final,
+            (Internal | Protected | Public, _) => false,
+        };
+        Some(!compatible)
+    }
+
+    /// The two modalities of a paired `expect` and `actual` callable or property when its `expect`
+    /// does not allow the `actual`'s: it allows the same one, or an open `actual` of a final
+    /// `expect`. An `override` is open unless it is written `final` or its class cannot be
+    /// subclassed.
+    fn modality_differs(
+        headers: &StreamedHeaderModule,
+        pair: ActualizedDeclarationPair,
+    ) -> Option<(CallableModality, CallableModality)> {
+        let modality = |declaration: DeclarationId| {
+            let stub = headers.stub(declaration)?;
+            if !matches!(
+                stub.kind,
+                DeclarationKind::Function | DeclarationKind::Property
+            ) {
+                return None;
+            }
+            let flags = stub.flags;
+            let written_final =
+                flags.has(DeclarationFlags::FINAL_MODIFIER) || flags.has(DeclarationFlags::FINAL);
+            // A member of a class that cannot be subclassed is final, whatever it writes.
+            Some(if flags.has(DeclarationFlags::ABSTRACT) {
+                CallableModality::Abstract
+            } else if written_final || owner_is_final(headers, declaration)? {
+                CallableModality::Final
+            } else if flags.has(DeclarationFlags::OVERRIDE) || flags.has(DeclarationFlags::OPEN) {
+                CallableModality::Open
+            } else {
+                CallableModality::Final
+            })
+        };
+        let (expect, actual) = (modality(pair.expect)?, modality(pair.actual)?);
+        (expect != actual
+            && !(expect == CallableModality::Final && actual == CallableModality::Open))
+            .then_some((expect, actual))
     }
 
     /// Whether an `actual` callable or property declares the result type its `expect` does.
@@ -938,7 +1067,17 @@ pub fn actualization(
         else {
             return Err(ShapeMismatch::Unmeasured);
         };
-        if expect_mutable && !candidate_mutable {
+        // A property the actual class declares itself that is a `val` or `var` otherwise is still
+        // paired and reported on itself. An inherited `val` cannot answer an `expect` `var`; its
+        // wording on the actual class is not measured yet.
+        let owner_identity = |declaration: DeclarationId| {
+            let owner = headers.declarations.anchor(declaration)?.owner;
+            Some(owner.and_then(|owner| bindings.declaration_classifier(owner)))
+        };
+        let declared_by_actual_class = owner_identity(candidate)
+            .zip(owner_identity(expect))
+            .is_some_and(|(candidate, expect)| candidate == expect);
+        if expect_mutable && !candidate_mutable && !declared_by_actual_class {
             return Err(ShapeMismatch::Unmeasured);
         }
         let expect_type_parameters = headers.syntax.type_parameters(expect_type_parameters);
@@ -1735,7 +1874,28 @@ pub fn actualization(
                         .any(|alias| bindings.unprojected_member(*alias, child.kind, &key.1)),
                 ),
             };
-            let Some(candidates) = actual_children.get(&key) else {
+            // A member of an alias's dependency target that overrides a source member inherited
+            // through its supertypes hides it: the target's own declaration is the one in scope.
+            let visible_candidates = actual_children.get(&key).map(|candidates| {
+                candidates
+                    .iter()
+                    .copied()
+                    .filter(|candidate| {
+                        !(dependency_alias_target
+                            && headers.stub(*candidate).is_some_and(|stub| {
+                                dependency_members::hides(
+                                    headers,
+                                    bindings,
+                                    &actualized_aliases,
+                                    stub,
+                                    &key.1,
+                                    dependency_scope(),
+                                )
+                            }))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let Some(candidates) = visible_candidates.as_ref().filter(|c| !c.is_empty()) else {
                 if !discharged_by_dependency() && owes(child) {
                     owed.push(owed_member());
                 }
@@ -1902,11 +2062,20 @@ pub fn actualization(
         .iter()
         .filter_map(|&pair| {
             let mut reasons = Vec::new();
+            if let Some((expect, actual)) = modality_differs(headers, pair) {
+                reasons.push(WeakIncompatibility::Modality { expect, actual });
+            }
             if parameter_names_differ(headers, pair) == Some(true) {
                 reasons.push(WeakIncompatibility::ParameterNames);
             }
+            if property_kinds_differ(headers, pair) == Some(true) {
+                reasons.push(WeakIncompatibility::PropertyKind);
+            }
             if results_differ(headers, bindings, &actualized_aliases, pair) == Some(true) {
                 reasons.push(WeakIncompatibility::ReturnType);
+            }
+            if visibility_differs(headers, pair) == Some(true) {
+                reasons.push(WeakIncompatibility::Visibility);
             }
             (!reasons.is_empty()).then_some((
                 pair.actual,
