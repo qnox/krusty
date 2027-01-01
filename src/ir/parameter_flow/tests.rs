@@ -2,13 +2,20 @@ use super::*;
 use crate::fir_lower::single_source_lowering::lower_single_source_with_jvm_stdlib;
 
 fn flows(source: &str) -> HashMap<String, Vec<(Escape, bool, bool)>> {
+    flows_in_program(source, true)
+}
+
+fn flows_in_program(
+    source: &str,
+    closed_world: bool,
+) -> HashMap<String, Vec<(Escape, bool, bool)>> {
     let mut ir = lower_single_source_with_jvm_stdlib(source, "ParameterFlows");
     crate::backend::local_properties::realize_with(
         &mut ir,
         crate::backend::local_properties::MemberAccess::Resolved,
     )
     .expect("realized property accesses");
-    ir.compute_function_flows();
+    ir.compute_function_flows(closed_world);
     ir.functions
         .iter()
         .enumerate()
@@ -51,4 +58,33 @@ fn reads_writes_returns_and_stores_are_told_apart() {
     assert_eq!(flows["grow"], [(Escape::Never, true, true)]);
     assert_eq!(flows["copyThenKeep"][0].0, Escape::Yes);
     assert_eq!(flows["copyThenRead"], [(Escape::Never, false, true)]);
+}
+
+const SINKS: &str = "class Item(var n: Int)\n\
+     var held: Item? = null\n\
+     abstract class Sink { abstract fun take(i: Item)\n abstract fun hold(i: Item) }\n\
+     class Counting : Sink() {\n var total = 0\n\
+         override fun take(i: Item) { total += i.n }\n\
+         override fun hold(i: Item) { held = i } }\n\
+     class Skipping : Sink() {\n override fun take(i: Item) { }\n override fun hold(i: Item) { } }\n\
+     fun viaTake(s: Sink, i: Item) { s.take(i) }\n\
+     fun viaHold(s: Sink, i: Item) { s.hold(i) }\n\
+     fun viaBoth(s: Sink, i: Item) { s.take(i); s.hold(i) }\n";
+
+#[test]
+fn a_virtual_call_is_what_every_override_the_program_holds_does() {
+    let flows = flows(SINKS);
+    // Counting.take reads it and Skipping.take ignores it: no override keeps it.
+    assert_eq!(flows["viaTake"][1], (Escape::Never, false, true));
+    // Counting.hold stores it, so the call may.
+    assert_eq!(flows["viaHold"][1].0, Escape::Yes);
+    assert_eq!(flows["viaBoth"][1].0, Escape::Yes);
+    // The receiver is only dispatched on.
+    assert_eq!(flows["viaTake"][0].0, Escape::Never);
+}
+
+#[test]
+fn a_virtual_call_is_unknown_when_other_files_may_override() {
+    let flows = flows_in_program(SINKS, false);
+    assert_eq!(flows["viaTake"][1].0, Escape::Yes);
 }
