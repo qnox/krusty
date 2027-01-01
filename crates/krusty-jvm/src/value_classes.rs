@@ -1146,12 +1146,9 @@ pub(crate) fn lower_value_classes(
     // synthetic marker accessor ABI — recorded BEFORE erasure loses the value-class identity of the param.
     // Which slots count is `hidden_constructors::selecting_slots`.
     let mut value_param_ctors: Vec<(TypeName, bool, Vec<Ty>)> = Vec::new();
+    let hiding = hidden_constructors::hiding_classes(ir, hides_constructor);
     for c in ir.classes.iter_mut() {
-        if !c.is_value
-            && !c.is_object
-            && !c.is_interface
-            && hidden_constructors::primary_has_value_class(c, hides_constructor)
-        {
+        if !c.is_value && !c.is_object && !c.is_interface && hiding.primary.contains(&c.fq_name) {
             // Capture the DECLARED ctor param types before the erase below rewrites them — the
             // class metadata constructor record must name the value classes.
             value_param_ctors.push(hidden_constructors::declared(c, &ir.ctor_visibilities));
@@ -1187,7 +1184,8 @@ pub(crate) fn lower_value_classes(
         for sc in c.secondary_ctors.iter_mut() {
             // Record the value-class fact BEFORE erasure: it drives kotlinc's private+marker ABI for
             // this constructor (a synthetic marker-disambiguated ctor keeps its own convention).
-            hidden_constructors::mark_secondary(class_kind, sc, hides_constructor);
+            let captures = hiding.captures.contains(&c.fq_name);
+            hidden_constructors::mark_secondary(class_kind, sc, captures, hides_constructor);
             parameter_guards::retain_secondary_constructor_guards(sc, &under);
             for parameter in &mut sc.prefix_params {
                 *parameter = erase(parameter, &under);
@@ -1321,7 +1319,7 @@ pub(crate) fn lower_value_classes(
         hidden_constructors::PrimaryConstructorSelection::record(ir);
     let inline_boxed_vars = inline_body_slots::erased_type_parameter_boxes(ir, &under);
     let supertype_property_writes = value_boundaries::supertype_property_writes(ir, &under);
-    inline_body_slots::erase_deferred_declarations(ir, &under);
+    inline_body_slots::erase_side_table_slots(ir, &under);
     for (i, e) in ir.exprs.iter_mut().enumerate() {
         match e {
             IrExpr::Variable { ty, init, .. } => {
