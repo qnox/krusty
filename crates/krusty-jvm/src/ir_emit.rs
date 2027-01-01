@@ -237,7 +237,7 @@ mod primary_super_call;
 mod secondary_constructor;
 mod static_accessors;
 mod static_fields;
-mod storage_kind;
+pub(crate) mod storage_kind;
 mod string_concatenation;
 mod supertype_markers;
 mod synth_debug_tables;
@@ -2215,11 +2215,8 @@ fn emit_class(
     let post_primary =
         member_schedule::split_post_primary_members(ir, after_primary, env.super_accessors);
     let overload_sites = jvm_overloads::sites(&post_primary.declared);
-    for member in post_primary.declared {
-        emit_scheduled_member(&member_emission, member, &mut cw);
-    }
-    // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
+    let emit = |m, cw: &mut ClassWriter| emit_scheduled_member(&member_emission, m, cw);
+    member_schedule::emit_declared((ir, c, env), post_primary.declared, &mut cw, emit);
     jvm_overloads::emit_class_overloads(ir, c, ctor_access, &overload_sites, facade, &mut cw, env);
     // kotlinc writes the no-argument constructor an all-default primary constructor gets before
     // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
@@ -4114,6 +4111,9 @@ struct Emitter<'a> {
     /// so each expansion keeps its own entry.
     copied_frames: block_scope::CopiedFrames,
     operand_lines: debug_lines::OperandLines,
+    /// The values an arithmetic operator converts to its own type. kotlinc's operator intrinsic
+    /// loads an operand at that type, where a comparison loads it at the operand's own first.
+    arithmetic_operand_values: std::collections::HashSet<ExprId>,
     /// Slot 0 remains the verifier's special uninitialized receiver until the constructor delegates.
     this_uninitialized: bool,
     /// Independent realization strategies for plain lambdas and SAM conversions.
@@ -4262,6 +4262,7 @@ impl<'a> Emitter<'a> {
             declared_assertion: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
+            arithmetic_operand_values: Default::default(),
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
             class_lambda_methods: env.class_lambda_methods,
