@@ -55,28 +55,36 @@ pub(super) struct Imports {
     pub(super) functions: Vec<Import>,
 }
 
-/// The runtime's entry for starting a Kotlin thread. It makes the thread with a raw `clone`,
-/// which gives the C library no per-thread state for that thread, so C code called from it is
-/// unsafe. Starting threads through `pthread_create` when the program imports C is the runtime's
-/// switch still to come; until it lands, a program that imports and can reach this entry is
-/// refused rather than linked.
+/// The runtime's entry for starting a Kotlin thread. Without a C library to start the thread it
+/// makes one with a raw `clone`, which gives the C library no per-thread state for that thread, so
+/// C code called from it is unsafe.
 const RUNTIME_THREAD_START: &str = "kt_thread_start";
 
-/// Refuse a program that imports from a shared library and can start a runtime thread. The
-/// runtime is linked whole, so what counts is whether the thread start is reachable from the
-/// entry point, not whether it is defined.
+/// The C library function the runtime starts a thread with in a dynamic image.
+const C_THREAD_CREATE: &str = "pthread_create";
+
+/// Refuse a program that imports from a shared library and can start a runtime thread, unless the
+/// runtime starts its threads through the C library's `pthread_create`: that import is what makes
+/// them safe for C code. The runtime is linked whole, so what counts is whether the thread start is
+/// reachable from the entry point, not whether it is defined.
 pub(super) fn refuse_clone_threads(
     files: &[Elf],
     imports: &Imports,
     entry: &str,
 ) -> Result<(), ProgramLinkError> {
-    if imports.is_empty() || !reachable_globals(files, entry)?.contains(RUNTIME_THREAD_START) {
+    if imports.is_empty()
+        || imports
+            .functions
+            .iter()
+            .any(|import| import.name == C_THREAD_CREATE)
+        || !reachable_globals(files, entry)?.contains(RUNTIME_THREAD_START)
+    {
         return Ok(());
     }
     Err(ProgramLinkError::Unsupported(format!(
         "the program imports from {} and can start threads with the runtime's `clone`, which \
-         gives the C library no state for them; starting threads through `pthread_create` for \
-         such a program is not implemented yet",
+         gives the C library no state for them; none of its libraries exports `{C_THREAD_CREATE}`, \
+         which starts them safely",
         imports.needed.join(", ")
     )))
 }
@@ -152,9 +160,14 @@ impl Imports {
         // The program is dynamic, so the C library is loaded and owns the process's state. A
         // runtime function that only stands in for the C library's own (a weak definition, such
         // as `__errno_location`) yields to it, so the runtime and the library agree on `errno`.
+        let reachable = reachable_globals(files, "_start")?;
         let mut yielded = weakly_defined
             .into_iter()
-            .filter(|name| !seen.contains(name) && !strongly_defined.contains(name))
+            .filter(|name| {
+                !seen.contains(name)
+                    && !strongly_defined.contains(name)
+                    && reachable.contains(*name)
+            })
             .collect::<Vec<_>>();
         yielded.sort_unstable();
         for name in yielded {
@@ -168,9 +181,10 @@ impl Imports {
             if export.kind != ExportKind::Function {
                 continue;
             }
-            let Some(&library) = needed.get(&index) else {
-                continue;
-            };
+            let library = *needed.entry(index).or_insert_with(|| {
+                imports.needed.push(libraries[index].soname().to_string());
+                imports.needed.len() - 1
+            });
             imports.functions.push(Import {
                 name: name.to_string(),
                 library,
@@ -788,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_can_start_runtime_threads_cannot_import_yet() {
+    fn a_program_that_can_start_runtime_threads_cannot_import_without_pthread_create() {
         let libz = library("libz.so.1", &[("deflate", ExportKind::Function, None)]);
         let program = caller(Arch::X86_64, RUNTIME_THREAD_START);
         assert_eq!(
@@ -804,8 +818,8 @@ mod tests {
             .expect_err("refused"),
             ProgramLinkError::Unsupported(
                 "the program imports from libz.so.1 and can start threads with the runtime's \
-                 `clone`, which gives the C library no state for them; starting threads through \
-                 `pthread_create` for such a program is not implemented yet"
+                 `clone`, which gives the C library no state for them; none of its libraries \
+                 exports `pthread_create`, which starts them safely"
                     .to_string()
             )
         );

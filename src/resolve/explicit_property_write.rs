@@ -176,7 +176,7 @@ impl Checker<'_> {
         );
         let vt = match selection.expected_value_ty() {
             Some(expected) => {
-                let nominal = self.expr_expected(scope, value, expected);
+                let nominal = self.expr_declared(scope, value, expected);
                 self.recorded_expression_type_for_expected(scope, value, nominal, expected)
             }
             None => self.expr(scope, value),
@@ -397,6 +397,8 @@ impl Checker<'_> {
             );
         }
         self.mark_extension_receiver_stmt_used(site.stmt, property.dispatch_receiver);
+        let declared = property.declared_receiver;
+        self.narrow_extension_write_receiver(site.stmt, Some(declared), declared);
         for source in &property.context_args {
             let ResolvedContextArgument::ImplicitReceiver(selected) = source else {
                 continue;
@@ -454,6 +456,7 @@ impl Checker<'_> {
         if property.setter.is_none() {
             self.report_val_reassignment(target_span);
         }
+        self.narrow_extension_property_write_receiver(site.stmt, &property);
         self.expect_assignable(
             property.ty,
             site.value_ty,

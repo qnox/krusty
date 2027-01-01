@@ -292,6 +292,43 @@ fn an_orphaned_descriptor_settles_after_the_header_of_a_method_without_code_entr
 }
 
 #[test]
+fn an_orphaned_constant_follows_what_the_methods_before_its_first_user_interned() {
+    // `f`'s rewrite removed the load that interned `message`. `h` is the first to load it and
+    // interns nothing else, so ASM appends it after `other`, which `g` interned before `h`.
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    for name in ["f", "g", "h"] {
+        writer.reserve_method_name(name);
+    }
+    let string = |text: &'static str| {
+        move |code: &mut CodeBuilder, writer: &mut ClassWriter| {
+            code.push_string(text, writer);
+            code.areturn();
+        }
+    };
+    let before = writer.cp.slot_count();
+    CodeBuilder::new(0).push_string("message", &mut writer);
+    add_static(&mut writer, "f", "()Ljava/lang/String;", string("kept"));
+    let after = writer.cp.slot_count();
+    add_static(&mut writer, "g", "()Ljava/lang/String;", string("other"));
+    add_static(&mut writer, "h", "()Ljava/lang/String;", string("message"));
+    let class = writer.finish();
+    let relaid = [RelaidMethod {
+        index: 0,
+        added: before + 1..after + 1,
+        leading: Vec::new(),
+        interned: after + 1..after + 1,
+    }];
+    let laid_out = relaid_class(&class, &relaid, Unnamed::Dropped, &[], &[])
+        .expect("the class reads")
+        .expect("the message moves to `h`");
+    let strings: Vec<String> = pool(&laid_out)
+        .into_iter()
+        .filter(|entry| entry.starts_with("String "))
+        .collect();
+    assert_eq!(strings, ["String kept", "String other", "String message"]);
+}
+
+#[test]
 fn an_orphaned_descriptor_settles_before_the_annotation_types_of_its_header() {
     // A removed instruction originally interned `()V`. Its first remaining user is the descriptor
     // of `g`, whose own annotation type follows the header. An attribute name (`Deprecated`,
@@ -725,6 +762,8 @@ fn tied_inner_class_rows_follow_their_classes_pool_order() {
         &TiedInnerRows {
             rows: vec![9, 7, 5],
             declarations: vec![],
+            continuations: vec![],
+            launcher: None,
         },
     );
     assert_eq!(laid_out, table(&[(5, 4), (4, 2), (7, 3), (9, 1)]));
@@ -737,9 +776,24 @@ fn tied_inner_class_rows_follow_their_classes_pool_order() {
         &TiedInnerRows {
             rows: vec![9, 7, 5],
             declarations: vec![9, 5],
+            continuations: vec![],
+            launcher: None,
         },
     );
     assert_eq!(mixed, table(&[(9, 1), (4, 2), (7, 3), (5, 4)]));
+
+    // The continuation and then the launcher leave pool order to lead the other rows.
+    let mut launched = table(&[(9, 1), (4, 2), (7, 3), (5, 4)]);
+    order_tied_rows(
+        &mut launched,
+        &TiedInnerRows {
+            rows: vec![9, 7, 5],
+            declarations: vec![],
+            continuations: vec![7],
+            launcher: Some(9),
+        },
+    );
+    assert_eq!(launched, table(&[(7, 3), (4, 2), (9, 1), (5, 4)]));
 }
 
 #[test]
