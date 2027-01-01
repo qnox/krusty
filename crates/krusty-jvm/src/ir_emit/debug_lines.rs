@@ -46,6 +46,9 @@ pub(super) struct OperandLines {
     /// The receiver variable whose store the call line was just marked at: its initializer's own
     /// line is not marked again ahead of the store.
     pub(super) receiver_line_written: Option<ExprId>,
+    /// The expansion block whose opening `nop` was written ahead of its lambda parameter's store:
+    /// kotlinc opens the inlined body with it, and the parameter is stored inside the body.
+    pub(super) opening_nop_written: Option<ExprId>,
     /// Top-level implicit scalar-unboxing coercion (`coercion_expr`, `line_owner`, `line`) whose
     /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
     /// generic Boolean result before the jump).
