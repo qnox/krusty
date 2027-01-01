@@ -143,14 +143,19 @@ pub(super) fn number(
     let mut grouped = HashMap::<(krusty::fir::SourceFileId, &str, String), Vec<_>>::default();
     for (sequence, entries) in &ir.lifting_sequences {
         for (&position, entry) in entries {
-            let container = container_segment(ir, entry.container, &sequence.container);
+            // A local class's members number their lambdas in one sequence, in source order.
+            let group = if krusty::lifting_provenance::is_local_class_owner(&sequence.owner) {
+                String::new()
+            } else {
+                container_segment(ir, entry.container, &sequence.container)
+            };
             grouped
-                .entry((sequence.source, sequence.owner.as_ref(), container))
+                .entry((sequence.source, sequence.owner.as_ref(), group))
                 .or_default()
                 .push((sequence, position, entry));
         }
     }
-    for ((_source, _owner, container), mut ordered) in grouped {
+    for ((_source, _owner, _group), mut ordered) in grouped {
         let mut scopes =
             HashMap::<Option<(&IrLiftingSequence, u32)>, (u32, HashSet<&str>)>::default();
         let multiple_sequences = ordered.iter().any(|&(seq, _, _)| seq != ordered[0].0);
@@ -173,7 +178,10 @@ pub(super) fn number(
             )
         });
         for &(sequence, position, entry) in &ordered {
-            containers.insert((sequence, position), container.clone());
+            containers.insert(
+                (sequence, position),
+                container_segment(ir, entry.container, &sequence.container),
+            );
             if !entry.lifted && !inlined_suspend_lambdas.contains(&(sequence.clone(), position)) {
                 continue;
             }

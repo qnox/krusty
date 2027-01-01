@@ -56,6 +56,9 @@ mod enum_static_member;
 pub use enum_static_member::StaticMember;
 mod enum_switch_whens;
 mod shared_cell_aliases;
+mod type_aliases;
+mod unread_capture_storage;
+pub use type_aliases::{IrTypeAlias, IrTypeAliasFormal};
 pub mod version_overloads;
 pub use enum_switch_whens::EnumSwitchWhen;
 mod declared_hierarchy;
@@ -64,6 +67,8 @@ mod plugin_file_facts;
 pub use plugin_file_facts::PluginFileFacts;
 mod enums;
 mod fresh_values;
+mod parameter_flow;
+pub use parameter_flow::{is_dispatch_final, Escape, FunctionFlow, ParamFlow};
 mod host_imports;
 mod value_constructors;
 pub use host_imports::IrHostImport;
@@ -78,7 +83,9 @@ pub(crate) use expression_copy::{
     rebind_declaration_argument_boundaries, truncate_expression_facts,
 };
 mod expression_provenance;
-pub use emitted_body_roots::{emitted_body_roots, emitted_declaration_roots, EmittedDeclaration};
+pub use emitted_body_roots::{
+    emitted_body_roots, emitted_declaration_roots, EmittedDeclaration, EmittedRoot,
+};
 mod cast_erasure;
 pub mod field_flags;
 pub mod fields;
@@ -190,8 +197,8 @@ pub use bridges::{
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
 pub use callee::{
-    Callee, DependencySupportEntry, IrCallOperator, IrDelegatedForwarder, IrSuperCallKind,
-    IrVirtualTarget, ValueClassAdapter,
+    Callee, DependencySupportEntry, IrCallOperator, IrDelegatedForwarder, IrForwarderResults,
+    IrSuperCallKind, IrVirtualTarget, ValueClassAdapter,
 };
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
@@ -218,7 +225,7 @@ pub use expression_provenance::{
 pub use field_flags::IrfFlags;
 pub use fields::IrField;
 pub use function_scope::IrFunctionScope;
-pub use intrinsic::IrIntrinsic;
+pub use intrinsic::{IrIndexCheck, IrIntrinsic};
 pub use ktype_construction::{KTypeConstruction, ListFunction};
 pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
 pub(crate) use lifting_sequences::IrLiftingEntry;
@@ -1787,6 +1794,9 @@ pub struct IrFile {
     /// Transitive superclass forwarding consumes this coordinate instead of synthetic field names.
     pub class_capture_identities:
         crate::fx_hash::HashMap<(ClassId, u32), crate::fir::ClassCaptureIdentity>,
+    /// The captures whose storage a plugin build retires if still unread once its plugins have
+    /// completed, as `(class, constructor-prefix parameter)`.
+    pub(crate) deferred_capture_storage: crate::fx_hash::HashSet<(ClassId, u32)>,
     /// A local class's capture order by first use (`order[position]` is a field), JVM-applied.
     pub class_capture_order: crate::fx_hash::HashMap<ClassId, Box<[u32]>>,
     /// Anonymous-object super-constructor arguments evaluated at the construction site.
@@ -1897,9 +1907,9 @@ pub struct IrFile {
     /// that property's annotations. The property's `JvmPropertySignature` names the marker, so
     /// emission reads its FINAL name from here (the value-class pass may have mangled it).
     pub property_annotation_markers: crate::fx_hash::HashMap<(TypeName, u32), u32>,
-    /// Package property declaration → the JVM facade's synthetic annotation marker. Populated only
-    /// by JVM realization; common lowering carries only the property's semantic annotation facts.
-    jvm_package_property_annotation_markers: crate::fx_hash::HashMap<crate::fir::PropertyId, u32>,
+    /// Package property and typealias facade synthetic annotation markers. Populated only by JVM
+    /// realization; common lowering carries only semantic annotation facts.
+    jvm_package_annotation_markers: jvm_static_realization::JvmPackageAnnotationMarkers,
     pub exprs: Vec<IrExpr>,
     /// Checked source/synthetic origin for every expression produced by FIR lowering. Legacy IR may
     /// leave this sparse during migration; the consuming FIR path records every generated node.
@@ -2086,7 +2096,7 @@ pub struct IrFile {
     /// target's shared enum lowering ([`crate::backend::enums`]) has realized it as an ordinary
     /// function of this file. A target whose companion getter runs first calls it before building
     /// the companion, so touching the companion builds the constants first.
-    pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
+    pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, EnumInitializer>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
     /// JavaScript host implementations of checked source and dependency declarations.
@@ -2708,24 +2718,6 @@ pub struct IrFile {
     pub lambda_sam_jvm_signature: crate::fx_hash::HashMap<u32, (Vec<Ty>, Ty)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct IrTypeAliasFormal {
-    /// Name written by the source declaration and emitted in Kotlin metadata.
-    pub source_name: String,
-    /// Stable semantic identity carried by every resolved occurrence in the expansion.
-    pub semantic_name: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct IrTypeAlias {
-    pub name: String,
-    pub formals: Vec<IrTypeAliasFormal>,
-    pub expansion: Ty,
-    pub visibility: crate::types::Visibility,
-    pub expansion_spelling: crate::spelling::Spelled,
-    pub source_order: u32,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrAppliedClassifier {
     pub classifier: TypeName,
@@ -3034,7 +3026,7 @@ mod checked_operation;
 pub use checked_operation::*;
 mod construction_entries;
 mod exported_entries;
-pub use exported_entries::RuntimeBinding;
+pub use exported_entries::{EnumInitializer, RuntimeBinding};
 mod function_parameters;
 mod value_class_constructions;
 pub use function_parameters::*;

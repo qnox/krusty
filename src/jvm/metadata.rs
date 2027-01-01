@@ -1035,9 +1035,9 @@ impl MetaProp {
         mut getter: crate::libraries::LibraryCallable,
     ) -> crate::libraries::LibraryCallable {
         if self.intrinsic_const_evaluation {
-            getter
-                .annotations
-                .push(crate::types::wk::intrinsic_const_evaluation());
+            getter.annotations.edit(|annotations| {
+                annotations.push(crate::types::wk::intrinsic_const_evaluation())
+            });
         }
         getter
     }

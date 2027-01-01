@@ -4,6 +4,7 @@
 
 pub mod address_carriers;
 pub mod annotation_members;
+pub mod associated_objects;
 pub mod class_names;
 pub mod class_statics;
 pub mod class_tables;
@@ -21,6 +22,7 @@ mod dependency_facts;
 mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
+pub mod index_bounds;
 pub mod kotlinc_crashes;
 pub mod number_reads;
 pub(crate) use constructor_initializers::initializer_declarations;
@@ -521,3 +523,14 @@ pub trait Backend: Sync {
     /// Emit any whole-module artifacts from the accumulated `state` (e.g. `META-INF/<m>.kotlin_module`).
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact>;
 }
+
+#[cfg(test)]
+mod coroutine_runtime_tests;
+#[cfg(test)]
+mod declaration_name_tests;
+#[cfg(test)]
+mod local_property_accessor_tests;
+#[cfg(test)]
+mod plugin_class_name_tests;
+#[cfg(test)]
+mod property_layout_tests;

@@ -115,7 +115,7 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
         .ok()?;
         Some(DependencyInlineTemplate {
             function: template.function,
-            name: realization.callable.name.clone(),
+            name: realization.callable.name.to_string(),
             type_parameters: template.type_parameters,
             class_type_parameters: template.class_type_parameters,
         })
