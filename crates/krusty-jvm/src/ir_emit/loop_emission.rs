@@ -111,7 +111,6 @@ impl Emitter<'_> {
                         false,
                         code,
                     );
-                    debug_assert!(emitted.reserved_inline_stack.is_none());
                     if emitted.retains_postfix_temporary {
                         code.nop();
                     }

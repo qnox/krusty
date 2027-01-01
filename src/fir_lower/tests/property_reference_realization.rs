@@ -171,18 +171,9 @@ fun outside() = X.B::value
     );
     // `this::name` -> `Some(X$B)` rather than `Some(Enum)`.
     assert_eq!(external_prop_owners, vec![Some(entry_owner)]);
-    // `this::foo` and `this::toString` -> `Some(X$B)` (not `Some(X)` / `None`), and external target
-    // receiver for `this::toString` also records `X$B`.
-    assert_eq!(
-        callable_ref_owners
-            .iter()
-            .filter(|owner| **owner == Some(entry_owner))
-            .count(),
-        2,
-        "expected both `this::foo` and `this::toString` to target `{}`; got {:?}",
-        entry_owner.render(),
-        callable_ref_owners
-    );
+    // `this::foo` names a member the entry's class declares, so it needs no other owner;
+    // `this::toString` is inherited, so it is reflected on `X$B`.
+    assert_eq!(callable_ref_owners, vec![None, Some(entry_owner)]);
     assert!(
         !callable_ref_owners.contains(&Some(enum_owner)),
         "no enum-entry bound callable reference should record base enum `{}`: {:?}",

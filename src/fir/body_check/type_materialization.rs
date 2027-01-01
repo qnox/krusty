@@ -527,8 +527,17 @@ impl BodyFirChecker<'_> {
         // explicit cast after boxing, never a bare boxing widening.
         // An enhanced Java type and the platform type it spells are one view, not a cast: the
         // read stays a plain read of the storage.
+        // `T & Any` is also spelled as `T` with its bound narrowed, which a catch parameter is
+        // bound as: reading one spelling through the other converts nothing.
+        let compact = |ty: Ty| match ty.kind() {
+            crate::types::TyKind::DefinitelyNotNull(parameter) => parameter.definitely_non_null(),
+            _ => ty,
+        };
         let distinct_view = storage_ty.get().without_enhanced_spelling()
             != result_ty.get().without_enhanced_spelling();
+        if distinct_view && compact(storage_ty.get()) == compact(result_ty.get()) {
+            return value;
+        }
         let nullable_narrowing = distinct_view
             && storage_ty.get().is_nullable()
             && result_ty.get().is_nullable()
