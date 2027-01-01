@@ -327,6 +327,7 @@ impl BodyScope<'_> {
             argument.implementation,
             *template,
             captures.len() as u32,
+            true,
         ) {
             Ok(parameters) => parameters,
             Err(what) => {

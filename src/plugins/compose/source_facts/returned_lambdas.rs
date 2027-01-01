@@ -1,5 +1,6 @@
 //! The composable lambda a function returns as its result: where it sits and which lambda it is.
 
+use super::callback_parameters::anonymous_signature_of;
 use super::*;
 
 /// Where a composable lambda is used, which the wrapper kotlinc's `ComposerLambdaMemoization`
@@ -55,6 +56,10 @@ pub(super) fn returned_lambda_of(ir: &IrFile, function: FunId) -> Option<LambdaA
         parameter: 0,
         signature: anonymous_signature_of(Some(declared)),
         receiver: matches!(declared.kind(), TyKind::Fun(signature) if signature.has_receiver),
+        result: match declared.kind() {
+            TyKind::Fun(signature) => signature.ret,
+            _ => Ty::Unit,
+        },
     })
 }
 
