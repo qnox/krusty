@@ -1365,6 +1365,7 @@ fn same_spelled_function_and_property_type_parameters_keep_distinct_identities()
         }],
     }));
     let property = KotlinProperty {
+        deprecated_hidden: false,
         name: "last".to_owned(),
         receiver: Some(KotlinType::Class {
             internal: "kotlin/collections/List".to_owned(),

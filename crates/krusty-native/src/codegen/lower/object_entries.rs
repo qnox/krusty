@@ -10,6 +10,8 @@ pub(super) enum BridgeTarget {
     Slot(u32),
     /// This method of the file, called outright.
     Function(krusty::ir::FunId),
+    /// The receiver's interface table, at this module-wide member number.
+    Interface(u32),
 }
 
 impl FileLowering<'_> {
@@ -186,6 +188,13 @@ impl FileLowering<'_> {
                 BridgeTarget::Slot(slot) => {
                     body.dispatch(values[0], slot, forwarded, forwarded_ret, &arguments)?
                 }
+                BridgeTarget::Interface(number) => body.dispatch_through(
+                    values[0],
+                    model::Dispatch::Interface(number),
+                    forwarded,
+                    forwarded_ret,
+                    &arguments,
+                )?,
                 BridgeTarget::Function(target) => {
                     let Some(target) = body.file.functions[target as usize] else {
                         return Err("a bridge to a method with no body".into());

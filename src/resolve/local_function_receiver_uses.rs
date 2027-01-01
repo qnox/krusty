@@ -192,12 +192,7 @@ impl Checker<'_> {
             .map(|overloads| {
                 overloads
                     .into_iter()
-                    .filter_map(|callable| match callable.origin {
-                        LexicalCallableOrigin::Local(statement) => {
-                            Some((statement, callable.signature))
-                        }
-                        LexicalCallableOrigin::Member { .. } => None,
-                    })
+                    .map(|callable| (callable.declaration, callable.signature))
                     .collect::<Vec<_>>()
             })
             .filter(|overloads| !overloads.is_empty())

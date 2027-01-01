@@ -15,10 +15,11 @@ pub(super) fn source_enum_entry_function(file: &File, range: crate::diag::Span) 
         let crate::ast::Decl::Class(class) = declaration else {
             return false;
         };
-        class
-            .enum_entries
-            .iter()
-            .any(|entry| entry.methods.iter().any(|method| method.span == range))
+        class.enum_entries.iter().any(|entry| {
+            file.enum_entry_methods(entry)
+                .iter()
+                .any(|method| method.span == range)
+        })
     })
 }
 
@@ -30,16 +31,7 @@ pub(super) fn source_function(
         match declaration {
             crate::ast::Decl::Fun(function) if function.span == range => return Some(function),
             crate::ast::Decl::Class(class) => {
-                if let Some(function) = class
-                    .methods
-                    .iter()
-                    .chain(
-                        class
-                            .enum_entries
-                            .iter()
-                            .flat_map(|entry| entry.methods.iter()),
-                    )
-                    .find(|function| function.span == range)
+                if let Some(function) = class.methods.iter().find(|function| function.span == range)
                 {
                     return Some(function);
                 }
@@ -63,12 +55,6 @@ pub(super) fn source_property(
                 if let Some(property) = class
                     .body_props
                     .iter()
-                    .chain(
-                        class
-                            .enum_entries
-                            .iter()
-                            .flat_map(|entry| entry.props.iter()),
-                    )
                     .find(|property| property.span == range)
                 {
                     return Some(property);

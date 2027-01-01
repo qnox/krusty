@@ -381,10 +381,10 @@ impl Findings<'_> {
             self.declaration(constructor.span, container, |_| Target::Constructor);
         }
         for entry in &class.enum_entries {
-            for function in &entry.methods {
+            for function in self.file.enum_entry_methods(entry) {
                 self.declaration(function.span, ENUM_ENTRY, |_| Target::MemberFunction);
             }
-            for property in &entry.props {
+            for property in self.file.enum_entry_properties(entry) {
                 self.member_property(property, ENUM_ENTRY);
             }
         }

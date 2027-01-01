@@ -720,7 +720,7 @@ mod tests {
             .method_code_name(callable.owner, callable.physical_name(), &descriptor)
             .expect("stdlib Iterable.map body");
         let instructions = inline::disassemble(&body.code).expect("valid Iterable.map bytecode");
-        (callable, descriptor, body, instructions)
+        (callable, descriptor.to_string(), body, instructions)
     }
 
     fn raw_map() -> (LibraryCallable, String, MethodCode, Vec<Insn>) {

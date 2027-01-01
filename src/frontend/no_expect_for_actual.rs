@@ -1008,7 +1008,7 @@ impl UnmatchedActual {
                 Ok((expect, actual)) => diags.error_named(
                     self.name,
                     name,
-                    crate::diagnostic_wording::expect_actual_incompatible(expect, actual, text),
+                    crate::diagnostic_wording::expect_actual_incompatible(expect, actual, &text),
                 ),
                 Err(unreachable) => diags.internal_error(
                     self.name,
