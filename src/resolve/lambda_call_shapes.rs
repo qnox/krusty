@@ -368,10 +368,8 @@ impl Checker<'_> {
         // already typed in `partial`; re-entering provider overload selection for them is both
         // semantically pointless and quadratic on generated call-heavy sources.
         if !args.iter().any(|&argument| {
-            matches!(
-                self.file.expr(argument),
-                Expr::Lambda { .. } | Expr::CallableRef { .. }
-            )
+            matches!(self.file.expr(argument), Expr::CallableRef { .. })
+                || self.file.yields_lambda_literal(argument)
         }) {
             return None;
         }
@@ -535,7 +533,8 @@ impl Checker<'_> {
                 if !matches!(
                     self.file.expr(args[source_index]),
                     Expr::Lambda { .. } | Expr::CallableRef { .. }
-                ) {
+                ) && !self.file.yields_lambda_literal(args[source_index])
+                {
                     return None;
                 }
                 let parameter = *semantic.params.get(parameter_index)?;
@@ -2697,10 +2696,8 @@ impl Checker<'_> {
         // guarded its extension lookups this way, and the lookup is the expensive part.
         let shapeable = receiver != Ty::Error
             && args.iter().any(|&argument| {
-                matches!(
-                    self.file.expr(argument),
-                    Expr::Lambda { .. } | Expr::CallableRef { .. }
-                )
+                matches!(self.file.expr(argument), Expr::CallableRef { .. })
+                    || self.file.yields_lambda_literal(argument)
             });
         let consider_extension =
             shapeable && method_sig.is_none() && (provider.is_none() || provider_needs_sam);
@@ -2837,44 +2834,18 @@ pub(super) fn unit_result_at(types: Option<&Vec<Option<Ty>>>, index: usize) -> b
     expects_unit_result(types.and_then(|types| types.get(index)).copied().flatten())
 }
 
-impl Checker<'_> {
-    /// The lambda of a safe call that no receiver or context parameter shapes, with the same
-    /// result handling as the call written without `?.`: a result the shape fixed bounds the
-    /// lambda's tail, and a `Unit` result puts it in statement position.
-    pub(super) fn check_plain_lambda_of_safe_call(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        lambda: ExprId,
-        param_types: &[Ty],
-        (shape, argument, call, expected_types): (
-            Option<&crate::symbol_resolver::LambdaCallShape>,
-            usize,
-            ExprId,
-            Option<&Vec<Option<Ty>>>,
-        ),
-        label: Option<&str>,
-    ) -> Ty {
-        if let Some(TyKind::Fun(signature)) = shape
-            .and_then(|shape| shape.fixed_expected_types.as_ref())
-            .and_then(|types| types.get(argument))
-            .copied()
-            .flatten()
-            .map(|expected| expected.non_null().kind())
-        {
-            return self.check_shaped_lambda_literal(
-                scope,
-                lambda,
-                (signature, param_types),
-                (shape, argument, call),
-                label,
-            );
-        }
-        self.check_lambda_with_types_and_return(
-            scope,
-            lambda,
-            param_types,
-            unit_result_at(expected_types, argument),
-            label,
-        )
-    }
+/// The callable type a conditional argument at `index` is expected to have: what the selected
+/// module member declares, else what an extension does, else what a provider member does.
+pub(super) fn conditional_argument_type(
+    module: Option<&MemberLambdaShape>,
+    extension: Option<&[Option<Ty>]>,
+    provider: Option<&[Option<FunctionalArgumentExpectation>]>,
+    index: usize,
+) -> Option<Ty> {
+    module
+        .and_then(|shape| shape.expected_types.get(index))
+        .or_else(|| extension?.get(index))
+        .or_else(|| Some(&provider?.get(index)?.as_ref()?.callable_type))
+        .copied()
+        .flatten()
 }
