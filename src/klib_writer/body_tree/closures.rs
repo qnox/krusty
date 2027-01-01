@@ -30,13 +30,14 @@ impl Translation<'_> {
         let suspend = ir.suspend_funs.contains(&implementation);
         let source_arity = usize::from(arity).checked_sub(usize::from(suspend))?;
         let ty = match ir.logical_type(expression) {
-            // A lambda with a receiver declares it as its local function's extension receiver,
-            // which the local function writer does not record.
-            Some(ty) if matches!(ty.kind(), TyKind::Fun(shape) if shape.has_receiver) => {
-                return None;
-            }
             Some(ty) if matches!(ty.kind(), TyKind::Fun(shape) if shape.suspend != suspend) => {
                 return None;
+            }
+            // A lambda with a receiver keeps its function type, which the type tables write as
+            // the function class marked `@ExtensionFunctionType`.
+            Some(ty) if matches!(ty.kind(), TyKind::Fun(shape) if shape.has_receiver) => {
+                function_class(ty)?;
+                ty
             }
             Some(ty) => function_class(ty)?,
             None => {
@@ -70,6 +71,7 @@ impl Translation<'_> {
             captured,
             ty,
             name: "<anonymous>".to_owned(),
+            extension_receiver: matches!(ty.kind(), TyKind::Fun(shape) if shape.has_receiver),
             overridden_class: if suspend {
                 "kotlin/coroutines/SuspendFunction"
             } else {
@@ -139,12 +141,122 @@ impl Translation<'_> {
             captured: Vec::new(),
             ty,
             name: ir.facts(function).source_name.as_ref()?.clone(),
+            extension_receiver: false,
             overridden_class: "kotlin/reflect/KFunction",
             reflection_target: Some(signature.clone()),
             origin: None,
             parameter_names,
             suspend: false,
         })
+    }
+
+    /// The `KProperty1` a delegated member property hands its delegate: Kotlin IR writes it as a
+    /// rich property reference to the property, whose getter is a local function reading the
+    /// property through its accessor.
+    pub(super) fn delegated_property_reference(
+        &mut self,
+        property: crate::fir::PropertyId,
+        function_type: Ty,
+    ) -> Option<BodyExprId> {
+        let TyKind::Fun(shape) = function_type.kind() else {
+            return None;
+        };
+        let [owner] = shape.params.as_slice() else {
+            return None;
+        };
+        let (owner, value) = (*owner, shape.ret);
+        if !self.supported(owner) || !self.supported(value) {
+            return None;
+        }
+        let getter = self.property_accessor(property, false)?;
+        let CallTarget::Accessor(accessor) = &getter else {
+            return None;
+        };
+        let signature = accessor.property().clone();
+        let name = member_property_name(self.scope.ir, property)?;
+        let id = self.next_lambda;
+        self.next_lambda += 1;
+        let parameter = self.push(
+            owner,
+            BodyKind::GetValue(super::ValueRef::LambdaParameter {
+                lambda: id,
+                index: 0,
+            }),
+        )?;
+        let read = self.push(value, call(getter.clone(), vec![parameter], None))?;
+        let returned = self.push(
+            Ty::Nothing,
+            BodyKind::LambdaReturn {
+                lambda: id,
+                value: read,
+            },
+        )?;
+        let class =
+            KlibPublicIdSignature::classifier(crate::types::TypeName::from("kotlin/Function1"));
+        let reference = Ty::obj_args_name(
+            crate::types::TypeName::from("kotlin/reflect/KProperty1"),
+            &[owner, value],
+        );
+        self.push(
+            reference,
+            BodyKind::DelegatedPropertyReference {
+                property: signature,
+                getter: Box::new(BodyLambda {
+                    id,
+                    name,
+                    extension_receiver: false,
+                    parameters: vec![("p0".to_owned(), owner)],
+                    parameter_names: Vec::new(),
+                    result: value,
+                    statements: vec![super::BodyStatement::Expression(returned)],
+                    overridden: class.member_function("invoke", "invoke(1:0){}"),
+                    reflection_target: Some(getter),
+                    origin: None,
+                    suspend: false,
+                }),
+            },
+        )
+    }
+
+    /// The read of the `$delegate` field of a delegated member property of `class`.
+    pub(super) fn delegate_field_read(
+        &mut self,
+        receiver: ExprId,
+        class: crate::ir::ClassId,
+        index: u32,
+    ) -> Option<BodyExprId> {
+        let ir = self.scope.ir;
+        let owner = ir.classes.get(class as usize)?;
+        let at = owner
+            .properties
+            .iter()
+            .position(|property| property.delegate_field == Some(index))?;
+        let id = ir
+            .local_property_layouts
+            .iter()
+            .find_map(|(id, layout)| match layout {
+                crate::ir::IrLocalPropertyLayout::Member {
+                    owner: layout_owner,
+                    property: layout_at,
+                    ..
+                } if *layout_owner == owner.fq_name && *layout_at as usize == at => Some(*id),
+                _ => None,
+            })?;
+        let CallTarget::Accessor(accessor) = self.property_accessor(id, false)? else {
+            return None;
+        };
+        let ty = owner.fields.get(index as usize)?.ty;
+        if !self.supported(ty) {
+            return None;
+        }
+        let receiver = self.expr(receiver)?;
+        self.push(
+            ty,
+            BodyKind::GetField {
+                property: accessor.property().clone(),
+                receiver: Some(receiver),
+            },
+        )
     }
 
     pub(super) fn local_function(&mut self, found: LocalFunction) -> Option<BodyExprId> {
@@ -159,7 +271,7 @@ impl Translation<'_> {
         {
             return None;
         }
-        let TyKind::Obj(class, arguments) = found.ty.kind() else {
+        let TyKind::Obj(class, arguments) = function_class(found.ty)?.kind() else {
             return None;
         };
         let classifier = crate::libraries::function_classifiers::classifier(class)?;
@@ -219,6 +331,7 @@ impl Translation<'_> {
             BodyKind::Lambda(Box::new(BodyLambda {
                 id,
                 name: found.name,
+                extension_receiver: found.extension_receiver,
                 parameters,
                 result: function.ret,
                 statements: statements?,
@@ -345,6 +458,7 @@ impl Translation<'_> {
             BodyKind::Lambda(Box::new(BodyLambda {
                 id,
                 name: "<anonymous>".to_owned(),
+                extension_receiver: false,
                 parameters: vec![(cont_name, cont_ty)],
                 result: lambda_ret,
                 statements: statements?,
@@ -448,6 +562,8 @@ pub(super) struct LocalFunction {
     /// The function value's Kotlin class type.
     ty: Ty,
     name: String,
+    /// Whether the implementation's first non-captured parameter is the lambda's extension receiver.
+    extension_receiver: bool,
     /// The function class family whose `invoke` the local function implements, without arity.
     overridden_class: &'static str,
     reflection_target: Option<CallTarget>,
@@ -568,4 +684,21 @@ pub(super) fn shared_box_member(member: SharedBoxMember) -> Option<CallTarget> {
             accessor_signature(container, &property, Accessor::Setter { value: &element }).ok()?,
         ),
     })
+}
+
+/// The name of the member property `property` of a class of this file.
+fn member_property_name(
+    ir: &crate::ir::IrFile,
+    property: crate::fir::PropertyId,
+) -> Option<String> {
+    let crate::ir::IrLocalPropertyLayout::Member {
+        owner,
+        property: at,
+        ..
+    } = ir.local_property_layouts.get(&property)?
+    else {
+        return None;
+    };
+    let class = ir.classes.iter().find(|class| class.fq_name == *owner)?;
+    Some(class.properties.get(*at as usize)?.name.clone())
 }
