@@ -86,7 +86,9 @@ use krusty::jvm::names::{method_descriptor, property_getter_name, type_descripto
 use krusty::jvm::physical_type::ir_ty_to_jvm;
 use krusty::libraries::InlineKind;
 use krusty::types::{type_name, SemanticCallRole, Ty, TyKind, TypeName};
-use lambda_slots::{boxed_lambda_own_params_from, lambda_sam_params, lambda_slot_is_boxed};
+use lambda_slots::{
+    boxed_lambda_own_params_from, lambda_sam_params, lambda_slot_is_boxed, sam_declares_vc_return,
+};
 pub(crate) use member_names::{member_signature_is_mangled, suspend_lambda_invoke_name};
 use member_names::{vc_mangle, vc_mangle_once, vc_member_entry_name, vc_member_impl_name};
 pub(crate) use module_members::*;
@@ -572,6 +574,7 @@ pub(crate) fn lower_value_classes(
     // before either pass rewrites expressions.
     let force_boxed_suspend_returns = record_suspend_results(ir, &under, &orig_rets, &suspend_fids);
     let suspend_lambda_classes = lambda_slots::suspend_lambda_classes(ir, &suspend_fids);
+    let lambda_invokes = lambda_slots::lambda_class_invokes(ir);
     let slot_types: Vec<HashMap<u32, Ty>> = ir
         .functions
         .iter()
@@ -587,27 +590,30 @@ pub(crate) fn lower_value_classes(
             // boundary: like kotlinc's inlined lambda it takes the parameter unboxed, and whoever inlines
             // it unboxes the incoming box (`inline_body_slots`). Value-class-ness is decided HERE
             // (with `under`), not in the lambda-agnostic lowerer.
-            let own_from = boxed_lambda_own_params_from(
+            let sam_slot = boxed_lambda_own_params_from(
                 &ir.lambda_own_params_from,
                 &suspend_lambda_classes,
                 fid as u32,
-            );
-            let sam_params = own_from.and_then(|s| {
-                lambda_sam_params(&ir.lambda_sam_signature, fid as u32, s, f.params.len())
+            )
+            .map(|own_from| {
+                let sam_params = lambda_sam_params(
+                    &ir.lambda_sam_signature,
+                    fid as u32,
+                    own_from,
+                    f.params.len(),
+                );
+                (own_from, sam_params)
             });
             for (i, p) in f.params.iter().enumerate() {
-                let boxed_own = own_from.is_some_and(|s| i as u32 >= s)
-                    && !p.is_nullable()
-                    && p.non_null().obj_internal().is_some_and(|fq| {
-                        callable_under.contains_key(&fq)
-                            && lambda_slot_is_boxed(
-                                sam_params.and_then(|declared| {
-                                    declared.get(i - own_from.unwrap_or(0) as usize)
-                                }),
-                                fq,
-                            )
-                    });
-                let slot_ty = if boxed_own { Ty::nullable(*p) } else { *p };
+                let slot_ty = lambda_slots::parameter_slot_ty(
+                    fid as u32,
+                    i,
+                    *p,
+                    sam_slot,
+                    &lambda_invokes,
+                    &callable_under,
+                    &under,
+                );
                 m.insert(base + i as u32, slot_ty);
             }
             if let Some(root) = f.body {
@@ -826,6 +832,15 @@ pub(crate) fn lower_value_classes(
                     }
                 }
                 *p = Ty::nullable(*p);
+                continue;
+            }
+            if let Some(boxed) = lambda_slots::flexible_boxed_invoke_parameter(
+                fid as u32,
+                *p,
+                &lambda_invokes,
+                &under,
+            ) {
+                *p = boxed;
                 continue;
             }
             if !vc_member || f.is_static || !is_vc_ty(p) {
@@ -1087,7 +1102,13 @@ pub(crate) fn lower_value_classes(
         }
         module_static_calls::realize(ir, module_value_classes, &callable_under, &under);
     }
-    function_references::realize(ir, &under, &callable_under, &renamed_functions);
+    function_references::realize(
+        ir,
+        &orig_params,
+        &under,
+        &callable_under,
+        &renamed_functions,
+    );
     synth_members::record_renamed_functions(ir, &realized_members, &renamed_functions);
     let interface_entries = interface_entries::materialize(
         ir,
@@ -3446,6 +3467,12 @@ pub(crate) fn lower_value_classes(
             }
         }
     }
+    lambda_slots::box_flexible_lambda_class_results(
+        ir,
+        &orig_rets,
+        &callable_under,
+        &mut lambda_impls,
+    );
     for (impl_fn, body) in lambda_impls {
         // A lambda's `invoke` returns `Object` (the SAM erases its result), so a value-class result
         // occupies a REFERENCE slot and must use the boxed `X` form (leaving `null` untouched when the
@@ -3972,27 +3999,6 @@ fn prop_access(
         erase(&result, under)
     };
     IrExpr::type_op(krusty::ir::IrTypeOp::ImplicitCoercion, inner, target)
-}
-
-/// Whether the lambda `impl_fn` was SAM-converted to a method whose DECLARED return is the very value
-/// class the lambda declares — in which case the JVM return is that class's erased underlying and the
-/// body's tail already produces it.
-fn sam_declares_vc_return(
-    ir: &krusty::ir::IrFile,
-    orig_rets: &[Ty],
-    impl_fn: u32,
-    under: &Under,
-) -> bool {
-    let Some(x) = orig_rets
-        .get(impl_fn as usize)
-        .and_then(|t| t.non_null().obj_internal())
-        .filter(|fq| under.contains_key(fq))
-    else {
-        return false;
-    };
-    ir.lambda_sam_signature
-        .get(&impl_fn)
-        .is_some_and(|(_, ret)| ret.non_null().obj_internal() == Some(x))
 }
 
 fn desc(t: &Ty) -> String {

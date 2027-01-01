@@ -112,6 +112,12 @@ pub(super) fn reference_invoke_bridge_parameter(ordinal: u16, continuation: bool
     format!("p{}", ordinal + 1)
 }
 
+/// A lambda class's bridge row for an interface parameter the declaration leaves unnamed: kotlinc
+/// spells it from the parameter's zero-based ordinal.
+pub(super) fn unnamed_bridge_parameter(ordinal: u32) -> String {
+    format!("p{ordinal}")
+}
+
 /// The local created when an inline callable-reference invocation binds one adapter parameter.
 /// Constructing the common identity here keeps the JVM spelling in the one projection boundary.
 pub(super) fn inline_callable_reference_parameter(ordinal: u32) -> String {
