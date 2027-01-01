@@ -129,7 +129,7 @@ impl Emitter<'_> {
                         // returns by, ahead of the `nop` the return owes it.
                         let on_jump = owned
                             && self
-                                .expression_start_line(expression, code)
+                                .expression_start_line(expression)
                                 .is_some_and(|line| code.mark_line_on_trailing_jump(line));
                         if !on_jump {
                             self.mark_expression_start(expression, code);
@@ -323,6 +323,18 @@ impl Emitter<'_> {
                     ) =>
                 {
                     self.emit_discarded_comparison(expression, code);
+                    return;
+                }
+                // A smart cast is kotlinc's implicit cast, which a discarded value never
+                // materializes: only the operand's own effects remain.
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::Cast,
+                    flow_proven: true,
+                    ..
+                } if self.implicit_reference_cast_operand(expression).is_some() => {
+                    if let Some(operand) = self.implicit_reference_cast_operand(expression) {
+                        self.emit_discarding(operand, code);
+                    }
                     return;
                 }
                 IrExpr::TypeOp {

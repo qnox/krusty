@@ -2402,10 +2402,23 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                 };
                                 let current = resolved_operands[index];
                                 // Branches without a join yet may have one under the other's
-                                // type: a lambda beside a `suspend` function becomes one.
+                                // type: a lambda beside a `suspend` function becomes one. A lambda
+                                // takes its inputs from the function type beside it, so a join
+                                // that is no function type was made before it had them.
+                                let lambda = matches!(
+                                    graph.expr(operand),
+                                    Some(SigExpr::ContextualFunction { .. })
+                                );
                                 let joined = semantics
                                     .least_upper_bound(scope, origin, &[current, sibling])
-                                    .ok();
+                                    .ok()
+                                    .filter(|joined| {
+                                        !lambda
+                                            || matches!(
+                                                joined.get().non_null().kind(),
+                                                TyKind::Fun(_)
+                                            )
+                                    });
                                 crate::trace_compiler!(
                                 "signature",
                                 "conditional constraint operand={operand:?} current={:?} sibling={:?} joined={:?}",
