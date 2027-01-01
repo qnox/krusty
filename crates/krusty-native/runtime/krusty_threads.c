@@ -47,20 +47,128 @@ static void kt_thread_main(void *start);
 
 static uint32_t kt_mutator_lock;
 
+/* A thread that has waited a whole slice for the lock asks the holder to give it up: the holder
+   polls this word at every loop back edge (a load and a branch, nothing else), and when it is set
+   the holder calls `kt_safepoint_yield`. A thread that is woken by the unlock in time never sets it,
+   so a program whose threads block (a read, a wait) never makes a holder yield. */
+#define KT_SLICE_MICROS 2000
+#define KT_HANDOFF_MICROS 30
+
+uint64_t kt_safepoint_requested;
+
+/* Whether the holder is in foreign code. A thread that wants the lock then takes it from the holder
+   (one compare-and-swap, nothing to sleep on) instead of waiting for it to come back. A foreign
+   call is most often short (a read of ready data, a write), so releasing the lock there and waking
+   a sleeper made a thread hand the lock to a thread that had to be woken from another core, while
+   the holder returned and went to sleep in turn. Handing it over by a swap costs neither a wake-up
+   nor a context switch, and a holder that comes back before anyone took the lock just swaps the
+   word back and goes on. */
+static uint32_t kt_holder_away;
+
+static bool kt_take_from_away_holder(void) {
+    uint32_t away = 1;
+    return __atomic_compare_exchange_n(&kt_holder_away, &away, 0, false, __ATOMIC_ACQ_REL,
+                                       __ATOMIC_RELAXED);
+}
+
+#if defined(__x86_64__)
+#define kt_cpu_relax() __builtin_ia32_pause()
+#elif defined(__aarch64__)
+#define kt_cpu_relax() __asm__ __volatile__("yield")
+#else
+#define kt_cpu_relax() __asm__ __volatile__("" ::: "memory")
+#endif
+
+/* A thread that wants the lock looks for it for a while before it sleeps: the holder most often
+   gives it up within a few microseconds, to a short foreign call, and a thread that sleeps has to be
+   woken from another core. While one looks, the holder does not wake a sleeper. */
+#define KT_SPIN_ROUNDS 2000
+static uint32_t kt_spinners;
+
+static bool kt_spin_for_lock(void) {
+    __atomic_add_fetch(&kt_spinners, 1, __ATOMIC_SEQ_CST);
+    bool got = false;
+    for (int round = 0; round < KT_SPIN_ROUNDS && !got; round++) {
+        if (__atomic_load_n(&kt_holder_away, __ATOMIC_RELAXED) == 1 &&
+            kt_take_from_away_holder()) {
+            got = true;
+        } else if (__atomic_load_n(&kt_mutator_lock, __ATOMIC_RELAXED) == 0) {
+            uint32_t free = 0;
+            got = __atomic_compare_exchange_n(&kt_mutator_lock, &free, 1, false, __ATOMIC_ACQUIRE,
+                                              __ATOMIC_RELAXED);
+        }
+        if (!got) {
+            kt_cpu_relax();
+        }
+    }
+    __atomic_sub_fetch(&kt_spinners, 1, __ATOMIC_SEQ_CST);
+    return got;
+}
+
+/* Whether a waiting thread is timing its wait. Only that one asks the holder to hand the lock over
+   once it has waited a slice, as in Go's sync.Mutex, where the waiter at the front of the queue
+   alone puts the mutex into starvation mode: with dozens of waiters each timing its own wait, some
+   waiter timed out every few microseconds and the holder gave the lock up at every poll. The other
+   waiters sleep until a wake-up. */
+static uint32_t kt_timed_waiter;
+
+/* A waiter that did not get the claim does not sleep without a limit: the timed waiter may give the
+   claim up, and wake a sleeper, between this waiter's failed claim and its sleep, and the wake-up
+   then finds nobody asleep. With nobody timing, a holder that loops in Kotlin until this waiter
+   has run would never be asked to hand the lock over. After this long the waiter looks at the claim
+   again. It does not ask for the lock on that account: only the timed waiter does, so the holder
+   is not asked at every wake-up of a crowd of waiters. */
+#define KT_RECLAIM_MICROS (8 * KT_SLICE_MICROS)
+
 static void kt_lock(void) {
     uint32_t state = 0;
     if (__atomic_compare_exchange_n(&kt_mutator_lock, &state, 1, false, __ATOMIC_ACQUIRE,
                                     __ATOMIC_RELAXED)) {
         return;
     }
-    if (state != 2) {
-        state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_ACQUIRE);
+    if (kt_take_from_away_holder() || kt_spin_for_lock()) {
+        return;
     }
+    if (state != 2) {
+        state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_SEQ_CST);
+    }
+    bool timing = false;
     while (state != 0) {
-        kt_sys_futex_wait(&kt_mutator_lock, 2);
-        state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_ACQUIRE);
+        /* The holder may have gone away after the first look; it wakes a sleeper when it does. */
+        if (kt_take_from_away_holder()) {
+            break;
+        }
+        if (!timing) {
+            uint32_t none = 0;
+            timing = __atomic_compare_exchange_n(&kt_timed_waiter, &none, 1, false,
+                                                 __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        }
+        kt_sys_futex_wait_micros(&kt_mutator_lock, 2,
+                                 timing ? KT_SLICE_MICROS : KT_RECLAIM_MICROS);
+        state = __atomic_exchange_n(&kt_mutator_lock, 2, __ATOMIC_SEQ_CST);
+        if (state != 0 && timing) {
+            __atomic_store_n(&kt_safepoint_requested, 1, __ATOMIC_RELAXED);
+        }
+    }
+    if (timing) {
+        /* Another sleeper takes over the timing: it wakes, finds the lock held and times its wait. */
+        __atomic_store_n(&kt_timed_waiter, 0, __ATOMIC_RELEASE);
+        kt_sys_futex_wake(&kt_mutator_lock, 1);
     }
 }
+
+/* The holder goes into foreign code: its state is recorded, and the lock stays held but may be
+   taken. A sleeper is woken so that it can take it. */
+static void kt_hold_away(void) {
+    __atomic_store_n(&kt_holder_away, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&kt_mutator_lock, __ATOMIC_SEQ_CST) == 2 &&
+        __atomic_load_n(&kt_spinners, __ATOMIC_SEQ_CST) == 0) {
+        kt_sys_futex_wake(&kt_mutator_lock, 1);
+    }
+}
+
+/* The holder is back from foreign code: true when nobody took the lock meanwhile. */
+static bool kt_hold_back(void) { return kt_take_from_away_holder(); }
 
 static void kt_unlock(void) {
     if (__atomic_fetch_sub(&kt_mutator_lock, 1, __ATOMIC_RELEASE) != 1) {
@@ -78,6 +186,20 @@ static void kt_unlock(void) {
    Every attached thread, changed only by the holder. */
 
 static KThread *kt_threads;
+bool kt_multi;
+/* `-Xnative-parallel`: set once at program start, before a second thread exists. Nothing reads it
+   yet; the pieces that run threads in parallel read it. */
+bool kt_parallel;
+void kt_runtime_parallel(void) { kt_parallel = true; }
+
+void kt_threads_forget_leases(void) {
+    for (KThread *thread = kt_threads; thread != NULL; thread = thread->next) {
+        for (uint32_t i = 0; i < KT_ALLOC_CLASSES; i++) {
+            thread->alloc_lease[i] = NULL;
+        }
+    }
+}
+
 
 /* Raw mapped storage: stable slot addresses, owned and traced with one OS-thread lifetime. */
 typedef struct KThreadObjectSlot {
@@ -101,6 +223,9 @@ static KThread *kt_thread_new(uintptr_t stack_bottom, KThreadId tid) {
     KThread *thread = (KThread *)kt_map(sizeof(KThread));
     thread->stack_bottom = stack_bottom;
     thread->tid = tid;
+    if (kt_threads != NULL) {
+        kt_multi = true;
+    }
     thread->next = kt_threads;
     kt_threads = thread;
     return thread;
@@ -113,6 +238,7 @@ static void kt_thread_remove(KThread *thread) {
     }
     *link = thread->next;
     kt_workers_thread_ended(thread);
+    kt_gc_release_leases(thread);
     KThreadObjectSlot *slot = thread->object_slots;
     while (slot != NULL) {
         KThreadObjectSlot *next = slot->next;
@@ -197,10 +323,12 @@ void kt_thread_lifetime_end(KThread *thread) {
     kt_unlock();
 }
 
+/* The caller is the lock holder, and the lock holder is `kt_running`: Kotlin code runs only while its
+   thread holds the mutator lock. Asking the kernel for the caller's id to confirm that, as this did,
+   made every read of a `@ThreadLocal` object a system call. */
 KRef *kt_thread_object_slot(const void *canonical_declaration_token) {
     KThread *thread = kt_running;
-    if (thread == NULL || thread->tid != kt_current_thread_id() || !thread->persistent ||
-        canonical_declaration_token == NULL) {
+    if (thread == NULL || !thread->persistent || canonical_declaration_token == NULL) {
         KT_FAIL("krusty: object slots require an active registered OS-thread lifetime\n");
     }
     for (KThreadObjectSlot *slot = thread->object_slots; slot != NULL; slot = slot->next) {
@@ -220,18 +348,199 @@ static void kt_acquire(KThread *thread) {
     kt_lock();
     kt_running = thread;
     thread->released = false;
-    kt_pending = thread->pending;
+    KT_PENDING = thread->pending;
     thread->pending = NULL;
 }
 
 /* Stop being the holder. The thread's registers and stack pointer are already recorded. */
 static void kt_release(KThread *thread) {
-    thread->pending = kt_pending;
-    kt_pending = NULL;
+    thread->pending = KT_PENDING;
+    KT_PENDING = NULL;
     thread->released = true;
     kt_running = NULL;
     kt_unlock();
 }
+
+/* A thread inside an initializer that publishes state before it has built it (a singleton's slot, a
+   file's flag, a class's statics, an enum's entries) must not hand the lock to another thread by
+   yielding at a poll, which could read the half-built state: `kt_safepoint_yield` returns at once
+   while the depth is not zero. A foreign call in the initializer does release the lock, as it must
+   when the call waits for another thread, and then every other thread that reaches a read of that
+   initializer's state waits for it (`kt_initializer_wait`), as in Kotlin/Native, where only the
+   threads that touch the same singleton wait. The initializer is named by the address of the slot or
+   flag its state lives in. */
+uint32_t kt_blocked_inits;
+static uint32_t kt_init_epoch;
+static uint32_t kt_init_waiters;
+
+void kt_initializer_enter(uintptr_t key, KInitRecord *record) {
+    KThread *thread = kt_running;
+    record->key = key;
+    record->outer = thread->init_top;
+    thread->init_top = record;
+    thread->initializer_depth++;
+}
+
+void kt_initializer_leave(void) {
+    KThread *thread = kt_running;
+    thread->init_top = thread->init_top->outer;
+    thread->initializer_depth--;
+    if (__atomic_load_n(&kt_init_waiters, __ATOMIC_SEQ_CST) != 0) {
+        __atomic_add_fetch(&kt_init_epoch, 1, __ATOMIC_SEQ_CST);
+        kt_sys_futex_wake(&kt_init_epoch, 0x7fffffff);
+    }
+}
+
+/* Whether the thread is inside the initializer `key` names. */
+static bool kt_inside_initializer(const KThread *thread, uintptr_t key) {
+    for (const KInitRecord *record = thread->init_top; record != NULL; record = record->outer) {
+        if (record->key == key) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A read of the state of the initializer `key` names, made while some thread is away from an
+   initializer: wait until no other thread is inside that one. The thread that is inside it reads
+   its own half-built state, as a recursive read does. Another thread's initializer is complete when
+   it leaves, which is what the wait is for. Answers whether it waited, so that the reader reads the
+   state again: the initializer may have failed. */
+int32_t kt_initializer_wait(uintptr_t key) {
+    KThread *self = kt_running;
+    if (kt_inside_initializer(self, key)) {
+        return 0;
+    }
+    int32_t waited = 0;
+    for (;;) {
+        bool inside = false;
+        for (KThread *thread = kt_threads; thread != NULL; thread = thread->next) {
+            if (thread != self && kt_inside_initializer(thread, key)) {
+                inside = true;
+                break;
+            }
+        }
+        if (!inside) {
+            return waited;
+        }
+        waited = 1;
+        uint32_t seen = __atomic_load_n(&kt_init_epoch, __ATOMIC_SEQ_CST);
+        __atomic_add_fetch(&kt_init_waiters, 1, __ATOMIC_SEQ_CST);
+        KThread *released = kt_native_enter();
+        kt_sys_futex_wait_micros(&kt_init_epoch, seen, -1);
+        kt_native_leave(released);
+        __atomic_sub_fetch(&kt_init_waiters, 1, __ATOMIC_SEQ_CST);
+    }
+}
+
+/* ---- giving the lock to a waiting thread ----------------------------------------------------
+   Called from the safepoint stubs below, which have pushed every register the compiled code could
+   hold a reference in onto the stack, so `sp` (the lowest of those pushes) bounds the thread's roots
+   exactly as the registers `kt_native_enter` records do. The thread leaves the way it does for a
+   foreign call and takes the lock back after the waiter has had a chance to get it: the lock is not
+   fair, and without the pause the thread would often win it again before the waiter ran. */
+#if defined(__linux__)
+void kt_safepoint_yield(uintptr_t sp) {
+    KThread *thread = kt_running;
+    __atomic_store_n(&kt_safepoint_requested, 0, __ATOMIC_RELAXED);
+    if (thread->initializer_depth != 0) {
+        return;
+    }
+    thread->saved_sp = sp;
+    kt_release(thread);
+    /* Sleeps only while the lock is still free, and for no longer than a waiter needs to wake. */
+    kt_sys_futex_wait_micros(&kt_mutator_lock, 0, KT_HANDOFF_MICROS);
+    kt_acquire(thread);
+}
+#endif
+
+#if defined(__linux__) && defined(__x86_64__)
+/* `kt_safepoint_slow_preserved` is called by compiled code with Cranelift's `preserve_all` calling
+   convention: it must return with every register but the stack pointer as it found it. */
+__asm__(".text\n"
+        ".globl kt_safepoint_slow_preserved\n"
+        ".type kt_safepoint_slow_preserved, @function\n"
+        "kt_safepoint_slow_preserved:\n"
+        "  pushq %rax\n  pushq %rcx\n  pushq %rdx\n  pushq %rsi\n  pushq %rdi\n"
+        "  pushq %r8\n  pushq %r9\n  pushq %r10\n  pushq %r11\n"
+        "  pushq %rbx\n  pushq %rbp\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n"
+        "  subq $256, %rsp\n"
+        "  movdqu %xmm0, 0(%rsp)\n   movdqu %xmm1, 16(%rsp)\n   movdqu %xmm2, 32(%rsp)\n"
+        "  movdqu %xmm3, 48(%rsp)\n  movdqu %xmm4, 64(%rsp)\n   movdqu %xmm5, 80(%rsp)\n"
+        "  movdqu %xmm6, 96(%rsp)\n  movdqu %xmm7, 112(%rsp)\n  movdqu %xmm8, 128(%rsp)\n"
+        "  movdqu %xmm9, 144(%rsp)\n movdqu %xmm10, 160(%rsp)\n movdqu %xmm11, 176(%rsp)\n"
+        "  movdqu %xmm12, 192(%rsp)\n movdqu %xmm13, 208(%rsp)\n movdqu %xmm14, 224(%rsp)\n"
+        "  movdqu %xmm15, 240(%rsp)\n"
+        "  movq %rsp, %rdi\n"
+        "  call kt_safepoint_yield\n"
+        "  movdqu 0(%rsp), %xmm0\n   movdqu 16(%rsp), %xmm1\n   movdqu 32(%rsp), %xmm2\n"
+        "  movdqu 48(%rsp), %xmm3\n  movdqu 64(%rsp), %xmm4\n   movdqu 80(%rsp), %xmm5\n"
+        "  movdqu 96(%rsp), %xmm6\n  movdqu 112(%rsp), %xmm7\n  movdqu 128(%rsp), %xmm8\n"
+        "  movdqu 144(%rsp), %xmm9\n movdqu 160(%rsp), %xmm10\n movdqu 176(%rsp), %xmm11\n"
+        "  movdqu 192(%rsp), %xmm12\n movdqu 208(%rsp), %xmm13\n movdqu 224(%rsp), %xmm14\n"
+        "  movdqu 240(%rsp), %xmm15\n"
+        "  addq $256, %rsp\n"
+        "  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbp\n  popq %rbx\n"
+        "  popq %r11\n  popq %r10\n  popq %r9\n  popq %r8\n"
+        "  popq %rdi\n  popq %rsi\n  popq %rdx\n  popq %rcx\n  popq %rax\n"
+        "  ret\n"
+        ".size kt_safepoint_slow_preserved, .-kt_safepoint_slow_preserved\n");
+#elif defined(__linux__) && defined(__aarch64__)
+__asm__(".text\n"
+        ".globl kt_safepoint_slow_preserved\n"
+        ".type kt_safepoint_slow_preserved, %function\n"
+        "kt_safepoint_slow_preserved:\n"
+        "  sub sp, sp, #768\n"
+        "  stp x0, x1, [sp, #0]\n    stp x2, x3, [sp, #16]\n   stp x4, x5, [sp, #32]\n"
+        "  stp x6, x7, [sp, #48]\n   stp x8, x9, [sp, #64]\n   stp x10, x11, [sp, #80]\n"
+        "  stp x12, x13, [sp, #96]\n stp x14, x15, [sp, #112]\n stp x16, x17, [sp, #128]\n"
+        "  stp x18, x19, [sp, #144]\n stp x20, x21, [sp, #160]\n stp x22, x23, [sp, #176]\n"
+        "  stp x24, x25, [sp, #192]\n stp x26, x27, [sp, #208]\n stp x28, x29, [sp, #224]\n"
+        "  str x30, [sp, #240]\n"
+        "  stp q0, q1, [sp, #256]\n   stp q2, q3, [sp, #288]\n   stp q4, q5, [sp, #320]\n"
+        "  stp q6, q7, [sp, #352]\n   stp q8, q9, [sp, #384]\n   stp q10, q11, [sp, #416]\n"
+        "  stp q12, q13, [sp, #448]\n stp q14, q15, [sp, #480]\n stp q16, q17, [sp, #512]\n"
+        "  stp q18, q19, [sp, #544]\n stp q20, q21, [sp, #576]\n stp q22, q23, [sp, #608]\n"
+        "  stp q24, q25, [sp, #640]\n stp q26, q27, [sp, #672]\n stp q28, q29, [sp, #704]\n"
+        "  stp q30, q31, [sp, #736]\n"
+        "  mov x0, sp\n"
+        "  bl kt_safepoint_yield\n"
+        "  ldp q30, q31, [sp, #736]\n ldp q28, q29, [sp, #704]\n ldp q26, q27, [sp, #672]\n"
+        "  ldp q24, q25, [sp, #640]\n ldp q22, q23, [sp, #608]\n ldp q20, q21, [sp, #576]\n"
+        "  ldp q18, q19, [sp, #544]\n ldp q16, q17, [sp, #512]\n ldp q14, q15, [sp, #480]\n"
+        "  ldp q12, q13, [sp, #448]\n ldp q10, q11, [sp, #416]\n ldp q8, q9, [sp, #384]\n"
+        "  ldp q6, q7, [sp, #352]\n   ldp q4, q5, [sp, #320]\n   ldp q2, q3, [sp, #288]\n"
+        "  ldp q0, q1, [sp, #256]\n"
+        "  ldr x30, [sp, #240]\n"
+        "  ldp x28, x29, [sp, #224]\n ldp x26, x27, [sp, #208]\n ldp x24, x25, [sp, #192]\n"
+        "  ldp x22, x23, [sp, #176]\n ldp x20, x21, [sp, #160]\n ldp x18, x19, [sp, #144]\n"
+        "  ldp x16, x17, [sp, #128]\n ldp x14, x15, [sp, #112]\n ldp x12, x13, [sp, #96]\n"
+        "  ldp x10, x11, [sp, #80]\n  ldp x8, x9, [sp, #64]\n    ldp x6, x7, [sp, #48]\n"
+        "  ldp x4, x5, [sp, #32]\n    ldp x2, x3, [sp, #16]\n    ldp x0, x1, [sp, #0]\n"
+        "  add sp, sp, #768\n"
+        "  ret\n"
+        ".size kt_safepoint_slow_preserved, .-kt_safepoint_slow_preserved\n");
+#elif defined(__linux__) && defined(__riscv) && __riscv_xlen == 64
+/* riscv64 has no `preserve_all` in Cranelift: compiled code calls this as an ordinary function, so
+   the caller already keeps what it needs across the call. Only the registers a callee must keep (and
+   so may hold a reference the collector must see) are pushed. */
+__asm__(".text\n"
+        ".globl kt_safepoint_slow\n"
+        ".type kt_safepoint_slow, @function\n"
+        "kt_safepoint_slow:\n"
+        "  addi sp, sp, -112\n"
+        "  sd ra, 0(sp)\n   sd s0, 8(sp)\n   sd s1, 16(sp)\n  sd s2, 24(sp)\n  sd s3, 32(sp)\n"
+        "  sd s4, 40(sp)\n  sd s5, 48(sp)\n  sd s6, 56(sp)\n  sd s7, 64(sp)\n  sd s8, 72(sp)\n"
+        "  sd s9, 80(sp)\n  sd s10, 88(sp)\n sd s11, 96(sp)\n"
+        "  mv a0, sp\n"
+        "  call kt_safepoint_yield\n"
+        "  ld ra, 0(sp)\n   ld s0, 8(sp)\n   ld s1, 16(sp)\n  ld s2, 24(sp)\n  ld s3, 32(sp)\n"
+        "  ld s4, 40(sp)\n  ld s5, 48(sp)\n  ld s6, 56(sp)\n  ld s7, 64(sp)\n  ld s8, 72(sp)\n"
+        "  ld s9, 80(sp)\n  ld s10, 88(sp)\n ld s11, 96(sp)\n"
+        "  addi sp, sp, 112\n"
+        "  ret\n"
+        ".size kt_safepoint_slow, .-kt_safepoint_slow\n");
+#endif
 
 void kt_runtime_init(void *stack_bottom) {
     /* The thread that starts the program is the first attached thread, and the holder from here on.
@@ -240,6 +549,7 @@ void kt_runtime_init(void *stack_bottom) {
         kt_running->stack_bottom = (uintptr_t)stack_bottom;
         return;
     }
+    kt_box_caches_fill();
     kt_lock();
     kt_running = kt_thread_new((uintptr_t)stack_bottom, kt_current_thread_id());
     kt_running->number = KT_MAIN_THREAD;
@@ -328,11 +638,122 @@ __asm__(".text\n"
    call: every Kotlin frame of this thread lies at or above it. */
 KThread *kt_native_release(void) {
     KThread *thread = kt_running;
+    if (thread->initializer_depth != 0) {
+        thread->init_blocked++;
+        __atomic_add_fetch(&kt_blocked_inits, 1, __ATOMIC_SEQ_CST);
+    }
+#if defined(__linux__)
+    thread->pending = KT_PENDING;
+    KT_PENDING = NULL;
+    thread->released = true;
+    kt_running = NULL;
+    kt_hold_away();
+#else
     kt_release(thread);
+#endif
     return thread;
 }
 
-void kt_native_leave(KThread *thread) { kt_acquire(thread); }
+void kt_native_leave(KThread *thread) {
+    bool held = false;
+#if defined(__linux__)
+    if (kt_hold_back()) {
+        kt_running = thread;
+        thread->released = false;
+        KT_PENDING = thread->pending;
+        thread->pending = NULL;
+        held = true;
+    }
+#endif
+    if (!held) {
+        kt_acquire(thread);
+    }
+    /* Counted until the thread holds the lock again: until then a thread that reads what its
+       initializer built so far must still wait for it. */
+    if (thread->init_blocked != 0) {
+        thread->init_blocked--;
+        __atomic_sub_fetch(&kt_blocked_inits, 1, __ATOMIC_SEQ_CST);
+    }
+}
+
+/* ---- unlocked windows ----------------------------------------------------------------------------
+   See "unlocked windows" in krusty_internal.h. `kt_open_windows` counts the threads running without
+   the lock; the collector, which holds the lock, so that no thread can open one, sets
+   `kt_world_stopping` and sleeps on the count until it reaches zero. A thread in a window reads the
+   flag at each poll. */
+#if defined(__linux__)
+static uint32_t kt_open_windows;
+static uint32_t kt_world_stopping;
+
+KThread *kt_window_open(void) {
+    KThread *thread = kt_running;
+    __atomic_add_fetch(&kt_open_windows, 1, __ATOMIC_SEQ_CST);
+    thread->pending = KT_PENDING;
+    KT_PENDING = NULL;
+    thread->released = true;
+    kt_running = NULL;
+    kt_unlock();
+    return thread;
+}
+
+/* The window ends for the collector: every open window is counted, so a count that reaches zero is
+   a world every thread of which has recorded its stack. */
+static void kt_window_end_count(void) {
+    if (__atomic_sub_fetch(&kt_open_windows, 1, __ATOMIC_SEQ_CST) == 0) {
+        kt_sys_futex_wake(&kt_open_windows, 1);
+    }
+}
+
+/* Record where this thread's frames end and leave the window, wait for the collection that asked,
+   and come back. `__builtin_unwind_init` in the caller has spilled the callee-saved registers into
+   that caller's frame, which lies above the marker below, so the range from the marker covers them. */
+__attribute__((noinline)) static void kt_window_park(KThread *thread) {
+    volatile uintptr_t marker = 0;
+    thread->saved_sp = (uintptr_t)&marker;
+    kt_window_end_count();
+    kt_lock();
+    __atomic_add_fetch(&kt_open_windows, 1, __ATOMIC_SEQ_CST);
+    kt_unlock();
+}
+
+__attribute__((noinline, disable_tail_calls)) void kt_window_poll(KThread *thread) {
+    __builtin_unwind_init();
+    if (__atomic_load_n(&kt_world_stopping, __ATOMIC_SEQ_CST) != 0) {
+        kt_window_park(thread);
+    }
+}
+
+__attribute__((noinline)) static void kt_window_leave(KThread *thread) {
+    volatile uintptr_t marker = 0;
+    thread->saved_sp = (uintptr_t)&marker;
+    kt_window_end_count();
+    kt_acquire(thread);
+    kt_gc_count_allocated(thread->window_bytes);
+    thread->window_bytes = 0;
+}
+
+__attribute__((noinline, disable_tail_calls)) void kt_window_close(KThread *thread) {
+    __builtin_unwind_init();
+    kt_window_leave(thread);
+}
+
+void kt_world_stop(void) {
+    __atomic_store_n(&kt_world_stopping, 1, __ATOMIC_SEQ_CST);
+    for (;;) {
+        uint32_t open = __atomic_load_n(&kt_open_windows, __ATOMIC_SEQ_CST);
+        if (open == 0) {
+            return;
+        }
+        kt_sys_futex_wait(&kt_open_windows, open);
+    }
+}
+
+void kt_world_resume(void) { __atomic_store_n(&kt_world_stopping, 0, __ATOMIC_SEQ_CST); }
+#else
+/* No other platform runs a thread outside the lock yet, so there is no world to stop. */
+void kt_world_stop(void) {}
+void kt_world_resume(void) {}
+#endif
 
 /* ---- in from foreign code ----------------------------------------------------------------------- */
 
@@ -366,7 +787,7 @@ void kt_callback_enter(KThreadEntry *entry, void *stack_bottom) {
     entry->thread = thread;
     kt_running = thread;
     thread->released = false;
-    kt_pending = NULL;
+    KT_PENDING = NULL;
 }
 
 void kt_callback_leave(KThreadEntry *entry) {
@@ -390,7 +811,7 @@ void kt_callback_leave(KThreadEntry *entry) {
         thread->released = true;
         thread->stack_bottom = 0;
         thread->saved_sp = 0;
-        kt_pending = NULL;
+        KT_PENDING = NULL;
         kt_running = NULL;
         kt_unlock();
         return;
@@ -401,7 +822,7 @@ void kt_callback_leave(KThreadEntry *entry) {
         thread->registers[i] = entry->outer_registers[i];
     }
     thread->saved_sp = entry->outer_sp;
-    kt_pending = entry->outer_pending;
+    KT_PENDING = entry->outer_pending;
     kt_release(thread);
 }
 
@@ -515,7 +936,7 @@ static void kt_thread_main(void *start) {
     thread->tid = kt_current_thread_id();
     thread->stack_bottom = (uintptr_t)&bottom;
     thread->released = false;
-    kt_pending = NULL;
+    KT_PENDING = NULL;
     void (*routine)(KRef) = thread->start_routine;
     KRef argument = thread->start_argument;
     thread->start_argument = NULL;
