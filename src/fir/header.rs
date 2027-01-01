@@ -48,8 +48,8 @@ pub(crate) use actualization::AnnotationConstructorDefaults;
 pub(crate) use actualization::PlainAlias;
 pub use actualization::{
     actualization, actualized_declaration_pairs, matched_expect_declarations, Actualization,
-    ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, ExpectActualMismatches,
-    UnactualizedMembers, WeakIncompatibilities, WeakIncompatibility,
+    ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, CallableModality,
+    ExpectActualMismatches, UnactualizedMembers, WeakIncompatibilities, WeakIncompatibility,
 };
 
 pub use super::declaration_stub::*;
@@ -1345,66 +1345,6 @@ fn extract_file_stub_inventory(
                 visibility: Visibility::Public,
                 flags: DeclarationFlags::default(),
             });
-            for (method_index, method) in entry.methods.iter().enumerate() {
-                out.push(function_stub(
-                    file,
-                    source,
-                    ids,
-                    names,
-                    method,
-                    Some(entry_id),
-                    u32::try_from(method_index).expect("too many enum-entry methods"),
-                ));
-            }
-            for (property_index, property) in entry.props.iter().enumerate() {
-                property_stubs(
-                    file,
-                    &mut stub_build(source, ids, names),
-                    property,
-                    Some(entry_id),
-                    u32::try_from(property_index).expect("too many enum-entry properties"),
-                    entry
-                        .init_order
-                        .iter()
-                        .position(|step| {
-                            matches!(step, ClassInit::PropInit(property) if *property == property_index)
-                        })
-                        .map(|order| {
-                            u32::try_from(order).expect("too many enum-entry initializers")
-                        }),
-                    out,
-                );
-            }
-            for (initializer_index, initializer) in entry.init_order.iter().enumerate() {
-                let ClassInit::Block(expression) = initializer else {
-                    continue;
-                };
-                let range = file
-                    .expr_span(*expression)
-                    .expect("an enum-entry init body must have a source span");
-                let id = ids.intern(DeclarationAnchor {
-                    source,
-                    range,
-                    owner: Some(entry_id),
-                    kind: DeclarationKind::Initializer,
-                    sibling: u32::try_from(initializer_index)
-                        .expect("too many enum-entry initializers"),
-                });
-                out.push(DeclarationStub {
-                    id,
-                    source,
-                    range,
-                    lookup_name: None,
-                    body: Some(BodyKind::Initializer),
-                    signature_inference: None,
-                    initialization_order: Some(
-                        u32::try_from(initializer_index).expect("too many enum-entry initializers"),
-                    ),
-                    kind: DeclarationKind::Initializer,
-                    visibility: Visibility::Private,
-                    flags: DeclarationFlags::default(),
-                });
-            }
         }
     }
 
@@ -1448,7 +1388,9 @@ fn extract_file_stub_inventory(
                     .local_class_decls
                     .values()
                     .any(|candidate| candidate == declaration);
+                let entry_body = file.enum_entry_classes.contains(declaration);
                 let classifier_member = !executable_root
+                    && !entry_body
                     && !file.is_anonymous_object_class(*declaration)
                     && (file
                         .hoisted_classifier_source_names
@@ -1467,6 +1409,10 @@ fn extract_file_stub_inventory(
                     u32::try_from(index).expect("too many file declarations"),
                     &mut stubs,
                 );
+                if entry_body {
+                    let flags = &mut stubs[class_stub].flags;
+                    *flags = flags.with(DeclarationFlags::ENUM_ENTRY_CLASS, true);
+                }
                 if file.script_class == Some(*declaration) {
                     let flags = &mut stubs[class_stub].flags;
                     *flags = flags.with(DeclarationFlags::SCRIPT, true);
@@ -2385,36 +2331,6 @@ pub fn extract_file_header_syntax(
                 names,
                 headers,
             );
-        }
-        for (entry_index, entry) in class.enum_entries.iter().enumerate() {
-            let entry_id = id_for(
-                ids,
-                source,
-                entry.span,
-                Some(declaration),
-                DeclarationKind::EnumEntry,
-                u32::try_from(entry_index).expect("too many enum entries"),
-            );
-            for (index, method) in entry.methods.iter().enumerate() {
-                function(
-                    file,
-                    source,
-                    Some(entry_id),
-                    u32::try_from(index).expect("too many enum-entry methods"),
-                    method,
-                    &mut header_arenas(ids, names, headers),
-                );
-            }
-            for (index, value) in entry.props.iter().enumerate() {
-                property(
-                    file,
-                    source,
-                    Some(entry_id),
-                    u32::try_from(index).expect("too many enum-entry properties"),
-                    value,
-                    &mut header_arenas(ids, names, headers),
-                );
-            }
         }
     }
 

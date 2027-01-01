@@ -305,7 +305,12 @@ fn specialize_member_type_with_unbound(
             let narrows_projection = matches!(policy.occurrences, Occurrences::Written)
                 && !bound.upper_bound_admits_null();
             let adjusted = |binding: Ty| {
-                if crate::types::binding_satisfies_bound(binding, bound) {
+                // A flexible binding satisfies a declared non-null bound and keeps its mark; an
+                // occurrence only tightened to `T & Any` (a Java `@NotNull T`) reads non-null.
+                if crate::types::binding_satisfies_bound(binding, bound)
+                    && (bound.upper_bound_admits_null()
+                        || bindings.is_declared_non_null(name.as_str()))
+                {
                     binding
                 } else {
                     // `S & Any` takes the argument's own `& Any` (`T` becomes `T & Any`).

@@ -67,6 +67,7 @@ pub(crate) fn bridge_has_type_safe_barrier(bridge: &Bridge) -> bool {
     let Some(CollectionBarrier {
         checked_parameters,
         outcome,
+        ..
     }) = bridge.collection_barrier
     else {
         return false;
@@ -101,6 +102,7 @@ fn bridge_semantics(bridge: &Bridge, semantic: &[Ty]) -> Option<CollectionBarrie
     let CollectionBarrier {
         checked_parameters,
         outcome,
+        ..
     } = bridge.collection_barrier?;
     let parameters = checked_parameters
         .iter()
@@ -152,6 +154,7 @@ fn method_entry_semantics(
     let CollectionBarrier {
         checked_parameters,
         outcome,
+        ..
     } = edge.collection_barrier?;
     if parameters.len() != edge.declared_parameters.len()
         || semantic.len() != parameters.len()
@@ -256,6 +259,7 @@ mod tests {
             collection_barrier: outcome.map(|outcome| CollectionBarrier {
                 checked_parameters: &CHECKED[..params.len()],
                 outcome,
+                inherited: false,
             }),
             parameters: Vec::new(),
             name: "spelling_is_not_identity".to_string(),
@@ -426,6 +430,7 @@ mod tests {
             collection_barrier: Some(CollectionBarrier {
                 checked_parameters: &KEY,
                 outcome: BarrierOutcome::Null,
+                inherited: false,
             }),
             overridden_is_interface: true,
             name: "get".to_string(),

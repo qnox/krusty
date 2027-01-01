@@ -142,7 +142,29 @@ typedef struct KType {
        check against it also accepts any type on an object's chain that publishes the same
        qualified name. */
     uint32_t nominal;
+    /* The order the runtime itself defines for this type (`KT_ORDER_*`), or zero when it defines
+       none: the program's own `Comparable` classes order themselves. Read by `kt_has_builtin_order`
+       and `kt_compare_any` instead of comparing the descriptor against each built-in type. Appended
+       last, and zero in every descriptor the compiler emits. */
+    uint32_t order_kind;
 } KType;
+
+enum {
+    KT_ORDER_NONE = 0,
+    KT_ORDER_STRING,
+    KT_ORDER_BYTE,
+    KT_ORDER_SHORT,
+    KT_ORDER_INT,
+    KT_ORDER_LONG,
+    KT_ORDER_CHAR,
+    KT_ORDER_BOOLEAN,
+    KT_ORDER_FLOAT,
+    KT_ORDER_DOUBLE,
+    KT_ORDER_UBYTE,
+    KT_ORDER_USHORT,
+    KT_ORDER_UINT,
+    KT_ORDER_ULONG,
+};
 
 /* The read-only members of `Map` a program class answers, each a thunk with the fixed signature
    written here that dispatches to the class's override virtually, so a subclass overriding one is
@@ -167,7 +189,8 @@ _Static_assert(offsetof(KType, map_members) == 168, "KType.map_members moved");
 _Static_assert(offsetof(KType, reference_context_offsets) == 176, "KType.reference_context_offsets moved");
 _Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference_context_count moved");
 _Static_assert(offsetof(KType, nominal) == 188, "KType.nominal moved");
-_Static_assert(sizeof(KType) == 192, "KType changed size");
+_Static_assert(offsetof(KType, order_kind) == 192, "KType.order_kind moved");
+_Static_assert(sizeof(KType) == 200, "KType changed size");
 
 /* Marks a declaration whose function never leaves an exception pending: it does not call `kt_throw`
  * and nothing it calls does. Generated code skips the pending-exception check after a call to it.
@@ -533,7 +556,15 @@ extern const KType kt_type_mutable_map_interface;
    `Collection`, an `Iterable` and `RandomAccess`, and not a `MutableList`: Kotlin/Native's
    `listOf(vararg)` answers an anonymous read-only `AbstractList`, which this class stands for. */
 extern const KType kt_type_list;
-extern const KType kt_type_list_iterator;
+/* The classes of the iterators of the runtime's lists, in one array; see its definition. */
+enum {
+    KT_LIST_ITERATOR,
+    KT_ARRAY_LIST_ITERATOR,
+    KT_READ_ONLY_LIST_ITERATOR,
+    KT_ABSTRACT_LIST_ITERATOR,
+    KT_LIST_ITERATOR_TYPE_COUNT,
+};
+extern const KType kt_list_iterator_types[KT_LIST_ITERATOR_TYPE_COUNT];
 /* The view `List.subList` answers: the range of a list, reading the list as it is. A `List`, not a
    `MutableList`; its size is fixed, and a growable parent that changes shape after it was made
    makes each read raise `ConcurrentModificationException`. */
@@ -945,6 +976,9 @@ KRef kt_string_plus(KRef a, KRef b);
 /* `String.length` — a count of UTF-16 CODE UNITS, which a UTF-8 string does not store. */
 kt_int kt_string_length(KRef self);
 
+/* Whether this is the runtime's own string or builder. */
+kt_boolean kt_has_text_storage(KRef object);
+
 /* Whether the runtime can index this text through its storage or an installed thunk. */
 kt_boolean kt_has_text_index(KRef object);
 
@@ -1056,7 +1090,7 @@ kt_char kt_string_last(KRef self);
 
 /* A string LITERAL, interned: equal literals are ONE object, as Kotlin promises. `slot` is a static
    per distinct text; see the definition for why the root is registered before the allocation. */
-KRef kt_string_literal(const char *bytes, kt_int length, KRef *slot);
+KT_NEVER_THROWS KRef kt_string_literal(const char *bytes, kt_int length, KRef *slot);
 
 /* `Any?.toString()` — also what a string template calls on each interpolated value. */
 KRef kt_to_string(KRef value);
@@ -1420,18 +1454,18 @@ kt_float  kt_parse_float_impl(KRef digits, kt_int exponent);
 kt_float  Kotlin_native_int_bits_to_float(kt_int bits);
 kt_double Kotlin_native_long_bits_to_double(kt_long bits);
 
-KRef kt_box_byte(kt_byte value);
-KRef kt_box_short(kt_short value);
-KRef kt_box_int(kt_int value);
-KRef kt_box_long(kt_long value);
-KRef kt_box_char(kt_char value);
-KRef kt_box_boolean(kt_boolean value);
-KRef kt_box_float(kt_float value);
-KRef kt_box_double(kt_double value);
-KRef kt_box_ubyte(kt_byte value);
-KRef kt_box_ushort(kt_short value);
-KRef kt_box_uint(kt_int value);
-KRef kt_box_ulong(kt_long value);
+KT_NEVER_THROWS KRef kt_box_byte(kt_byte value);
+KT_NEVER_THROWS KRef kt_box_short(kt_short value);
+KT_NEVER_THROWS KRef kt_box_int(kt_int value);
+KT_NEVER_THROWS KRef kt_box_long(kt_long value);
+KT_NEVER_THROWS KRef kt_box_char(kt_char value);
+KT_NEVER_THROWS KRef kt_box_boolean(kt_boolean value);
+KT_NEVER_THROWS KRef kt_box_float(kt_float value);
+KT_NEVER_THROWS KRef kt_box_double(kt_double value);
+KT_NEVER_THROWS KRef kt_box_ubyte(kt_byte value);
+KT_NEVER_THROWS KRef kt_box_ushort(kt_short value);
+KT_NEVER_THROWS KRef kt_box_uint(kt_int value);
+KT_NEVER_THROWS KRef kt_box_ulong(kt_long value);
 
 kt_byte    kt_unbox_byte(KRef value);
 kt_short   kt_unbox_short(KRef value);
@@ -1471,6 +1505,12 @@ KRef kt_ulong_to_string(kt_long value);
 /* An `Int`/`Long` in a radix of 2..36, lowercase, as `Kotlin_Long_toStringRadix` renders it. */
 KRef kt_int_to_string_radix(kt_int value, kt_int radix);
 KRef kt_long_to_string_radix(kt_long value, kt_int radix);
+
+/* The monotonic clock in the unit of `kotlin.system.getTimeMillis`, `getTimeMicros`, `getTimeNanos`. */
+kt_long kt_steady_time_millis(void);
+kt_long kt_wall_clock_nanos(void);
+kt_long kt_steady_time_micros(void);
+kt_long kt_steady_time_nanos(void);
 
 /* Integer division, remainder and shifts. Kotlin defines all three; C leaves the interesting cases
    undefined. Division by zero throws in Kotlin and is undefined in C; `Int.MIN_VALUE / -1` overflows
@@ -1615,7 +1655,7 @@ kt_int kt_compare_double(kt_double a, kt_double b);
    unsigned. The interface dispatcher routes program classes to their linked implementations.
    Two runtime values of different types raise `ClassCastException`, as the JVM does. */
 KT_NEVER_THROWS kt_boolean kt_has_builtin_order(KRef object);
-kt_boolean kt_has_no_interface_table(KRef object);
+KT_NEVER_THROWS kt_boolean kt_has_no_interface_table(KRef object);
 kt_int kt_compare_any(KRef a, KRef b);
 
 /* The `kotlin.Unit` singleton. */
@@ -1712,6 +1752,29 @@ KRef *kt_thread_object_slot(const void *canonical_declaration_token);
    when the foreign call returns. */
 KThread *kt_native_enter(void);
 void kt_native_leave(KThread *thread);
+
+/* ---- unlocked windows ---------------------------------------------------------------------------
+   A thread that holds the lock can open a WINDOW: it lets go of the lock but goes on running runtime
+   and Kotlin code that touches no shared state but the chunks it has leased, so several threads run
+   at once. A window is a stretch of code that allocates from the thread's own leases with
+   `kt_gc_allocate_in_window` and calls `kt_window_poll` often enough that a collection is not kept
+   waiting. It never blocks, never calls foreign code and never takes a runtime entry that needs the
+   lock; a thread that needs any of those closes the window first.
+
+   A collection stops the world with `kt_world_stop`: it asks every thread in a window to park at its
+   next poll and waits until none is open. Only a poll or a close parks a thread, and neither lies
+   inside an allocation, so every object is complete (its slot taken and its type stamped) when the
+   world is stopped. A parked thread has recorded the stack pointer and spilled the callee-saved
+   registers, which makes it a released thread like one in a foreign call; it takes the lock back
+   after the collector, which holds the lock throughout, lets go of it. */
+KThread *kt_window_open(void);
+void kt_window_poll(KThread *thread);
+void kt_window_close(KThread *thread);
+/* The object, or NULL when the thread must close its window and allocate with the lock: the size is
+   large, the lease has no room, or the thread has no lease for the size class. */
+void *kt_gc_allocate_in_window(KThread *thread, const KType *type, uint32_t size);
+/* Add bytes a window allocated to the count that decides when the next collection comes. */
+void kt_gc_count_allocated(uint64_t bytes);
 
 /* What a callback keeps on its own frame between entering Kotlin and leaving it. */
 typedef struct KThreadEntry {

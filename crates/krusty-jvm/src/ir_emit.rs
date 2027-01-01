@@ -93,6 +93,7 @@ use field_nullability::{
     declared_field_annotation, declared_property_annotation, declared_static_annotation,
     field_nullability_kind, is_nonnull_reference_field, nullability_annotation,
 };
+mod discarded_value_lines;
 mod discarding;
 use discarding::discard;
 mod diverging_value_type;
@@ -2829,9 +2830,7 @@ fn emit_enum_class(
     // The owner-scoped statics the serialization plugin synthesized were emitted with the leading
     // fields above, next to `Companion`, where kotlinc puts them; this binding is the one `<clinit>`
     // below initializes.
-    // Private constructor `(Ljava/lang/String;I<user params>)V` → `super(name, ordinal)` then store the
-    // property params / run the body-property initializers.
-    primary_constructor.emit(&self_desc, &mut cw);
+    let init_locals = primary_constructor.emit(&self_desc, &mut cw);
     if let Some(defaults) = crate::default_wrappers::primary_constructor(ir, c) {
         constructor_defaults::emit_ctor_default_stub_with_prefix(
             ir,
@@ -3185,6 +3184,7 @@ fn emit_enum_class(
                 method: primary_constructor
                     .is_emitted()
                     .then_some((ctor_desc.as_str(), 0)),
+                init_locals: &init_locals,
                 ..Default::default()
             },
         );
@@ -3971,6 +3971,9 @@ struct Emitter<'a> {
     /// The public facade a multifile part's non-private members are invoked through.
     multifile_facade: Option<String>,
     slots: HashMap<u32, (u16, Ty)>,
+    /// The locals of this body that hold a safe cast's temporary, by local index: the indexes of
+    /// one body only, so another function's temporaries never match a read here.
+    safe_cast_locals: HashSet<u32>,
     /// The slots the backend owns, leased and released by `backend_temporaries`. They are not
     /// semantic locals and deliberately do not live in `slots`, which is keyed by real value ids.
     temporaries: backend_temporaries::BackendTemporaries,
@@ -4215,6 +4218,7 @@ impl<'a> Emitter<'a> {
             facade: facade.to_string(),
             multifile_facade: env.multifile_facade.map(str::to_string),
             slots: HashMap::default(),
+            safe_cast_locals: HashSet::default(),
             temporaries: backend_temporaries::BackendTemporaries::default(),
             unassigned_values: HashSet::default(),
             label_unassigned_values: HashMap::default(),
@@ -4734,6 +4738,8 @@ impl<'a> Emitter<'a> {
                 ..
             }
         );
+        let target = property_access::property_store_slot(&access, *operation.ty);
+        let value = self.stored_operand(value, target);
         let plan =
             self.plan_property_write_operands(operation.receiver, takes_receiver, value, code);
         let spilled = plan.spilled;
@@ -4770,8 +4776,6 @@ impl<'a> Emitter<'a> {
             ));
             return;
         }
-        // The assigned value is bridged to what the realization stores, the mirror of the read's bridge.
-        let target = property_access::property_store_slot(&access, *operation.ty);
         if let Some(temps) = &spilled {
             if let Some(scalar) = plan.erased_scalar {
                 self.load_unboxed_invoke_result(*operation.ty, temps[1], scalar, code);

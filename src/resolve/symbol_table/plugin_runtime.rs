@@ -130,7 +130,7 @@ fn declared_top_level(
             };
             Some(RuntimeOverload {
                 declaration,
-                params: candidate.callable.params.clone(),
+                params: candidate.callable.params.to_vec(),
                 ret: declared_result(candidate),
                 inline: candidate.flags.inline != InlineKind::None,
             })
@@ -209,7 +209,7 @@ fn declared_overloads(
                 .as_ref()
                 .map(|signature| signature.formals.clone())
                 .unwrap_or_default(),
-            params: candidate.callable.params.clone(),
+            params: candidate.callable.params.to_vec(),
             ret: declared_result(candidate),
             identity: candidate.callable.external_identity,
             extension_receiver_position: (kind == FnKind::Extension)
@@ -266,7 +266,7 @@ fn declared_getters(source: &dyn SymbolSource, owner: TypeName, name: &str) -> V
         .map(|property| Declared {
             deprecated_hidden: property.deprecated_hidden,
             formals: property.formals.clone(),
-            params: property.getter.params.clone(),
+            params: property.getter.params.to_vec(),
             ret: property.ty,
             identity: property.getter.external_identity,
             extension_receiver_position: None,
@@ -293,7 +293,7 @@ fn declared_extension_getters(
         .map(|property| Declared {
             deprecated_hidden: property.deprecated_hidden,
             formals: property.formals.clone(),
-            params: property.getter.params.clone(),
+            params: property.getter.params.to_vec(),
             ret: property.ty,
             identity: property.getter.external_identity,
             extension_receiver_position: None,
@@ -704,7 +704,7 @@ mod tests {
         };
         let candidate = &mut functions.overloads[0];
         // A JVM provider reports the call-site result erased; a KLIB reports the variable.
-        candidate.callable.params = vec![variable];
+        candidate.callable.params = vec![variable].into();
         candidate.callable.ret = Ty::obj("kotlin/Any");
         candidate.generic_sig = Some(GenericSig {
             formals: Vec::new(),
@@ -735,7 +735,7 @@ mod tests {
         let Callables::Functions(functions) = &mut declared.symbols.callables else {
             unreachable!()
         };
-        functions.overloads[0].callable.params = vec![function(declared_variable)];
+        functions.overloads[0].callable.params = vec![function(declared_variable)].into();
         functions.overloads[0].callable.ret = declared_variable;
         let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
         assert_eq!(
@@ -756,7 +756,7 @@ mod tests {
             unreachable!()
         };
         let matching = &mut functions.overloads[0].callable;
-        matching.params = vec![Ty::fun(vec![first], first)];
+        matching.params = vec![Ty::fun(vec![first], first)].into();
         matching.ret = first;
         let mut split = functions.overloads[0].clone();
         split.callable.ret = second;

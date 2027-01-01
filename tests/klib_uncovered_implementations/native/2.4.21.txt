@@ -104,11 +104,8 @@ module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[9:setLongAt] m
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=1[9:setUIntAt] member=15400600471863064663 mask=0
 module=6:stdlib public package=2[6:kotlin,6:native] declaration=2[13:ImmutableBlob,3:get] member=17040240128607434727 mask=0
 module=6:stdlib public package=2[6:kotlin,6:system] declaration=1[11:exitProcess] member=14004245080806379583 mask=0
-module=6:stdlib public package=2[6:kotlin,6:system] declaration=1[13:getTimeMicros] member=17225472174590813616 mask=0
-module=6:stdlib public package=2[6:kotlin,6:system] declaration=1[13:getTimeMillis] member=4871286504131365894 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[10:Block_copy] member=14507147224003118202 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[10:signExtend] member=8912068205528064673 mask=0
-module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[11:getRawValue] member=17916703648395945369 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[11:objc_retain] member=3680826285422098096 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[12:getMessenger] member=10138433308383507898 mask=0
 module=6:stdlib public package=2[7:kotlinx,8:cinterop] declaration=1[12:getObjCClass] member=6763173872103634567 mask=0
