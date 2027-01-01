@@ -196,8 +196,8 @@ pub use bridges::{
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
 pub use callee::{
-    Callee, DependencySupportEntry, IrCallOperator, IrDelegatedForwarder, IrSuperCallKind,
-    IrVirtualTarget, ValueClassAdapter,
+    Callee, DependencySupportEntry, IrCallOperator, IrDelegatedForwarder, IrForwarderResults,
+    IrSuperCallKind, IrVirtualTarget, ValueClassAdapter,
 };
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
@@ -1906,9 +1906,9 @@ pub struct IrFile {
     /// that property's annotations. The property's `JvmPropertySignature` names the marker, so
     /// emission reads its FINAL name from here (the value-class pass may have mangled it).
     pub property_annotation_markers: crate::fx_hash::HashMap<(TypeName, u32), u32>,
-    /// Package property declaration → the JVM facade's synthetic annotation marker. Populated only
-    /// by JVM realization; common lowering carries only the property's semantic annotation facts.
-    jvm_package_property_annotation_markers: crate::fx_hash::HashMap<crate::fir::PropertyId, u32>,
+    /// Package property and typealias facade synthetic annotation markers. Populated only by JVM
+    /// realization; common lowering carries only semantic annotation facts.
+    jvm_package_annotation_markers: jvm_static_realization::JvmPackageAnnotationMarkers,
     pub exprs: Vec<IrExpr>,
     /// Checked source/synthetic origin for every expression produced by FIR lowering. Legacy IR may
     /// leave this sparse during migration; the consuming FIR path records every generated node.

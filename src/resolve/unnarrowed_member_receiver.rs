@@ -443,13 +443,17 @@ impl Checker<'_> {
         actual: Ty,
         expected: Ty,
     ) -> Option<Ty> {
-        let declared_conditional = self.expectation_frames.last().is_some_and(|frame| {
-            frame.is_declared()
-                && matches!(
-                    self.file.expr(frame.expression()),
-                    crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }
-                )
-        });
+        let declared_conditional =
+            self.conditional_flow
+                .expectation_frames
+                .last()
+                .is_some_and(|frame| {
+                    frame.is_declared()
+                        && matches!(
+                            self.file.expr(frame.expression()),
+                            crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }
+                        )
+                });
         // A scalar smart cast is read as the scalar: the conditional joins its arms as that
         // primitive and boxes once, where a declared read would join them as the reference.
         // `Any` fixes no branch type: kotlinc types the conditional by its branches' own types,
@@ -518,10 +522,13 @@ impl Checker<'_> {
         expected: Ty,
     ) -> Ty {
         let recorded = self.recorded_expression_type_for_expected(scope, value, value_ty, expected);
+        // Branches cast to an unrelated type join to their declared type, which the written
+        // value already has: their cast types alone would join to less.
         self.unnarrowed_reads
             .conditional_flow_types
             .get(&value)
             .copied()
+            .filter(|&flow| self.receiver_is_assignable(flow, expected))
             .unwrap_or(recorded)
     }
 

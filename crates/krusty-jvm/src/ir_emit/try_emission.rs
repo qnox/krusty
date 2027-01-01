@@ -12,7 +12,7 @@
 //! included (kotlinc's KT-31923 rule): the transfer has already left those `try`s, so a throw from
 //! the copy must not reach their catches either.
 
-use krusty::ir::{value_tails, IrExpr};
+use krusty::ir::{value_tails, ExprId, IrExpr, IrTypeOp};
 use krusty::jvm::classfile::{CodeBuilder, Label};
 use krusty::types::Ty;
 
@@ -387,6 +387,7 @@ impl Emitter<'_> {
                     self.ir.expr(tail),
                     IrExpr::InvokeFunction { ret, .. } if !matches!(*ret, Ty::Unit | Ty::Nothing)
                 ) || self.erased_reference_result(tail).is_some()
+                    || self.unboxes_erased_call_result(tail)
                     || self
                         .transformed_result(self.without_implicit_coercions(tail))
                         .is_some()
@@ -410,6 +411,20 @@ impl Emitter<'_> {
             return;
         }
         self.emit(branch, code);
+    }
+
+    /// Whether `tail` reads a generic call's erased reference slot as a scalar.
+    fn unboxes_erased_call_result(&self, tail: ExprId) -> bool {
+        matches!(
+            self.ir.expr(tail),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } if self.is_call_result_boundary(tail, *arg)
+                && self.ir.physical_type(*arg).is_some_and(|slot| ir_ty_to_jvm(&slot).is_reference())
+                && !ir_ty_to_jvm(&self.value_ty(tail)).is_reference()
+        )
     }
 
     /// Materialize a protected branch in the slot shared by the body and its handlers.

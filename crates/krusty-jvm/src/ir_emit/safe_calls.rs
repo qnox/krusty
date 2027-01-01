@@ -197,14 +197,26 @@ impl Emitter<'_> {
                         (when::keeps_discarded_value(true, ty).then_some(ty), false)
                     } else {
                         let scalar = self.discarded_safe_call_scalar_wrapper(*selector);
-                        let selector_to_unit = scalar.is_some()
-                            && self.lambda_body_scope.discards_unit_at(expression)
-                            && crate::line_numbers::realizes_inlined_call(
-                                self.ir,
-                                safe_call_selector_boundary(self.ir, *selector),
-                            );
+                        let inlined = crate::line_numbers::realizes_inlined_call(
+                            self.ir,
+                            safe_call_selector_boundary(self.ir, *selector),
+                        );
+                        // kotlinc joins an inlined `Unit` selector's value with the null path and
+                        // pops it after; `PopBackwardPropagation` drops the pair, except in a method
+                        // too large for its analysis.
+                        let selector_to_unit = inlined
+                            && (scalar.is_some()
+                                && self.lambda_body_scope.discards_unit_at(expression)
+                                || scalar.is_none()
+                                    && self.value_ty(*selector) == Ty::obj("kotlin/Unit"));
                         if selector_to_unit {
                             (Some(Ty::obj("kotlin/Unit")), true)
+                        } else if scalar.is_none() && inlined && !self.diverges(*selector) {
+                            // An inlined selector's reference value joins with the null path and is
+                            // popped after, which kotlinc's pop propagation moves back onto the
+                            // selector's last call, ahead of the inline frame's closing line.
+                            let ty = self.when_value_ty(expression);
+                            (when::keeps_discarded_value(true, ty).then_some(ty), false)
                         } else {
                             (scalar, false)
                         }

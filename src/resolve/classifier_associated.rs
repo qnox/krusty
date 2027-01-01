@@ -585,7 +585,7 @@ impl Checker<'_> {
                     }
                     self.report_val_reassignment(target_span);
                 }
-                let value_ty = self.expr_expected(scope, value, property.property.ty);
+                let value_ty = self.expr_declared(scope, value, property.property.ty);
                 let value_ty = self.recorded_expression_type_for_expected(
                     scope,
                     value,
