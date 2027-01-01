@@ -44,6 +44,7 @@ mod source_map_annotation;
 mod stack_maps;
 mod stack_widths;
 mod type_annotations;
+mod unnamed_labels;
 use type_annotations::write_annotation_attr;
 mod utf8_pool;
 mod version;
@@ -55,7 +56,7 @@ use descriptor_mentions::DescriptorMentionCache;
 
 pub use coroutine_markers::{markers_in, CoroutineMarker, MARKER_LEN};
 pub use coroutine_transform::{CoroutineOutcome, CoroutineRequest, TransformedCoroutine};
-pub use inner_classes::{InnerClassDetails, InnerClassResolver, InnerClassSpec};
+pub use inner_classes::{InnerClassDetails, InnerClassResolver, InnerClassSpec, LeadingRows};
 pub use {
     copied_class::CopyError,
     inner_classes::{DeclarationPaths, TableOrders},
@@ -2054,11 +2055,6 @@ pub struct CodeBuilder {
     /// kotlinc's `LineNumberMapper` state for this body (see [`line_numbers::LineNumberMapper`]).
     lines: line_numbers::LineNumberMapper,
     dead_line: line_numbers::DeadLine,
-    /// The entries of `exceptions` that belong to an inline body's own `try` blocks. kotlinc's
-    /// inliner sorts those, as a group, by handler pc and then start pc. Every other entry keeps
-    /// emission order (the inner handler of a nested `try` stays ahead of the outer one), also in
-    /// a method that expanded an inline body elsewhere.
-    inlined_exceptions: std::collections::BTreeSet<usize>,
     /// The offsets where kotlinc's closing `InlineMarker.afterInlineCall` of a loop stands. That call sits between the label bound at the end and the line number
     /// of the code that follows, so the line never describes an instruction a rewrite inserts
     /// right after the label.
@@ -2071,7 +2067,7 @@ pub struct CodeBuilder {
     /// The offsets right after a return an inlined body wrote into this code (see
     /// [`Self::mark_inlined_return`]).
     inlined_return_ends: Vec<usize>,
-    /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
+    /// Whether each open `beforeInlineCall` was emitted while
     /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
     inline_bracket_live: Vec<bool>,
 }
@@ -2108,7 +2104,6 @@ impl CodeBuilder {
             line_binds: std::collections::BTreeMap::new(),
             lines: Default::default(),
             dead_line: Default::default(),
-            inlined_exceptions: std::collections::BTreeSet::new(),
             marker_ends: Vec::new(),
             unnamed_labels: Vec::new(),
             inlined_return_ends: Vec::new(),
@@ -2120,13 +2115,6 @@ impl CodeBuilder {
     pub fn mark_marker_end(&mut self) {
         if !self.dead {
             self.marker_ends.push(self.bytes.len());
-        }
-    }
-
-    /// A label nothing names stands here (see [`Self::unnamed_labels`]).
-    pub fn mark_unnamed_label(&mut self) {
-        if !self.dead {
-            self.unnamed_labels.push(self.bytes.len());
         }
     }
 

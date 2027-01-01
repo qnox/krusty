@@ -46,10 +46,16 @@ pub(super) struct OperandLines {
     /// The receiver variable whose store the call line was just marked at: its initializer's own
     /// line is not marked again ahead of the store.
     pub(super) receiver_line_written: Option<ExprId>,
+    /// The expansion block whose opening `nop` was written ahead of its lambda parameter's store:
+    /// kotlinc opens the inlined body with it, and the parameter is stored inside the body.
+    pub(super) opening_nop_written: Option<ExprId>,
     /// Top-level implicit scalar-unboxing coercion (`coercion_expr`, `line_owner`, `line`) whose
     /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
     /// generic Boolean result before the jump).
     pub(super) pre_unbox_line: Option<(ExprId, ExprId, u32)>,
+    /// A value class's box whose consumer marks the boxed value's line once that value is evaluated,
+    /// ahead of the box (see [`Emitter::marking_boxed_operand`]).
+    pub(super) marked_box: Option<ExprId>,
     /// The operand of the coercion that narrows the initializer of a vararg's array temporary,
     /// when that operand is a bytecode-inlined call. kotlinc declares the temporary as a variable
     /// and marks its initializer's line again after the inlined body, before the narrowing cast.
@@ -58,6 +64,8 @@ pub(super) struct OperandLines {
     /// check that may wrap it (see [`Emitter::emit_null_assertion_check`]).
     pub(super) property_read_realizations:
         krusty::fx_hash::HashMap<ExprId, super::null_assertions::PropertyReadRealization>,
+    /// The lines of the values dropped while each local's initializer was evaluated.
+    pub(super) discarded_values: super::discarded_value_lines::DiscardedValueLines,
 }
 
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
@@ -307,6 +315,10 @@ impl Emitter<'_> {
     }
 
     pub(super) fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
+        if let Some(&(slot, ty)) = self.held_invoke_results.get(&e) {
+            crate::ir_emit::load(ty, slot, code);
+            return;
+        }
         if crate::line_numbers::is_in_place_expansion(self.ir, e) {
             self.mark_suspend_call_line(e, code);
         } else {
@@ -423,17 +435,6 @@ impl Emitter<'_> {
             code.mark_line(line);
         }
         line
-    }
-
-    /// Whether `expression` belongs to an inline body's copy, whose own `try` blocks kotlinc's
-    /// inliner sorts in the exception table.
-    pub(super) fn is_inlined_copy_expression(&self, expression: ExprId) -> bool {
-        self.ir.external_frame_lines.contains_key(&expression)
-            || self.ir.inline_synthetic_lines.contains(&expression)
-            || self
-                .ir
-                .inline_copy_provenance(expression)
-                .is_some_and(|provenance| provenance.iter().any(|frame| frame.call_line.is_some()))
     }
 
     /// The call line of the outermost same-module expansion `expression` was copied under.
