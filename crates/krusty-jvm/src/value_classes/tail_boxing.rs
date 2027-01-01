@@ -31,6 +31,13 @@ pub(super) fn box_tail(ir: &mut IrFile, id: ExprId, x: TypeName) {
                 box_tail(ir, r, x);
             }
         }
+        IrExpr::Try { .. } => {
+            let branches: Vec<ExprId> =
+                krusty::ir::selected_values(&ir.exprs[id as usize]).collect();
+            for branch in branches {
+                box_tail(ir, branch, x);
+            }
+        }
         IrExpr::Block { value: Some(v), .. } => {
             let v = *v;
             box_tail(ir, v, x);
@@ -242,6 +249,32 @@ fn reference_tail_carrier(ir: &IrFile, id: ExprId, target: TypeName) -> Option<T
     .then_some(carrier)
 }
 
+/// Return the callable scope of a lambda's body from under the empty block that eliding the body's
+/// conversion leaves around it. Closing that block would end the body's locals ahead of the lambda's
+/// return, which they cover.
+fn restore_body_scope(ir: &mut IrFile, body: ExprId) {
+    let returned = match &ir.exprs[body as usize] {
+        IrExpr::Block { stmts, value: None } => match stmts[..] {
+            [only] => only,
+            _ => return,
+        },
+        IrExpr::Return(Some(_)) => body,
+        _ => return,
+    };
+    let IrExpr::Return(Some(result)) = ir.exprs[returned as usize] else {
+        return;
+    };
+    if let IrExpr::Block {
+        stmts,
+        value: Some(scope),
+    } = &ir.exprs[result as usize]
+    {
+        if stmts.is_empty() && ir.callable_scopes.contains(scope) {
+            ir.exprs[returned as usize] = IrExpr::Return(Some(*scope));
+        }
+    }
+}
+
 pub(super) fn box_lambda_tail(
     ir: &mut IrFile,
     impl_fn: u32,
@@ -249,6 +282,7 @@ pub(super) fn box_lambda_tail(
     inputs: ReprInputs<'_>,
     fresh: &mut u32,
 ) {
+    restore_body_scope(ir, body);
     let orig_ret = inputs.rets[impl_fn as usize];
     if let Some(x) = orig_ret
         .non_null()
@@ -266,6 +300,36 @@ pub(super) fn box_lambda_tail(
     } else {
         super::result_tail_boxing::box_vc_tail(ir, body, inputs.under, inputs.rets, false);
     }
+}
+
+/// The `if` or `when` that `branch` yields, when every completing value of it is `x`'s carrier.
+fn merged_on_carrier(
+    ir: &IrFile,
+    branch: ExprId,
+    x: TypeName,
+    inputs: ReprInputs,
+) -> Option<ExprId> {
+    let mut value = branch;
+    while let IrExpr::Block {
+        value: Some(inner), ..
+    } = &ir.exprs[value as usize]
+    {
+        value = *inner;
+    }
+    if !matches!(ir.exprs[value as usize], IrExpr::When { .. }) {
+        return None;
+    }
+    let ctx = inputs.over(ir);
+    let mut tails = Vec::new();
+    krusty::ir::value_tails(&ir.exprs, value, &mut tails);
+    tails
+        .into_iter()
+        .all(|tail| {
+            ctx.types.never_completes(tail)
+                || (!ctx.operand_null_only(tail)
+                    && matches!(ctx.repr(tail), Repr::Unboxed(found) if found == x))
+        })
+        .then_some(value)
 }
 
 /// Box the tail of a NULLABLE value-class return `X?` (boxed descriptor `LX;`). Recurses `when`/block/
@@ -322,11 +386,19 @@ pub(super) fn box_nullable_vc_tail(
             body,
             catches,
             finally,
-            ..
+            result,
         } => {
-            box_nullable_vc_tail(ir, body, x, inputs, fresh, is_tail);
-            for c in &catches {
-                box_nullable_vc_tail(ir, c.body, x, inputs, fresh, is_tail);
+            // A `try` its checker typed as the box boxes its value in each branch, and a nested
+            // conditional there where it has merged, as kotlinc does.
+            let typed_as_box = is_tail && result.non_null().obj_internal() == Some(x);
+            for branch in std::iter::once(body).chain(catches.iter().map(|catch| catch.body)) {
+                let merged = typed_as_box
+                    .then(|| merged_on_carrier(ir, branch, x, inputs))
+                    .flatten();
+                box_nullable_vc_tail(ir, branch, x, inputs, fresh, is_tail && merged.is_none());
+                if let Some(conditional) = merged {
+                    box_wrap(ir, conditional, x);
+                }
             }
             if let Some(f) = finally {
                 box_nullable_vc_tail(ir, f, x, inputs, fresh, false);

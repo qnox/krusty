@@ -498,7 +498,7 @@ pub(super) fn emit_suspend_lambda_class(
     // A lambda class is local to the scope it was written in, unless an inline function's.
     let reflected = match lambda.deep_copy {
         true => Ok((Vec::new(), Vec::new())),
-        false => lambda_metadata(ir, lambda, &formatter),
+        false => lambda_metadata(ir, lambda, &formatter, opts.annotations_in_metadata),
     };
     let (d1, d2) = match reflected {
         Ok(metadata) => metadata,
@@ -523,6 +523,7 @@ fn lambda_metadata(
     ir: &IrFile,
     lambda: &SuspendLambdaClass,
     formatter: &JvmSignatureFormatter<'_>,
+    annotations_in_metadata: bool,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     let function_type = super::class_lambda_reflection::approximate_unpublished_type_parameters(
         lambda.function_type,
@@ -552,6 +553,9 @@ fn lambda_metadata(
     let anonymous_classifiers = krusty::metadata::local_classifiers::anonymous_names(ir);
     let approximate_intersection = |ty| formatter.declaration_approximation(ty);
     let classifier_application = |classifier| formatter.classifier_application(classifier);
+    let annotations = krusty::metadata::MetadataAnnotations::of_optional(
+        ir.function_annotations.get(&lambda.invoke_suspend),
+    );
     let (bytes, strings) = krusty::metadata::lambda_function::build(
         &krusty::metadata::lambda_function::LambdaFunction {
             function_name: krusty::metadata::lambda_function::function_name(lambda.form),
@@ -567,6 +571,8 @@ fn lambda_metadata(
             anonymous_classifiers: &anonymous_classifiers,
             intersection_approximation: &approximate_intersection,
             classifier_applications: &classifier_application,
+            annotations: &annotations,
+            annotations_in_metadata,
         },
     )?;
     Ok((
