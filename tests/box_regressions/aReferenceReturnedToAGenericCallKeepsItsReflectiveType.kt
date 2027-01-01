@@ -24,7 +24,10 @@ fun nested(): Int {
     return handler("abc")
 }
 
+fun viaRun(): (String) -> Int = run { ::length }
+
 fun box(): String {
-    val result = "${declared()}${nested()}${take(give { ::length })}${take(Counter(1).handler())}"
-    return if (result == "2345") "OK" else result
+    val result =
+        "${declared()}${nested()}${take(give { ::length })}${take(Counter(1).handler())}${viaRun()("a")}"
+    return if (result == "23451") "OK" else result
 }

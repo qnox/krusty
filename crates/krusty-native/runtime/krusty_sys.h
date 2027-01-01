@@ -227,6 +227,13 @@ static inline int64_t kt_os_monotonic_ns(void) {
     return (int64_t)now[0] * INT64_C(1000000000) + now[1];
 }
 
+/* CLOCK_REALTIME in nanoseconds since the Unix epoch. */
+static inline int64_t kt_os_realtime_ns(void) {
+    long now[2] = {0, 0};
+    kt_syscall(KT_SYS_CLOCK_GETTIME, 0 /* CLOCK_REALTIME */, (long)now, 0, 0, 0, 0);
+    return (int64_t)now[0] * INT64_C(1000000000) + now[1];
+}
+
 #else
 #error "krusty native: unsupported operating system"
 #endif
