@@ -215,7 +215,7 @@ fn merge_functions(
                 .source_receiver
                 .or(existing.callable.source_receiver);
             if let Some(generic) = &candidate.generic_sig {
-                existing.callable.generic_sig = Some(Box::new(generic.clone()));
+                existing.callable.generic_sig = Some(crate::shared::Shared::from(generic.clone()));
             }
         } else {
             primary.overloads.push(candidate);

@@ -319,69 +319,26 @@ fun box(): String {\n\
     return \"OK\"\n\
 }\n";
 
-/// A non-suspend callable view adapted to a suspend fun interface is stored as that view's
-/// `FunctionN`. `KProperty0` is `Function0`, and `Fn : (Token) -> Unit` is `Function1`; neither
-/// is checkcast to the suspend carrier `Function{n+1}`.
+/// A non-suspend callable view adapted to a suspend fun interface is stored as the view it
+/// already is: `KProperty0` and `Fn : (Token) -> Unit` reach their wrapper as they are, and
+/// neither is checkcast to the suspend carrier `Function{n+1}`.
 #[test]
 fn non_suspend_view_keeps_its_function_arity_under_a_suspend_sam() {
     let runtime_src = SUSPEND_VIEW_SRC
         .strip_prefix("package adapt\n")
         .expect("runtime fixture package prefix");
     common::expect_box_same_as_kotlinc(runtime_src, "SuspendSamViewBehavior");
-    let classes = common::expect_classes_with_stdlib(SUSPEND_VIEW_SRC, "SuspendSamView");
-    let facade = classes
-        .iter()
-        .find(|(name, _)| name == "adapt/SuspendSamViewKt")
-        .map(|(_, bytes)| bytes)
-        .expect("facade");
-    let work = common::scratch_dir().expect("scratch");
-    let path = work.join("SuspendSamViewKt.class");
-    std::fs::write(&path, facade).expect("write facade");
-    let text = common::javap(&["-p", "-c", &path.to_string_lossy()]).expect("javap");
-    let function_casts = |method: &str| {
-        let mut lines = text.lines().map(str::trim);
-        lines.find(|line| {
-            line.split('(')
-                .next()
-                .and_then(|head| head.split_whitespace().last())
-                == Some(method)
-        });
-        let mut casts = Vec::new();
-        for line in lines {
-            if line.contains('(') && line.ends_with(';') {
-                break;
-            }
-            if line.contains("checkcast") {
-                if let Some(class) = line.rsplit_once("// class ").map(|(_, class)| class) {
-                    if class.starts_with("kotlin/jvm/functions/Function") {
-                        casts.push(class.to_string());
-                    }
-                }
-            }
-        }
-        casts
-    };
-    assert_eq!(
-        function_casts("fromProperty"),
-        ["kotlin/jvm/functions/Function0"],
-        "a KProperty0 adapted as an argument is Function0"
-    );
-    assert_eq!(
-        function_casts("fromPropertyConstructor"),
-        ["kotlin/jvm/functions/Function0"],
-        "a KProperty0 passed to the SAM constructor is Function0"
-    );
-    assert_eq!(
-        function_casts("fromFun"),
-        ["kotlin/jvm/functions/Function1"],
-        "a non-suspend fun interface adapted to a suspend collector is Function1"
-    );
-    assert!(
-        function_casts("fromFunction").is_empty(),
-        "a non-suspend function value is already Function1: {:?}",
-        function_casts("fromFunction")
-    );
-    let _ = std::fs::remove_dir_all(work);
+    let facade = "adapt/SuspendSamViewKt";
+    let pair = common::ModuleClassPair::compile(&[("SuspendSamView.kt", SUSPEND_VIEW_SRC)], facade);
+    for method in [
+        "fromProperty",
+        "fromPropertyConstructor",
+        "fromFun",
+        "fromFunction",
+    ] {
+        let (kotlinc, krusty) = pair.method_code(facade, method);
+        assert_eq!(krusty, kotlinc, "{method}");
+    }
 }
 
 /// `Susp(::ok)` where both the reference and the fun interface are suspend. The adapter must
