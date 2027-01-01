@@ -288,6 +288,17 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 ret,
             ));
         }
+        if realization
+            .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_native_cpointer_raw_value)
+        {
+            let Some(receiver) =
+                exact_extension_operand(dispatch_receiver, args, extension_receiver_parameter)
+            else {
+                return Some(Err("a `getRawValue` with malformed operands".into()));
+            };
+            return Some(self.address_value_read(receiver, ret));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())
@@ -307,9 +318,10 @@ impl<'a> BodyLowering<'a, '_, '_> {
             dispatch_receiver,
             args,
             DeclaredOperands {
-                operation: super::super::dependency_intrinsics::declaration_operation(
+                operation: super::super::dependency_intrinsics::called_operation(
                     intrinsic,
                     realization.semantic_role,
+                    self.file.ir.reference,
                 ),
                 receiver: match realization.declaration_owner {
                     Some(krusty::types::SemanticCallableOwner::Classifier(owner)) => {
@@ -346,8 +358,12 @@ impl<'a> BodyLowering<'a, '_, '_> {
         let intrinsic = getter
             .compiler_intrinsic
             .or(getter.member_realization.compiler_intrinsic());
-        super::super::dependency_intrinsics::declaration_operation(intrinsic, getter.semantic_role)
-            .map(|_| getter)
+        super::super::dependency_intrinsics::called_operation(
+            intrinsic,
+            getter.semantic_role,
+            self.file.ir.reference,
+        )
+        .map(|_| getter)
     }
 
     pub(super) fn throwable_suppression_setter(
@@ -471,6 +487,19 @@ impl<'a> BodyLowering<'a, '_, '_> {
                         ));
                     }
                     self.list_storage_construction(plan, args)
+                }
+                DependencyOperation::IterableToList => {
+                    let iterable = match (receiver, args, extension_receiver_parameter) {
+                        (Some(iterable), [], None) => iterable,
+                        (None, [iterable], Some(0)) => *iterable,
+                        _ => return Some(Err("a malformed `Iterable.toList`".into())),
+                    };
+                    if !ret.is_reference() {
+                        return Some(Err(
+                            "an `Iterable.toList` with a non-reference result".into()
+                        ));
+                    }
+                    self.iterable_to_list(iterable)
                 }
                 DependencyOperation::StringPlus => {
                     let Some((left, right)) =
@@ -700,6 +729,23 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     }
                     self.runtime_call(symbol, &params, ret, &arguments)
                 })());
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::SteadyTime(unit)) => {
+                let (None, []) = (receiver, args) else {
+                    return Some(Err("a clock read with operands".into()));
+                };
+                let symbol = match unit {
+                    krusty::libraries::SteadyTimeUnit::Millis => "kt_steady_time_millis",
+                    krusty::libraries::SteadyTimeUnit::Micros => "kt_steady_time_micros",
+                    krusty::libraries::SteadyTimeUnit::Nanos => "kt_steady_time_nanos",
+                };
+                return Some(self.runtime_call(symbol, &[], ret, &[]));
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::WallClockNanos) => {
+                let (None, []) = (receiver, args) else {
+                    return Some(Err("a clock read with operands".into()));
+                };
+                return Some(self.runtime_call("kt_wall_clock_nanos", &[], ret, &[]));
             }
             Some(krusty::backend::BackendCompilerIntrinsic::StringRangeEquals) => {
                 let operands = match (receiver, args, extension_receiver_parameter) {
