@@ -63,7 +63,7 @@ pub(super) fn enum_classes(mapper: &Mapper<'_>, id: EnumId) -> Result<Vec<Class>
             )],
         })
         .collect();
-    class.annotations = vec![Annotation::experimental()];
+    class.annotations = mapper.experimental();
 
     let var_name = name.nested_child("Var");
     let mut var = Class::new(var_name, None);
@@ -117,10 +117,12 @@ pub(super) fn enum_aliases(mapper: &Mapper<'_>, id: EnumId) -> Option<Vec<TypeAl
         TypeAlias {
             name: format!("{name}Var"),
             underlying: pointed_of(&info, value),
+            annotations: mapper.experimental(),
         },
         TypeAlias {
             name: name.to_string(),
             underlying: base.value_type(),
+            annotations: mapper.experimental(),
         },
     ])
 }
@@ -144,6 +146,7 @@ pub(super) fn enum_constants(mapper: &Mapper<'_>, id: EnumId) -> Vec<Property> {
         .iter()
         .map(|enumerator| {
             constant_property(
+                mapper,
                 &enumerator.name,
                 ty.clone(),
                 constant(base, enumerator.value),
@@ -153,14 +156,19 @@ pub(super) fn enum_constants(mapper: &Mapper<'_>, id: EnumId) -> Vec<Property> {
 }
 
 /// A top-level `const val`.
-pub(super) fn constant_property(name: &str, ty: KotlinType, value: Value) -> Property {
+pub(super) fn constant_property(
+    mapper: &Mapper<'_>,
+    name: &str,
+    ty: KotlinType,
+    value: Value,
+) -> Property {
     Property {
         name: name.to_string(),
         flags: flags::CONST_VAL,
         ty,
         getter_flags: flags::DEFAULT_ACCESSOR,
         setter_flags: None,
-        annotations: vec![Annotation::experimental()],
+        annotations: mapper.experimental(),
         getter_annotations: Vec::new(),
         setter_annotations: Vec::new(),
         constant: Some(value),

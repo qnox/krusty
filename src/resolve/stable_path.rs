@@ -4,6 +4,8 @@ use super::scope::{PathRoot, PropertyPathStability};
 use super::{Checker, CheckerScope, NarrowPath, ReceiverFnValueOrigin, Span, Ty};
 use crate::libraries::PropertyReadStability;
 
+mod smart_cast_local_declaration;
+
 /// Bounded view of the checker facts needed to decide whether an access path can be read twice.
 pub(super) struct StablePathRead<'checker, 'source> {
     checker: &'checker Checker<'source>,

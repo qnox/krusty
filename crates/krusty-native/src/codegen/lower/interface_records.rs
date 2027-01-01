@@ -225,7 +225,7 @@ impl FileLowering<'_> {
         base: &str,
         class: ClassId,
         tables: (&[FuncId], &[FuncId]),
-    ) -> Result<(), Unsupported> {
+    ) -> Result<Vec<(Vec<u8>, FuncId)>, Unsupported> {
         let (vtable, itable) = tables;
         let mut implemented: Vec<(Vec<u8>, FuncId)> = Vec::new();
         for (identity, implementation) in self.dependency_implementations(class)? {
@@ -260,7 +260,8 @@ impl FileLowering<'_> {
             })?;
             implemented.push((identity, function));
         }
-        self.write_dependency_implementations(descriptor, base, &implemented)
+        self.write_dependency_implementations(descriptor, base, &implemented)?;
+        Ok(implemented)
     }
 
     /// Write, for the link, the record naming the function `descriptor`'s type implements each
@@ -434,6 +435,9 @@ impl FileLowering<'_> {
                 BridgeEntry::Slot(slot) => super::object_entries::BridgeTarget::Slot(slot),
                 BridgeEntry::Function(function) => {
                     super::object_entries::BridgeTarget::Function(function)
+                }
+                BridgeEntry::Interface(number) => {
+                    super::object_entries::BridgeTarget::Interface(number)
                 }
             },
             checks,
@@ -709,6 +713,28 @@ impl FileLowering<'_> {
                         implemented.push((identity, DependencyImplementation::Interface(number)));
                         continue;
                     }
+                }
+                // A body an interface of another file declares, under carriers or checks its
+                // interface table entry does not have: the bridge forwards to that entry.
+                if let (None, Some(number)) = (implementation_function, interface_number) {
+                    implemented.push((
+                        identity,
+                        DependencyImplementation::Bridge {
+                            target: BridgeEntry::Interface(number),
+                            declared: carried_signature(
+                                &edge.declared_parameters,
+                                edge.declared_result,
+                                edge.suspend,
+                            ),
+                            implemented: carried_signature(
+                                &edge.implementation_parameters,
+                                edge.implementation_result,
+                                edge.suspend,
+                            ),
+                            checks,
+                        },
+                    ));
+                    continue;
                 }
                 let function = implementation_function.ok_or_else(|| {
                     declined!(
