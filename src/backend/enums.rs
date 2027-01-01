@@ -64,7 +64,7 @@ mod uses;
 pub use uses::emitted_use_roots;
 
 use crate::fx_hash::HashMap;
-use crate::ir::{Callee, ClassId, FunId, IrClass, IrExpr, IrFile};
+use crate::ir::{Callee, ClassId, EnumInitializer, FunId, IrClass, IrExpr, IrFile};
 use crate::types::TypeName;
 
 pub use crate::ir::StaticMember;
@@ -77,6 +77,8 @@ struct Realized {
     /// Builds every constant, then `entries` under [`Contract::KotlinNative`], then the companion,
     /// when the enum is not built yet.
     initializer: FunId,
+    /// The static slot of the flag the initializer sets once the enum is built.
+    initialized_flag: u32,
     /// `values()`: a fresh array of the constants.
     values: FunId,
     /// `valueOf(name)`: the constant of that name, or the target's failure.
@@ -211,7 +213,13 @@ pub fn realize(
             "the platform declares no `kotlin.enums.enumEntries(Array)` to build `entries` by",
         )?;
         let enum_class = initializer::build(ir, class, contract, entries_list);
-        ir.enum_initializers.insert(class, enum_class.initializer);
+        ir.enum_initializers.insert(
+            class,
+            EnumInitializer {
+                function: enum_class.initializer,
+                initialized_flag: enum_class.initialized_flag,
+            },
+        );
         let classifier = ir.classes[class as usize].fq_name_id();
         for (member, entry) in [
             (StaticMember::Values, enum_class.values),

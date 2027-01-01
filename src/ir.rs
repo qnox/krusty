@@ -67,6 +67,8 @@ mod plugin_file_facts;
 pub use plugin_file_facts::PluginFileFacts;
 mod enums;
 mod fresh_values;
+mod parameter_flow;
+pub use parameter_flow::{is_dispatch_final, Escape, FunctionFlow, ParamFlow};
 mod host_imports;
 mod value_constructors;
 pub use host_imports::IrHostImport;
@@ -194,8 +196,8 @@ pub use bridges::{
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
 pub use callee::{
-    Callee, DependencySupportEntry, IrCallOperator, IrDelegatedForwarder, IrSuperCallKind,
-    IrVirtualTarget, ValueClassAdapter,
+    Callee, DependencySupportEntry, IrCallOperator, IrDelegatedForwarder, IrForwarderResults,
+    IrSuperCallKind, IrVirtualTarget, ValueClassAdapter,
 };
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
@@ -222,7 +224,7 @@ pub use expression_provenance::{
 pub use field_flags::IrfFlags;
 pub use fields::IrField;
 pub use function_scope::IrFunctionScope;
-pub use intrinsic::IrIntrinsic;
+pub use intrinsic::{IrIndexCheck, IrIntrinsic};
 pub use ktype_construction::{KTypeConstruction, ListFunction};
 pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
 pub(crate) use lifting_sequences::IrLiftingEntry;
@@ -2093,7 +2095,7 @@ pub struct IrFile {
     /// target's shared enum lowering ([`crate::backend::enums`]) has realized it as an ordinary
     /// function of this file. A target whose companion getter runs first calls it before building
     /// the companion, so touching the companion builds the constants first.
-    pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
+    pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, EnumInitializer>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
     /// JavaScript host implementations of checked source and dependency declarations.
@@ -3026,7 +3028,7 @@ mod checked_operation;
 pub use checked_operation::*;
 mod construction_entries;
 mod exported_entries;
-pub use exported_entries::RuntimeBinding;
+pub use exported_entries::{EnumInitializer, RuntimeBinding};
 mod function_parameters;
 mod value_class_constructions;
 pub use function_parameters::*;

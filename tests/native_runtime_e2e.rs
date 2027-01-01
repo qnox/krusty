@@ -944,6 +944,11 @@ fn threads_started_by_foreign_code_share_the_heap_through_collections() {
 }
 
 #[test]
+fn collections_stop_threads_that_run_in_unlocked_windows_and_keep_what_they_hold() {
+    run_driver_everywhere("unlocked_windows");
+}
+
+#[test]
 fn each_thread_keeps_its_own_exception_in_flight() {
     run_driver_everywhere("threads_keep_their_own_exception");
 }
@@ -2219,6 +2224,12 @@ fn unboxing_a_null_unsigned_records_a_null_pointer_exception_and_returns() {
 #[test]
 fn equal_callable_references_hash_on_the_wrapping_ring() {
     run_driver("reference_hash_code");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reading_a_per_thread_object_slot_makes_no_system_call() {
+    run_driver("thread_object_slot_no_syscall");
 }
 
 #[test]
