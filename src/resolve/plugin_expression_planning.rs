@@ -105,6 +105,11 @@ pub(super) fn plan_plugin_expressions(
                 generic_sig,
                 inline,
                 implementation,
+                declared_in_another_file:
+                    super::checked_declaration_references::resolved_call_declaration(call)
+                        .zip(annotation_inputs.resolved_index)
+                        .and_then(|(declaration, index)| index.declaration_anchor(declaration))
+                        .is_some_and(|anchor| anchor.source.raw() != checker.file_index),
                 type_arguments: checker
                     .selected_call_type_arguments(expression)
                     .map(|arguments| arguments.to_vec())

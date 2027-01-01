@@ -2463,6 +2463,51 @@ const NATIVE_RUNTIME_BUILD_DIRECTIVES: &str = "\
     cargo:rerun-if-env-changed=KRUSTY_RUNTIME_CC\n\
 ";
 
+fn collect_relative_files(root: &Path, relative: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(root.join(relative)).expect("read build-script watched directory") {
+        let entry = entry.expect("read build-script watched entry");
+        let child_relative = relative.join(entry.file_name());
+        if entry
+            .file_type()
+            .expect("read build-script entry type")
+            .is_dir()
+        {
+            collect_relative_files(root, &child_relative, files);
+        } else {
+            files.push(child_relative);
+        }
+    }
+}
+
+fn expected_build_script_directives() -> String {
+    let native_dir = native_crate_dir();
+    let mut files = vec![PathBuf::from("../../scripts/platform-libraries.sh")];
+    collect_relative_files(&native_dir, Path::new("src/cinterop"), &mut files);
+    let mut named: Vec<(String, PathBuf)> = files
+        .into_iter()
+        .map(|file| {
+            let name = file
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            (name, file)
+        })
+        .collect();
+    named.sort();
+    let mut directives = String::new();
+    for (_, file) in &named {
+        directives.push_str(&format!("cargo:rerun-if-changed={}\n", file.display()));
+    }
+    directives.push_str("cargo:rerun-if-changed=src/cinterop\n");
+    directives.push_str(&format!(
+        "cargo:rustc-env=KRUSTY_PLATFORM_GENERATOR={}\n",
+        krusty_native::GENERATOR
+    ));
+    directives.push_str(NATIVE_RUNTIME_BUILD_DIRECTIVES);
+    directives
+}
+
 fn compiled_build_script() -> PathBuf {
     static BUILD_SCRIPT: OnceLock<PathBuf> = OnceLock::new();
     BUILD_SCRIPT
@@ -2503,12 +2548,13 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
     let missing = scratch.join("compiler-that-does-not-exist");
 
     let output = run_build_script(&missing, &out_dir);
+    let directives = expected_build_script_directives();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stderr, b"");
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={0}\n\
+            "{directives}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={0}\n\
              cargo:warning=native runtime: compiler `{0}` was not found; no native target will be available. Install clang, or set KRUSTY_RUNTIME_CC.\n\
              cargo:rerun-if-env-changed=PATH\n",
             missing.display()
@@ -2543,6 +2589,7 @@ fn a_failing_runtime_compiler_fails_the_build() {
     fs::set_permissions(&compiler, permissions).expect("make failing compiler executable");
 
     let output = run_build_script(&compiler, &out_dir);
+    let directives = expected_build_script_directives();
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stderr).expect("build-script stderr is UTF-8"),
@@ -2555,7 +2602,7 @@ fn a_failing_runtime_compiler_fails_the_build() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
+            "{directives}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
             compiler.display()
         )
     );
@@ -2590,6 +2637,7 @@ fn a_runtime_compiler_that_emits_another_machines_code_fails_the_build() {
     fs::set_permissions(&compiler, permissions).expect("make wrong-machine compiler executable");
 
     let output = run_build_script(&compiler, &out_dir);
+    let directives = expected_build_script_directives();
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stderr).expect("build-script stderr is UTF-8"),
@@ -2602,7 +2650,7 @@ fn a_runtime_compiler_that_emits_another_machines_code_fails_the_build() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
+            "{directives}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
             compiler.display()
         )
     );
@@ -2649,6 +2697,7 @@ fn a_runtime_object_aligned_past_the_targets_page_fails_the_build() {
     fs::set_permissions(&compiler, permissions).expect("make over-aligned compiler executable");
 
     let output = run_build_script(&compiler, &out_dir);
+    let directives = expected_build_script_directives();
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stderr).expect("build-script stderr is UTF-8"),
@@ -2662,7 +2711,7 @@ fn a_runtime_object_aligned_past_the_targets_page_fails_the_build() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("build-script stdout is UTF-8"),
         format!(
-            "{NATIVE_RUNTIME_BUILD_DIRECTIVES}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
+            "{directives}cargo:rustc-env=KRUSTY_RUNTIME_COMPILER={}\n",
             compiler.display()
         )
     );

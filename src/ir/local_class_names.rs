@@ -131,6 +131,11 @@ pub fn push_declaration_tail(
     parents: &[EnclosingDeclaration],
 ) {
     for parent in parents {
+        // Property initializers and `init` blocks are not named declarations: kotlinc lifts a
+        // class written there to the class itself.
+        if *parent == EnclosingDeclaration::MemberInitializer {
+            continue;
+        }
         path.push('.');
         push_declaration_name(path, parent);
     }
@@ -185,9 +190,9 @@ pub fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclarati
             path.push('>');
         }
         EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
-        EnclosingDeclaration::InstanceInitializer | EnclosingDeclaration::MemberInitializer => {
-            path.push_str("<init>")
-        }
+        EnclosingDeclaration::InstanceInitializer
+        | EnclosingDeclaration::MemberInitializer
+        | EnclosingDeclaration::SecondaryConstructor => path.push_str("<init>"),
         EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
     }
 }
@@ -1699,6 +1704,9 @@ impl super::IrFile {
         for defaults in self.inherited_defaults.values_mut() {
             for default in defaults {
                 name(&mut default.declaring_interface, names);
+                if let Some(first) = &mut default.first_superinterface {
+                    name(first, names);
+                }
                 name(&mut default.dispatch_interface, names);
                 tys(&mut default.parameters, names);
                 default.result = ty(default.result, names);
