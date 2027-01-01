@@ -100,7 +100,11 @@ impl Checker<'_> {
                 .find(|function| self.receiver_is_assignable(*function, expected))
                 .unwrap_or(nominal)
         } else if !self.receiver_is_assignable(nominal, expected) {
-            if self.conditional_branches_admit_expected(expression, expected) {
+            if let Some(reflect) =
+                self.reflective_reference_for_expected(expression, nominal, expected)
+            {
+                reflect
+            } else if self.conditional_branches_admit_expected(expression, expected) {
                 expected
             } else {
                 self.flow_read_path(expression)
@@ -137,6 +141,19 @@ impl Checker<'_> {
         nominal: Ty,
         expected: Ty,
     ) -> Ty {
+        // A branch that is a reflective object the expectation already accepts stays one, unless
+        // a declaration fixes the conditional to that function type. A lambda result checked
+        // against a bound of its call's open result is not fixed by it.
+        if self.reflective_callable_references.contains(&expression)
+            && (self.lambda_returns.bounded_tails.contains(&expression)
+                || !self
+                    .expectation_frames
+                    .last()
+                    .is_some_and(|frame| frame.is_declared()))
+            && self.receiver_is_assignable(nominal, expected)
+        {
+            return nominal;
+        }
         self.recorded_expression_type_for_expected_with_numeric_class(
             scope, expression, nominal, expected, false,
         )

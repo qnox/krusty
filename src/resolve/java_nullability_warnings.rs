@@ -415,8 +415,13 @@ impl Checker<'_> {
         actual: Ty,
         expected: Ty,
     ) -> Option<Ty> {
-        let (TyKind::Fun(taken), TyKind::Fun(given)) =
-            (expected.non_null().kind(), actual.non_null().kind())
+        let given = if matches!(actual.non_null().kind(), TyKind::Fun(_)) {
+            actual.non_null()
+        } else {
+            self.selected_callable_reference_function_type(argument)?
+                .non_null()
+        };
+        let (TyKind::Fun(taken), TyKind::Fun(given)) = (expected.non_null().kind(), given.kind())
         else {
             return None;
         };
