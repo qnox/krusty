@@ -210,11 +210,11 @@ impl JvmLibraries {
             context_count: facts.context_count,
             contract: facts.contract,
             reified_type_parameter_ordinals,
-            generic_sig: Some(Box::new(signature.clone())),
+            generic_sig: Some(crate::shared::Shared::from(signature.clone())),
             declared_params: Some(params.clone().into_boxed_slice()),
-            signature: candidate.signature,
-            physical_name: (source_name != name).then(|| name.to_owned()),
-            reflection_name: Some(source_name.clone()),
+            signature: candidate.signature.map(Into::into),
+            physical_name: (source_name != name).then(|| name.to_owned().into()),
+            reflection_name: Some(source_name.clone().into()),
             ..LibraryCallable::library(
                 owner,
                 source_name,
@@ -224,7 +224,7 @@ impl JvmLibraries {
                 descriptor.to_owned(),
             )
         };
-        callable.physical_params = physical_params;
+        callable.physical_params = physical_params.into();
         InlineDependency::Found(callable)
     }
 }

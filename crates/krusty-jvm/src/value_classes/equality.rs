@@ -18,16 +18,21 @@
 //! value: one of another class is compared through `equals-impl`, boxed first when it is an unboxed
 //! value class. Two unsigned values of different classes compare their carriers with `areEqual`.
 //! A `null` literal keeps the member call.
+//!
+//! A generated member's property comparison is the same `==`, so it takes the same specialization:
+//! a data class's through this pass, a value class's where its `equals-impl` is built, since the
+//! pass does not visit a generated static.
 
 use super::{desc, erase, Repr, ReprCtx, Under};
 use krusty::ir::{
-    Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile, IrTypeOp, IrValueClassAnyMember,
+    Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile, IrIntrinsic, IrTypeOp, IrValueClassAnyMember,
     ValueClassAdapter,
 };
 use krusty::libraries::InlineKind;
 use krusty::types::{type_name, wk, Ty, TypeName};
 
-/// The specialized comparison chosen for one `==`/`!=` or `equals` call.
+/// The specialized comparison chosen for one `==`/`!=`, `equals` call, or generated property
+/// comparison.
 #[derive(Clone, Copy)]
 pub(super) struct Equality {
     value_class: TypeName,
@@ -37,6 +42,9 @@ pub(super) struct Equality {
     right: Operand,
     comparison: Comparison,
     negate: bool,
+    /// A null-checked operand that is already a variable read is copied to a temporary as well, as
+    /// kotlinc copies the operands of a value class's `equals-impl`.
+    copies_reads: bool,
 }
 
 /// What compares the two values once neither is null.
@@ -92,6 +100,15 @@ pub(super) fn specialize(ctx: &ReprCtx<'_>, id: ExprId) -> Option<Equality> {
         }
         _ => return None,
     };
+    specialize_operands(ctx, lhs, rhs, negate)
+}
+
+fn specialize_operands(
+    ctx: &ReprCtx<'_>,
+    lhs: ExprId,
+    rhs: ExprId,
+    negate: bool,
+) -> Option<Equality> {
     if is_null(ctx, lhs) || is_null(ctx, rhs) {
         return None;
     }
@@ -149,7 +166,77 @@ pub(super) fn specialize(ctx: &ReprCtx<'_>, id: ExprId) -> Option<Equality> {
         right,
         comparison,
         negate,
+        copies_reads: false,
     })
+}
+
+/// The comparison a value class's `equals-impl` makes of its property held in the locals `left` and
+/// `right`, when the property's type is itself a value class carried unboxed. Temporaries start at
+/// `fresh`.
+pub(super) fn unboxed_property_comparison(
+    ir: &mut IrFile,
+    under: &Under,
+    declared: Ty,
+    (left, right): (ExprId, ExprId),
+    mut fresh: u32,
+) -> Option<ExprId> {
+    let owner = declared.non_null().obj_internal()?;
+    let carrier = erase(under.get(&owner)?, under);
+    let nullable = declared.is_nullable();
+    if !nullable {
+        return Some(compare(
+            ir,
+            owner,
+            &carrier,
+            Comparison::SameClass,
+            left,
+            right,
+        ));
+    }
+    if super::nullable_is_boxed(owner, under) {
+        return None;
+    }
+    let operand = Operand {
+        nullable,
+        unboxed: true,
+        ty: Ty::nullable(carrier),
+        adaptation: Adaptation::None,
+    };
+    let comparison = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::Eq, left, right));
+    let equality = Equality {
+        value_class: owner,
+        lhs: left,
+        rhs: right,
+        left: operand,
+        right: operand,
+        comparison: Comparison::SameClass,
+        negate: false,
+        copies_reads: true,
+    };
+    realize(ir, comparison, equality, under, &mut fresh);
+    Some(comparison)
+}
+
+/// The specialization of the property comparison a generated `equals` makes at `id`.
+pub(super) fn specialize_generated_property(ctx: &ReprCtx<'_>, id: ExprId) -> Option<Equality> {
+    let (left, right) = generated_property_operands(&ctx.exprs[id as usize])?;
+    specialize_operands(ctx, left, right, false)
+}
+
+fn generated_property_operands(expression: &IrExpr) -> Option<(ExprId, ExprId)> {
+    let IrExpr::Call { callee, args, .. } = expression else {
+        return None;
+    };
+    match (&**callee, args.as_slice()) {
+        (
+            Callee::Intrinsic {
+                operation: IrIntrinsic::GeneratedPropertyEquals { .. },
+                ..
+            },
+            &[left, right],
+        ) => Some((left, right)),
+        _ => None,
+    }
 }
 
 /// An operand whose type is a non-null value class and that arrives as its box (`x as V`): unboxed
@@ -374,6 +461,7 @@ pub(super) fn specialize_call(ctx: &ReprCtx<'_>, call: EqualsCall) -> Option<Equ
         right,
         comparison,
         negate: false,
+        copies_reads: false,
     })
 }
 
@@ -393,6 +481,7 @@ pub(super) fn realize(
         right,
         comparison,
         negate,
+        copies_reads,
     } = equality;
     let carrier = under
         .get(&owner)
@@ -428,7 +517,7 @@ pub(super) fn realize(
     }
     let mut stmts = Vec::new();
     let mut hold = |ir: &mut IrFile, value: ExprId, ty: Ty| match ir.exprs[value as usize] {
-        IrExpr::GetValue(slot) => slot,
+        IrExpr::GetValue(slot) if !copies_reads => slot,
         _ => {
             let slot = *fresh;
             *fresh += 1;

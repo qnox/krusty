@@ -329,7 +329,7 @@ impl SignatureDescriptionBinder<'_, '_> {
                     CandidateSelection::Selected((function, params, ret)) => {
                         Some(SelectedDslCall {
                             owner: function.callable.owner,
-                            name: function.callable.name.clone(),
+                            name: function.callable.name.to_string(),
                             kind: function.kind,
                             context_parameters: function.context_count,
                             params: params.get(function.context_count..)?.to_vec(),

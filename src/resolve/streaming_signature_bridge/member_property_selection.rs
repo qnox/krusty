@@ -185,17 +185,10 @@ impl ProductionSignatureSemantics<'_> {
                 Box::new([]),
             ))
         });
-        if let Some(property) = selected.property.as_ref() {
-            if let Some(signature) =
-                self.demanded_member_signature(property.stable_declaration, demand)?
-            {
+        if let Some((declaration, owner)) = selected.result_declaration() {
+            if let Some(signature) = self.demanded_member_signature(Some(declaration), demand)? {
                 let result = self
-                    .apply_dispatch_owner(
-                        captured_receiver,
-                        property.owner,
-                        None,
-                        signature.result.get(),
-                    )
+                    .apply_dispatch_owner(captured_receiver, owner, None, signature.result.get())
                     .projection_read_ty();
                 return Self::resolved(captures.published_result(result))
                     .map(|result| Some(finish(&publication, result, signature.result_alias())));
