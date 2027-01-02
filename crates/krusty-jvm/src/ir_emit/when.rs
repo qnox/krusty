@@ -854,6 +854,16 @@ impl Emitter<'_> {
                     // type the consumer of the join asks for.
                     kept_box = true;
                     self.emit_consumed_operand(boxed, code)
+                } else if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(
+                    &result_ty,
+                )) && self.emit_erased_suspension_result(
+                    body,
+                    Ty::obj("java/lang/Object"),
+                    code,
+                ) {
+                    // A join that erases to `Object` takes a suspension point's result as it
+                    // is: kotlinc narrows it only for a consumer that needs a narrower type.
+                    Ty::obj("java/lang/Object")
                 } else if let Some(uncast) = uncast_smart_casts
                     .then(|| self.reference_slot_operand(body, ir_ty_to_jvm(&result_ty)))
                     .flatten()

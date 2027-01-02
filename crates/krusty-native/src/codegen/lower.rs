@@ -79,7 +79,6 @@ mod reified_templates;
 mod representation;
 mod safepoints;
 mod scalar_handover;
-pub(super) use scalar_handover::type_inline_locals;
 mod scope;
 mod static_c_function;
 mod statics;
@@ -361,6 +360,7 @@ pub fn lower_file(
         classifiers,
         callables,
         inert_singleton_bindings,
+        coerced_results: type_checks::coerced_results(ir),
         values: value_classes,
         slot_plan,
         module_facts,
@@ -542,6 +542,8 @@ struct FileLowering<'a> {
     callables: &'a krusty::backend::CheckedBackendCallables,
     /// Staged bound singleton accesses proven inert by the exact checked call and export effect.
     inert_singleton_bindings: krusty::fx_hash::HashSet<krusty::ir::ExprId>,
+    /// See [`type_checks::coerced_results`].
+    coerced_results: krusty::fx_hash::HashSet<krusty::ir::ExprId>,
     /// Which classifiers are value classes, and which occurrences travel unboxed.
     values: &'a krusty::backend::value_classes::ValueClassInventory,
     /// The module's dispatch numbering, which a call through a class of another file reads.
@@ -1415,14 +1417,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     fn statement(&mut self, id: u32) -> Result<(), Unsupported> {
         if self.lowering_depth == 0 {
-            self.declared_value_types
-                .extend(self.file.ir.declared_value_slot_types(id));
-            self.erased_value_types
-                .extend(self.file.ir.erased_inline_value_slot_types(id));
-            self.record_guarded_inline_primitive_slots(id);
+            self.record_root_slots(id);
         }
         self.lowering_depth += 1;
-        let result = self.statement_effect(id);
+        let result = self.statement_effect(self.discarded_producer(id));
         self.lowering_depth -= 1;
         result.map_err(|declined| declined.at(self.file.ir.node_origin(id)))
     }
@@ -1919,11 +1917,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// thought of one at a time.
     fn expression(&mut self, id: u32) -> Result<Option<Value>, Unsupported> {
         if self.lowering_depth == 0 {
-            self.declared_value_types
-                .extend(self.file.ir.declared_value_slot_types(id));
-            self.erased_value_types
-                .extend(self.file.ir.erased_inline_value_slot_types(id));
-            self.record_guarded_inline_primitive_slots(id);
+            self.record_root_slots(id);
         }
         self.lowering_depth += 1;
         let result = self.expression_value(id);

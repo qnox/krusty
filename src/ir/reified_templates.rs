@@ -114,18 +114,25 @@ impl IrFile {
         })
     }
 
-    /// Where `function` is declared: as a member of its class, or by the one lambda node that
-    /// creates it, written in a recorded scope. A function no class or lambda node owns is a
-    /// declaration of its own. A lambda implementation that an expansion's copied code creates,
-    /// or that more than one node creates, has no proven declaring scope.
+    /// Where `function` is declared: by the one lambda node that creates it, written in a
+    /// recorded scope, or else as a member of its class. A lambda implementation lifted into a
+    /// class is still declared where its literal is written. A function no class or lambda node
+    /// owns is a declaration of its own.
     fn declaring_scope(&self, function: FunId) -> DeclaringScope {
-        if let Some(class) = self
+        let member = self
             .classes
             .iter()
-            .position(|class| class.methods.contains(&function))
-        {
-            return DeclaringScope::Member(class as ClassId);
+            .position(|class| class.methods.contains(&function));
+        match (self.creating_scope(function), member) {
+            (DeclaringScope::LambdaNode(enclosure), _) => DeclaringScope::LambdaNode(enclosure),
+            (_, Some(class)) => DeclaringScope::Member(class as ClassId),
+            (created, None) => created,
         }
+    }
+
+    /// The scope the lambda nodes creating `function` record. A lambda implementation that an
+    /// expansion's copied code creates, or that more than one scope creates, has no proven one.
+    fn creating_scope(&self, function: FunId) -> DeclaringScope {
         let inline_bodies = self.lambda_inline_body_nodes();
         let nodes = self
             .exprs
@@ -314,6 +321,22 @@ mod tests {
         let (mut ir, lambda, node, _) = template();
         ir.mark_inline_copy(node);
         assert!(!ir.is_reified_template_operation(IrEnclosure::Function(lambda), parameter().ty()));
+    }
+
+    #[test]
+    fn a_lambda_lifted_into_a_class_is_the_template_of_the_member_that_writes_it() {
+        let (mut ir, lambda, node, _) = template();
+        let declaration = match ir.callable_reference_enclosures[&node] {
+            IrEnclosure::Function(declaration) => declaration,
+            other => panic!("the template writes its lambda in a function, not {other:?}"),
+        };
+        let mut owner = crate::plugins::synthetic_class("Owner");
+        owner.methods = vec![declaration, lambda];
+        ir.classes.push(owner);
+        let scope = IrEnclosure::Function(lambda);
+        assert!(ir.is_reified_template_operation(scope, parameter().ty()));
+        ir.mark_inline_copy(node);
+        assert!(!ir.is_reified_template_operation(scope, parameter().ty()));
     }
 
     #[test]

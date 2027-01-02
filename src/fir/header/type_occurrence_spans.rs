@@ -12,6 +12,9 @@ pub(super) struct TypeOccurrenceSpans {
     /// and the occurrence's span (`File::type_argument_list_spans`).
     argument_lists: HashMap<(SourceFileId, Span), Span>,
     segments: HashMap<SourceFileId, TypeSegmentSpans>,
+    /// The whole text of each type occurrence that writes more than its anchor, parentheses and
+    /// annotations included (`File::written_type_spans`).
+    written: HashMap<(SourceFileId, Span), Span>,
 }
 
 impl TypeOccurrenceSpans {
@@ -23,6 +26,11 @@ impl TypeOccurrenceSpans {
         );
         self.segments
             .insert(source, file.type_segment_spans.clone());
+        self.written.extend(
+            file.written_type_spans
+                .iter()
+                .map(|(anchor, full)| ((source, *anchor), *full)),
+        );
     }
 
     pub(super) fn argument_list(&self, source: SourceFileId, reference: Span) -> Option<Span> {
@@ -36,5 +44,13 @@ impl TypeOccurrenceSpans {
             .get(&source)
             .and_then(|segments| segments.segment(anchor, index))
             .unwrap_or(anchor)
+    }
+}
+
+impl super::HeaderSyntaxArena {
+    /// The whole text of the type anchored at `anchor`, as `File::written_type_span` answers.
+    pub(crate) fn written_type_span(&self, source: SourceFileId, anchor: Span) -> Span {
+        let written = self.type_occurrences.written.get(&(source, anchor));
+        written.copied().unwrap_or(anchor)
     }
 }

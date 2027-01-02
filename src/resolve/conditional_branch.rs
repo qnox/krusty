@@ -525,6 +525,9 @@ impl Checker<'_> {
         if let Some(signature) = self.unbound_call_result_signature(expression) {
             return Some(signature);
         }
+        if let Some(signature) = self.lambda_completed_result_signature(expression) {
+            return Some(signature);
+        }
         if self
             .file
             .call_type_args
@@ -635,13 +638,15 @@ impl Checker<'_> {
     /// unconstrained `D(1)`, or a symbolic `C<Comparable<T>>`), not a constraint supplied by source.
     pub(super) fn branch_result_is_open(&self, branch: ExprId) -> bool {
         let call = branch_value_expression(self.file, branch);
-        self.unbound_call_result_signature(call)
-            .is_some_and(|signature| {
-                signature.formals.iter().enumerate().any(|(index, formal)| {
-                    crate::types::ty_mentions_param(signature.ret, std::slice::from_ref(formal))
-                        && self.recorded_solution_is_absent(call, index, formal)
+        self.lambda_completed_result_signature(call).is_some()
+            || self
+                .unbound_call_result_signature(call)
+                .is_some_and(|signature| {
+                    signature.formals.iter().enumerate().any(|(index, formal)| {
+                        crate::types::ty_mentions_param(signature.ret, std::slice::from_ref(formal))
+                            && self.recorded_solution_is_absent(call, index, formal)
+                    })
                 })
-            })
     }
 
     /// The type each branch brings to a join. A smart cast to an unrelated type leaves the value

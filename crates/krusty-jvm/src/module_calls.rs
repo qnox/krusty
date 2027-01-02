@@ -819,6 +819,9 @@ pub(super) fn realize_default_calls(
                     &stub_boxed,
                 )
                 .ok_or(failure)?;
+                // The stub's operands are the declaration's parameters, omitted ones included, after
+                // the receiver it takes first.
+                let mut declared_parameters = provider.parameters.to_vec();
                 // A named object's `@JvmStatic` member has a static stub that takes no receiver.
                 let static_member =
                     super::ir_emit::jvm_static_members::module_singleton_static_owner(
@@ -836,13 +839,17 @@ pub(super) fn realize_default_calls(
                                 .then_some(receiver);
                     }
                     Some(receiver) => {
-                        params.insert(0, dispatch_receiver_ty.ok_or(failure)?);
+                        let receiver_ty = dispatch_receiver_ty.ok_or(failure)?;
+                        params.insert(0, receiver_ty);
+                        declared_parameters.insert(0, receiver_ty);
                         args.insert(0, receiver);
                         plan.insert(0, DefaultCallOperand::supplied(receiver));
                     }
                     None if dispatch_receiver_ty.is_some() => return Err(failure),
                     None => {}
                 }
+                ir.call_declared_params
+                    .insert(raw as ExprId, declared_parameters.into_boxed_slice());
                 Some((
                     IrExpr::Call {
                         callee: Box::new(Callee::CrossFile {
@@ -918,6 +925,9 @@ pub(super) fn realize_super_calls(
         ir.call_declared_params
             .entry(raw as ExprId)
             .or_insert_with(|| params.clone().into_boxed_slice());
+        // Its declared result likewise: a value class whose carrier is `Any` is told apart from a
+        // generic result only by that declaration.
+        ir.call_declared_ret.entry(raw as ExprId).or_insert(ret);
         // The current-module declaration a realized call keeps as its source. A dependency
         // declaration whose ordinary descriptor is not a legal nonvirtual entry (a legacy
         // interface body) names its holder: realize the selected declaration there, as a
@@ -1119,7 +1129,11 @@ pub(super) fn realize_super_calls(
                         ));
                     }
                 };
-                if decl_line != 0 {
+                // An accessor to a suspend member suspends with it: it takes the caller's
+                // continuation, hands it to the member and returns the member's answer as it is.
+                // Its signature is the declaration's, whatever this call substitutes into it.
+                let suspends = ir.suspend_calls.contains_key(&(raw as ExprId));
+                if decl_line != 0 && !suspends {
                     ir.mark_dispatch_line(invocation, decl_line);
                 }
                 if let Some(result) = boxed_result {
@@ -1131,7 +1145,7 @@ pub(super) fn realize_super_calls(
                 // The bridge forwards its own parameters, which are the declaration's.
                 ir.call_declared_params
                     .insert(invocation, params.clone().into_boxed_slice());
-                let body = if ret == krusty::types::Ty::Unit {
+                let body = if ret == krusty::types::Ty::Unit && !suspends {
                     let returned = ir.add_expr(IrExpr::Return(None));
                     ir.add_expr(IrExpr::Block {
                         stmts: vec![invocation, returned],
@@ -1139,6 +1153,10 @@ pub(super) fn realize_super_calls(
                     })
                 } else {
                     let returned = ir.add_expr(IrExpr::Return(Some(invocation)));
+                    // kotlinc's suspend accessor starts its line with the accessor itself.
+                    if decl_line != 0 && suspends {
+                        ir.set_statement_line(returned, decl_line);
+                    }
                     ir.add_expr(IrExpr::Block {
                         stmts: vec![returned],
                         value: None,
@@ -1159,6 +1177,10 @@ pub(super) fn realize_super_calls(
                 });
                 ir.classes[class].methods.push(function);
                 ir.synthetic_methods.insert(function);
+                if suspends {
+                    ir.suspend_funs.push(function);
+                    ir.suspend_calls.insert(invocation, ret);
+                }
                 ir.publish_generated_debug_member(
                     dispatch_owner,
                     krusty::ir::IrGeneratedFunctionPublication {
@@ -1171,6 +1193,16 @@ pub(super) fn realize_super_calls(
                 accessors.record(selected, function, invocation);
                 function
             };
+            // The call now passes the enclosing receiver ahead of the declaration's arguments, so
+            // its declared parameters are the accessor's.
+            let mut declared = ir
+                .call_declared_params
+                .remove(&(raw as ExprId))
+                .map(Vec::from)
+                .unwrap_or_default();
+            declared.insert(0, krusty::types::Ty::obj_name(dispatch_owner));
+            ir.call_declared_params
+                .insert(raw as ExprId, declared.into_boxed_slice());
             let mut bridge_call_arguments = Vec::with_capacity(args.len() + 1);
             bridge_call_arguments.push(
                 dispatch_receiver.ok_or(ModuleRealizationTarget::Classifier(dispatch_owner))?,
