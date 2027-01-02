@@ -39,7 +39,7 @@ mod generic_inference;
 pub(crate) use generic_inference::{reified_runtime_type, ReifiedDeclarations};
 mod builtin_overrides;
 pub(crate) use builtin_overrides::{
-    builtin_implementation_facts, represented_implementation_facts,
+    builtin_implementation_facts, class_member_overrides, represented_implementation_facts,
 };
 pub(crate) mod hierarchy_projection;
 mod indexed_convention_selection;

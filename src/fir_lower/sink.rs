@@ -325,7 +325,8 @@ impl<'a> CommonIrBodySink<'a> {
         defer_local_capture_owners: bool,
     ) -> Result<(), FirFileLoweringFailure> {
         self.ir
-            .record_external_builtin_implementations(bodies.builtin_implementations())
+            .external_member_facts
+            .merge(bodies.external_member_facts())
             .map_err(FirFileLoweringFailure::BuiltinImplementationConflict)?;
         // A retained body-local template whose exact owner is still deferred has no common-IR
         // callable yet; its first checked caller may materialize it through
@@ -779,7 +780,8 @@ impl<'a> CommonIrBodySink<'a> {
         bodies: &mut crate::fir::DefaultArgumentStore,
     ) -> Result<(), FirFileLoweringFailure> {
         self.ir
-            .record_external_builtin_implementations(bodies.builtin_implementations())
+            .external_member_facts
+            .merge(bodies.external_member_facts())
             .map_err(FirFileLoweringFailure::BuiltinImplementationConflict)?;
         let ready = bodies.take_for_source_matching(index, self.source, |_, body| {
             let declaration = DeclarationId::from_raw(body.owner().raw());
