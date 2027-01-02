@@ -4674,12 +4674,7 @@ impl<'a> Emitter<'a> {
         code: &mut CodeBuilder,
     ) {
         use krusty::jvm::inline::PropertyAccess;
-        let receiver_class = self
-            .ir
-            .member_dispatch
-            .classes
-            .get(&operation.expression)
-            .copied();
+        let receiver_class = self.dispatch_class(operation.expression);
         let stamped = self
             .ir
             .property_accessor_jvm_realizations

@@ -1117,8 +1117,8 @@ fn overrides_in_family(
             owners_share_intersection_component(
                 source,
                 parts,
-                implementation.callable.owner,
-                inherited.callable.owner,
+                function_declaration_owner(implementation),
+                function_declaration_owner(inherited),
             )
         })
         && function_override_input_slots_match(source, inherited, implementation)
@@ -1163,14 +1163,20 @@ pub(crate) fn function_declaration_identity(
         .unwrap_or_else(|| declaration_identity(declaration))
 }
 
+/// The semantic classifier declaring `declaration`, falling back to its physical owner when
+/// none was recorded.
+pub(super) fn function_declaration_owner(declaration: &FunctionInfo) -> TypeName {
+    match declaration.callable.declaration_owner {
+        Some(crate::types::SemanticCallableOwner::Classifier(owner)) => owner,
+        _ => declaration.callable.owner,
+    }
+}
+
 /// The exact semantic identity of one declaration in a member family: its declaring classifier,
 /// Kotlin name, and declared receiver, parameter and result types before use-site substitution.
 fn declaration_identity(declaration: &FunctionInfo) -> crate::types::OverriddenDeclaration {
     let callable = &declaration.callable;
-    let owner = match callable.declaration_owner {
-        Some(crate::types::SemanticCallableOwner::Classifier(owner)) => owner,
-        _ => callable.owner,
-    };
+    let owner = function_declaration_owner(declaration);
     let signature = declaration.generic_sig.as_ref();
     crate::types::OverriddenDeclaration {
         owner,
@@ -1399,7 +1405,7 @@ fn concrete_class_implements_abstract_interface(
 ) -> bool {
     let owner_is_interface = |function: &FunctionInfo| {
         source
-            .classifier(function.callable.owner)
+            .classifier(function_declaration_owner(function))
             .is_some_and(|owner| owner.is_interface())
     };
     !class_fn.flags.is_abstract
@@ -1408,8 +1414,8 @@ fn concrete_class_implements_abstract_interface(
         && owner_is_interface(iface_fn)
         && !resolution_subtype(
             source,
-            Ty::obj_name(iface_fn.callable.owner),
-            Ty::obj_name(class_fn.callable.owner),
+            Ty::obj_name(function_declaration_owner(iface_fn)),
+            Ty::obj_name(function_declaration_owner(class_fn)),
         )
 }
 
@@ -1473,11 +1479,13 @@ impl InheritedDeclarations {
         let same_rank_fake_override = candidate.receiver_rank == implementation.receiver_rank
             && (candidate.flags.is_abstract || implementation.flags.is_abstract);
         let owner_override = || {
-            implementation.callable.owner != candidate.callable.owner
+            let impl_owner = function_declaration_owner(implementation);
+            let candidate_owner = function_declaration_owner(candidate);
+            impl_owner != candidate_owner
                 && resolution_subtype(
                     source,
-                    Ty::obj_name(implementation.callable.owner),
-                    Ty::obj_name(candidate.callable.owner),
+                    Ty::obj_name(impl_owner),
+                    Ty::obj_name(candidate_owner),
                 )
         };
         (candidate.receiver_rank > implementation.receiver_rank
@@ -1540,12 +1548,14 @@ fn inherit_overridden_results(
             // slot or sibling interfaces joined into a downstream class's fake-override slot (which
             // may include current-module declarations or unrelated dependencies).
             .filter(|candidate| {
+                let impl_owner = function_declaration_owner(implementation);
+                let candidate_owner = function_declaration_owner(candidate);
                 candidate.flags.suspend
-                    && candidate.callable.owner != implementation.callable.owner
+                    && candidate_owner != impl_owner
                     && resolution_subtype(
                         source,
-                        Ty::obj_name(implementation.callable.owner),
-                        Ty::obj_name(candidate.callable.owner),
+                        Ty::obj_name(impl_owner),
+                        Ty::obj_name(candidate_owner),
                     )
             })
             .filter_map(|candidate| match candidate.callable.declared_ret {

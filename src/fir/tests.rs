@@ -1739,6 +1739,7 @@ fn persistent_source_map_owns_origins_without_owning_source_text() {
     assert_eq!(sources.get(file).unwrap().path.as_ref(), "src/Main.kt");
 }
 
+#[derive(Default)]
 struct RecordingBodySink {
     accepted: Vec<(BodyOwnerId, usize)>,
 }
@@ -1769,9 +1770,7 @@ fn body_dispatch_retains_only_semantically_inline_fir() {
         true,
     );
     let mut inline_bodies = InlineBodyStore::default();
-    let mut sink = RecordingBodySink {
-        accepted: Vec::new(),
-    };
+    let mut sink = RecordingBodySink::default();
 
     dispatch_checked_body(
         ordinary,
@@ -1810,22 +1809,12 @@ fn ordinary_fir_growth_does_not_change_persistent_frontend_memory() {
         let origin = sources.origins_mut().source(file, Span::new(0, 1));
         let mut body = FirBody::new(declaration.body_owner());
         for value in 0..expression_count {
-            let expression = body.add_expr(FirExpr {
-                origin,
-                ty: ResolvedTy::new(Ty::Int).unwrap(),
-                kind: FirExprKind::Constant(FirConstant::Int(value as i64)),
-            });
-            let statement = body.add_statement(FirStatement {
-                origin,
-                kind: FirStatementKind::Expression(expression),
-            });
-            body.push_root(statement);
+            let expression = add_int_const(&mut body, origin, value as i64);
+            add_expr_root(&mut body, origin, expression);
         }
         let transient_bytes = body.storage_payload_bytes();
         let mut inline_bodies = InlineBodyStore::default();
-        let mut sink = RecordingBodySink {
-            accepted: Vec::new(),
-        };
+        let mut sink = RecordingBodySink::default();
         dispatch_checked_body(
             callable,
             body_work(declaration),
@@ -1866,15 +1855,28 @@ fn inline_store_rejects_an_ordinary_resolved_callable() {
     InlineBodyStore::default().insert(callable, FirBody::new(declaration.body_owner()));
 }
 
+fn add_int_const(body: &mut FirBody, origin: OriginId, value: i64) -> FirExprId {
+    body.add_expr(FirExpr {
+        origin,
+        ty: ResolvedTy::new(Ty::Int).unwrap(),
+        kind: FirExprKind::Constant(FirConstant::Int(value)),
+    })
+}
+
+fn add_expr_root(body: &mut FirBody, origin: OriginId, expression: FirExprId) -> FirStatementId {
+    let statement = body.add_statement(FirStatement {
+        origin,
+        kind: FirStatementKind::Expression(expression),
+    });
+    body.push_root(statement);
+    statement
+}
+
 #[test]
 fn fir_nodes_can_only_embed_publishable_types_and_stable_targets() {
     let mut body = FirBody::new(BodyOwnerId::from_raw(1));
     let origin = OriginId::from_raw(2);
-    let value = body.add_expr(FirExpr {
-        origin,
-        ty: ResolvedTy::new(Ty::Int).unwrap(),
-        kind: FirExprKind::Constant(FirConstant::Int(1)),
-    });
+    let value = add_int_const(&mut body, origin, 1);
     let call = body.add_expr(FirExpr {
         origin,
         ty: ResolvedTy::new(Ty::String).unwrap(),
@@ -1893,11 +1895,7 @@ fn fir_nodes_can_only_embed_publishable_types_and_stable_targets() {
             fake_override_siblings: Box::new([]),
         }),
     });
-    let statement = body.add_statement(FirStatement {
-        origin,
-        kind: FirStatementKind::Expression(call),
-    });
-    body.push_root(statement);
+    let statement = add_expr_root(&mut body, origin, call);
 
     assert_eq!(body.expr(value).unwrap().ty.get(), Ty::Int);
     assert_eq!(body.expr(call).unwrap().ty.get(), Ty::String);

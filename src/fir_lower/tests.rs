@@ -314,6 +314,35 @@ fn sibling_member_properties_keep_checked_identities_until_backend_realization()
     assert!(ir.property_accessor_jvm_realizations.is_empty());
 }
 
+fn simple_call_root(
+    body: &mut FirBody,
+    origin: OriginId,
+    ty: Ty,
+    target: FirCallTarget,
+    parameter_types: &[Ty],
+    arguments: Box<[FirCallArgument]>,
+) {
+    let call = body.add_expr(FirExpr {
+        origin,
+        ty: resolved(ty),
+        kind: FirExprKind::Call(FirCall {
+            target,
+            dispatch_receiver: None,
+            extension_receiver: None,
+            parameter_types: parameter_types.iter().copied().map(resolved).collect(),
+            arguments,
+            substitutions: Box::new([]),
+            delegated_forwarder: None,
+            fake_override_siblings: Box::new([]),
+        }),
+    });
+    let statement = body.add_statement(FirStatement {
+        origin,
+        kind: FirStatementKind::Expression(call),
+    });
+    body.push_root(statement);
+}
+
 #[test]
 fn disabled_assertion_drops_its_unlowered_operand_graph() {
     let origin = OriginId::from_raw(0);
@@ -323,36 +352,25 @@ fn disabled_assertion_drops_its_unlowered_operand_graph() {
         ty: resolved(Ty::Boolean),
         kind: FirExprKind::Constant(FirConstant::Boolean(false)),
     });
-    let assertion = body.add_expr(FirExpr {
+    simple_call_root(
+        &mut body,
         origin,
-        ty: resolved(Ty::Unit),
-        kind: FirExprKind::Call(FirCall {
-            target: FirCallTarget::Intrinsic {
-                operation: FirIntrinsic::Assert {
-                    mode: crate::types::AssertionMode::AlwaysDisabled,
-                },
-                receiver: None,
-                parameters: Box::new([resolved(Ty::Boolean)]),
-                result: resolved(Ty::Unit),
+        Ty::Unit,
+        FirCallTarget::Intrinsic {
+            operation: FirIntrinsic::Assert {
+                mode: crate::types::AssertionMode::AlwaysDisabled,
             },
-            dispatch_receiver: None,
-            extension_receiver: None,
-            parameter_types: Box::new([resolved(Ty::Boolean)]),
-            arguments: Box::new([FirCallArgument::Expression {
-                parameter: 0,
-                value: condition,
-                conversion: None,
-            }]),
-            substitutions: Box::new([]),
-            delegated_forwarder: None,
-            fake_override_siblings: Box::new([]),
-        }),
-    });
-    let root = body.add_statement(FirStatement {
-        origin,
-        kind: FirStatementKind::Expression(assertion),
-    });
-    body.push_root(root);
+            receiver: None,
+            parameters: Box::new([resolved(Ty::Boolean)]),
+            result: resolved(Ty::Unit),
+        },
+        &[Ty::Boolean],
+        Box::new([FirCallArgument::Expression {
+            parameter: 0,
+            value: condition,
+            conversion: None,
+        }]),
+    );
 
     let mut ir = IrFile::default();
     let lowered = lower_body(body, &ResolvedModuleIndex::default(), &mut ir).unwrap();
@@ -512,48 +530,33 @@ fn checked_call_keeps_stable_target_and_final_argument_mapping() {
         ty: resolved(Ty::Int),
         kind: FirExprKind::Constant(FirConstant::Int(8)),
     });
-    let call = body.add_expr(FirExpr {
+    simple_call_root(
+        &mut body,
         origin,
-        ty: resolved(Ty::Long),
-        kind: FirExprKind::Call(FirCall {
-            target: callable.into(),
-            dispatch_receiver: None,
-            extension_receiver: None,
-            parameter_types: Box::new([
-                resolved(Ty::Int),
-                resolved(Ty::String),
-                resolved(array_ty),
-            ]),
-            arguments: Box::new([
-                FirCallArgument::Expression {
-                    parameter: 0,
-                    value,
+        Ty::Long,
+        callable.into(),
+        &[Ty::Int, Ty::String, array_ty],
+        Box::new([
+            FirCallArgument::Expression {
+                parameter: 0,
+                value,
+                conversion: None,
+            },
+            FirCallArgument::Default {
+                parameter: 1,
+                origin,
+            },
+            FirCallArgument::Vararg {
+                parameter: 2,
+                origin,
+                elements: Box::new([FirVarargElement {
+                    value: vararg_value,
+                    spread: false,
                     conversion: None,
-                },
-                FirCallArgument::Default {
-                    parameter: 1,
-                    origin,
-                },
-                FirCallArgument::Vararg {
-                    parameter: 2,
-                    origin,
-                    elements: Box::new([FirVarargElement {
-                        value: vararg_value,
-                        spread: false,
-                        conversion: None,
-                    }]),
-                },
-            ]),
-            substitutions: Box::new([]),
-            delegated_forwarder: None,
-            fake_override_siblings: Box::new([]),
-        }),
-    });
-    let statement = body.add_statement(FirStatement {
-        origin,
-        kind: FirStatementKind::Expression(call),
-    });
-    body.push_root(statement);
+                }]),
+            },
+        ]),
+    );
 
     let mut ir = IrFile::default();
     let lowered = lower_body(body, &index, &mut ir).unwrap();
@@ -596,56 +599,45 @@ fn external_default_call_keeps_only_supplied_common_operands() {
         ty: resolved(Ty::String),
         kind: FirExprKind::Constant(FirConstant::String("K".into())),
     });
-    let call = body.add_expr(FirExpr {
+    simple_call_root(
+        &mut body,
         origin,
-        ty: resolved(Ty::String),
-        kind: FirExprKind::Call(FirCall {
-            target: FirCallTarget::External {
-                declaration,
-                singleton_dispatch: None,
-                default_provider: None,
-                receiver: None,
-                declared_receiver: None,
-                declaring_receiver: None,
-                parameters: Box::new([resolved(Ty::Int), resolved(Ty::String)]),
-                declared_parameters: None,
-                inline_modifiers: Box::new([]),
-                result: resolved(Ty::String),
-                declared_result: None,
-                overridden_results: Box::new([]),
-                suspend: false,
-                inline: crate::libraries::InlineKind::None,
-                inline_plan: None,
-                extension_receiver_parameter: None,
-                semantic_role: None,
-                intrinsic_const: false,
-                numeric_unary: None,
-                overridden_declarations: Box::new([]),
+        Ty::String,
+        FirCallTarget::External {
+            declaration,
+            singleton_dispatch: None,
+            default_provider: None,
+            receiver: None,
+            declared_receiver: None,
+            declaring_receiver: None,
+            parameters: Box::new([resolved(Ty::Int), resolved(Ty::String)]),
+            declared_parameters: None,
+            inline_modifiers: Box::new([]),
+            result: resolved(Ty::String),
+            declared_result: None,
+            overridden_results: Box::new([]),
+            suspend: false,
+            inline: crate::libraries::InlineKind::None,
+            inline_plan: None,
+            extension_receiver_parameter: None,
+            semantic_role: None,
+            intrinsic_const: false,
+            numeric_unary: None,
+            overridden_declarations: Box::new([]),
+        },
+        &[Ty::Int, Ty::String],
+        Box::new([
+            FirCallArgument::Default {
+                parameter: 0,
+                origin,
             },
-            dispatch_receiver: None,
-            extension_receiver: None,
-            parameter_types: Box::new([resolved(Ty::Int), resolved(Ty::String)]),
-            arguments: Box::new([
-                FirCallArgument::Default {
-                    parameter: 0,
-                    origin,
-                },
-                FirCallArgument::Expression {
-                    parameter: 1,
-                    value: supplied,
-                    conversion: None,
-                },
-            ]),
-            substitutions: Box::new([]),
-            delegated_forwarder: None,
-            fake_override_siblings: Box::new([]),
-        }),
-    });
-    let statement = body.add_statement(FirStatement {
-        origin,
-        kind: FirStatementKind::Expression(call),
-    });
-    body.push_root(statement);
+            FirCallArgument::Expression {
+                parameter: 1,
+                value: supplied,
+                conversion: None,
+            },
+        ]),
+    );
 
     let mut ir = IrFile::default();
     let lowered = lower_body(body, &ResolvedModuleIndex::default(), &mut ir).unwrap();

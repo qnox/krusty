@@ -1,8 +1,8 @@
 //! Covariant-return override collapsing and unrelated fake-override sibling tracking.
 
 use super::{
-    concrete_class_implements_abstract_interface, function_input_shapes_match,
-    function_result_refines, overrides_through_declared_inputs,
+    concrete_class_implements_abstract_interface, function_declaration_owner,
+    function_input_shapes_match, function_result_refines, overrides_through_declared_inputs,
     owners_share_intersection_component, resolution_subtype, side_by_side_result_order,
     FunctionInfo, FunctionSet, SymbolSource, Ty,
 };
@@ -62,18 +62,20 @@ pub(super) fn retain_covariant_inherited_overrides(
                 std::cell::LazyCell::new(|| function_result_refines(source, &candidate, existing));
             let existing_result_refines_candidate =
                 std::cell::LazyCell::new(|| function_result_refines(source, existing, &candidate));
+            let candidate_owner = function_declaration_owner(&candidate);
+            let existing_owner = function_declaration_owner(existing);
             let unrelated_owners = || {
                 intersection_parts.is_none()
-                    && candidate.callable.owner != existing.callable.owner
+                    && candidate_owner != existing_owner
                     && !resolution_subtype(
                         source,
-                        Ty::obj_name(candidate.callable.owner),
-                        Ty::obj_name(existing.callable.owner),
+                        Ty::obj_name(candidate_owner),
+                        Ty::obj_name(existing_owner),
                     )
                     && !resolution_subtype(
                         source,
-                        Ty::obj_name(existing.callable.owner),
-                        Ty::obj_name(candidate.callable.owner),
+                        Ty::obj_name(existing_owner),
+                        Ty::obj_name(candidate_owner),
                     )
             };
             match side_by_side_result_order(source, &candidate, existing) {
@@ -116,12 +118,14 @@ pub(super) fn retain_covariant_inherited_overrides(
             // and owner rules below then let it shadow that declaration.
             let declared_input_override =
                 |inherited: &FunctionInfo, implementation: &FunctionInfo| {
-                    implementation.callable.owner != inherited.callable.owner
+                    let impl_owner = function_declaration_owner(implementation);
+                    let inherited_owner = function_declaration_owner(inherited);
+                    impl_owner != inherited_owner
                         && implementation.override_inputs.is_some()
                         && resolution_subtype(
                             source,
-                            Ty::obj_name(implementation.callable.owner),
-                            Ty::obj_name(inherited.callable.owner),
+                            Ty::obj_name(impl_owner),
+                            Ty::obj_name(inherited_owner),
                         )
                         && overrides_through_declared_inputs(source, inherited, implementation)
                 };
@@ -133,22 +137,22 @@ pub(super) fn retain_covariant_inherited_overrides(
             }
             let candidate_is_subtype = *candidate_result_refines_existing;
             let existing_is_subtype = *existing_result_refines_candidate;
-            let candidate_owner_overrides = candidate.callable.owner != existing.callable.owner
+            let candidate_owner_overrides = candidate_owner != existing_owner
                 && resolution_subtype(
                     source,
-                    Ty::obj_name(candidate.callable.owner),
-                    Ty::obj_name(existing.callable.owner),
+                    Ty::obj_name(candidate_owner),
+                    Ty::obj_name(existing_owner),
                 );
-            let existing_owner_overrides = candidate.callable.owner != existing.callable.owner
+            let existing_owner_overrides = candidate_owner != existing_owner
                 && resolution_subtype(
                     source,
-                    Ty::obj_name(existing.callable.owner),
-                    Ty::obj_name(candidate.callable.owner),
+                    Ty::obj_name(existing_owner),
+                    Ty::obj_name(candidate_owner),
                 );
             let unrelated_fake_override = intersection_parts.is_none()
                 && !candidate_owner_overrides
                 && !existing_owner_overrides
-                && candidate.callable.owner != existing.callable.owner;
+                && candidate_owner != existing_owner;
             // A nearer declaration reached by the same breadth-first receiver walk is an override
             // slot even while an active local classifier has no provider-published owner edge yet.
             // Unrelated direct supertypes remain at the same rank and still require the ordinary
@@ -157,12 +161,7 @@ pub(super) fn retain_covariant_inherited_overrides(
             // components are peers: a direct member of a later component is not an override of
             // a member the earlier component inherits.
             let rank_is_override = intersection_parts.is_none_or(|parts| {
-                owners_share_intersection_component(
-                    source,
-                    parts,
-                    candidate.callable.owner,
-                    existing.callable.owner,
-                )
+                owners_share_intersection_component(source, parts, candidate_owner, existing_owner)
             });
             let candidate_rank_overrides =
                 rank_is_override && candidate.receiver_rank < existing.receiver_rank;
@@ -185,8 +184,7 @@ pub(super) fn retain_covariant_inherited_overrides(
                 && candidate.flags.is_abstract
                 && existing.flags.is_abstract
                 && existing.receiver_rank == candidate.receiver_rank
-                && intersection_parts
-                    .is_none_or(|_| candidate.callable.owner == existing.callable.owner);
+                && intersection_parts.is_none_or(|_| candidate_owner == existing_owner);
             if candidate_implements_abstract
                 || (candidate_is_subtype
                     && (candidate_owner_overrides
