@@ -9028,14 +9028,13 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let mut inapplicable_candidates = rejected_member_candidates;
-                // This is the constraint-collection visit of a postponed builder call. The
-                // enclosing invocation rechecks the lambda after solving its variables; member
-                // applicability is only final during that concrete visit.
-                if self.postponed_call_mentions(rt)
-                    || arg_tys
-                        .iter()
-                        .any(|argument| self.postponed_call_mentions(*argument))
-                {
+                if self.defer_postponed_receiver_call_error(
+                    rt,
+                    &arg_tys,
+                    call,
+                    &name,
+                    member_mapping_failure.is_some() || !inapplicable_candidates.is_empty(),
+                ) {
                     return Ty::Error;
                 }
                 if self.call_has_error_argument(args)
@@ -28163,7 +28162,7 @@ impl<'a> Checker<'a> {
                 *selected
             }
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                let reported = self.report_rejected_delegation(
+                let reported = self.report_rejected_secondary_delegation(
                     scope,
                     arguments,
                     &candidates,
@@ -29729,8 +29728,6 @@ impl<'a> Checker<'a> {
             // Member annotations see the classifier's own static rungs (nested classifiers and
             // its companion), which the class body scope below has not opened yet.
             self.check_classifier_member_declaration_annotations(scope, cl, current_owner);
-            // Compiler plugins' own class rules read the applications checked just above.
-            self.check_plugin_class_rules(scope, cl);
         }
         self.record_primary_constructor_parameter_declarations(scope, d, current_owner, cl);
         // A `data class`'s primary-constructor parameters must all be `val`/`var` (kotlinc:
@@ -30534,6 +30531,8 @@ impl<'a> Checker<'a> {
                 inherited_reified_type_parameters.contains(name)
             });
             self.publish_class_type_parameter_owner(scope, cl, current_owner);
+            // Compiler plugins' class rules; types they quote may name the class's parameters.
+            self.check_plugin_class_rules(scope, cl, current_owner);
             scope.declare_context_receivers(&class_context_receivers);
             let mut context_names = crate::fx_hash::HashSet::default();
             for receiver in &class_context_receivers {
@@ -34191,46 +34190,6 @@ impl<'a> Checker<'a> {
         self.libraries
             .reference_primitive(canonical)
             .unwrap_or_else(|| self.libraries.library_value_form(canonical))
-    }
-
-    /// Contextual scalar expected by an integer literal, following symbolic bounds until the first
-    /// semantic value type. A lexically fixed `T : Int` remains the expression's checked type when
-    /// the literal fits: every legal instantiation of a type variable bounded by a final scalar is
-    /// that scalar, while publishing the symbolic `T` preserves the selected generic value boundary
-    /// in checked FIR. Non-scalar bounds (`T : Number`) deliberately fall back to the ordinary
-    /// no-context literal type.
-    fn contextual_integer_literal_type(
-        &self,
-        expected: Option<Ty>,
-        literal_type: impl FnOnce(Option<Ty>) -> Ty,
-    ) -> Ty {
-        let Some(expected) = expected else {
-            return literal_type(None);
-        };
-        let symbolic = expected.non_null();
-        let mut bound = symbolic;
-        while let TyKind::TyParam(_, upper) | TyKind::Var(_, upper) = bound.kind() {
-            bound = upper.non_null();
-        }
-        let scalar = self.integer_literal_semantic_type(bound);
-        let concrete = literal_type(Some(scalar));
-        if symbolic.is_ty_param() && scalar.scalar_value_repr().is_some() && concrete == scalar {
-            symbolic
-        } else {
-            concrete
-        }
-    }
-
-    fn contextual_signed_integer_literal_type(&self, value: i64, expected: Option<Ty>) -> Ty {
-        self.contextual_integer_literal_type(expected, |expected| {
-            signed_literal_ty(value, expected)
-        })
-    }
-
-    fn contextual_unsigned_integer_literal_type(&self, value: i64, expected: Option<Ty>) -> Ty {
-        self.contextual_integer_literal_type(expected, |expected| {
-            unsigned_literal_ty(value, expected)
-        })
     }
 
     /// The [`CallArgKind`] for an already-checked argument — pure, no checking side effects.

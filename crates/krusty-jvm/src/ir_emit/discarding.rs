@@ -49,6 +49,32 @@ impl Emitter<'_> {
         )
     }
 
+    /// kotlinc splices a library inline function's body and then reads its result at the call's
+    /// type, so a generic result typed as a scalar is unboxed, inside the call's frame, even when
+    /// nothing consumes it.
+    pub(super) fn unbox_library_inline_result(
+        &mut self,
+        block: u32,
+        value: u32,
+        code: &mut CodeBuilder,
+    ) {
+        if code.is_dead() || !self.ir.external_inline_expansions.contains(&block) {
+            return;
+        }
+        let Some(result) = self
+            .ir
+            .logical_type(block)
+            .map(|logical| super::ir_ty_to_jvm(&logical))
+            .filter(|result| result.is_jvm_scalar())
+        else {
+            return;
+        };
+        let physical = self.value_ty(value);
+        if physical.is_reference() {
+            self.adapt_physical_operand_for(value, physical, result, code);
+        }
+    }
+
     /// Pop the `words` a discarded statement pushed, and remember the line it was dropped on.
     fn drop_pushed_value(&mut self, statement: u32, words: i32, code: &mut CodeBuilder) {
         if words > 0 {

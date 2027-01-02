@@ -423,7 +423,9 @@ pub struct IrCustomSerializerConstruction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IrCustomSerializerConstructorTarget {
-    Module(IrConstructorTarget),
+    /// A constructor of this module, with the declaration the checker selected: a construction in
+    /// another file than the class's is linked to its constructor entry by that declaration.
+    Module(IrConstructorTarget, crate::fir::DeclarationId),
     External(super::IrExternalConstructorTarget),
 }
 
