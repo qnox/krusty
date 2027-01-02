@@ -425,6 +425,7 @@ fn run_backend_passes_after_plugins(
             ir,
             classpath,
             classifiers,
+            classifiers.module(),
             &crate::internal_names::MangledMembers::plan(ir, module_name, facade),
         )?,
         abstract_overrides,
@@ -520,6 +521,7 @@ fn run_backend_passes_after_plugins(
     // reads that holder from the cell, so the two have to agree before either pass.
     crate::shared_captures::restore_erased_escaping_capture_holders(ir);
     let null_out_dead_spills = crate::runtime_capabilities::null_out_spilled_variable(classpath);
+    crate::suspend::cps_returns::return_erased_generic_unit_calls(ir, &facts.default_call_operands);
     crate::suspend::lambda_placement::record(ir, classpath, &facts.default_call_operands)
         .map_err(SkipReason::SuspendLambdaPlacement)?;
     if !crate::suspend::lower_suspend(
@@ -532,6 +534,7 @@ fn run_backend_passes_after_plugins(
             suspended_result_returns: &mut facts.suspended_result_returns,
             intrinsic_probe_continuations: &mut facts.intrinsic_probe_continuations,
             specialized_lambda_classes: &mut facts.specialized_suspend_lambda_classes,
+            super_accessors: &facts.super_accessors,
         },
         null_out_dead_spills,
     ) {
@@ -2747,6 +2750,7 @@ mod tests {
                 suspended_result_returns: &mut suspended_result_returns,
                 intrinsic_probe_continuations: &mut intrinsic_probe_continuations,
                 specialized_lambda_classes: &mut specialized_lambda_classes,
+                super_accessors: &crate::module_calls::SuperAccessors::default(),
             },
             true,
         ));

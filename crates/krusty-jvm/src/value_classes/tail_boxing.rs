@@ -302,6 +302,68 @@ pub(super) fn box_lambda_tail(
     }
 }
 
+/// Whether every branch that completes yields `x`'s carrier under a coercion to the carrier type, a
+/// construction or an unbox of `x`, so the merged value is that carrier. A branch that is itself
+/// such a `when` (a chained elvis) merges the same way.
+fn carrier_join(
+    ir: &IrFile,
+    inputs: ReprInputs<'_>,
+    branches: &[(Option<ExprId>, ExprId)],
+    x: TypeName,
+) -> bool {
+    carrier_join_coercions(ir, inputs, branches, x).is_some_and(|coerced| coerced)
+}
+
+/// `Some(whether a coercion to the carrier was seen)` when the branches merge on `x`'s carrier.
+fn carrier_join_coercions(
+    ir: &IrFile,
+    inputs: ReprInputs<'_>,
+    branches: &[(Option<ExprId>, ExprId)],
+    x: TypeName,
+) -> Option<bool> {
+    let types = inputs.over(ir).types;
+    let mut coerced = false;
+    for &(_, branch) in branches {
+        if types.never_completes(branch) {
+            continue;
+        }
+        let mut value = branch;
+        loop {
+            match &ir.exprs[value as usize] {
+                IrExpr::Block {
+                    value: Some(inner), ..
+                } => value = *inner,
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => {
+                    coerced = true;
+                    value = *arg;
+                }
+                _ => break,
+            }
+        }
+        if let IrExpr::When { branches, .. } = &ir.exprs[value as usize] {
+            coerced |= carrier_join_coercions(ir, inputs, branches, x)?;
+            continue;
+        }
+        let carried = is_unboxed_vc(&ir.exprs, value, x)
+            || matches!(
+                &ir.exprs[value as usize],
+                IrExpr::Call { callee, .. }
+                    if matches!(
+                        &**callee,
+                        Callee::ValueClassAdapter { adapter: ValueClassAdapter::Unbox, owner } if *owner == x
+                    )
+            );
+        if !carried {
+            return None;
+        }
+    }
+    Some(coerced)
+}
+
 /// The `if` or `when` that `branch` yields, when every completing value of it is `x`'s carrier.
 fn merged_on_carrier(
     ir: &IrFile,
@@ -351,6 +413,15 @@ pub(super) fn box_nullable_vc_tail(
         // Control flow whose branch RESULTS are tails (they inherit `is_tail`); a `when`/`if` CONDITION
         // is a plain sub-expression that may itself contain a `return` to box.
         IrExpr::When { branches, .. } => {
+            // Branches that all hand over `x`'s carrier, widened to it where the join erased, merge
+            // on the carrier: the join is boxed once, as kotlinc does, not each branch.
+            if is_tail && carrier_join(ir, inputs, &branches, x) {
+                // An explicit `return` inside the join still hands its own value over boxed: walk
+                // the join as a non-tail so only those returns box, then box the join's value.
+                box_nullable_vc_tail(ir, id, x, inputs, fresh, false);
+                box_wrap(ir, id, x);
+                return;
+            }
             for (cond, body) in branches {
                 if let Some(c) = cond {
                     box_nullable_vc_tail(ir, c, x, inputs, fresh, false);

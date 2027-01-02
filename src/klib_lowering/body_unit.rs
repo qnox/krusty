@@ -723,7 +723,8 @@ impl DependencyBodyUnit {
         callees: &KlibCalleeFacts<'_>,
     ) -> Result<(), crate::fir::ExternalCallableId> {
         self.ir
-            .record_external_builtin_implementations(callees.builtin_implementation_facts())
+            .external_member_facts
+            .merge_builtin_implementations(callees.builtin_implementation_facts())
     }
 
     /// Consume the closed dependency-body unit after its roots and all reachable callees have
@@ -2576,6 +2577,18 @@ impl<'s> Linker<'_, 's> {
         Ok(declared)
     }
 
+    /// Record the receiver a value class member's body reads as `this`, so a call of the member
+    /// finds it however the member is declared: with a body, as a host import or as a runtime entry.
+    fn record_value_receiver(
+        &mut self,
+        identity: &KlibDependencyCallable,
+        header: &super::function_lowering::FunctionHeader,
+    ) {
+        if let Some(receiver) = header.value_receiver() {
+            self.member_receivers.insert(identity.clone(), receiver);
+        }
+    }
+
     /// Declare `function` with `header` and queue its body.
     fn queue(
         &mut self,
@@ -2604,6 +2617,7 @@ impl<'s> Linker<'_, 's> {
                 )?;
             }
             self.functions.insert(identity.clone(), declared);
+            self.record_value_receiver(identity, &header);
             return Ok(declared);
         }
         // A function the runtime defines (`@GCUnsafeCall`) has no body to queue: the target
@@ -2615,6 +2629,7 @@ impl<'s> Linker<'_, 's> {
                 crate::ir::RuntimeBinding::Entry(symbol.to_owned()),
             );
             self.functions.insert(identity.clone(), declared);
+            self.record_value_receiver(identity, &header);
             if let Some(formals) = self.private_members.get_mut(identity) {
                 *formals = header.own_formals(function);
             }
