@@ -6478,6 +6478,7 @@ impl<'a> Checker<'a> {
             ResolvedConstructor::Source {
                 owner: class.internal_name(),
                 stable_declaration,
+                access: self.source_constructor_access(class, &selected.target, stable_declaration),
                 outer: None,
                 primary,
                 context_args: selected.context_args,
@@ -27014,14 +27015,7 @@ impl<'a> Checker<'a> {
             mut intersection_bindings,
             ..
         } = selected;
-        self.reject_non_public_api_from_public_inline(
-            call,
-            Self::is_public_api_for_inline_access(
-                selected.visibility,
-                &selected.callable.annotations,
-            ),
-            selected.flags.inline,
-        );
+        self.check_top_level_call_inline_access(call, &selected);
         self.note_private_inline_call(call, selected.stable_declaration, &selected.callable.params);
         let mut ret = selected.callable.ret;
         let expectations = self.source_generic_argument_expectations(

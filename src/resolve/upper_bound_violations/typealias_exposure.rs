@@ -13,7 +13,7 @@ use crate::types::Visibility;
 
 /// kotlinc's `EffectiveVisibility`, for the forms a classifier or alias can have.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EffectiveVisibility {
+pub(in crate::resolve) enum EffectiveVisibility {
     Public,
     /// `protected` in `container`.
     Protected(TypeName),
@@ -26,7 +26,7 @@ enum EffectiveVisibility {
 
 /// How permissive one effective visibility is relative to another.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Permissiveness {
+pub(in crate::resolve) enum Permissiveness {
     Less,
     Same,
     More,
@@ -35,7 +35,7 @@ enum Permissiveness {
 
 impl EffectiveVisibility {
     /// kotlinc's rendering of the visibility in a diagnostic.
-    fn name(self, container_name: &dyn Fn(TypeName) -> String) -> String {
+    pub(in crate::resolve) fn name(self, container_name: &dyn Fn(TypeName) -> String) -> String {
         match self {
             Self::Public => "public".to_string(),
             Self::Protected(container) => format!("protected (in {})", container_name(container)),
@@ -49,7 +49,7 @@ impl EffectiveVisibility {
     }
 
     /// `self` relative to `other`, where `is_subclass(a, b)` says class `a` derives from `b`.
-    fn relation(
+    pub(in crate::resolve) fn relation(
         self,
         other: Self,
         is_subclass: &dyn Fn(TypeName, TypeName) -> bool,
@@ -105,7 +105,11 @@ impl EffectiveVisibility {
     }
 
     /// The visibility of a member of this one that declares `inner`.
-    fn narrowed_by(self, inner: Self, is_subclass: &dyn Fn(TypeName, TypeName) -> bool) -> Self {
+    pub(in crate::resolve) fn narrowed_by(
+        self,
+        inner: Self,
+        is_subclass: &dyn Fn(TypeName, TypeName) -> bool,
+    ) -> Self {
         match inner.relation(self, is_subclass) {
             Permissiveness::Less | Permissiveness::Same => inner,
             Permissiveness::More => self,
@@ -123,7 +127,7 @@ impl EffectiveVisibility {
 impl Checker<'_> {
     /// The effective visibility a declaration of `access` has when it is declared in `container`
     /// (`None` at the top level of a file).
-    fn declared_visibility(
+    pub(in crate::resolve) fn declared_visibility(
         access: ClassifierAccess,
         container: Option<TypeName>,
     ) -> Option<EffectiveVisibility> {
@@ -139,7 +143,7 @@ impl Checker<'_> {
     }
 
     /// The classifier a declaration is nested in, from its recorded lexical ownership.
-    fn declaring_classifier(
+    pub(in crate::resolve) fn declaring_classifier(
         name: Option<&crate::types::ClassifierDeclarationName>,
     ) -> Option<TypeName> {
         match name? {
@@ -149,7 +153,7 @@ impl Checker<'_> {
     }
 
     /// The classifier's own declared name, as kotlinc renders it.
-    fn classifier_display_name(&self, classifier: TypeName) -> String {
+    pub(in crate::resolve) fn classifier_display_name(&self, classifier: TypeName) -> String {
         match self
             .resolver()
             .classifier(classifier)
@@ -162,7 +166,7 @@ impl Checker<'_> {
 
     /// The effective visibility of the classifier `classifier`: its own declared visibility narrowed
     /// by each enclosing classifier's.
-    fn classifier_effective_visibility(
+    pub(in crate::resolve) fn classifier_effective_visibility(
         &self,
         classifier: TypeName,
     ) -> Option<(EffectiveVisibility, TypeName)> {
@@ -182,6 +186,48 @@ impl Checker<'_> {
         Some((effective, introduced_by))
     }
 
+    /// The first classifier in `ty` (`argument` once below the outermost type), its arguments, or a
+    /// function type's components whose effective visibility is less permissive than, or unrelated
+    /// to, `target`.
+    fn exposed_classifier_at(
+        &self,
+        ty: Ty,
+        target: EffectiveVisibility,
+        argument: bool,
+    ) -> Option<(TypeName, TypeName, EffectiveVisibility, bool)> {
+        let is_subclass = |a, b| self.obj_name_is_subtype(a, b);
+        match ty.non_null().kind() {
+            TyKind::Obj(classifier, arguments) => {
+                if let Some((visibility, origin)) = self.classifier_effective_visibility(classifier)
+                {
+                    if matches!(
+                        visibility.relation(target, &is_subclass),
+                        Permissiveness::Less | Permissiveness::Unknown
+                    ) {
+                        return Some((classifier, origin, visibility, argument));
+                    }
+                }
+                arguments
+                    .as_slice()
+                    .iter()
+                    .find_map(|argument| self.exposed_classifier_at(*argument, target, true))
+            }
+            TyKind::InProjection(inner)
+            | TyKind::OutProjection(inner)
+            | TyKind::StarProjection(inner)
+            | TyKind::MutabilityFlexible(inner) => {
+                self.exposed_classifier_at(inner, target, argument)
+            }
+            TyKind::Fun(signature) => signature
+                .params
+                .iter()
+                .copied()
+                .chain(std::iter::once(signature.ret))
+                .find_map(|component| self.exposed_classifier_at(component, target, true)),
+            _ => None,
+        }
+    }
+
     /// The first classifier in `ty` (`argument` once below the outermost type), its arguments, or a function type's components whose
     /// effective visibility is less permissive than, or unrelated to, `alias`.
     fn exposed_classifier(
@@ -190,40 +236,25 @@ impl Checker<'_> {
         alias: EffectiveVisibility,
         argument: bool,
     ) -> Option<(String, EffectiveVisibility, bool, bool)> {
-        let is_subclass = |a, b| self.obj_name_is_subtype(a, b);
-        match ty.non_null().kind() {
-            TyKind::Obj(classifier, arguments) => {
-                if let Some((visibility, origin)) = self.classifier_effective_visibility(classifier)
-                {
-                    if matches!(
-                        visibility.relation(alias, &is_subclass),
-                        Permissiveness::Less | Permissiveness::Unknown
-                    ) {
-                        return Some((
-                            self.classifier_display_name(origin),
-                            visibility,
-                            argument,
-                            origin != classifier,
-                        ));
-                    }
-                }
-                arguments
-                    .as_slice()
-                    .iter()
-                    .find_map(|argument| self.exposed_classifier(*argument, alias, true))
-            }
-            TyKind::InProjection(inner)
-            | TyKind::OutProjection(inner)
-            | TyKind::StarProjection(inner)
-            | TyKind::MutabilityFlexible(inner) => self.exposed_classifier(inner, alias, argument),
-            TyKind::Fun(signature) => signature
-                .params
-                .iter()
-                .copied()
-                .chain(std::iter::once(signature.ret))
-                .find_map(|component| self.exposed_classifier(component, alias, true)),
-            _ => None,
-        }
+        let (classifier, origin, visibility, argument) =
+            self.exposed_classifier_at(ty, alias, argument)?;
+        Some((
+            self.classifier_display_name(origin),
+            visibility,
+            argument,
+            origin != classifier,
+        ))
+    }
+
+    /// The classifier identity in `ty` whose effective visibility is less permissive than, or
+    /// unrelated to, `target`, together with its effective visibility.
+    pub(in crate::resolve) fn exposed_classifier_identity(
+        &self,
+        ty: Ty,
+        target: EffectiveVisibility,
+    ) -> Option<(TypeName, EffectiveVisibility)> {
+        self.exposed_classifier_at(ty, target, false)
+            .map(|(_, origin, visibility, _)| (origin, visibility))
     }
 
     /// Check the typealias `identity`, at `name_span`, against its `expansion`.
