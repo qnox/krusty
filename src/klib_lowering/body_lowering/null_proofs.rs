@@ -171,9 +171,7 @@ impl BodyLowering<'_> {
         read: KlibIrExprId,
         mutable: bool,
     ) -> Option<NullProvenRead> {
-        if let Some(getter @ NullProvenRead::Getter { .. }) =
-            NullProvenRead::from_read(self.arena, read)
-        {
+        if let Some(getter @ NullProvenRead::Getter { .. }) = self.read_null_proof(read) {
             return self.stable_getter_proof(getter);
         }
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
@@ -293,7 +291,8 @@ impl BodyLowering<'_> {
             .is_some_and(|ty| !ty.is_nullable() && !Self::is_type_parameter(ty));
         // A read a null test already proved non-null stores a non-null value, as kotlinc types the
         // local the smart cast initializes.
-        let stored_proven = NullProvenRead::from_read(self.arena, stored)
+        let stored_proven = self
+            .read_null_proof(stored)
             .is_some_and(|proof| self.null_proven.contains(&proof));
         if !local.ty.is_nullable() || !(stored_non_null || stored_proven) {
             return Vec::new();

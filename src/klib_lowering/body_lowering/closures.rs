@@ -451,6 +451,7 @@ impl<'a> BodyLowering<'a> {
         lowering.enclosing_returns = enclosing_returns;
         lowering.proven_parameters = proven_parameters;
         lowering.null_proven = inherited;
+        lowering.lateinit_locals = self.lateinit_locals.clone();
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
         lowering.local_functions = self.local_functions.clone();

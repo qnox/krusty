@@ -35,37 +35,49 @@ pub(super) enum NullProvenRead {
         accessor: crate::metadata::klib_ir::KlibIrSymbol,
         receiver: crate::metadata::klib_ir::KlibIrSymbol,
     },
+    /// A read of a shared storage cell's element on `receiver`, in the `else` of a
+    /// compiler-generated `when` whose only other branch never returns when the same read is `null`.
+    Accessor {
+        callee: crate::metadata::klib_ir::KlibIrSymbol,
+        receiver: crate::metadata::klib_ir::KlibIrSymbol,
+    },
 }
 
-impl NullProvenRead {
-    /// The proof a `read` names, when it is a field read on a value or a read of a value.
-    pub(super) fn from_read(
-        arena: &crate::metadata::klib_ir::tree::KlibIrArena,
-        read: KlibIrExprId,
-    ) -> Option<Self> {
-        if let KlibIrExprKind::GetValue { symbol, .. } = &arena.expr(read).kind {
-            return Some(Self::Value(symbol.clone()));
+impl BodyLowering<'_> {
+    /// The proof `read` names, when it is a field read on a value, a property/shared-cell
+    /// accessor read on a value, or a read of a value.
+    pub(super) fn read_null_proof(&self, read: KlibIrExprId) -> Option<NullProvenRead> {
+        if let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind {
+            return Some(NullProvenRead::Value(symbol.clone()));
         }
         if let KlibIrExprKind::Call {
             access,
             super_qualifier: None,
-        } = &arena.expr(read).kind
+        } = &self.arena.expr(read).kind
         {
-            if access.origin.as_deref() != Some("GET_PROPERTY")
-                || access.symbol.kind != KlibIrSymbolKind::Function
+            let operands = super::calls::arguments(access);
+            let [Some(receiver)] = operands.as_slice() else {
+                return None;
+            };
+            let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(*receiver).kind else {
+                return None;
+            };
+            if access.symbol.kind != KlibIrSymbolKind::Function
                 || !matches!(access.symbol.signature, KlibIrSignature::Accessor(_))
                 || !access.type_arguments.is_empty()
             {
                 return None;
             }
-            let operands = super::calls::arguments(access);
-            let [Some(receiver)] = operands.as_slice() else {
+            if self.linker.reads_shared_storage(&access.symbol.signature) {
+                return Some(NullProvenRead::Accessor {
+                    callee: access.symbol.clone(),
+                    receiver: symbol.clone(),
+                });
+            }
+            if access.origin.as_deref() != Some("GET_PROPERTY") {
                 return None;
-            };
-            let KlibIrExprKind::GetValue { symbol, .. } = &arena.expr(*receiver).kind else {
-                return None;
-            };
-            return Some(Self::Getter {
+            }
+            return Some(NullProvenRead::Getter {
                 accessor: access.symbol.clone(),
                 receiver: symbol.clone(),
             });
@@ -75,17 +87,17 @@ impl NullProvenRead {
             super_qualifier: None,
             receiver: Some(receiver),
             ..
-        } = &arena.expr(read).kind
+        } = &self.arena.expr(read).kind
         else {
             return None;
         };
         let KlibIrExprKind::GetValue {
             symbol: receiver, ..
-        } = &arena.expr(*receiver).kind
+        } = &self.arena.expr(*receiver).kind
         else {
             return None;
         };
-        Some(Self::Field {
+        Some(NullProvenRead::Field {
             field: symbol.clone(),
             receiver: receiver.clone(),
         })
@@ -305,8 +317,13 @@ impl BodyLowering<'_> {
     }
 
     /// The `null` proof the first of a compiler-generated `when`'s two branches gives its `else`:
-    /// `when { read == null -> …; else -> … }` over a field read on a value.
-    pub(super) fn generated_null_test(&self, condition: KlibIrExprId) -> Option<NullProvenRead> {
+    /// `when { read == null -> …; else -> … }` over a field read on a value, or over a shared
+    /// storage cell's element read when the `null` branch never returns.
+    pub(super) fn generated_null_test(
+        &self,
+        condition: KlibIrExprId,
+        lowered_result: ExprId,
+    ) -> Option<NullProvenRead> {
         let (read, null) = self.elvis_null_test(condition).ok()?;
         if !matches!(
             self.arena.expr(null).kind,
@@ -314,15 +331,20 @@ impl BodyLowering<'_> {
         ) {
             return None;
         }
-        match NullProvenRead::from_read(self.arena, read) {
+        match self.read_null_proof(read) {
             proof @ Some(NullProvenRead::Field { .. }) => proof,
+            proof @ Some(NullProvenRead::Accessor { .. })
+                if self.lowered_type(lowered_result) == Ty::Nothing =>
+            {
+                proof
+            }
             _ => None,
         }
     }
 
     /// Whether `read` is a read the enclosing control flow proves non-null.
     pub(super) fn is_null_proven_read(&self, read: KlibIrExprId) -> bool {
-        NullProvenRead::from_read(self.arena, read)
+        self.read_null_proof(read)
             .is_some_and(|proof| self.null_proven.contains(&proof))
     }
 
@@ -342,10 +364,17 @@ impl BodyLowering<'_> {
         if let Some(cast) = self.null_proven_receiver(read, expected)? {
             return Ok(Some(cast));
         }
-        let Some(proof) = NullProvenRead::from_read(self.arena, read) else {
+        let Some(proof) = self.read_null_proof(read) else {
             return Ok(None);
         };
-        let proven = self.null_proven.contains(&proof)
+        // kotlinc guards every read of a `lateinit` local with an explicit null check that throws, so
+        // the value it yields is non-null whatever nullable type the KLIB serializes for it.
+        let lateinit = matches!(
+            &proof,
+            NullProvenRead::Value(symbol) if self.lateinit_locals.contains(symbol)
+        );
+        let proven = lateinit
+            || self.null_proven.contains(&proof)
             || matches!(
                 &proof,
                 NullProvenRead::Value(symbol)
