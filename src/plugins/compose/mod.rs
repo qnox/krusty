@@ -27,6 +27,7 @@ mod applier_targets;
 mod branch_groups;
 mod class_stability;
 mod durable_keys;
+mod expression_types;
 mod options;
 mod restart_groups;
 mod runtime;
@@ -94,7 +95,11 @@ impl IrPlugin for ComposePlugin {
     }
 
     fn transform_bodies(&self, ir: &mut IrFile, _ctx: &PluginContext) {
+        let transforms = ir.compose.is_some();
         restart_groups::transform(ir);
+        if transforms {
+            expression_types::retype(ir, crate::types::type_name(COMPOSABLE));
+        }
     }
 
     fn passes_transformed_entry_defaults(&self, entry: &TransformedEntry<'_>) -> bool {
