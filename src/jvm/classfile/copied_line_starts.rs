@@ -118,6 +118,7 @@ mod tests {
             handlers: &[],
             jumps_after_line: &[],
             dead_lines: &[],
+            inline_local_ranges: &[],
         };
         let node = writer
             .read_emitted_code(ACC_STATIC, "f", "()V", &input, &code)
@@ -166,6 +167,7 @@ mod tests {
             handlers: &[],
             jumps_after_line: &[],
             dead_lines: &[],
+            inline_local_ranges: &[],
         };
         let node = writer
             .read_emitted_code(ACC_STATIC, "f", "()V", &input, &code)

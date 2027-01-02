@@ -30,6 +30,15 @@ pub(super) struct SafeCallChainState {
     /// kotlinc declares it before the selector is evaluated, so the selector's own temporaries sit
     /// above it.
     selector_result_holds: HashMap<u32, (u32, Ty)>,
+    /// Safe-call guards that share one null exit (`a?.b?.c`), by guard `When`: the label, and whether
+    /// this guard is the chain's outermost one, which binds it and yields the null result.
+    pub(super) safe_call_null_exits: HashMap<u32, (Label, bool)>,
+    /// The chain selector whose line a folded safe-call comparison's declaration marks, by the
+    /// comparison's `when`.
+    pub(super) folded_answer_lines: HashMap<u32, u32>,
+    /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
+    /// need to adapt a value before the selector joins the null arm.
+    pub(super) active_safe_call_selector: Option<ActiveSafeCallSelector>,
     /// The outermost blocks of chains whose start line was already written.
     started: HashSet<u32>,
 }
@@ -201,7 +210,10 @@ impl Emitter<'_> {
             value: Some(value), ..
         } = node
         {
-            let shared = matches!(self.safe_call_null_exits.get(value), Some((_, false)));
+            let shared = matches!(
+                self.safe_call_chains.safe_call_null_exits.get(value),
+                Some((_, false))
+            );
             if self.ir.null_guards.contains(value) && !shared {
                 self.emit(expression, code);
                 return true;
@@ -209,7 +221,10 @@ impl Emitter<'_> {
         }
         if let IrExpr::When { branches, .. } = node {
             if let [(Some(guard), null_result), (None, selector)] = branches.as_slice() {
-                let shared = matches!(self.safe_call_null_exits.get(&expression), Some((_, false)));
+                let shared = matches!(
+                    self.safe_call_chains.safe_call_null_exits.get(&expression),
+                    Some((_, false))
+                );
                 if self.ir.null_guards.contains(&expression) && !shared {
                     let end = code.new_label();
                     let entry_stack = code.stack_snapshot();
@@ -455,17 +470,21 @@ impl Emitter<'_> {
         }) {
             self.safe_call_chains.mark_never_null_guard(outer);
         }
-        let label = match self.safe_call_null_exits.get(&outer) {
+        let label = match self.safe_call_chains.safe_call_null_exits.get(&outer) {
             Some(&(label, _)) => label,
             None => {
                 let label = code.new_label();
-                self.safe_call_null_exits.insert(outer, (label, true));
+                self.safe_call_chains
+                    .safe_call_null_exits
+                    .insert(outer, (label, true));
                 label
             }
         };
         self.safe_call_chains
             .record_null_result(label, *null_result);
-        self.safe_call_null_exits.insert(inner, (label, false));
+        self.safe_call_chains
+            .safe_call_null_exits
+            .insert(inner, (label, false));
         // This block's temporary is stored after the inner guard's jump.
         self.safe_call_chains
             .record_exit_temporary(label, temporary);

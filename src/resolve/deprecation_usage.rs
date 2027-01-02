@@ -175,6 +175,9 @@ impl Checker<'_> {
                     access.property.stable_declaration,
                     access.property.setter.as_deref(),
                 ),
+                ImplicitPropertyWriteTarget::MemberExtension { property, .. } => {
+                    (property.stable_declaration, property.setter.as_deref())
+                }
             },
             _ => (None, None),
         };
