@@ -42,6 +42,7 @@ maps	kt_unit.unit	init-once	static object whose fields are never written
 maps	kt_ushort_companion.object	init-once	static object whose fields are never written
 math_atan	pi_lo_e_atan2	init-once	constant
 math_atan	tiny_e_atan2	init-once	constant
+posix_io	dirname.dot	init-once	constant "." returned by dirname when path has no directory separator
 posix_io	kt_stderr_file	lock	C library stream buffer
 posix_io	kt_stdin_file	lock	C library stream buffer
 posix_io	kt_stdout_file	lock	C library stream buffer

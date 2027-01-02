@@ -95,6 +95,22 @@ int epoll_wait(int fd, void *events, int capacity, int timeout) {
         kt_syscall(KT_SYS_EPOLL_PWAIT, fd, (long)events, capacity, timeout, 0, 8));
 }
 
+/* `pselect`: the kernel's `pselect6` takes the signal mask as a pointer to the set and its size in
+   a two-word block, and the set is the kernel's 8 bytes, the front of glibc's larger `sigset_t`. */
+int pselect(int count, void *reads, void *writes, void *errors, const void *timeout,
+            const void *mask) {
+    long block[2] = {(long)mask, 8};
+    /* The kernel writes the time left back into the timeout; the C library's `pselect` leaves the
+       caller's alone, so the kernel gets a copy. */
+    long remaining[2];
+    if (timeout != NULL) {
+        memcpy(remaining, timeout, sizeof(remaining));
+    }
+    return (int)kt_posix_result(kt_syscall(KT_SYS_PSELECT6, count, (long)reads, (long)writes,
+                                           (long)errors, timeout == NULL ? 0 : (long)remaining,
+                                           mask == NULL ? 0 : (long)block));
+}
+
 /* ---- address text: inet_ntop and inet_pton ----------------------------------------------------
    The C library's presentation forms of an IPv4 or IPv6 address, as glibc writes and reads them:
    dotted decimal; lowercase hexadecimal groups, the first longest run of two or more zero groups

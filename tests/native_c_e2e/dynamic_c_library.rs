@@ -336,6 +336,9 @@ fun bye() {
 }
 
 fun box(): String {
+    val cd = iconv_open(\"UTF-8\", \"UTF-8\")
+    if (cd == null || cd.toLong() == -1L) return \"iconv\"
+    iconv_close(cd)
     if (atexit(staticCFunction(::bye)) != 0) return \"atexit\"
     return \"OK\"
 }
