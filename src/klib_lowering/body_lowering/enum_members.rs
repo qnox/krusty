@@ -25,6 +25,25 @@ impl ImplicitEnumMember {
 }
 
 impl BodyLowering<'_> {
+    /// A call of an enum's implicit member or standard-library reflection intrinsic, if `signature`
+    /// selects one.
+    pub(super) fn try_enum_call(
+        &mut self,
+        signature: &crate::libraries::KlibDeclarationSignature,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<Option<ExprId>> {
+        if let Some((classifier, member)) = self.linker.implicit_enum_member(self.ir, signature)? {
+            return self
+                .implicit_enum_member(classifier, member, access, ty)
+                .map(Some);
+        }
+        if let Some(reflection) = self.linker.enum_reflection(signature)? {
+            return self.enum_reflection_call(reflection, access, ty).map(Some);
+        }
+        Ok(None)
+    }
+
     /// A call of `member` of the materialized enum `classifier`: its common enum operation.
     pub(super) fn implicit_enum_member(
         &mut self,
@@ -73,5 +92,33 @@ impl BodyLowering<'_> {
         }
         let expression = self.ir.add_expr(expression);
         Ok(self.typed(expression, ty))
+    }
+
+    /// A call of `enumValueOf<T>(name)` or `enumValues<T>()`: the common operation on the enum the
+    /// type argument names, which inline specialization binds when the argument is a reified
+    /// parameter of the body.
+    fn enum_reflection_call(
+        &mut self,
+        selected: super::super::enum_reflection::EnumReflectionCall,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let (classifier, operands) = self.single_type_argument_operands(
+            access,
+            ty,
+            selected.formal,
+            &selected.params,
+            selected.result,
+            "an enum reflection call has another type-argument shape",
+        )?;
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation: selected.operation.into_intrinsic(classifier),
+                ret: operands.ret,
+            }),
+            dispatch_receiver: None,
+            args: operands.args,
+        });
+        Ok(self.typed(call, operands.ret))
     }
 }

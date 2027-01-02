@@ -1147,14 +1147,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
         &self,
         signature: &KlibDeclarationSignature,
     ) -> Result<Option<crate::fir::FirRangeOperation>, KlibBodyDeclineReason> {
-        let bodies = self.sources.bodies;
-        match bodies.linked_origin(&self.active_module, signature) {
-            KlibCalleeOrigin::Exact(identity) => self
-                .sources
-                .callees
-                .called_range_construction(&identity, bodies),
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => Ok(None),
-        }
+        let Some(identity) = self.exact_callee(signature) else {
+            return Ok(None);
+        };
+        self.sources
+            .callees
+            .called_range_construction(&identity, self.sources.bodies)
     }
 
     fn intercepted_continuation(
@@ -1188,6 +1186,16 @@ impl<'s> CallLinker for Linker<'_, 's> {
         signature: &KlibDeclarationSignature,
     ) -> Result<bool, KlibBodyDeclineReason> {
         self.selected_coroutine_context(signature)
+    }
+
+    fn enum_reflection(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<Option<super::enum_reflection::EnumReflectionCall>, KlibBodyDeclineReason> {
+        let Some(identity) = self.exact_callee(signature) else {
+            return Ok(None);
+        };
+        self.sources.callees.enum_reflection(&identity)
     }
 
     fn unintercepted_suspension(
