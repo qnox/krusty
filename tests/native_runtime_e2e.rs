@@ -2228,6 +2228,12 @@ fn equal_callable_references_hash_on_the_wrapping_ring() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_clock_read_uses_the_vdso_and_agrees_with_the_system_call() {
+    run_driver("clock_vdso");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn reading_a_per_thread_object_slot_makes_no_system_call() {
     run_driver("thread_object_slot_no_syscall");
 }

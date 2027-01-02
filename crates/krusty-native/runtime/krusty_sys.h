@@ -220,10 +220,15 @@ static inline void kt_sys_futex_wake(uint32_t *word, int count) {
     kt_syscall(KT_SYS_FUTEX, (long)word, KT_FUTEX_WAKE_PRIVATE, count, 0, 0, 0);
 }
 
+/* `clock_gettime` as the kernel answers it: the vDSO's own function when the process has one, which
+   reads the clock without entering the kernel, and the system call otherwise. Same result either
+   way; `time` is a `struct timespec`, two longs. Defined in krusty_start.c. */
+long kt_sys_clock_gettime(long clock, long *time);
+
 /* CLOCK_MONOTONIC in nanoseconds, the clock every platform's timed wait is measured on. */
 static inline int64_t kt_os_monotonic_ns(void) {
     long now[2] = {0, 0};
-    kt_syscall(KT_SYS_CLOCK_GETTIME, 1 /* CLOCK_MONOTONIC */, (long)now, 0, 0, 0, 0);
+    kt_sys_clock_gettime(1 /* CLOCK_MONOTONIC */, now);
     return (int64_t)now[0] * INT64_C(1000000000) + now[1];
 }
 

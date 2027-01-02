@@ -39,7 +39,7 @@ Kotlin_Worker_waitTermination	yields
 Kotlin_getCurrentStackTrace	yields
 Kotlin_getStackTraceStrings	yields
 Kotlin_io_Console_printlnToStdErr	yields
-Kotlin_native_internal_GC_collect	locked
+Kotlin_native_internal_GC_collect	yields
 Kotlin_native_internal_ref_createRetainedExternalRCRef	locked
 Kotlin_native_internal_ref_disposeExternalRCRef	locked
 Kotlin_processUnhandledException	yields
@@ -48,7 +48,7 @@ abort	locked
 accept	locked
 accept4	locked
 bind	locked
-clock_gettime	locked
+clock_gettime	yields
 close	locked
 closedir	locked
 connect	locked
@@ -78,7 +78,7 @@ getchar	locked
 getpeername	locked
 getsockname	locked
 getsockopt	locked
-gettimeofday	locked
+gettimeofday	yields
 inet_ntop	locked
 inet_pton	locked
 kill	locked
@@ -149,7 +149,7 @@ kt_fail_cast	yields
 kt_gc_add_global_root	locked
 kt_gc_allocate	allocates
 kt_gc_allocate_in_window	locked
-kt_gc_collect	locked
+kt_gc_collect	yields
 kt_gc_count_allocated	locked
 kt_gc_global_roots	locked
 kt_gc_heap_bytes	locked

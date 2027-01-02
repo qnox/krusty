@@ -244,7 +244,7 @@ int raise(int number) {
    `struct timespec` is two longs, seconds and nanoseconds, in glibc and the kernel alike. */
 
 int clock_gettime(int clock, void *time) {
-    return (int)kt_posix_result(kt_syscall(KT_SYS_CLOCK_GETTIME, clock, (long)time, 0, 0, 0, 0));
+    return (int)kt_posix_result(kt_sys_clock_gettime(clock, (long *)time));
 }
 
 /* `kotlin.system.getTimeNanos`, which the Native standard library declares `external` with
@@ -252,13 +252,13 @@ int clock_gettime(int clock, void *time) {
    which on Linux is `CLOCK_MONOTONIC`. */
 kt_long Kotlin_system_getSteadyTimeNanos(void) {
     long now[2] = {0, 0};
-    kt_syscall(KT_SYS_CLOCK_GETTIME, 1 /* CLOCK_MONOTONIC */, (long)now, 0, 0, 0, 0);
+    kt_sys_clock_gettime(1 /* CLOCK_MONOTONIC */, now);
     return (kt_long)now[0] * 1000000000 + now[1];
 }
 
 long time(long *into) {
     long now[2];
-    kt_syscall(KT_SYS_CLOCK_GETTIME, 0 /* CLOCK_REALTIME */, (long)now, 0, 0, 0, 0);
+    kt_sys_clock_gettime(0 /* CLOCK_REALTIME */, now);
     if (into != NULL) {
         *into = now[0];
     }
@@ -270,7 +270,7 @@ long time(long *into) {
 int gettimeofday(long *time, void *zone) {
     (void)zone;
     long now[2];
-    long answer = kt_syscall(KT_SYS_CLOCK_GETTIME, 0, (long)now, 0, 0, 0, 0);
+    long answer = kt_sys_clock_gettime(0, now);
     if (answer < 0) {
         return (int)kt_posix_result(answer);
     }
