@@ -619,15 +619,7 @@ impl ProductionSignatureSemantics<'_> {
                     self.headers.scopes.binds_reference_contexts(scope.source),
                     unbound.then(|| receiver.get()),
                     reference_expectation,
-                    |actual, target| {
-                        crate::assignable::is_subtype(&context, &oracle, actual, target)
-                    },
-                    |left_params: &[Ty], right_params: &[Ty]| {
-                        left_params.len() == right_params.len()
-                            && left_params.iter().zip(right_params).all(|(left, right)| {
-                                crate::assignable::is_subtype(&context, &oracle, *left, *right)
-                            })
-                    },
+                    reference_selection::subtype_instance_reference_rules(&context, &oracle),
                 );
                 if let Some((selected, argument_mapping, _type_arguments)) = selected {
                     let (function, _) = reference_selection::realize_adapted_instance_shape(
