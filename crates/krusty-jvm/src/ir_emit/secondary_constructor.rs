@@ -420,9 +420,11 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                     sctor.putfield(reference, slot_words(field.ty) as i32);
                 }
             }
-            // A declared constructor's table opens after the prologue on the delegation's line.
+            // A declared constructor's table opens after the prologue on the delegation's line; the
+            // temporaries of a reordered delegation open it on their own lines instead, and the
+            // delegation's line follows them.
             let delegation_line = sc.lines.delegation_call_line().filter(|_| !generated);
-            if let Some(line) = delegation_line {
+            if let Some(line) = delegation_line.filter(|_| sc.delegate_prelude.is_empty()) {
                 sctor.mark_line(line);
             }
             let forwarded = if forwards_owner_prefix {
@@ -433,6 +435,9 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             e.with_implicit_callable_scope(|e| {
                 for &statement in &sc.delegate_prelude {
                     e.emit(statement, &mut sctor);
+                }
+                if let Some(line) = delegation_line.filter(|_| !sc.delegate_prelude.is_empty()) {
+                    sctor.mark_line(line);
                 }
                 e.emit_constructor_delegation_arguments(
                     &delegate_args,
