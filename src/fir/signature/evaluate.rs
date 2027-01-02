@@ -8,6 +8,7 @@ mod declaration_publication;
 mod implicit_it;
 mod postponed_arguments;
 mod result_abbreviations;
+mod result_settling;
 use implicit_it::ImplicitItDecision;
 use result_abbreviations::{call_abbreviations, result_abbreviation};
 
@@ -227,23 +228,39 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             if wrapped_contextual_call(argument.value, graph) {
                 return Ok(defer_to_expectation(argument));
             }
-            let ty = match evaluate_expression(
-                semantics,
-                owner,
-                argument.value,
-                graph,
-                demand,
-                memo,
-                computing,
-            ) {
-                Ok(ty) => ty,
-                // A call whose own postponed lambda needs a variable only the enclosing
-                // parameter fixes (`sortedWith(compareBy { it.id })`) cannot be typed before that
-                // parameter is selected; it is re-evaluated under it.
-                Err(_) if call_with_postponed_lambda(argument.value, graph) => {
-                    return Ok(defer_to_expectation(argument));
+            let ty = if call_with_postponed_lambda(argument.value, graph) {
+                match postponed_arguments::transactional(
+                    semantics,
+                    memo,
+                    computing,
+                    |memo, computing| {
+                        evaluate_expression(
+                            semantics,
+                            owner,
+                            argument.value,
+                            graph,
+                            demand,
+                            memo,
+                            computing,
+                        )
+                    },
+                ) {
+                    Ok((ty, _)) => ty,
+                    // A call whose own postponed lambda needs a variable only the enclosing
+                    // parameter fixes (`sortedWith(compareBy { it.id })`) cannot be typed before that
+                    // parameter is selected; it is re-evaluated under it.
+                    Err(_) => return Ok(defer_to_expectation(argument)),
                 }
-                Err(error) => return Err(error),
+            } else {
+                evaluate_expression(
+                    semantics,
+                    owner,
+                    argument.value,
+                    graph,
+                    demand,
+                    memo,
+                    computing,
+                )?
             };
             Ok(SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
                 ty,
@@ -253,10 +270,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 integer_literal: evaluated_integer_literal(semantics, argument.value, graph, memo),
                 lambda: argument.lambda,
                 trailing_lambda: argument.trailing_lambda,
-                contextual_call: matches!(
-                    graph.expr(argument.value),
-                    Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
-                ),
+                contextual_call: call_result(argument.value, graph),
                 wrapped_contextual_call: false,
             }))
         }
@@ -1125,6 +1139,19 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             }
         }
 
+        /// Whether an argument's type is the result of a call, directly or through the branches of
+        /// a conditional, so that the enclosing parameter may still fix the variables it leaves open.
+        fn call_result(expression: SigExprId, graph: &SignatureGraph) -> bool {
+            match graph.expr(expression) {
+                Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. }) => true,
+                Some(SigExpr::Join { operands, .. }) => graph
+                    .operands(operands)
+                    .iter()
+                    .any(|&operand| call_result(operand, graph)),
+                _ => false,
+            }
+        }
+
         fn evaluate_call<S: SignatureSemantics>(
             semantics: &S,
             target: DeferredCallableSelectionId,
@@ -1294,10 +1321,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         with_nested_result_variables(
                             semantics,
                             scope,
-                            matches!(
-                                graph.expr(argument.value),
-                                Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
-                            ),
+                            call_result(argument.value, graph),
                             materialize_argument(
                                 semantics,
                                 argument,
@@ -1736,10 +1760,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         with_nested_result_variables(
                             semantics,
                             scope,
-                            matches!(
-                                graph.expr(argument.value),
-                                Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
-                            ),
+                            call_result(argument.value, graph),
                             materialize_argument(
                                 semantics,
                                 argument,
@@ -2662,6 +2683,21 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             origin,
                         );
                         semantics.least_upper_bound(scope, origin, &resolved_operands)
+                    }
+                    SigExpr::ExitUnit(last) => {
+                        // A last value that fails to type is reported as the effect it is.
+                        let value = evaluate_expression(
+                            semantics, owner, last, graph, demand, memo, computing,
+                        );
+                        let value = value.unwrap_or_else(|_| {
+                            ResolvedTy::new(Ty::Unit).expect("`Unit` is publishable")
+                        });
+                        Ok(result_settling::exit_unit_result(
+                            semantics, graph, memo, last, value,
+                        ))
+                    }
+                    SigExpr::BindingRead(value) => {
+                        evaluate_expression(semantics, owner, value, graph, demand, memo, computing)
                     }
                     SigExpr::Nullable(base) => semantics.make_nullable(evaluate_expression(
                         semantics, owner, base, graph, demand, memo, computing,

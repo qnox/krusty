@@ -99,7 +99,9 @@ impl Emitter<'_> {
         declared: Ty,
         value: ExprId,
     ) -> Option<(TypeName, Ty, bool)> {
-        let owner = declared.non_null().obj_internal()?;
+        let owner = krusty::ir::erased_occurrence(declared)?
+            .non_null()
+            .obj_internal()?;
         let underlying = crate::value_classes::boxed_value_class_carrier(self.ir, owner)?;
         let boxed = self.value_ty(value).non_null().obj_internal() == Some(owner);
         Some((owner, underlying, boxed))

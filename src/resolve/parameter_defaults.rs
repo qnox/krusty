@@ -165,7 +165,12 @@ impl Checker<'_> {
         let actual = self
             .annotation_array_declaration_context(scope, expression, expected)
             .unwrap_or_else(|| {
-                self.check_expected_operand(scope, expression, expected, has_receiver, None)
+                // A default is checked against its parameter's declared type.
+                self.expected_provenance.declared = true;
+                let checked =
+                    self.check_expected_operand(scope, expression, expected, has_receiver, None);
+                self.expected_provenance.declared = false;
+                checked
             });
         let actual =
             self.recorded_expression_type_for_expected(scope, expression, actual, expected);
@@ -347,7 +352,10 @@ impl Checker<'_> {
                             position,
                         });
                     }
-                    checker.expect_default_argument(scope, default, ty);
+                    // A default runs only for an omitted argument, so nothing it proves
+                    // reaches the parameters after it.
+                    let default_scope = scope.child(ScopeKind::Block);
+                    checker.expect_default_argument(&default_scope, default, ty);
                     if matches!(
                         flow,
                         ParameterDefaultFlow::Constructor {
