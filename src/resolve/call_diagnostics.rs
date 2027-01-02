@@ -24,6 +24,9 @@ pub(super) struct InapplicableTopLevelCall<'a> {
     pub(super) trailing_lambda: bool,
     pub(super) mapping_error_reported: bool,
     pub(super) explicit_type_args: Vec<Ty>,
+    /// The type the surrounding code expects of the call. It is evidence for the formals the
+    /// result mentions.
+    pub(super) expected_result: Option<Ty>,
 }
 
 /// The generic declaration and the formal whose contextual result constraints disagree.

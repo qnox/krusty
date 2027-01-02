@@ -300,7 +300,6 @@ compiler/testData/diagnostics/tests/arguments/argumentsOfJavaAnnotation.kt
 compiler/testData/diagnostics/tests/arguments/default.kt
 compiler/testData/diagnostics/tests/arguments/destructuring.kt
 compiler/testData/diagnostics/tests/arguments/destructuringOld.kt
-compiler/testData/diagnostics/tests/arguments/dnnMismatch.kt
 compiler/testData/diagnostics/tests/arguments/fieldPlusAssign.kt
 compiler/testData/diagnostics/tests/arguments/genericVarargInferredToNothing.kt
 compiler/testData/diagnostics/tests/arguments/genericVarargInferredToNullableNothing.kt
@@ -1797,7 +1796,6 @@ compiler/testData/diagnostics/tests/exhaustiveness/positive/exhaustiveness_seale
 compiler/testData/diagnostics/tests/exhaustiveness/positive/smartcastToExhaustiveInterface.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/bareTypes.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/dnnAgainstSam.kt
-compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/dnnTypeProjectionInParameter.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/dnnTypeProjectionInReceiver.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/inference.kt
 compiler/testData/diagnostics/tests/explicitDefinitelyNotNullableViaIntersection/isAsOperators.kt
@@ -2427,7 +2425,6 @@ compiler/testData/diagnostics/tests/inference/nothingType/notEnoughInformationAn
 compiler/testData/diagnostics/tests/inference/nothingType/notEnoughInformationFromNullabilityConstraint.kt
 compiler/testData/diagnostics/tests/inference/nothingType/reportImplicitNothingOnlyForOwnTypeParameters.kt
 compiler/testData/diagnostics/tests/inference/nothingType/returnAsLastStatementInLambda.kt
-compiler/testData/diagnostics/tests/inference/nullableArgumentForDnn.kt
 compiler/testData/diagnostics/tests/inference/nullableVsDnnVariationsDisabled.kt
 compiler/testData/diagnostics/tests/inference/onlyInputTypesCapturedTypeWithRecursiveBounds.kt
 compiler/testData/diagnostics/tests/inference/onlyInputTypesWithMultilevelIncorporation.kt
@@ -2642,7 +2639,6 @@ compiler/testData/diagnostics/tests/inference/starApproximationFlexible.kt
 compiler/testData/diagnostics/tests/inference/substitutions/substitutionOfTypeEnhancement.kt
 compiler/testData/diagnostics/tests/inference/tooEagerSmartcast.kt
 compiler/testData/diagnostics/tests/inference/typeInferenceExpectedTypeMismatch.kt
-compiler/testData/diagnostics/tests/inference/typeMismatchOnUninferred.kt
 compiler/testData/diagnostics/tests/inference/underscoredTypeArgumentInErroneousCall.kt
 compiler/testData/diagnostics/tests/inference/underscoredTypeArgumentInTypeAliasedConstructor.kt
 compiler/testData/diagnostics/tests/inference/underscoredTypeArgumentInTypeAliasedSamConstructor.kt
