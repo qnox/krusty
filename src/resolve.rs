@@ -7739,12 +7739,8 @@ impl<'a> Checker<'a> {
                                 ) {
                                     return Ty::Error;
                                 }
-                                if self.reject_unsupported_super_call(
-                                    &m,
-                                    &dispatch_receiver,
-                                    call,
-                                    &name,
-                                ) {
+                                if self.reject_unsupported_super_call(&m, &dispatch_receiver, call)
+                                {
                                     return Ty::Error;
                                 }
                                 let ret = m.ret;
@@ -7821,12 +7817,8 @@ impl<'a> Checker<'a> {
                             ) {
                                 return Ty::Error;
                             }
-                            if self.reject_unsupported_super_call(
-                                &member,
-                                &dispatch_receiver,
-                                call,
-                                &name,
-                            ) {
+                            if self.reject_unsupported_super_call(&member, &dispatch_receiver, call)
+                            {
                                 return Ty::Error;
                             }
                             let ret = member.ret;
