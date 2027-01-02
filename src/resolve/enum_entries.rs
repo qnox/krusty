@@ -264,6 +264,16 @@ impl Checker<'_> {
                     .or_else(|| enum_signature.map(ClassSig::internal_name))
                     .expect("checked enum must have a semantic owner"),
                 stable_declaration,
+                access: enum_signature.map_or(
+                    super::constructor_commitment::SourceConstructorAccess::Missing,
+                    |signature| {
+                        self.source_constructor_access(
+                            signature,
+                            &selected.target,
+                            stable_declaration,
+                        )
+                    },
+                ),
                 outer: None,
                 primary,
                 context_args: selected.context_args,

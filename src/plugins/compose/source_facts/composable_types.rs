@@ -126,10 +126,21 @@ pub(super) fn reject_composable_types(
                 || spellings.params.iter().any(names_composable)
         })
         .map(|_| "a property");
+    let constructors = ir
+        .classes
+        .iter()
+        .filter(|class| {
+            class
+                .primary_ctor_spellings
+                .as_ref()
+                .is_some_and(|spellings| spellings.params.iter().any(names_composable))
+        })
+        .map(|class| class.fq_name.render());
     let mut names = functions
         .map(|(function, _)| ir.functions[function as usize].name.as_str())
         .chain(properties)
         .map(str::to_string)
+        .chain(constructors)
         .collect::<Vec<_>>();
     names.sort();
     names.dedup();

@@ -265,6 +265,8 @@ fn script_result_property(initializer: ExprId, span: Span) -> PropDecl {
         getter_declared: false,
         getter_span: None,
         getter_declaration_start: 0,
+        getter_visibility: None,
+        getter_visibility_span: None,
         getter_inline: false,
         getter_ty: None,
         getter_annotations: Vec::new(),

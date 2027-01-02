@@ -243,6 +243,7 @@ fn indent(n: usize, out: &mut String) {
 /// `inst` = inside an instance method (value 0 renders as `this`).
 fn emit_stmt(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
     match ir.expr(e) {
+        IrExpr::LocalClassDeclaration(_) => {}
         IrExpr::Block { stmts, value } => {
             for &s in stmts {
                 emit_stmt(ir, s, depth, inst, out);
@@ -1398,6 +1399,7 @@ mod tests {
             has_primary_ctor: true,
             applied_annotations: crate::ir::DeclarationAnnotations::default(),
             primary_ctor_annotations: crate::ir::DeclarationAnnotations::default(),
+            primary_ctor_spellings: None,
             annotation_retention: None,
         }
     }

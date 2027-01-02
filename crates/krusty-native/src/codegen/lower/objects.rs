@@ -19,8 +19,11 @@ mod annotation_members;
 #[cfg(test)]
 mod layout_tests;
 mod map_members;
+mod singleton_reads;
 mod walking;
 pub(super) use walking::WalkMembers;
+
+pub(super) const SINGLETON_ACTIVITY_BYTE: i32 = 8;
 
 /// The `KType` struct of `krusty_rt.h`, as byte offsets. Every supported target is LP64 with
 /// natural alignment, so one layout serves all three.
@@ -339,7 +342,16 @@ impl<'a> FileLowering<'a> {
                 )?);
             }
             let singleton = if self.ir.classes[class as usize].is_object {
-                let slot = self.declare_local_data(&format!("kt_singleton_{base}"), true)?;
+                let slot = match self
+                    .singleton_slot_exports
+                    .get(&self.ir.classes[class as usize].fq_name)
+                {
+                    Some(symbol) => self
+                        .module
+                        .declare_data(symbol, Linkage::Export, true, false)
+                        .map_err(|error| declined!("declaring `{symbol}` ({error})"))?,
+                    None => self.declare_local_data(&format!("kt_singleton_{base}"), true)?,
+                };
                 let getter =
                     self.declare_local_function(&format!("kt_singleton_{base}_get"), &[], any())?;
                 Some((slot, getter))
@@ -1351,19 +1363,10 @@ impl<'a> FileLowering<'a> {
                     }
                 }
             }
-            // An enum secondary constructor with no written `this(…)`: Kotlin initializes the
-            // language enum base with the compiler-supplied entry name and ordinal, which this
-            // generator has no base to initialize and no prefix storage to put them in. It is the
-            // same shape the constructor SELECTION path already declines a line at a time
-            // ("a secondary constructor with compiler-supplied parameters"), so it declines by
-            // name here rather than emitting a constructor that leaves `name` and `ordinal`
-            // unwritten.
-            krusty::ir::CtorDelegateTarget::ImplicitEnumBase => {
-                return Err(declined!(
-                    "an enum secondary constructor initializing the implicit enum base (`{}`)",
-                    declaration.fq_name()
-                ))
-            }
+            // An enum secondary constructor with no written `this(…)`. The `kotlin.Enum` storage
+            // is filled where the constant is allocated, so there is no base constructor to call;
+            // the class's initializers are already in this constructor's body.
+            krusty::ir::CtorDelegateTarget::ImplicitEnumBase => (None, Vec::new()),
         };
         // A delegation argument may call a companion member (`constructor() : this(foo() + prop)`),
         // and those run before the primary constructor this delegates to would have created the
@@ -1935,7 +1938,7 @@ impl<'a> FileLowering<'a> {
     /// anything the constructor allocates.
     fn define_singleton_getter(&mut self, class: ClassId) -> Result<(), Unsupported> {
         // The activation byte follows the reference in both a global and kt_thread_object_slot.
-        const ACTIVITY_BYTE: i32 = 8;
+        const ACTIVITY_BYTE: i32 = SINGLETON_ACTIVITY_BYTE;
         const ACTIVATING: i64 = 1;
         const FAILED: i64 = 2;
         let (slot, getter) = self.classes[class as usize]
@@ -2013,13 +2016,11 @@ impl<'a> FileLowering<'a> {
                 .ins()
                 .load(types::I64, trusted(), slot_address, 0);
             let mut can_construct = body.is_null(current);
-            if activate_owner.is_some() {
-                let idle = body
-                    .builder
-                    .ins()
-                    .icmp_imm_s(IntCC::NotEqual, state, ACTIVATING);
-                can_construct = body.builder.ins().band(can_construct, idle);
-            }
+            let idle = body
+                .builder
+                .ins()
+                .icmp_imm_s(IntCC::NotEqual, state, ACTIVATING);
+            can_construct = body.builder.ins().band(can_construct, idle);
             if let Some(ready) = owner.and_then(|owner| body.companion_statics_idle(owner)) {
                 can_construct = body.builder.ins().band(can_construct, ready);
             }
@@ -2031,30 +2032,22 @@ impl<'a> FileLowering<'a> {
             // Another thread that reads the slot while this initializer runs would see a
             // half-built object, so no thread hands over the lock until it is done.
             let mut initialize = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
+                // Hold `ACTIVATING` across the whole initialization — owner pre-companion statics,
+                // constructor, and post-companion statics — so `published_or_get` cannot take the
+                // fast path while the instance is only half-built.
+                body.set_singleton_activity(slot_address, ACTIVATING);
                 // An owner initializer can reach this getter before the slot is published.
                 // Its recursive read sees the same slot while the outer activation proceeds.
                 if let Some(owner) = activate_owner {
-                    let activating = body.builder.ins().iconst(types::I8, ACTIVATING);
-                    body.builder
-                        .ins()
-                        .store(trusted(), activating, slot_address, ACTIVITY_BYTE);
-                    let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
-                        let zero = body.builder.ins().iconst(types::I8, 0);
-                        body.builder
-                            .ins()
-                            .store(trusted(), zero, slot_address, ACTIVITY_BYTE);
-                        Ok(())
-                    };
                     body.undone_on_failure(
                         &mut |body| {
                             body.activate_class(owner, |triggers| &triggers.before_companion)
                         },
                         &mut |body| {
-                            clear(body)?;
+                            body.set_singleton_activity(slot_address, 0);
                             body.record_class_initialization_failure(owner)
                         },
                     )?;
-                    clear(body)?;
                 }
                 if !per_thread {
                     body.runtime_call(
@@ -2075,22 +2068,26 @@ impl<'a> FileLowering<'a> {
                         let null = body.builder.ins().iconst(types::I64, 0);
                         body.builder.ins().store(trusted(), null, slot_address, 0);
                         if own_failure_state {
-                            let failed = body.builder.ins().iconst(types::I8, FAILED);
-                            body.builder.ins().store(
-                                trusted(),
-                                failed,
-                                slot_address,
-                                ACTIVITY_BYTE,
-                            );
+                            body.set_singleton_activity(slot_address, FAILED);
                             body.wrap_pending_class_initialization_failure()?;
                         } else if let Some(owner) = owner {
+                            body.set_singleton_activity(slot_address, 0);
                             body.record_class_initialization_failure(owner)?;
                         }
                         Ok(())
                     },
                 )?;
                 if let Some(owner) = owner {
-                    body.initialize_statics_after_companion_of(owner)?;
+                    body.undone_on_failure(
+                        &mut |body| body.initialize_statics_after_companion_of(owner),
+                        &mut |body| {
+                            body.set_singleton_activity(slot_address, 0);
+                            Ok(())
+                        },
+                    )?;
+                }
+                if !body.terminated {
+                    body.set_singleton_activity(slot_address, 0);
                 }
                 Ok(())
             };
@@ -2114,6 +2111,13 @@ impl<'a> FileLowering<'a> {
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
+    fn set_singleton_activity(&mut self, slot_address: Value, state: i64) {
+        let value = self.builder.ins().iconst(types::I8, state);
+        self.builder
+            .ins()
+            .store(trusted(), value, slot_address, SINGLETON_ACTIVITY_BYTE);
+    }
+
     /// A fresh, zeroed instance of the class `descriptor` describes.
     pub(super) fn allocate(&mut self, descriptor: DataId, size: u32) -> Result<Value, Unsupported> {
         let descriptor = self.data_address(descriptor);
@@ -2839,45 +2843,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let offset = self.file.model.layout(class).fields[field as usize].offset as i32;
         self.builder.ins().store(trusted(), value, object, offset);
         Ok(())
-    }
-
-    /// The instance of an `object` declaration.
-    pub(super) fn singleton(&mut self, classifier: TypeName) -> Result<Option<Value>, Unsupported> {
-        // `Unit` is the runtime's, not the program's: every file that mentions it means the same
-        // one value, so there is nothing per-file to declare.
-        if classifier == krusty::types::wk::unit() {
-            return self.runtime_call("kt_unit", &[], any(), &[]);
-        }
-        // The companion object of a BUILT-IN type. Its members are constants the frontend folds,
-        // so the object itself is only ever an identity — and that identity is asked about:
-        // `o === Int.Companion` is a corpus case, and `Int` written as a value is the same object.
-        // The runtime holds one static object per companion, each with its own descriptor, and
-        // one shared empty set, which a library body reads as its `EmptySet`.
-        if let Some(symbol) = super::super::super::intrinsics::builtin_companion(classifier)
-            .or_else(|| super::super::super::intrinsics::runtime_object(classifier))
-        {
-            return self.runtime_call(symbol, &[], any(), &[]);
-        }
-        // Another module's object is read through the entry its module exports.
-        if !self.file.lays_out_class(classifier) {
-            let instance = krusty::backend::instance_links::InstanceEntry::Object(classifier);
-            if let Some(symbol) = self.file.dependency_instances.get(&instance) {
-                let id = self.file.import(symbol, &[], Ty::obj_name(classifier))?;
-                let func_ref = self.func_ref(id);
-                let call = self.emit_call(func_ref, &[])?;
-                return Ok(Some(self.builder.inst_results(call)[0]));
-            }
-        }
-        let class = self.file.class_of(classifier, "the object")?;
-        let Some((_, getter)) = self.file.classes[class as usize].singleton else {
-            return Err(declined!(
-                "a singleton value of `{}`, which is not an object declaration",
-                classifier.render()
-            ));
-        };
-        let func_ref = self.func_ref(getter);
-        let call = self.emit_call(func_ref, &[])?;
-        Ok(Some(self.builder.inst_results(call)[0]))
     }
 }
 

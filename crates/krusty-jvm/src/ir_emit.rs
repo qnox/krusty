@@ -327,6 +327,9 @@ pub(crate) struct EmitRun {
     /// emit-run decision: it includes class-owned helpers whose every use was spliced, and is cleared
     /// before the next independent emission of the same IR.
     dead_lambdas: std::cell::RefCell<krusty::fx_hash::HashSet<u32>>,
+    /// Lambda impls written although no emitted closure uses them: their only use is in a dropped
+    /// branch.
+    pub(crate) retained_lambdas: krusty::fx_hash::HashSet<u32>,
     /// Must-inline lambda impls the discovery emit found a real closure for: their call fell back
     /// to the function object, so the method is written despite its `inline_only` mark, whichever
     /// class or facade owns it.
@@ -1098,7 +1101,7 @@ fn emit_pass(
         crate::file_facades::write_header(&mut cw, ir, metadata, facade, env.multifile_facade);
         out.push((facade.to_string(), env.run.finish_class(cw)));
         out.extend(main_bridge.launcher_class(ir, facade, env, opts));
-        out.extend(drain_lambda_classes(env, opts));
+        out.extend(class_mode_lambda_members::drain_lambda_classes(env, opts));
         out.extend(env.run.machine_classes.borrow_mut().drain(..));
     }
     let unwritten_continuations = transformed_suspensions::unwritten_continuations(ir, env);
@@ -1108,17 +1111,18 @@ fn emit_pass(
         let fq_name = c.fq_name();
         if method_copies::continuation_is_unwritten(ir, env, class_id, &fq_name)
             || unwritten_continuations.contains(&c.fq_name)
+            || c.ownership == krusty::ir::ClassOwnership::Unwritten
         {
             continue;
         }
         // With an interface's `$DefaultImpls` holder (its `name$default` synthetics), if any.
         bytecode_inline_call::write_class(ir, class_id, facade, env, opts, class_meta, &mut out);
-        out.extend(drain_lambda_classes(env, opts));
+        out.extend(class_mode_lambda_members::drain_lambda_classes(env, opts));
         // A member's coroutine machine builds its continuation class while the method is emitted,
         // which is after the facade drained the ones its own top-level functions produced.
         out.extend(env.run.machine_classes.borrow_mut().drain(..));
     }
-    out.extend(drain_lambda_classes(env, opts));
+    out.extend(class_mode_lambda_members::drain_lambda_classes(env, opts));
     out.extend(env.run.machine_classes.borrow_mut().drain(..));
     out.extend(env.run.when_mappings.borrow().write_classes(env, opts));
     out.extend(env.run.entries_mappings.borrow().write_classes(env, opts));
@@ -1126,180 +1130,6 @@ fn emit_pass(
         return None; // malformed backend input — discard every class from this pass
     }
     Some(out)
-}
-
-/// Write one synthetic class for a SAM conversion that cannot use `invokedynamic`.
-///
-/// Kotlin function lambdas selected for class mode have already become IR classes. Keeping this
-/// path SAM-only makes a missed realization an emission error instead of a second implementation.
-fn build_lambda_class(plan: &LambdaClassPlan, opts: &EmitOptions) -> (String, Vec<u8>) {
-    const OBJECT: &str = "java/lang/Object";
-    let mut cw = new_writer_generic(&plan.internal, None, OBJECT, opts);
-    cw.set_access(0x0030); // ACC_FINAL | ACC_SUPER
-    cw.add_interface(&plan.iface);
-    if plan.function_adapter {
-        cw.add_interface("kotlin/jvm/internal/FunctionAdapter");
-    }
-
-    let field_descs: Vec<String> = plan.captures.iter().map(|t| type_descriptor(*t)).collect();
-    for (index, desc) in field_descs.iter().enumerate() {
-        // Captured values never change after construction.
-        cw.add_field(0x0012, &format!("$captured${index}"), desc); // ACC_PRIVATE | ACC_FINAL
-    }
-
-    // <init>: store captures, then delegate to the superclass. `this` plus every capture must be
-    // covered by `max_locals`, or the class fails verification before any of it runs.
-    let capture_words: u16 = plan.captures.iter().map(|t| slot_words(*t)).sum();
-    let mut ctor = CodeBuilder::new(1 + capture_words);
-    let mut slot: u16 = 1;
-    let mut capture_slots = Vec::new();
-    for ty in &plan.captures {
-        capture_slots.push(slot);
-        slot += slot_words(*ty);
-    }
-    ctor.aload(0);
-    let sup = cw.methodref(OBJECT, "<init>", "()V");
-    ctor.invokespecial(sup, 0, 0);
-    for (index, ty) in plan.captures.iter().enumerate() {
-        ctor.aload(0);
-        load_slot(&mut ctor, capture_slots[index], *ty);
-        let field = cw.fieldref(
-            &plan.internal,
-            &format!("$captured${index}"),
-            &field_descs[index],
-        );
-        ctor.putfield(field, slot_words(*ty) as i32 + 1);
-    }
-    ctor.ret_void();
-    let ctor_desc = format!("({})V", field_descs.concat());
-    cw.add_method(0x0000, "<init>", &ctor_desc, &ctor);
-
-    // `invoke` at the interface's erased descriptor — the slot the JVM dispatches through. Captures
-    // come off the fields, the arguments off the frame, and both are converted into the physical
-    // types the implementation method declares.
-    let (sam_params, sam_ret) = krusty::jvm::names::parse_method_descriptor(&plan.sam_desc)
-        .unwrap_or_else(|| (Vec::new(), "V"));
-    let (impl_params, impl_ret) =
-        parse_physical_method_desc(&plan.impl_desc).unwrap_or_else(|| (Vec::new(), Ty::Unit));
-    let own_params = impl_params
-        .get(plan.captures.len()..)
-        .unwrap_or(&[])
-        .to_vec();
-    let mut invoke_locals: u16 = 1;
-    let mut arg_slots = Vec::new();
-    for param in &sam_params {
-        arg_slots.push(invoke_locals);
-        invoke_locals += if *param == "J" || *param == "D" { 2 } else { 1 };
-    }
-    let mut invoke = CodeBuilder::new(invoke_locals);
-    for (index, ty) in plan.captures.iter().enumerate() {
-        invoke.aload(0);
-        let field = cw.fieldref(
-            &plan.internal,
-            &format!("$captured${index}"),
-            &field_descs[index],
-        );
-        invoke.getfield(field, slot_words(*ty) as i32);
-    }
-    for (index, physical) in sam_params.iter().enumerate() {
-        let want = own_params.get(index).copied().unwrap_or(Ty::Unit);
-        if *physical == "J" {
-            invoke.lload(arg_slots[index]);
-        } else if *physical == "D" {
-            invoke.dload(arg_slots[index]);
-        } else if *physical == "F" {
-            invoke.fload(arg_slots[index]);
-        } else if descriptor_is_reference(physical) {
-            invoke.aload(arg_slots[index]);
-            let wanted = type_descriptor(want);
-            if !matches!(want, Ty::Unit) && !descriptor_is_reference(&wanted) {
-                // The erased slot carries a wrapper wherever the body wants a scalar.
-                unbox_prim_from_descriptor(&mut cw, &mut invoke, physical, want);
-            } else if wanted != *physical {
-                // The implementation may have a more specific reference type than the SAM slot.
-                let internal = wanted
-                    .strip_prefix('L')
-                    .and_then(|rest| rest.strip_suffix(';'))
-                    .map(str::to_owned)
-                    .unwrap_or(wanted);
-                let target = cw.class_ref(&internal);
-                invoke.checkcast(target);
-            }
-        } else {
-            invoke.iload(arg_slots[index]);
-        }
-    }
-    let impl_words: i32 = impl_params.iter().map(|t| slot_words(*t) as i32).sum();
-    let impl_ref = if plan.owner_is_interface {
-        cw.interface_methodref(&plan.impl_owner, &plan.impl_name, &plan.impl_desc)
-    } else {
-        cw.methodref(&plan.impl_owner, &plan.impl_name, &plan.impl_desc)
-    };
-    invoke.invokestatic(impl_ref, impl_words, slot_words(impl_ret) as i32);
-    if descriptor_is_reference(sam_ret) && !descriptor_is_reference(&type_descriptor(impl_ret)) {
-        box_prim_free(&mut cw, &mut invoke, impl_ret);
-    }
-    if sam_ret == "V" {
-        match slot_words(impl_ret) {
-            1 => invoke.pop(),
-            2 => invoke.pop2(),
-            _ => {}
-        }
-        invoke.ret_void();
-    } else if descriptor_is_reference(sam_ret) {
-        invoke.areturn();
-    } else {
-        return_primitive(&mut invoke, impl_ret);
-    }
-    // ACC_PUBLIC | ACC_FINAL: the interface slot, implemented once.
-    cw.add_method(0x0011, &plan.sam_method, &plan.sam_desc, &invoke);
-    class_mode_lambda_members::finish_lambda_class(cw, plan, &field_descs)
-}
-
-/// Take the lambda classes recorded while emitting the class just finished, and write them.
-/// Draining per class keeps a synthetic next to its enclosing class in the output order.
-fn drain_lambda_classes(env: &EmitEnv, opts: &EmitOptions) -> Vec<(String, Vec<u8>)> {
-    if env.run.emission_failed() {
-        env.run.lambda_classes.borrow_mut().clear();
-        return Vec::new();
-    }
-    let plans: Vec<LambdaClassPlan> = env.run.lambda_classes.borrow_mut().drain(..).collect();
-    let mut written = env.run.lambda_classes_written.borrow_mut();
-    let mut out = Vec::new();
-    for plan in plans {
-        // A body can be EMITTED more than once (a class property initializer is emitted into every
-        // constructor) while still being one source lambda, and two plans must never resolve to the
-        // same class name — the output is a plain list, so a duplicate would silently overwrite the
-        // other on disk.
-        if !written.insert((plan.impl_owner.clone(), plan.identity)) {
-            continue;
-        }
-        out.push(build_lambda_class(&plan, opts));
-    }
-    out
-}
-
-/// Load a value of `ty` from a local slot — the constructor's capture parameters, which arrive in the
-/// implementation's physical types rather than all as references.
-fn load_slot(code: &mut CodeBuilder, slot: u16, ty: Ty) {
-    match ty {
-        Ty::Long => code.lload(slot),
-        Ty::Double => code.dload(slot),
-        Ty::Float => code.fload(slot),
-        Ty::Int | Ty::Short | Ty::Byte | Ty::Char | Ty::Boolean => code.iload(slot),
-        _ => code.aload(slot),
-    }
-}
-
-/// Return a primitive result of `ty` (the non-reference SAM return case).
-fn return_primitive(code: &mut CodeBuilder, ty: Ty) {
-    match ty {
-        Ty::Long => code.lreturn(),
-        Ty::Double => code.dreturn(),
-        Ty::Float => code.freturn(),
-        Ty::Unit => code.ret_void(),
-        _ => code.ireturn(),
-    }
 }
 
 fn apply_enum_entry_annotations(cw: &mut ClassWriter, c: &krusty::ir::IrClass, field: &str) {
@@ -3980,16 +3810,11 @@ struct Emitter<'a> {
     /// stack-resident only when that label is bound; intervening handler emission must not consume
     /// an earlier jump's value.
     label_stack_resident_values: HashMap<Label, u32>,
-    /// Safe-call guards that share one null exit (`a?.b?.c`), by guard `When`: the label, and whether
-    /// this guard is the chain's outermost one, which binds it and yields the null result.
-    safe_call_null_exits: HashMap<u32, (Label, bool)>,
     /// An inline return frame's result already on the operand stack at its landing label. The one
     /// read of this value consumes it in place instead of loading a slot that was never stored.
     stack_resident_value: Option<u32>,
-    /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
-    /// need to adapt a value before the selector joins the null arm.
-    active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
-    /// Folded safe-call chain exits, members and value-class guards across this body.
+    /// Folded safe-call chain exits, active selector, answer lines, members and value-class guards
+    /// across this body.
     safe_call_chains: safe_calls::SafeCallChainState,
     /// Every `Variable` index → the JVM type of the slot it owns (file-wide); a `value_ty(GetValue)`
     /// fallback for a slot not registered in `slots` (queried before its declaration emits, or after
@@ -4219,9 +4044,7 @@ impl<'a> Emitter<'a> {
             unassigned_values: HashSet::default(),
             label_unassigned_values: HashMap::default(),
             label_stack_resident_values: HashMap::default(),
-            safe_call_null_exits: HashMap::default(),
             stack_resident_value: None,
-            active_safe_call_selector: None,
             safe_call_chains: safe_calls::SafeCallChainState::default(),
             var_types: collect_body_var_types(ir, roots.iter().copied()),
             value_stores: non_null_operands::ValueStores::collect(ir, &roots),

@@ -6,6 +6,7 @@ use super::*;
 /// the type parser's own guard.
 const TYPE_LOOKAHEAD_DEPTH_LIMIT: u32 = 64;
 
+mod trailing_lambda_prefix;
 mod value_use;
 
 impl Parser<'_> {
@@ -492,74 +493,7 @@ impl Parser<'_> {
                     self.bump(); // 'in'
                     self.skip_semicolons();
                     self.relabel_left_operand(label_mark, None);
-                    // the range start binds tighter than `in` (and `..`)
-                    let rstart = self.with_lambda_label(None, |parser| parser.parse_bp(9));
-                    let range_token = self.tok().span;
-                    let kind = if self.eat(TokenKind::DotDot) {
-                        Some(RangeKind::Through)
-                    } else if self.eat(TokenKind::DotDotLt) {
-                        Some(RangeKind::OpenEnd)
-                    } else if self.at(TokenKind::Ident) && self.text() == "until" {
-                        self.bump();
-                        Some(RangeKind::Until)
-                    } else if self.at(TokenKind::Ident) && self.text() == "downTo" {
-                        self.bump();
-                        Some(RangeKind::DownTo)
-                    } else {
-                        None
-                    };
-                    match kind {
-                        Some(kind) => {
-                            let rend = self.with_lambda_label(None, |parser| parser.parse_bp(9));
-                            let end = self.file.expr_spans[rend.0 as usize];
-                            lhs = self.file.add_expr(
-                                Expr::InRange {
-                                    value: lhs,
-                                    start: rstart,
-                                    end: rend,
-                                    kind,
-                                    negated,
-                                },
-                                Span::new(lspan.lo, end.hi),
-                            );
-                            self.file.operator_token_spans.insert(lhs.0, range_token);
-                            self.file.membership_token_spans.insert(lhs.0, membership);
-                        }
-                        None => {
-                            // `value in container` → `container.contains(value)`.
-                            let cspan = self.file.expr_spans[rstart.0 as usize];
-                            let callee = self.file.add_expr(
-                                Expr::Member {
-                                    receiver: rstart,
-                                    name: "contains".to_string(),
-                                },
-                                Span::new(lspan.lo, cspan.hi),
-                            );
-                            let call = self.file.add_expr(
-                                Expr::Call {
-                                    callee,
-                                    args: vec![lhs],
-                                },
-                                Span::new(lspan.lo, cspan.hi),
-                            );
-                            self.file.operator_token_spans.insert(call.0, membership);
-                            lhs = if negated {
-                                let negation = self.file.add_expr(
-                                    Expr::Unary {
-                                        op: UnOp::Not,
-                                        operand: call,
-                                    },
-                                    Span::new(lspan.lo, cspan.hi),
-                                );
-                                self.file
-                                    .operator_token_spans
-                                    .insert(negation.0, membership);
-                                negation
-                            } else {
-                                call
-                            };
-                        }
-                    }
+                    lhs = self.parse_membership(lhs, lspan.lo, negated, membership);
                     continue;
                 }
             }
@@ -601,12 +535,25 @@ impl Parser<'_> {
                 // infix functions and parse as such here (`a until b` → `a.until(b)`); the `for`/`in`
                 // forms recognize them separately before reaching this point.
                 let is_soft_kw = matches!(name, "is" | "as" | "in");
-                let next_starts_expr = self.infix_operand_follows();
+                // A label after an operand is no label: kotlinc reads the identifier as the
+                // operation reference and reports the `@` that follows it.
+                let label_follows = self.at_label_definition_at(self.i);
+                let next_starts_expr = label_follows || self.infix_operand_follows();
                 if !is_soft_kw && next_starts_expr {
                     let name = name.to_string();
                     let lspan = self.written_operand_span(lhs);
                     let name_span = self.tok().span;
                     self.bump(); // infix function name
+                    if label_follows {
+                        // `a l@ b`: the identifier is the operation reference and the `@` after it
+                        // opens an annotation that names nothing.
+                        let at = self.tok().span;
+                        self.file.recovered_syntax_errors.push((
+                            at,
+                            "Syntax error: Expected annotation identifier after '@'.",
+                        ));
+                        self.bump(); // '@'
+                    }
                     self.skip_semicolons();
                     self.relabel_left_operand(label_mark, Some(&name));
                     // operand binds at additive precedence or tighter
@@ -854,20 +801,6 @@ impl Parser<'_> {
         self.parse_postfix(primary)
     }
 
-    /// Whether the cursor sits on a chain of `label@` prefixes ending in `{` — a LABELLED TRAILING
-    /// LAMBDA. `this`/`super` are excluded: `this@Outer` is a labelled RECEIVER, not a label prefix.
-    fn at_labelled_trailing_lambda(&self) -> bool {
-        let mut i = self.i;
-        let mut seen = false;
-        while self.at_label_definition_at(i)
-            && !matches!(self.t[i].text(self.src), "this" | "super")
-        {
-            seen = true;
-            i += 2;
-        }
-        seen && self.t.get(i).is_some_and(|t| t.kind == TokenKind::LBrace)
-    }
-
     fn at_lambda_or_labelled_lambda_at(&self, mut i: usize) -> bool {
         while self.at_label_definition_at(i)
             && !matches!(self.t[i].text(self.src), "this" | "super")
@@ -897,8 +830,14 @@ impl Parser<'_> {
         // Labels consumed just before a trailing lambda (`run outer@{ … }`), attached to the lambda
         // once it is parsed so a `return@outer` inside it finds its target.
         let mut pending_lambda_labels: Vec<String> = Vec::new();
+        // Annotations written before a trailing lambda (`hold @Ann { … }`), which decorate it as
+        // they do a lambda in parentheses.
+        let mut pending_lambda_annotations: Vec<UseSiteAnnotation> = Vec::new();
+        let mut lambda_follows_prefix = false;
         loop {
-            if self.interrupted_with_newline() {
+            if std::mem::take(&mut lambda_follows_prefix) {
+                // fall through to the `{` the prefix leads to
+            } else if self.interrupted_with_newline() {
                 break;
             }
             match self.kind() {
@@ -1149,19 +1088,29 @@ impl Parser<'_> {
                 // naming it as the target of a `return@outer` inside. Consume the label chain here so
                 // the `{` still attaches to the call; without it the callee stayed a bare name and the
                 // labelled block became a separate statement ("unresolved reference 'run'").
-                TokenKind::Ident
-                    if !self.no_trailing_lambda && self.at_labelled_trailing_lambda() =>
+                TokenKind::Ident | TokenKind::At
+                    if !self.no_trailing_lambda && self.at_trailing_lambda_prefix_at(self.i) =>
                 {
-                    while self.at_label_definition_at(self.i) {
-                        pending_lambda_labels.push(self.text().to_string());
-                        self.bump(); // label name
-                        self.bump(); // '@'
-                    }
+                    self.parse_trailing_lambda_prefix(
+                        &mut pending_lambda_labels,
+                        &mut pending_lambda_annotations,
+                    );
+                    // The lambda may start the next line: the prefix already bound it to the call.
+                    lambda_follows_prefix = true;
+                    continue;
                 }
                 TokenKind::LBrace => {
                     let label = self.trailing_lambda_label(lhs);
                     let lambda = self.with_lambda_label(Some(label), Self::parse_lambda);
                     self.record_lambda_labels(lambda, std::mem::take(&mut pending_lambda_labels));
+                    let annotations = std::mem::take(&mut pending_lambda_annotations);
+                    if !annotations.is_empty() {
+                        self.file
+                            .expression_annotations
+                            .entry(lambda)
+                            .or_default()
+                            .extend(annotations);
+                    }
                     let lspan = self.written_operand_span(lhs);
                     let end = self.t[self.i.saturating_sub(1)].span;
                     let old = lhs;
@@ -1468,31 +1417,37 @@ impl Parser<'_> {
             TokenKind::Ident
                 if self.syntax.suspend_lambda_modifier
                     && self.keyword_text("suspend")
-                    && self.at_lambda_or_labelled_lambda_at(self.i + 1) =>
+                    && (self.at_lambda_or_labelled_lambda_at(self.i + 1)
+                        || self.at_trailing_lambda_prefix_at(self.i + 1)) =>
             {
-                self.bump(); // 'suspend'
+                // Labels and annotations between the modifier and the lambda (`suspend @Ann { … }`)
+                // decorate it.
+                self.bump();
                 let mut labels = Vec::new();
-                while self.at_label_definition_at(self.i)
-                    && !self.keyword_text_any(&["this", "super"])
-                {
-                    labels.push(self.text().to_string());
-                    self.bump(); // label name
-                    self.bump(); // '@'
-                }
+                let mut annotations = Vec::new();
+                self.parse_trailing_lambda_prefix(&mut labels, &mut annotations);
                 let lambda = self.parse_lambda();
                 self.record_lambda_labels(lambda, labels);
                 self.file.suspend_lambdas.insert(lambda.0);
+                if !annotations.is_empty() {
+                    self.file
+                        .expression_annotations
+                        .entry(lambda)
+                        .or_default()
+                        .extend(annotations);
+                }
                 lambda
             }
             TokenKind::Ident => {
+                let escaped = self.escaped_ident();
                 let mut n = self.text().to_string();
                 let reserved_underscores =
-                    !n.is_empty() && n.bytes().all(|byte| byte == b'_') && !self.escaped_ident();
+                    !n.is_empty() && n.bytes().all(|byte| byte == b'_') && !escaped;
                 self.bump();
                 // A TYPED super (`super<Base>.foo()`): the `<Base>` type qualifier selects WHICH
                 // supertype's method to dispatch to. Encode it on the name (`super<Base>`) so the
                 // checker/lowerer pick that interface's default; may be followed by a `@label`.
-                if n == "super" && self.at(TokenKind::Lt) {
+                if !escaped && n == "super" && self.at(TokenKind::Lt) {
                     self.bump(); // '<'
                     let ty = self.parse_qualified_name();
                     let simple = ty.rsplit('.').next().unwrap_or(&ty).to_string();
@@ -1502,7 +1457,8 @@ impl Parser<'_> {
                 // A LABELED `this`/`super` (`this@Outer`, `super@Base`): the `@label` qualifies which
                 // enclosing receiver / supertype it denotes. Capture it on the name (`this@Outer`) so the
                 // checker/lowerer can resolve the label; a bare `this`/`super` stays unchanged.
-                if (n == "this" || n == "super" || n.starts_with("super<"))
+                if !escaped
+                    && (n == "this" || n == "super" || n.starts_with("super<"))
                     && self.at_label_reference()
                     && self
                         .t
@@ -1517,6 +1473,9 @@ impl Parser<'_> {
                 }
                 let span = self.super_reference_span(&n, span);
                 let name = self.file.add_expr(Expr::Name(n), span);
+                if escaped {
+                    self.file.escaped_name_exprs.insert(name.0);
+                }
                 if reserved_underscores {
                     self.file.unescaped_underscore_names.record_reference(name);
                 }
@@ -1987,78 +1946,9 @@ impl Parser<'_> {
                 self.bump(); // '!'
             }
             let membership = Span::new(start.lo, self.tok().span.hi);
-            let token = membership;
             self.bump(); // 'in'
             self.skip_semicolons();
-            let rstart = self.parse_bp(9);
-            let range_token = self.tok().span;
-            let kind = if self.eat(TokenKind::DotDot) {
-                Some(RangeKind::Through)
-            } else if self.eat(TokenKind::DotDotLt) {
-                Some(RangeKind::OpenEnd)
-            } else if self.at(TokenKind::Ident) && self.text() == "until" {
-                self.bump();
-                Some(RangeKind::Until)
-            } else if self.at(TokenKind::Ident) && self.text() == "downTo" {
-                self.bump();
-                Some(RangeKind::DownTo)
-            } else {
-                None
-            };
-            let expression = match kind {
-                Some(kind) => {
-                    let rend = self.parse_bp(9);
-                    let end = self.file.expr_spans[rend.0 as usize];
-                    let membership = self.file.add_expr(
-                        Expr::InRange {
-                            value: subj,
-                            start: rstart,
-                            end: rend,
-                            kind,
-                            negated,
-                        },
-                        Span::new(start.lo, end.hi),
-                    );
-                    self.file
-                        .operator_token_spans
-                        .insert(membership.0, range_token);
-                    self.file.membership_token_spans.insert(membership.0, token);
-                    membership
-                }
-                None => {
-                    let cspan = self.file.expr_spans[rstart.0 as usize];
-                    let callee = self.file.add_expr(
-                        Expr::Member {
-                            receiver: rstart,
-                            name: "contains".to_string(),
-                        },
-                        Span::new(start.lo, cspan.hi),
-                    );
-                    let call = self.file.add_expr(
-                        Expr::Call {
-                            callee,
-                            args: vec![subj],
-                        },
-                        Span::new(start.lo, cspan.hi),
-                    );
-                    self.file.operator_token_spans.insert(call.0, membership);
-                    if negated {
-                        let negation = self.file.add_expr(
-                            Expr::Unary {
-                                op: UnOp::Not,
-                                operand: call,
-                            },
-                            Span::new(start.lo, cspan.hi),
-                        );
-                        self.file
-                            .operator_token_spans
-                            .insert(negation.0, membership);
-                        negation
-                    } else {
-                        call
-                    }
-                }
-            };
+            let expression = self.parse_membership(subj, start.lo, negated, membership);
             return WhenCondition::Predicate(expression);
         }
         let expression = self.parse_expr();

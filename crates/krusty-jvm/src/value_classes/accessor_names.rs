@@ -8,6 +8,7 @@
 //! selected implementation is this property. Function bridges and a same-spelled accessor of
 //! another declaration keep their targets.
 
+use super::local_members::LocalMembers;
 use super::member_names::{accessor_type_is_value_class, vc_mangle};
 use super::Under;
 use krusty::ir::{
@@ -34,6 +35,7 @@ struct DefaultAccessors {
 }
 
 pub(super) fn stamp_synthesized(ir: &mut IrFile, under: &Under) {
+    let local = LocalMembers::of(ir);
     for class_index in 0..ir.classes.len() {
         let class = ir.classes[class_index].fq_name;
         let properties: Vec<DefaultAccessors> = ir.classes[class_index]
@@ -70,12 +72,22 @@ pub(super) fn stamp_synthesized(ir: &mut IrFile, under: &Under) {
                 continue;
             }
             // A written `@JvmName` is the accessor's whole JVM name: kotlinc does not mangle it.
+            let keeps =
+                |side| local.accessor_keeps_source_name(ir, class_index as u32, index as u32, side);
             let getter = written_getter.unwrap_or_else(|| {
-                vc_mangle(&property_getter_name(&name), &[], &ty, under, false, false)
+                let plain = property_getter_name(&name);
+                if keeps(JvmAccessorSide::Getter) {
+                    return plain;
+                }
+                vc_mangle(&plain, &[], &ty, under, false, false)
             });
             let setter = written_setter.unwrap_or_else(|| {
+                let plain = property_setter_name(&name);
+                if keeps(JvmAccessorSide::Setter) {
+                    return plain;
+                }
                 vc_mangle(
-                    &property_setter_name(&name),
+                    &plain,
                     std::slice::from_ref(&ty),
                     &Ty::Unit,
                     under,
@@ -173,32 +185,36 @@ fn retarget_property_bridges(
     getter: &str,
     setter: &str,
 ) {
-    for bridge in &mut ir.classes[class_index].bridges {
-        let Some(implementation) = bridge.property_implementation else {
-            continue;
-        };
-        // An identity this file did not lay out is not this member. Spelling is not a substitute.
-        let Some(layout) = ir.local_property_layouts.get(&implementation.property) else {
-            continue;
-        };
-        let IrLocalPropertyLayout::Member {
-            class, property, ..
-        } = layout
-        else {
-            panic!("a property-accessor bridge delegates to a property that is not a class member");
-        };
-        if *class as usize != class_index || *property != property_index {
-            continue;
+    for owner in &mut ir.classes {
+        for bridge in &mut owner.bridges {
+            let Some(implementation) = bridge.property_implementation else {
+                continue;
+            };
+            // An identity this file did not lay out is not this member. Spelling is not a substitute.
+            let Some(layout) = ir.local_property_layouts.get(&implementation.property) else {
+                continue;
+            };
+            let IrLocalPropertyLayout::Member {
+                class, property, ..
+            } = layout
+            else {
+                panic!(
+                    "a property-accessor bridge delegates to a property that is not a class member"
+                );
+            };
+            if *class as usize != class_index || *property != property_index {
+                continue;
+            }
+            let mangled = match (bridge.kind, implementation.accessor) {
+                (BridgeKind::PropertyGetter, BridgeAccessorRole::Getter) => getter,
+                (BridgeKind::PropertySetter, BridgeAccessorRole::Setter) => setter,
+                _ => panic!(
+                    "property bridge kind {:?} does not match accessor {:?}",
+                    bridge.kind, implementation.accessor
+                ),
+            };
+            bridge.target_name = Some(mangled.to_string());
         }
-        let mangled = match (bridge.kind, implementation.accessor) {
-            (BridgeKind::PropertyGetter, BridgeAccessorRole::Getter) => getter,
-            (BridgeKind::PropertySetter, BridgeAccessorRole::Setter) => setter,
-            _ => panic!(
-                "property bridge kind {:?} does not match accessor {:?}",
-                bridge.kind, implementation.accessor
-            ),
-        };
-        bridge.target_name = Some(mangled.to_string());
     }
 }
 
