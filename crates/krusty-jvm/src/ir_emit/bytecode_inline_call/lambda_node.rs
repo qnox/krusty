@@ -969,8 +969,6 @@ impl Emitter<'_> {
         let value_parameters = parameter_slots.len() - usize::from(suspend);
         // The lambda body is its own codegen in kotlinc, outside the condition its call stands in.
         let caller_condition = std::mem::replace(&mut self.inside_condition, false);
-        let caller_folded_safe_call =
-            std::mem::replace(&mut self.inside_folded_elvis_safe_call, false);
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
             if suspend {
                 emitter.emit_suspend_fn_body_inline(
@@ -994,7 +992,6 @@ impl Emitter<'_> {
             }
         });
         self.inside_condition = caller_condition;
-        self.inside_folded_elvis_safe_call = caller_folded_safe_call;
         self.operand_lines.omitted_evaluated_result_end = caller_omitted_end;
         self.crossinline_lambda_body = caller_crossinline;
         self.leave_inline_lambda_body(caller_in_lambda);
