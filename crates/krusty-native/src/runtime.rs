@@ -27,6 +27,8 @@
 //!   is not exposed here, because nothing outside the runtime may include it.
 //! * `krusty_rt.c` is the object model, strings and string builders, boxing, class literals,
 //!   `lazy`, pairs and ranges.
+//! * `krusty_string_checkpoints.c` is the side table of checkpoints and kept hashes on non-ASCII
+//!   strings.
 //! * `krusty_string_search.c` is the stdlib's native `String` searches, by UTF-16 unit.
 //! * `krusty_string_builder_insert.c` is `StringBuilder.insert`, built from the builder's own cut and
 //!   append.

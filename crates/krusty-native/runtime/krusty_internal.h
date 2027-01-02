@@ -78,6 +78,11 @@ typedef struct KString {
 bool kt_string_kept_long_hash(KRef self, uint32_t *hash);
 /* Keep `hash` as the `hashCode` of the non-ASCII string `self`, if it is long enough to. */
 void kt_string_keep_long_hash(KRef self, uint32_t hash);
+/* Update `near_unit` and `near_at` from the checkpoint at or before `index` when `distance`
+   exceeds one checkpoint span. */
+void kt_string_checkpoint_place(KRef self, const char *bytes, kt_int byte_length, kt_int units,
+                                kt_int index, kt_int distance, kt_int *near_unit,
+                                kt_int *near_at);
 
 /* A `StringBuilder`: a growable UTF-8 buffer. `units_plus_one` and `cursor` serve it the way the
    same-named facts serve a string (`KObject.as.string.units_plus_one`, `KString.cursor`), but its
