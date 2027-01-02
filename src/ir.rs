@@ -97,6 +97,7 @@ pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
 };
 mod coroutine_runtime;
+pub mod exact_receiver_calls;
 mod held_types;
 mod inline_copies;
 pub mod number_runtime;
@@ -527,6 +528,9 @@ pub enum IrExpr {
     },
     /// `IrReturn` from the enclosing function.
     Return(Option<ExprId>),
+    /// The statement standing where a local class is declared. It executes nothing; a backend
+    /// reads it to know which code declares the class.
+    LocalClassDeclaration(ClassId),
     /// `IrBlock` — a sequence of statements; value is the last expression (or Unit).
     Block {
         stmts: Vec<ExprId>,
@@ -1140,6 +1144,8 @@ pub enum ClassOwnership {
     ThisUnit,
     /// An earlier unit emitted the class; this unit contributes only final member functions.
     EarlierUnit,
+    /// No unit emits the class: it is declared only in code the backend dropped.
+    Unwritten,
 }
 
 /// A method of a class overriding a member of an interface or a superclass a KLIB lowering unit
@@ -1391,6 +1397,10 @@ pub struct IrClass {
     /// application like every other declaration's. Empty for a class with no primary constructor, or
     /// one that carries none.
     pub primary_ctor_annotations: DeclarationAnnotations,
+    /// The checked source spellings of the PRIMARY constructor's parameter types, in declaration
+    /// order, which a plugin reads where the stored `ctor_args` types have lost the annotations
+    /// that were written on them. `None` for a class with no source primary constructor.
+    pub primary_ctor_spellings: Option<crate::spelling::DeclaredSpellings>,
     /// For an `annotation class`: its declared Kotlin retention. `None` for every other class. Drives the
     /// meta-annotations the emitter stamps on the annotation interface — kotlinc writes
     /// `@kotlin.annotation.Retention(<declared>)` for an EXPLICIT `@Retention(…)` plus
@@ -2589,10 +2599,8 @@ pub struct IrFile {
     pub semantic_call_roles: crate::fx_hash::HashMap<ExprId, crate::types::SemanticCallRole>,
     /// See [`external_overrides::ExternalOverriddenDeclarations`].
     pub external_overridden_declarations: external_overrides::ExternalOverriddenDeclarations,
-    /// Builtin override implementations computed by the checker for selected external members.
-    /// Backends consume this fact table without traversing the source member hierarchy.
-    pub(crate) external_builtin_implementations:
-        crate::fx_hash::HashMap<ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>,
+    /// See [`crate::fir::ExternalMemberFacts`].
+    pub(crate) external_member_facts: crate::fir::ExternalMemberFacts,
     /// The dependency member declarations this file emits as methods of a class it materializes,
     /// so an override edge naming one is an override of a method of this file.
     pub dependency_methods: crate::fx_hash::HashMap<crate::fir::ExternalCallableId, FunId>,
@@ -2727,46 +2735,6 @@ pub struct IrAppliedClassifier {
 }
 
 impl IrFile {
-    /// Whether atomicfu rejects atomic function and constructor parameter types.
-    pub fn atomicfu_checks_value_parameters(&self) -> bool {
-        !self
-            .reference
-            .has(crate::kotlin_version::Quirk::AtomicfuAllowsAtomicValueParameters)
-    }
-
-    /// Whether a constant operation whose floating result is NaN folds to that constant, as
-    /// kotlinc before 2.5 does ([`crate::kotlin_version::Quirk::NanResultFoldedToConstant`]).
-    pub fn folds_nan_results(&self) -> bool {
-        self.reference
-            .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
-    }
-
-    /// Whether the IR constant folder folds `Char.code` of a constant, as kotlinc before 2.5 does
-    /// ([`crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded`]).
-    pub fn folds_inlined_conversions(&self) -> bool {
-        self.reference
-            .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
-    }
-
-    /// Whether the IR constant folder folds a numeric `inc`, `dec` or conversion step of a constant
-    /// ([`crate::kotlin_version::Quirk::NumericStepCallsAreFolded`]).
-    pub(crate) fn folds_numeric_steps(&self) -> bool {
-        self.reference
-            .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded)
-    }
-
-    /// Whether unbound callable references can move into parameter order with stable operands.
-    pub(crate) fn moves_unbound_callable_references_when_reordering(&self) -> bool {
-        self.reference
-            .has(crate::kotlin_version::Quirk::NamedArgumentsMoveUnboundCallableReferences)
-    }
-
-    /// Whether atomicfu checks every enclosing classifier when it checks a property's visibility.
-    pub(crate) fn atomicfu_checks_effective_property_visibility(&self) -> bool {
-        self.reference
-            .has(crate::kotlin_version::Quirk::AtomicfuChecksEffectivePropertyVisibility)
-    }
-
     /// Whether this file is a Kotlin script, which compiles to its script class.
     pub fn is_script(&self) -> bool {
         self.classes.iter().any(|class| class.is_script)
@@ -2869,58 +2837,6 @@ impl IrFile {
         })
     }
 
-    pub fn new_external(
-        &mut self,
-        internal: &str,
-        ctor_desc: impl Into<String>,
-        args: Vec<ExprId>,
-    ) -> ExprId {
-        self.new_external_name(crate::types::type_name(internal), ctor_desc, args)
-    }
-
-    /// An external construction whose classifier is already resolved.
-    pub fn new_external_name(
-        &mut self,
-        internal: TypeName,
-        ctor_desc: impl Into<String>,
-        args: Vec<ExprId>,
-    ) -> ExprId {
-        self.add_expr(IrExpr::New {
-            internal,
-            args,
-            ctor_params: None,
-            declared_params: None,
-            ctor_desc: Some(ctor_desc.into().into_boxed_str()),
-            external_target: None,
-            defaults: Box::new([]),
-            default_prefix_count: 0,
-        })
-    }
-
-    pub fn new_cross_file(&mut self, internal: &str, params: Vec<Ty>, args: Vec<ExprId>) -> ExprId {
-        let internal = crate::types::type_name(internal);
-        self.add_expr(IrExpr::New {
-            internal,
-            args,
-            ctor_params: Some(params),
-            declared_params: None,
-            ctor_desc: None,
-            external_target: None,
-            defaults: Box::new([]),
-            default_prefix_count: 0,
-        })
-    }
-
-    /// The in-IR (same-file) `ClassId` for `internal`, or `None` when the name is an external/other-module
-    /// class not compiled in this file. The bridge from the unified [`IrExpr::New`]'s owner name back to a
-    /// `ClassId` for consumers that need the in-IR class (emit, function/property-reference detection).
-    pub fn class_id_by_name(&self, internal: TypeName) -> Option<ClassId> {
-        self.classes
-            .iter()
-            .position(|c| c.fq_name == internal)
-            .map(|i| i as ClassId)
-    }
-
     pub fn param_defaults(&self, fid: u32) -> Option<&Vec<Option<ExprId>>> {
         self.function_facts.param_defaults(fid)
     }
@@ -2937,26 +2853,6 @@ impl IrFile {
     }
     pub fn expr(&self, id: ExprId) -> &IrExpr {
         &self.exprs[id as usize]
-    }
-
-    /// The selected constructor declaration's own parameter types a construction carries; `None`
-    /// for a construction synthesized without a checked declaration, or for another node.
-    pub fn construction_declared_params(&self, construction: ExprId) -> Option<&[Ty]> {
-        match self.expr(construction) {
-            IrExpr::New {
-                declared_params, ..
-            } => declared_params.as_deref(),
-            _ => None,
-        }
-    }
-
-    /// The checker-selected constructor a source construction reaches; `None` for a construction
-    /// synthesized without a checked selection.
-    pub fn construction_target(
-        &self,
-        construction: ExprId,
-    ) -> Option<crate::ir::IrConstructorTarget> {
-        self.construction_targets.get(&construction).copied()
     }
 
     pub fn add_expr(&mut self, mut e: IrExpr) -> ExprId {
@@ -3010,7 +2906,6 @@ mod data_class_members;
 mod debug_lines;
 pub use debug_lines::IrExternalFrameLine;
 mod debug_locals;
-mod external_builtin_implementations;
 mod external_overrides;
 mod generated_members;
 pub use data_class_members::IrDataClassMemberRole;

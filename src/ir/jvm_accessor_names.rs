@@ -15,7 +15,7 @@ pub struct JvmAccessorNames {
 }
 
 /// Which default accessor of a declaration a realized name belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum JvmAccessorSide {
     Getter,
     Setter,

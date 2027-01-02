@@ -41,7 +41,8 @@ pub(super) struct LiftingCounters {
 /// The sites one walk records for a file's lambdas and local functions.
 #[derive(Default)]
 pub(super) struct LiftingSites {
-    pub lambdas: HashMap<u32, LiftingSite>,
+    /// Keyed by the lambda or `::` reference expression.
+    pub expressions: HashMap<u32, LiftingSite>,
     pub local_functions: HashMap<StmtId, LiftingSite>,
     pub local_delegates: HashMap<StmtId, LocalDelegateProvenance>,
 }
@@ -91,7 +92,7 @@ struct Walker<'a> {
     local_delegate_owners: Vec<(StmtId, LiftingOwner)>,
 }
 
-/// Record the lifting site of every lambda and local function `file` declares.
+/// Record the lifting site of every lambda, `::` reference and local function `file` declares.
 pub(super) fn record(file: &File, counters: &mut LiftingCounters) -> LiftingSites {
     let mut walker = Walker {
         file,
@@ -399,8 +400,15 @@ impl Walker<'_> {
         match file.expr(expression) {
             Expr::Lambda { body, .. } => {
                 let own = self.next(scope, LiftingCallableKind::Lambda, None);
-                self.sites.lambdas.insert(expression.0, self.site(&own));
+                self.sites.expressions.insert(expression.0, self.site(&own));
                 self.expr(*body, &own);
+            }
+            Expr::CallableRef { receiver, .. } => {
+                if let Some(receiver) = *receiver {
+                    self.expr(receiver, scope);
+                }
+                let own = self.next(scope, LiftingCallableKind::CallableReference, None);
+                self.sites.expressions.insert(expression.0, self.site(&own));
             }
             Expr::Call { .. } if file.anonymous_object_classes.contains_key(&expression) => {
                 let declaration = file.anonymous_object_classes[&expression];
@@ -551,7 +559,7 @@ interface Api {
 
         let sites = record(&file, &mut LiftingCounters::default());
         let getter_lambda = sites
-            .lambdas
+            .expressions
             .values()
             .find(|site| {
                 site.owner == LiftingOwner::Class("Api".into()) && site.container == "<get-action>"
@@ -569,7 +577,7 @@ interface Api {
         assert_eq!(setter_local.path[0].name.as_deref(), Some("format"));
 
         let setter_lambda = sites
-            .lambdas
+            .expressions
             .values()
             .find(|site| {
                 site.owner == LiftingOwner::Class("Api".into()) && site.container == "<set-sink>"
@@ -600,7 +608,7 @@ fun compoundIndex(arr: IntArray) {
 
         let sites = record(&file, &mut LiftingCounters::default());
         let mut match_lambdas: Vec<_> = sites
-            .lambdas
+            .expressions
             .iter()
             .filter(|(_, site)| site.container == "matchSubject")
             .map(|(expr, site)| (file.expr_spans[*expr as usize].lo, site.path[0].position))
@@ -611,7 +619,7 @@ fun compoundIndex(arr: IntArray) {
         assert_eq!(match_lambdas[1].1, 1);
 
         let mut compound_lambdas: Vec<_> = sites
-            .lambdas
+            .expressions
             .iter()
             .filter(|(_, site)| site.container == "compoundIndex")
             .map(|(expr, site)| (file.expr_spans[*expr as usize].lo, site.path[0].position))
@@ -620,5 +628,60 @@ fun compoundIndex(arr: IntArray) {
         assert_eq!(compound_lambdas.len(), 2);
         assert_eq!(compound_lambdas[0].1, 0);
         assert_eq!(compound_lambdas[1].1, 1);
+    }
+
+    #[test]
+    fn backticked_top_level_class_is_not_treated_as_local_owner() {
+        let source = r#"
+inline fun <T> r(noinline f: () -> T): T = f()
+class `a@b`(val p: Int) {
+    fun a() = r { p }
+    fun b() = r { p + 1 }
+    val c = r { p }
+}
+fun outer(p: Int) {
+    class Local {
+        fun a() = r { p }
+        fun b() = r { p + 1 }
+    }
+    val obj = object {
+        fun a() = r { p }
+    }
+}
+"#;
+        let mut diags = crate::diag::DiagSink::new();
+        let tokens = crate::lexer::lex(source, &mut diags);
+        let file = crate::parser::parse(source, &tokens, &mut diags);
+        assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+
+        let sites = record(&file, &mut LiftingCounters::default());
+        for container in ["a", "b", "c"] {
+            let site = sites
+                .expressions
+                .values()
+                .find(|site| {
+                    site.owner == LiftingOwner::Class("a@b".into()) && site.container == container
+                })
+                .unwrap_or_else(|| panic!("missing lambda site for `a@b`.{container}"));
+            assert!(!site.owner.numbers_as_a_whole());
+            assert_eq!(site.path[0].position, 0);
+        }
+
+        let local_sites: Vec<_> = sites
+            .expressions
+            .values()
+            .filter(|site| matches!(site.owner, LiftingOwner::LocalClass(_)))
+            .collect();
+        assert_eq!(local_sites.len(), 2);
+        assert!(local_sites
+            .iter()
+            .all(|site| site.owner.numbers_as_a_whole()));
+
+        let anon_site = sites
+            .expressions
+            .values()
+            .find(|site| matches!(site.owner, LiftingOwner::AnonymousObject(_)))
+            .expect("missing anonymous object lambda site");
+        assert!(anon_site.owner.numbers_as_a_whole());
     }
 }

@@ -2,8 +2,8 @@
 // WITH_STDLIB
 // WITH_COMPOSE
 // A lambda `ComposerLambdaMemoization` leaves as written stays a plain lambda of the composable
-// function, numbered before the function's own recomposition lambda: one that captures a `var`, and
-// several of them in one function.
+// function, numbered before the function's own recomposition lambda: one that captures a `var`, one
+// annotated `@DontMemoize` in the trailing and the parenthesized form, and several in one function.
 // MODULE: lib
 // FILE: lib.kt
 package lib
@@ -20,6 +20,7 @@ fun Label(text: String) {}
 package app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DontMemoize
 import lib.Label
 import lib.hold
 
@@ -35,6 +36,13 @@ fun Several(text: String) {
     var shown = text
     hold { shown = "$shown!" }
     hold { println(shown) }
+    Label(text)
+}
+
+@Composable
+fun Annotated(text: String) {
+    hold @DontMemoize { println(text) }
+    hold(@DontMemoize { })
     Label(text)
 }
 

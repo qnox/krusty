@@ -396,6 +396,10 @@ impl Checker<'_> {
                 target_span,
             );
         }
+        if let Some(actual) = property.postponed_receiver {
+            let span = self.span(site.receiver);
+            self.constrain_postponed_receiver(property.declared_receiver, actual, span);
+        }
         self.mark_extension_receiver_stmt_used(site.stmt, property.dispatch_receiver);
         let declared = property.declared_receiver;
         self.narrow_extension_write_receiver(site.stmt, Some(declared), declared);
