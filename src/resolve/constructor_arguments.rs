@@ -1110,7 +1110,9 @@ impl Checker<'_> {
                     true
                 }
                 ConstructorParameterConstraint::GenericConstructed => {
-                    if actual == Ty::Null {
+                    if self.argument_result_may_bind_expected(scope, argument, expected) {
+                        true
+                    } else if actual == Ty::Null {
                         expected.is_nullable()
                     } else if actual.is_nullable() && !expected.is_nullable() {
                         false

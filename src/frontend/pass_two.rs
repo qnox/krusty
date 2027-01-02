@@ -424,7 +424,7 @@ fn complete_local_signatures(
         source_file,
     )?;
     crate::resolve::record_override_edges(
-        &mut info.builtin_implementations,
+        &mut info.external_member_facts.builtin_implementations,
         index,
         platform,
         source_file,

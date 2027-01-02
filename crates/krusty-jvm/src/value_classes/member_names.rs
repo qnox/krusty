@@ -44,6 +44,12 @@ pub(super) fn value_class_bound_occurrence(t: Ty, under: &Under) -> Ty {
     }
 }
 
+/// Whether a value of type `t` is one of a type parameter that has a reference slot. One bounded by
+/// a value class is represented as that class is.
+pub(super) fn is_erased_type_parameter(t: Ty, under: &Under) -> bool {
+    t.non_null().is_ty_param() && value_class_bound_occurrence(t, under) == t
+}
+
 /// The value classes a signature is mangled against: the value-class pass's underlying map, or,
 /// once it has run, every value class the file knows, natively carried ones included.
 pub(super) trait ValueClassNames {
