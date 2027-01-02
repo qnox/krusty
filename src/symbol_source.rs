@@ -144,6 +144,32 @@ impl BuiltinImplementationMemo {
     }
 }
 
+/// A provider's class member overrides by the class they were derived for, kept as
+/// [`BuiltinImplementationMemo`] keeps its facts.
+#[derive(Default)]
+pub struct ClassMemberOverrideMemo {
+    facts: crate::worker_cells::SharedCell<
+        crate::fx_hash::HashMap<TypeName, Box<[crate::fir::ClassMemberOverride]>>,
+    >,
+}
+
+impl ClassMemberOverrideMemo {
+    /// The overrides recorded for `class`, from `compute` on its first request. No borrow is held
+    /// while `compute` reads the provider.
+    pub(crate) fn get_or_compute(
+        &self,
+        class: TypeName,
+        compute: impl FnOnce() -> Box<[crate::fir::ClassMemberOverride]>,
+    ) -> Box<[crate::fir::ClassMemberOverride]> {
+        if let Some(facts) = self.facts.borrow().get(&class) {
+            return facts.clone();
+        }
+        let facts = compute();
+        self.facts.borrow_mut().insert(class, facts.clone());
+        facts
+    }
+}
+
 /// The view of a hierarchy's members a caller wants.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum HierarchyMemberView {
@@ -289,15 +315,45 @@ impl GroundSubtypeMemo {
 #[derive(Default)]
 pub struct ProviderMemos {
     pub(crate) builtin_implementations: BuiltinImplementationMemo,
+    pub(crate) class_member_overrides: ClassMemberOverrideMemo,
     pub(crate) hierarchy_members: HierarchyMemberMemo,
+    pub(crate) declaration_walks: ProviderMemoSlot,
+}
+
+/// A memo a later stage keeps for a provider's lifetime. The stage chooses its type; the provider
+/// only keeps it alive, and resets it with its other memos.
+#[derive(Default)]
+pub struct ProviderMemoSlot(std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>);
+
+impl ProviderMemoSlot {
+    /// The memo, `T::default()` before the first use.
+    pub(crate) fn get<T: Default + Send + Sync + 'static>(&self) -> &T {
+        self.0
+            .get_or_init(|| Box::new(T::default()))
+            .downcast_ref()
+            .expect("one stage keeps one type of memo in a slot")
+    }
 }
 
 /// A provider of declarations — a module's AST or a compiled library. The arg-independent metadata
 /// surface that federates across sources; arg-dependent selection/binding lives above (the resolver).
 pub trait SymbolSource {
+    /// Where the body walk keeps what each declaration contributes, for a provider whose
+    /// declarations are fixed for its lifetime. A source that combines others has none.
+    fn declaration_walk_memo(&self) -> Option<&ProviderMemoSlot> {
+        None
+    }
+
     /// The provider's memo of builtin implementation facts, for a provider whose declarations are
     /// fixed for its lifetime. A source that combines others, or whose declarations change, has none.
     fn builtin_implementation_memo(&self) -> Option<&BuiltinImplementationMemo> {
+        None
+    }
+
+    /// The provider's memo of the supertype members its classes override. A provider whose library
+    /// bodies common IR never expands has none: no call in IR names a supertype's member where the
+    /// class is known, so nothing records the overrides.
+    fn class_member_override_memo(&self) -> Option<&ClassMemberOverrideMemo> {
         None
     }
 
@@ -322,6 +378,16 @@ pub trait SymbolSource {
     /// `+PreciseSimplificationToFlexibleLowerConstraint` for the file this source is checking.
     /// A library or module source has no file, so the constraint keeps its ordinary shape.
     fn precise_flexible_lower_constraint(&self) -> bool {
+        false
+    }
+
+    /// Whether the platform passes the one argument of this collection declaration erased, so a
+    /// call asserts no argument (`Map.get(key)`, `Collection.contains(element)`). A source that
+    /// knows no such platform signature leaves every argument checked.
+    fn erases_collection_argument(
+        &self,
+        _declaration: &crate::types::OverriddenDeclaration,
+    ) -> bool {
         false
     }
 
@@ -631,7 +697,7 @@ mod actualization;
 pub(crate) use actualization::realized_classifier;
 
 #[cfg(test)]
-mod declaration_names_tests;
+pub(crate) mod declaration_names_tests;
 
 /// An ordered federation of sources — itself a [`SymbolSource`], so it nests. Earlier children win:
 /// Callables concatenate in order (each overload keeps its own origin); the classifier comes from the
@@ -698,6 +764,15 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .any(|child| child.api_withheld_callable(owner, name))
+    }
+
+    fn erases_collection_argument(
+        &self,
+        declaration: &crate::types::OverriddenDeclaration,
+    ) -> bool {
+        self.children
+            .iter()
+            .any(|child| child.erases_collection_argument(declaration))
     }
 
     fn companion_protected_member_exposure(&self, member: CompanionMember<'_>) -> Option<bool> {
@@ -1027,6 +1102,13 @@ impl SymbolSource for CachedCompositeSource<'_> {
         self.source.numeric_class_actualizations(internal)
     }
 
+    fn erases_collection_argument(
+        &self,
+        declaration: &crate::types::OverriddenDeclaration,
+    ) -> bool {
+        self.source.erases_collection_argument(declaration)
+    }
+
     fn precise_flexible_lower_constraint(&self) -> bool {
         self.precise_flexible_lower
     }
@@ -1222,6 +1304,34 @@ impl SymbolSource for CachedCompositeSource<'_> {
     fn annotation_conventions(&self) -> &AnnotationConventions {
         self.source.annotation_conventions()
     }
+}
+
+/// A dependency declaration's own parameters and result, as the provider that assigned
+/// `identity` normalized them, or `None` when it cannot realize `identity`.
+pub(crate) fn realized_declaration_signature(
+    source: &dyn SymbolSource,
+    identity: crate::fir::ExternalCallableId,
+) -> Option<(Box<[Ty]>, Ty)> {
+    let realization = source.external_callable(identity)?;
+    let callable = &realization.callable;
+    let parameters = callable
+        .declared_params
+        .clone()
+        .or_else(|| {
+            callable.generic_sig.as_ref().map(|signature| {
+                if realization.kind == crate::libraries::ExternalCallableKind::Extension {
+                    signature.parameters_with_receiver(callable.context_count)
+                } else {
+                    signature.params.clone().into_boxed_slice()
+                }
+            })
+        })
+        .unwrap_or_else(|| callable.params.as_slice().into());
+    let result = callable
+        .declared_ret
+        .or_else(|| callable.generic_sig.as_ref().map(|signature| signature.ret))
+        .unwrap_or(callable.ret);
+    Some((parameters, result))
 }
 
 #[cfg(test)]

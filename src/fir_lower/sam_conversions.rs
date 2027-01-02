@@ -76,6 +76,33 @@ impl BodyLowering<'_> {
         };
     }
 
+    /// A lambda implements a method whose declared result is flexible (`T!`) as returning that
+    /// instantiation, a Java value: the implementation function returns the reference type, not
+    /// the primitive its body computes, as kotlinc's does.
+    pub(super) fn give_lambda_flexible_sam_result(
+        functions: &mut [crate::ir::IrFunction],
+        implementation: crate::ir::FunId,
+        result: Ty,
+        declared_result: Ty,
+        suspend: bool,
+    ) {
+        use crate::types::TyKind;
+        let flexible = match result.kind() {
+            TyKind::PlatformNullable(_) => result,
+            _ if matches!(declared_result.kind(), TyKind::PlatformNullable(_))
+                && !result.is_nullable() =>
+            {
+                Ty::platform_nullable(result)
+            }
+            _ => return,
+        };
+        let function = &mut functions[implementation as usize];
+        if !suspend && function.ret.non_null() == flexible.non_null() && !function.ret.is_nullable()
+        {
+            function.ret = flexible;
+        }
+    }
+
     /// Adapt an already-materialized function value to the selected SAM declaration. The generated
     /// implementation captures that value and forwards the interface method's checked arguments to
     /// `FunctionN.invoke`; target representation remains a backend decision.
@@ -84,6 +111,16 @@ impl BodyLowering<'_> {
         conversion: &FirSamConversion,
         function: ExprId,
     ) -> Option<ExprId> {
+        if let IrExpr::Lambda { impl_fn, .. } = self.ir.expr(function) {
+            let impl_fn = *impl_fn;
+            Self::give_lambda_flexible_sam_result(
+                &mut self.ir.functions,
+                impl_fn,
+                conversion.result.get(),
+                conversion.declared_result.get(),
+                conversion.suspend,
+            );
+        }
         let target = IrSamTarget {
             classifier: conversion.classifier,
             method: conversion.method.to_string(),
@@ -139,6 +176,27 @@ impl BodyLowering<'_> {
         );
         let (implementation, expression) =
             self.ir.sam_function_value_adapter(target, function, name)?;
+        // The adapter forwards values typed by the type parameters of the callable it is written
+        // in; the frame it runs in publishes their declarations, as a lambda's closure does.
+        let named = {
+            let adapter = &self.ir.functions[implementation as usize];
+            adapter
+                .params
+                .iter()
+                .copied()
+                .chain(std::iter::once(adapter.ret))
+                .collect::<Vec<_>>()
+        };
+        let closure = self.declared_type_parameters_named_by(named);
+        if !closure.is_empty()
+            && self
+                .ir
+                .recorded_lambda_closure_type_parameters(implementation)
+                .is_none()
+        {
+            self.ir
+                .record_lambda_closure_type_parameters(implementation, closure);
+        }
         // A Kotlin fun interface wraps the value in the file's shared `$sam$` class, not a lifted
         // lambda method, so kotlinc's `$lambda$N` sequence does not count it.
         if !conversion.kotlin_interface {
@@ -216,6 +274,7 @@ impl BodyLowering<'_> {
             .filter(|(_, (existing, _))| existing == &sequence)
             .filter_map(|(_, (_, site))| site.path.last().map(|step| step.position))
             .collect::<crate::fx_hash::HashSet<_>>();
+        let owner_is_local = in_local_classifier(self.index, self.body);
         let entries = self
             .ir
             .lifting_sequences
@@ -249,6 +308,7 @@ impl BodyLowering<'_> {
         entries.insert(
             position,
             crate::ir::IrLiftingEntry {
+                owner_is_local,
                 kind: crate::lifting_provenance::LiftingCallableKind::Lambda,
                 name: None,
                 lifted: true,
@@ -270,6 +330,7 @@ impl BodyLowering<'_> {
                 sequence.clone(),
                 crate::fir::FirLiftingSite {
                     owner: sequence.owner.clone(),
+                    owner_is_local,
                     container: sequence.container.clone(),
                     path: path.into(),
                     lifted: true,
@@ -345,6 +406,21 @@ impl BodyLowering<'_> {
             .copied()?;
         Some(self.ir.classes[class as usize].fq_name_id())
     }
+}
+
+/// Whether `body` is written in a local class or an anonymous object.
+fn in_local_classifier(
+    index: &crate::fir::ResolvedModuleIndex,
+    body: &crate::fir::FirBody,
+) -> bool {
+    body.lexical_class_owner()
+        .and_then(|owner| index.declaration_header(owner))
+        .is_some_and(|header| {
+            header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                || header
+                    .flags
+                    .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
+        })
 }
 
 /// The frontend's lifting owner for a declaration that lifts nothing else: a file member, or

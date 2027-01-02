@@ -8,246 +8,20 @@
 
 /* ---- lists --------------------------------------------------------------------------------- */
 
-/* `listOf(...)` as a VALUE. The elements are an ordinary `Array<T>` the list holds, which is what
-   Kotlin's own `listOf(vararg)` does with the array a vararg call already built -- so the elements
-   are traced by the collector through the array it already knows how to trace, and the list itself
-   has exactly one reference field.
-
-   The list is IMMUTABLE, which is what makes sharing the vararg array sound: nothing a program can
-   write through reaches it. `MutableList` is not this type and is not realized here. */
-static const uint32_t kt_list_offsets[] = {offsetof(KList, elements)};
-
-/* The collection interfaces, as an `is` names them. None has instances of its own, exactly like
-   `Number` and the function markers; each lists its own bases, flattened. */
-#define KT_INTERFACE(identifier, simple, bases)                                                    \
-    const KType identifier = {KT_NAMED("kotlin.collections.", simple),                             \
-                              .instance_size = sizeof(KObjectHeader),                              \
-                              .super = &kt_type_any,                                               \
-                              .vtable = kt_any_vtable,                                             \
-                              .vtable_length = 3,                                                  \
-                              .interfaces = bases,                                                 \
-                              .interface_count = sizeof(bases) / sizeof((bases)[0])};
-
-#define KT_ROOT_INTERFACE(identifier, simple)                                                      \
-    const KType identifier = {KT_NAMED("kotlin.collections.", simple),                             \
-                              .instance_size = sizeof(KObjectHeader),                              \
-                              .super = &kt_type_any,                                               \
-                              .vtable = kt_any_vtable,                                             \
-                              .vtable_length = 3};
-
-static const KType *const kt_iterable_bases[] = {&kt_type_iterable_interface};
-static const KType *const kt_iterator_bases[] = {&kt_type_iterator_interface};
-static const KType *const kt_mutable_list_iterator_bases[] = {
-    &kt_type_list_iterator_interface, &kt_type_mutable_iterator_interface,
-    &kt_type_iterator_interface};
-static const KType *const kt_mutable_iterable_bases[] = {&kt_type_iterable_interface};
-static const KType *const kt_collection_bases[] = {&kt_type_iterable_interface};
-static const KType *const kt_mutable_collection_bases[] = {
-    &kt_type_collection_interface, &kt_type_mutable_iterable_interface,
-    &kt_type_iterable_interface};
-static const KType *const kt_list_bases[] = {&kt_type_collection_interface,
-                                             &kt_type_iterable_interface};
-static const KType *const kt_mutable_list_bases[] = {
-    &kt_type_list_interface, &kt_type_mutable_collection_interface, &kt_type_collection_interface,
-    &kt_type_mutable_iterable_interface, &kt_type_iterable_interface};
-
-KT_ROOT_INTERFACE(kt_type_iterator_interface, "Iterator")
-KT_INTERFACE(kt_type_list_iterator_interface, "ListIterator", kt_iterator_bases)
-KT_INTERFACE(kt_type_mutable_iterator_interface, "MutableIterator", kt_iterator_bases)
-KT_INTERFACE(kt_type_mutable_list_iterator_interface, "MutableListIterator",
-             kt_mutable_list_iterator_bases)
-KT_ROOT_INTERFACE(kt_type_iterable_interface, "Iterable")
-KT_INTERFACE(kt_type_mutable_iterable_interface, "MutableIterable", kt_mutable_iterable_bases)
-KT_INTERFACE(kt_type_collection_interface, "Collection", kt_collection_bases)
-KT_INTERFACE(kt_type_mutable_collection_interface, "MutableCollection",
-             kt_mutable_collection_bases)
-KT_INTERFACE(kt_type_list_interface, "List", kt_list_bases)
-KT_INTERFACE(kt_type_mutable_list_interface, "MutableList", kt_mutable_list_bases)
-KT_ROOT_INTERFACE(kt_type_random_access_interface, "RandomAccess")
-
-#undef KT_INTERFACE
-#undef KT_ROOT_INTERFACE
-
-/* What each list class implements, transitively. The read-only list is not a `MutableList`, as
-   Kotlin/Native's `listOf` answer is not; the growable one is every interface here. */
-static const KType *const kt_list_interfaces[] = {
-    &kt_type_list_interface, &kt_type_collection_interface, &kt_type_iterable_interface,
-    &kt_type_random_access_interface};
-static const KType *const kt_mutable_list_interfaces[] = {
-    &kt_type_mutable_list_interface,     &kt_type_list_interface,
-    &kt_type_mutable_collection_interface, &kt_type_collection_interface,
-    &kt_type_mutable_iterable_interface, &kt_type_iterable_interface,
-    &kt_type_random_access_interface};
-static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface};
-static const KType *const kt_list_iterator_interfaces[] = {&kt_type_list_iterator_interface,
-                                                           &kt_type_iterator_interface};
-static const KType *const kt_mutable_list_iterator_interfaces[] = {
-    &kt_type_mutable_list_iterator_interface, &kt_type_list_iterator_interface,
-    &kt_type_mutable_iterator_interface, &kt_type_iterator_interface};
-
-static kt_boolean kt_list_equals(KRef self, KRef other);
-static kt_int kt_list_hash_code(KRef self);
-static KRef kt_list_to_string(KRef self);
-
-static const kt_fn kt_list_vtable[] = {(kt_fn)kt_list_equals, (kt_fn)kt_list_hash_code,
-                                       (kt_fn)kt_list_to_string};
-
-static KT_ABSTRACT(kt_type_abstract_collection, "kotlin.collections.", "AbstractCollection",
-                   &kt_type_any)
-KT_ABSTRACT(kt_type_abstract_mutable_collection, "kotlin.collections.",
-            "AbstractMutableCollection", &kt_type_abstract_collection)
-static KT_ABSTRACT(kt_type_abstract_mutable_list, "kotlin.collections.", "AbstractMutableList",
-                   &kt_type_abstract_mutable_collection)
-/* The class of a list with elements that nothing can write, of its ranges, and of `E.entries`.
-   See `kt_type_classless_list` for the lists that are not of it. */
-static KT_ABSTRACT(kt_type_abstract_list, "kotlin.collections.", "AbstractList",
-                   &kt_type_abstract_collection)
-
-const KType kt_type_list = {KT_ANONYMOUS("kotlin.collections.List"),
-                            .instance_size = sizeof(KList),
-                            .reference_count = 1,
-                            .reference_offsets = kt_list_offsets,
-                            .super = &kt_type_abstract_list,
-                            .vtable = kt_list_vtable,
-                            .vtable_length = 3,
-                            .interfaces = kt_list_interfaces,
-                            .interface_count = sizeof(kt_list_interfaces) / sizeof(KType *)};
-
-/* `kt_type_list` but for the class it extends, which is none: the list with no elements, and
-   `listOf(x)`, which kotlinc-native answers with an `ArrayList`. */
-static const KType kt_type_classless_list = {KT_ANONYMOUS("kotlin.collections.List"),
-                                         .instance_size = sizeof(KList),
-                                         .reference_count = 1,
-                                         .reference_offsets = kt_list_offsets,
-                                         .super = &kt_type_any,
-                                         .vtable = kt_list_vtable,
-                                         .vtable_length = 3,
-                                         .interfaces = kt_list_interfaces,
-                                         .interface_count =
-                                             sizeof(kt_list_interfaces) / sizeof(KType *)};
-
-static kt_boolean kt_is_list_of(const KType *type) {
-    return type == &kt_type_list || type == &kt_type_classless_list;
+/* Either class of `listOf`'s list, whoever else holds its array. */
+static kt_boolean kt_is_list_of(KRef value) {
+    return value->header.type == &kt_type_list || value->header.type == &kt_type_array_view_list ||
+           value->header.type == &kt_type_classless_list;
 }
 
-/* `kotlin.enums.EnumEntries`, the interface `E.entries` is typed as. Like the collection
-   interfaces it has no instances of its own, and lists its bases flattened. */
-static const KType *const kt_enum_entries_bases[] = {
-    &kt_type_list_interface, &kt_type_collection_interface, &kt_type_iterable_interface};
-const KType kt_type_enum_entries_interface = {
-    KT_NAMED("kotlin.enums.", "EnumEntries"),
-    .instance_size = sizeof(KObjectHeader),
-    .super = &kt_type_any,
-    .vtable = kt_any_vtable,
-    .vtable_length = 3,
-    .interfaces = kt_enum_entries_bases,
-    .interface_count = sizeof(kt_enum_entries_bases) / sizeof(KType *)};
-
-/* `E.entries`: the same read-only list over an array of the constants, under the class
-   Kotlin/Native's `enumEntries(values)` answers, and an `EnumEntries` besides every interface
-   `listOf`'s list is. */
-static const KType *const kt_enum_entries_interfaces[] = {
-    &kt_type_enum_entries_interface, &kt_type_list_interface, &kt_type_collection_interface,
-    &kt_type_iterable_interface, &kt_type_random_access_interface};
-static const KType kt_type_enum_entries = {
-    KT_NAMED("kotlin.enums.", "EnumEntriesList"),
-    .instance_size = sizeof(KList),
-    .reference_count = 1,
-    .reference_offsets = kt_list_offsets,
-    .super = &kt_type_abstract_list,
-    .vtable = kt_list_vtable,
-    .vtable_length = 3,
-    .interfaces = kt_enum_entries_interfaces,
-    .interface_count = sizeof(kt_enum_entries_interfaces) / sizeof(KType *)};
-
-/* Either class of the immutable list; both are a `KList` over an array that is every element. */
+/* Any class of the read-only list; each is a `KList` over an array that is every element. */
 static kt_boolean kt_is_read_only_list(KRef value) {
-    return value != NULL &&
-           (kt_is_list_of(value->header.type) || value->header.type == &kt_type_enum_entries);
+    return value != NULL && (kt_is_list_of(value) || value->header.type == &kt_type_enum_entries);
 }
-
-/* ---- a growable list ------------------------------------------------------------------------
-
-   `ArrayList`/`MutableList`. The same shape as `KList` with a SIZE beside the storage, because the
-   two differ only in whether every slot of the backing array is an element: an immutable list's
-   array IS its elements, a growable one's array is capacity and `size` says how much of it counts.
-
-   Sharing the shape is what lets `kt_list_size`, `kt_list_get` and everything built on them —
-   `indexOf`, `contains`, the iterator, a `for` loop — serve both. Each asks the DESCRIPTOR which
-   it is holding rather than being written twice, and the iterator keeps working unchanged because
-   the cursor it holds is an index and the bound it compares against is `kt_list_size`. */
-typedef struct KMutableList {
-    KObjectHeader header;
-    KRef elements;
-    kt_int size;
-    /* Structural changes so far. An iterator records this when it is made and compares on every
-       `next`, which is how a list notices being written through while it is being walked — Kotlin
-       raises `ConcurrentModificationException` there, and the count is the only evidence: after
-       `remove` the cursor and the size can agree again and nothing else would look wrong. Counted
-       on the unsigned ring, as the JVM's `modCount` wraps: only equality is ever asked of it, and a
-       signed count past `Int.MAX_VALUE` would be undefined. */
-    uint32_t modifications;
-    /* Set by `ArrayList.build()`, which ends `buildList`: Kotlin/Native's `isReadOnly`. The list is
-       still an `ArrayList` and a `MutableList` to every type test, and each write refuses. */
-    kt_boolean read_only;
-} KMutableList;
-
-static const uint32_t kt_mutable_list_offsets[] = {offsetof(KMutableList, elements)};
-
-static kt_boolean kt_list_equals(KRef self, KRef other);
-static kt_int kt_list_hash_code(KRef self);
-static KRef kt_list_to_string(KRef self);
-
-/* Its `equals`/`hashCode`/`toString` are the list ones: Kotlin compares any two lists by their
-   elements in order, and a `List` is equal to a `MutableList` holding the same things. */
-static const kt_fn kt_mutable_list_vtable[] = {(kt_fn)kt_list_equals, (kt_fn)kt_list_hash_code,
-                                               (kt_fn)kt_list_to_string};
-
-const KType kt_type_mutable_list = {
-    KT_NAMED("kotlin.collections.", "ArrayList"),
-    .instance_size = sizeof(KMutableList),
-    .reference_count = 1,
-    .reference_offsets = kt_mutable_list_offsets,
-    .super = &kt_type_abstract_mutable_list,
-    .vtable = kt_mutable_list_vtable,
-    .vtable_length = 3,
-    .interfaces = kt_mutable_list_interfaces,
-    .interface_count = sizeof(kt_mutable_list_interfaces) / sizeof(KType *)};
 
 kt_boolean kt_is_mutable_list(KRef value) {
     return value != NULL && value->header.type == &kt_type_mutable_list;
 }
-
-/* ---- a view of a list's range ----------------------------------------------------------------
-
-   `List.subList(from, to)`. Kotlin answers a VIEW: the range reads the parent's elements as they
-   are now, so a write through a growable parent's `set` shows in the range. The view holds its
-   parent, not the parent's storage, because a growable list replaces its array when it grows;
-   asking the parent for each element is what keeps reading the live one. Its size is the range's,
-   fixed when it is made, and a structural change of a growable parent after that makes every later
-   read raise `ConcurrentModificationException`, as `ArrayList.subList` does -- the range then names
-   elements that are no longer where it said. A read-only parent never changes, so it records zero
-   and nothing compares.
-
-   A view of a growable list (or of a view of one) is writable, as `ArrayList.subList` is: a write
-   through it lands in the parent at the range's offset, the range's size follows, and the range
-   takes the parent's new shape so it stays valid. A view of a read-only list is read-only, like the
-   list. Either face of `subList` reaches the same function, because what the view may do is the
-   parent's to say, not the static type's. */
-typedef struct KSubList {
-    KObjectHeader header;
-    KRef parent;
-    kt_int offset;
-    kt_int size;
-    /* The parent's shape when the range last made or saw it, and the structural writes made
-       through this range, which a walk of the range or a view of it compares as `modifications`
-       is compared on a growable list. */
-    uint32_t modifications;
-    uint32_t version;
-    kt_boolean writable;
-} KSubList;
-
-static const uint32_t kt_sub_list_offsets[] = {offsetof(KSubList, parent)};
 
 /* Raw `Int` storage of a growable list: see the note above `kt_list_unraw`. */
 static inline kt_boolean kt_storage_is_raw_int(KRef elements) {
@@ -272,46 +46,6 @@ kt_int kt_list_get_int(KRef list, kt_int index) {
     }
     return kt_unbox_int(element);
 }
-
-static kt_int kt_sub_list_collection_size(KRef self);
-
-const KType kt_type_sub_list = {KT_NAMED("kotlin.collections.", "SubList"),
-                                .instance_size = sizeof(KSubList),
-                                .reference_count = 1,
-                                .reference_offsets = kt_sub_list_offsets,
-                                .super = &kt_type_abstract_list,
-                                .vtable = kt_list_vtable,
-                                .vtable_length = 3,
-                                .interfaces = kt_list_interfaces,
-                                .interface_count = sizeof(kt_list_interfaces) / sizeof(KType *),
-                                .collection_size = kt_sub_list_collection_size};
-
-/* A range of a list of no class is of no class either. */
-static const KType kt_type_classless_sub_list = {
-    KT_NAMED("kotlin.collections.", "SubList"),
-    .instance_size = sizeof(KSubList),
-    .reference_count = 1,
-    .reference_offsets = kt_sub_list_offsets,
-    .super = &kt_type_any,
-    .vtable = kt_list_vtable,
-    .vtable_length = 3,
-    .interfaces = kt_list_interfaces,
-    .interface_count = sizeof(kt_list_interfaces) / sizeof(KType *),
-    .collection_size = kt_sub_list_collection_size};
-
-/* A view of a growable list is also a `MutableList`, which the interface inventory says so that
-   `is` and `as` agree with the mutators it answers. */
-const KType kt_type_mutable_sub_list = {KT_NAMED("kotlin.collections.", "SubList"),
-                                        .instance_size = sizeof(KSubList),
-                                        .reference_count = 1,
-                                        .reference_offsets = kt_sub_list_offsets,
-                                        .super = &kt_type_abstract_mutable_list,
-                                        .vtable = kt_list_vtable,
-                                        .vtable_length = 3,
-                                        .interfaces = kt_mutable_list_interfaces,
-                                        .interface_count =
-                                            sizeof(kt_mutable_list_interfaces) / sizeof(KType *),
-                                        .collection_size = kt_sub_list_collection_size};
 
 static kt_boolean kt_is_sub_list(KRef value) {
     return value != NULL && (value->header.type == &kt_type_sub_list ||
@@ -355,48 +89,9 @@ static kt_boolean kt_sub_list_is_stale(const KSubList *view) {
     return false;
 }
 
-/* The cursor an iterator holds is an INDEX, not a pointer: the collector may not move an object,
-   but an index needs no such promise and reads the same whatever the list is. */
-typedef struct KListIterator {
-    KObjectHeader header;
-    KRef list;
-    kt_int at;
-    /* The list's modification count when this iterator was made; see `KMutableList`. An immutable
-       list never changes, so this stays zero and the comparison always holds. */
-    uint32_t modifications;
-    /* The index `next()` or `previous()` last answered, which `set` replaces; -1 before either. */
-    kt_int last;
-} KListIterator;
-
-static const uint32_t kt_list_iterator_offsets[] = {offsetof(KListIterator, list)};
-
-/* An iterator answers `kotlin.Any`'s three members by identity, as Kotlin's own iterators do. Its
-   class is Kotlin/Native's: a read-only list's is the anonymous iterator `Array.asList` answers
-   (`listOf(a, b)` is `a, b` as a list), a growable one's `ArrayList`'s nested `Itr`. */
-#define KT_LIST_ITERATOR_TYPE(bases)                                                               \
-    .instance_size = sizeof(KListIterator), .reference_count = 1,                                  \
-    .reference_offsets = kt_list_iterator_offsets, .super = &kt_type_any, .vtable = kt_any_vtable, \
-    .vtable_length = 3, .interfaces = bases, .interface_count = sizeof(bases) / sizeof(KType *)
-const KType kt_type_list_iterator = {KT_ANONYMOUS("kotlin.collections.Iterator"),
-                                     KT_LIST_ITERATOR_TYPE(kt_iterator_interfaces)};
-/* `ArrayList.iterator()` and `listIterator()` answer the same `Itr`, which is a `ListIterator`. */
-static const KType kt_type_array_list_iterator = {
-    KT_NAMED("kotlin.collections.ArrayList.", "Itr"),
-    KT_LIST_ITERATOR_TYPE(kt_mutable_list_iterator_interfaces)};
-/* The `listIterator()` of a read-only list, which is a `ListIterator` and not a mutable one. */
-static const KType kt_type_read_only_list_iterator = {
-    KT_ANONYMOUS("kotlin.collections.ListIterator"),
-    KT_LIST_ITERATOR_TYPE(kt_list_iterator_interfaces)};
-/* `EnumEntriesList` is an `AbstractList`, and its iterator is that class's own. */
-static const KType kt_type_abstract_list_iterator = {
-    KT_NAMED("kotlin.collections.AbstractList.", "IteratorImpl"),
-    KT_LIST_ITERATOR_TYPE(kt_iterator_interfaces)};
-
 static kt_boolean kt_is_list_iterator(KRef value) {
-    return value != NULL && (value->header.type == &kt_type_list_iterator ||
-                             value->header.type == &kt_type_array_list_iterator ||
-                             value->header.type == &kt_type_read_only_list_iterator ||
-                             value->header.type == &kt_type_abstract_list_iterator);
+    return value != NULL && value->header.type >= kt_list_iterator_types &&
+           value->header.type < kt_list_iterator_types + KT_LIST_ITERATOR_TYPE_COUNT;
 }
 
 static KRef kt_list_over(const KType *type, KRef elements) {
@@ -413,13 +108,24 @@ KRef kt_list_of(KRef elements) {
         elements);
 }
 
-KRef kt_list_empty(void) { return kt_list_of(kt_array_new(&kt_type_array, 0)); }
+KRef kt_list_viewing(KRef elements) {
+    return kt_list_over(&kt_type_array_view_list, elements);
+}
+
+/* The storage of every list with nothing in it. A zero-length array holds nothing to write and no
+   list shows its storage, so lists share this one instead of each allocating its own: a growing list
+   replaces its storage on the first `add` (`kt_mutable_list_reserve`), never writes into this. It is
+   a constant of the image, not an object of the heap, so it is no root and the collector never sees
+   it. */
+static const KArray kt_empty_elements = {{&kt_type_array}, 0};
+
+static inline KRef kt_shared_empty_elements(void) { return (KRef)&kt_empty_elements; }
+
+KRef kt_list_empty(void) { return kt_list_of(kt_shared_empty_elements()); }
 
 /* `E.entries` over `values`, an array the caller made for it alone and never writes again. */
 KRef kt_enum_entries_of(KRef values) {
-    KList *list = (KList *)kt_gc_allocate(&kt_type_enum_entries, sizeof(KList));
-    list->elements = values;
-    return (KRef)list;
+    return kt_list_over(&kt_type_enum_entries, values);
 }
 
 
@@ -548,7 +254,7 @@ KRef kt_list_get(KRef list, kt_int index) {
     return kt_elements_of(elements)[index];
 }
 
-static kt_int kt_sub_list_collection_size(KRef self) { return kt_list_size(self); }
+kt_int kt_sub_list_collection_size(KRef self) { return kt_list_size(self); }
 
 /* `list.subList(from, to)`: the range `[from, to)` of a read-only list as a view of it. The bounds
    are checked as `AbstractList.checkRangeIndexes` does in the common stdlib, with its wording. */
@@ -684,7 +390,7 @@ kt_boolean kt_list_contains(KRef list, KRef value) { return kt_list_index_of(lis
 
 KRef kt_mutable_list_new(void) {
     KMutableList *list = (KMutableList *)kt_gc_allocate(&kt_type_mutable_list, sizeof(KMutableList));
-    list->elements = kt_array_new(&kt_type_array, 0);
+    list->elements = kt_shared_empty_elements();
     list->size = 0;
     list->modifications = 0;
     return (KRef)list;
@@ -713,7 +419,7 @@ static kt_boolean kt_mutable_list_refuses_write(KRef self) {
     /* A list the runtime made read-only reaches a write only where a program asked for the JVM's
        `is MutableList` answer; it has no growable layout to read a flag from, and refuses as the
        JVM's read-only lists do. */
-    if (!kt_is_list_of(root->header.type) && !((const KMutableList *)root)->read_only) {
+    if (!kt_is_list_of(root) && !((const KMutableList *)root)->read_only) {
         return false;
     }
     kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));
@@ -1341,7 +1047,7 @@ void kt_mutable_list_clear(KRef self) {
    the runtime made read-only answers a mutation the way Kotlin's does. */
 
 static kt_boolean kt_read_only_list(KRef value) {
-    if (!kt_is_list_of(value->header.type) && !(kt_is_sub_list(value) && !kt_is_writable_list(value))) {
+    if (!kt_is_list_of(value) && !(kt_is_sub_list(value) && !kt_is_writable_list(value))) {
         return false;
     }
     kt_throw(kt_throwable_new(&kt_type_unsupported_operation_exception, NULL));
@@ -1369,6 +1075,17 @@ kt_boolean kt_mutable_collection_add(KRef self, KRef value) {
         return false;
     }
     return kt_is_writable_list(self) ? kt_mutable_list_add(self, value) : kt_set_add(self, value);
+}
+
+/* `add` to a collection at a site whose element is an `Int` not yet boxed: a list able to keep
+   the number takes it as it is, and any other collection takes the box it would have been
+   handed. */
+kt_boolean kt_mutable_collection_add_int(KRef self, kt_int value) {
+    if (kt_read_only_list(self)) {
+        return false;
+    }
+    return kt_is_writable_list(self) ? kt_mutable_list_add_int(self, value)
+                                    : kt_set_add(self, kt_box_int(value));
 }
 
 kt_boolean kt_mutable_collection_remove(KRef self, KRef value) {
@@ -1445,12 +1162,12 @@ kt_boolean kt_mutable_collection_add_all_reading_first(KRef self, KRef elements)
 
 static const KType *kt_list_iterator_type_of(KRef list) {
     if (kt_is_mutable_list(list)) {
-        return &kt_type_array_list_iterator;
+        return &kt_list_iterator_types[KT_ARRAY_LIST_ITERATOR];
     }
     if (list->header.type == &kt_type_enum_entries) {
-        return &kt_type_abstract_list_iterator;
+        return &kt_list_iterator_types[KT_ABSTRACT_LIST_ITERATOR];
     }
-    return &kt_type_list_iterator;
+    return &kt_list_iterator_types[KT_LIST_ITERATOR];
 }
 
 static void kt_list_iterator_fill(KListIterator *iterator, KRef list) {
@@ -1481,9 +1198,9 @@ KRef kt_list_list_iterator(KRef list, kt_int index) {
     KRef iterator = kt_list_iterator(list);
     /* A read-only list's and an enum's entries' iterators implement `Iterator` alone; this one
        is a `ListIterator` too. The growable list's already is. */
-    if (iterator->header.type == &kt_type_list_iterator ||
-        iterator->header.type == &kt_type_abstract_list_iterator) {
-        iterator->header.type = &kt_type_read_only_list_iterator;
+    if (iterator->header.type == &kt_list_iterator_types[KT_LIST_ITERATOR] ||
+        iterator->header.type == &kt_list_iterator_types[KT_ABSTRACT_LIST_ITERATOR]) {
+        iterator->header.type = &kt_list_iterator_types[KT_READ_ONLY_LIST_ITERATOR];
     }
     ((KListIterator *)iterator)->at = index;
     return iterator;
@@ -1719,6 +1436,8 @@ typedef struct KWalk {
 } KWalk;
 
 static const uint32_t kt_walk_offsets[] = {offsetof(KWalk, over)};
+
+static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface};
 
 /* The abstract iterators of the primitive element kinds a range does not have, which an array's
    iterator subclasses as it subclasses `IntIterator`; like those, each implements `Iterator`. */
@@ -2271,6 +1990,8 @@ typedef struct KWithIndex {
 } KWithIndex;
 
 static const uint32_t kt_with_index_offsets[] = {offsetof(KWithIndex, source)};
+
+static const KType *const kt_iterable_bases[] = {&kt_type_iterable_interface};
 
 const KType kt_type_with_index = {
     KT_NAMED("kotlin.collections.", "IndexingIterable"),
@@ -2917,6 +2638,26 @@ void kt_iterable_for_each_indexed(KRef iterable, KRef action) {
    backwards. The array version of both is `kt_array_to_list`/`kt_array_reversed`; this one walks,
    which is what a range and a lazy `withIndex()` need. */
 static KRef kt_iterable_snapshot(KRef iterable, kt_boolean reversed) {
+    /* An iterable that knows its count is copied once into an array of exactly that size: no growing
+       buffer, and no second copy out of it. Walking it runs no program code (a program's own iterable
+       answers no size), so the count cannot change under the walk. */
+    kt_int size = kt_iterable_size(iterable);
+    if (kt_raised()) {
+        return NULL;
+    }
+    if (size >= 0) {
+        KRef elements = kt_array_new(&kt_type_array, size);
+        KRef result = kt_list_of(elements);
+        KRef walk = kt_iterable_iterator(iterable);
+        for (kt_int at = 0; at < size; at++) {
+            KRef element = kt_iterator_next(walk);
+            if (kt_raised()) {
+                return NULL;
+            }
+            kt_elements_of(elements)[reversed ? size - 1 - at : at] = element;
+        }
+        return result;
+    }
     KRef growing = kt_mutable_list_new();
     KRef iterator = kt_iterable_iterator(iterable);
     while (kt_more(iterator)) {
@@ -2933,6 +2674,106 @@ static KRef kt_iterable_snapshot(KRef iterable, kt_boolean reversed) {
 }
 
 KRef kt_iterable_to_list(KRef iterable) { return kt_iterable_snapshot(iterable, 0); }
+
+/* A reference array of `length` elements that starts with the first `count` of `elements`. */
+static KRef kt_references_resized(KRef elements, kt_int count, kt_int length) {
+    KRef resized = kt_array_new(&kt_type_array, length);
+    memcpy(kt_elements_of(resized), kt_elements_of(elements), (size_t)count * sizeof(KRef));
+    return resized;
+}
+
+/* `Iterable<T>.toList()` where the program did not ask for the standard library's body. Kotlin
+   promises a list of the receiver's elements and nothing about its class. A list this runtime made
+   read-only over an array of its own has no writer left, so it is its own snapshot; a view of an
+   array the program holds is copied as an array is; a growable list is copied once, into
+   storage of its exact size; a set and a range of a list are read into storage of their size;
+   everything else is walked into an array that grows. */
+KRef kt_iterable_read_only_list(KRef iterable) {
+    if (iterable == NULL) {
+        kt_null_receiver();
+        return NULL;
+    }
+    if (iterable->header.type == &kt_type_list) {
+        return iterable;
+    }
+    if (iterable->header.type == &kt_type_mutable_list) {
+        kt_int size = ((const KMutableList *)iterable)->size;
+        KRef elements = kt_array_new(&kt_type_array, size);
+        /* Built before the copy so the array is a root through it. */
+        KRef result = kt_list_of(elements);
+        /* Through the list's own reader: only it knows how the list stores an element. */
+        for (kt_int at = 0; at < size; at++) {
+            kt_elements_of(elements)[at] = kt_list_get(iterable, at);
+        }
+        return result;
+    }
+    if (iterable->header.type == &kt_type_array_view_list) {
+        kt_int size = kt_list_size(iterable);
+        KRef elements = kt_array_new(&kt_type_array, size);
+        KRef result = kt_list_of(elements);
+        memcpy(kt_elements_of(elements), kt_elements_of(((const KList *)iterable)->elements),
+               (size_t)size * sizeof(KRef));
+        return result;
+    }
+    /* A set or a view of a map knows its size, so its elements go straight into their storage. */
+    kt_int size = kt_is_map(iterable) ? -1 : kt_map_collection_size(iterable);
+    if (size >= 0) {
+        KRef elements = kt_array_new(&kt_type_array, size);
+        KRef result = kt_list_of(elements);
+        KRef iterator = kt_iterable_iterator(iterable);
+        for (kt_int at = 0; at < size && kt_more(iterator); at++) {
+            KRef element = kt_iterator_next(iterator);
+            if (kt_raised()) {
+                return NULL;
+            }
+            kt_elements_of(elements)[at] = element;
+        }
+        return kt_raised() ? NULL : result;
+    }
+    /* A range of a list is read by index, which also raises for a range its list outgrew. */
+    if (kt_is_sub_list(iterable)) {
+        kt_int length = kt_list_size(iterable);
+        if (kt_raised()) {
+            return NULL;
+        }
+        KRef elements = kt_array_new(&kt_type_array, length);
+        KRef result = kt_list_of(elements);
+        for (kt_int at = 0; at < length; at++) {
+            KRef element = kt_list_get(iterable, at);
+            if (kt_raised()) {
+                return NULL;
+            }
+            kt_elements_of(elements)[at] = element;
+        }
+        return result;
+    }
+    /* Storage of this function's own, never a growable list's: how a list stores its elements is
+       that list's business. */
+    KRef elements = kt_array_new(&kt_type_array, 10);
+    kt_int count = 0;
+    KRef iterator = kt_iterable_iterator(iterable);
+    while (kt_more(iterator)) {
+        KRef element = kt_iterator_next(iterator);
+        if (kt_raised()) {
+            return NULL;
+        }
+        if (count == kt_length_of(elements)) {
+            if (count == 0x7fffffff) {
+                kt_fail_oom();
+            }
+            elements = kt_references_resized(elements, count,
+                                             count > 0x7fffffff / 2 ? 0x7fffffff : count * 2);
+        }
+        kt_elements_of(elements)[count++] = element;
+    }
+    if (kt_raised()) {
+        return NULL;
+    }
+    if (count < kt_length_of(elements)) {
+        elements = kt_references_resized(elements, count, count);
+    }
+    return kt_list_of(elements);
+}
 
 KRef kt_iterable_reversed(KRef iterable) { return kt_iterable_snapshot(iterable, 1); }
 
@@ -3150,7 +2991,7 @@ KRef kt_iterator_next(KRef iterator) {
    walks the other list: `hasNext`, then `next`, then this element's `equals` with it, element by
    element, and at the end the other list must have nothing left. Every call into the program is
    followed by a look for the exception it may have thrown. */
-static kt_boolean kt_list_equals(KRef self, KRef other) {
+kt_boolean kt_list_equals(KRef self, KRef other) {
     if (self == other) {
         return true;
     }
@@ -3192,7 +3033,7 @@ static kt_boolean kt_list_equals(KRef self, KRef other) {
 }
 
 /* Kotlin's own: 1 folded with `31 * h + e.hashCode()`, a null element contributing 0. */
-static kt_int kt_list_hash_code(KRef self) {
+kt_int kt_list_hash_code(KRef self) {
     kt_int length = kt_list_size(self);
     uint32_t hash = 1;
     for (kt_int i = 0; i < length; i++) {
@@ -3212,7 +3053,7 @@ static kt_int kt_list_hash_code(KRef self) {
    allocate, and the joined text has to stay reachable across that. A list that holds itself
    renders that element as `(this Collection)`, Kotlin's `AbstractCollection.toString`, rather
    than recursing into its own `toString`. */
-static KRef kt_list_to_string(KRef self) {
+KRef kt_list_to_string(KRef self) {
     kt_int length = kt_list_size(self);
     KRef text = kt_string_utf8("[", 1);
     for (kt_int i = 0; i < length; i++) {

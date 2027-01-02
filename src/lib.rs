@@ -19,6 +19,7 @@ mod ast_validate;
 pub mod backend;
 mod callable_access;
 pub mod checker_registry;
+pub mod classifier_facts;
 pub mod compilation_target;
 pub mod compiler;
 pub mod conformance;
@@ -47,6 +48,7 @@ pub mod jvm;
 pub mod klib;
 pub mod klib_libraries;
 pub mod klib_lowering;
+pub mod klib_writer;
 pub use krusty_core::kotlin_version;
 pub mod ksp_round;
 pub use krusty_core::kt_string;
@@ -62,7 +64,9 @@ pub mod module_symbols;
 pub mod plugin_callee_binding;
 pub mod plugin_ir;
 pub mod plugin_ir_apply;
+pub(crate) mod plugin_types;
 pub use krusty_core::name_tree;
+pub use krusty_core::shared;
 pub mod names;
 pub mod native_target;
 pub mod parser;
@@ -89,5 +93,3 @@ pub mod worker_pool;
 
 #[cfg(test)]
 mod architecture;
-#[cfg(test)]
-mod local_property_accessor_tests;

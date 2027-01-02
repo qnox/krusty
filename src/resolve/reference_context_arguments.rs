@@ -107,7 +107,12 @@ impl Checker<'_> {
         receiver: Option<ExprId>,
         name: String,
     ) -> Ty {
+        let inferred_result = self.is_inferred_lambda_result(e);
+        let outer = self
+            .lambda_returns
+            .enter_reference_position(inferred_result);
         let ty = self.callable_ref_selected_type(scope, e, expected, receiver, name);
+        self.lambda_returns.restore_reference_position(outer);
         self.bind_reference_context_arguments(scope, e, ty)
     }
 
@@ -342,9 +347,9 @@ impl Checker<'_> {
                 ..
             } => {
                 let parameters = match target {
-                    CallableReferenceTarget::Member { member, .. } => &member.params,
-                    CallableReferenceTarget::Classifier(member) => &member.params,
-                    CallableReferenceTarget::Extension { callable, .. } => &callable.params,
+                    CallableReferenceTarget::Member { member, .. } => &member.params[..],
+                    CallableReferenceTarget::Classifier(member) => &member.params[..],
+                    CallableReferenceTarget::Extension { callable, .. } => &callable.params[..],
                     CallableReferenceTarget::ClassifierProperty { .. }
                     | CallableReferenceTarget::Property(_)
                     | CallableReferenceTarget::TopLevelProperty(_) => return None,

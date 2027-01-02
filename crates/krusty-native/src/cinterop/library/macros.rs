@@ -90,7 +90,7 @@ fn constant_value(mapper: &Mapper<'_>, name: &str, value: &MacroValue) -> Option
             return None
         }
     };
-    Some(constant_property(name, ty, value))
+    Some(constant_property(mapper, name, ty, value))
 }
 
 /// A macro that is `*f()` for a declared function `f`: a property whose getter calls `f` and
@@ -142,7 +142,7 @@ fn expression_property(
         ty: mirror.argument(),
         getter_flags: flags::ANNOTATED_ACCESSOR,
         setter_flags: None,
-        annotations: vec![Annotation::experimental()],
+        annotations: mapper.experimental(),
         getter_annotations: vec![Annotation::direct(&format!(
             "{name} unsupported: https://youtrack.jetbrains.com/issue/KT-82031"
         ))],

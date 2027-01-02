@@ -247,6 +247,7 @@ fn declared_slot_function(
         parameter_identities: identities,
         suspend: implementation.suspend,
         hidden_renamed: false,
+        inherited_by_delegation: false,
     }
 }
 
@@ -283,5 +284,6 @@ fn inherited_slot_function(
         ),
         suspend: applied.flags.suspend,
         hidden_renamed: applied.flags.hidden_renamed && !applied.flags.is_final,
+        inherited_by_delegation: applied.flags.inherited_by_delegation,
     })
 }

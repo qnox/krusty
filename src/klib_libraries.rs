@@ -17,6 +17,8 @@ mod classifier_signatures;
 mod collection_roles;
 mod compiled_entries;
 mod declaration_bodies;
+#[cfg(test)]
+pub(crate) use declaration_bodies::tests::parameter_default_errors::malformed_override;
 mod declaration_signatures;
 mod direct_c_calls;
 mod external_identities;
@@ -418,10 +420,18 @@ impl KlibLibraries {
 }
 
 impl SymbolSource for KlibLibraries {
+    fn declaration_walk_memo(&self) -> Option<&crate::symbol_source::ProviderMemoSlot> {
+        Some(&self.per.memos.declaration_walks)
+    }
+
     fn builtin_implementation_memo(
         &self,
     ) -> Option<&crate::symbol_source::BuiltinImplementationMemo> {
         Some(&self.per.memos.builtin_implementations)
+    }
+
+    fn class_member_override_memo(&self) -> Option<&crate::symbol_source::ClassMemberOverrideMemo> {
+        Some(&self.per.memos.class_member_overrides)
     }
 
     fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {
@@ -433,13 +443,11 @@ impl SymbolSource for KlibLibraries {
     }
 
     fn bind_klib_body_references(&self, identity: &crate::libraries::KlibDependencyCallable) {
-        self.references.bind(
-            &identity.module,
-            self.bodies
-                .tree_references(identity)
-                .into_iter()
-                .chain(self.inline_bodies.tree_references(identity)),
-        );
+        for bodies in [&self.bodies, &self.inline_bodies] {
+            if let Some((arena, _)) = bodies.function(identity) {
+                self.references.bind_tree(&identity.module, arena);
+            }
+        }
     }
 
     fn classifier_declaration_name(

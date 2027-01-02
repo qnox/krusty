@@ -344,6 +344,32 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             .map(|(&value, &param)| (value, Some(parameter_slot(param))))
             .collect();
         let declared_ret = signature.ret;
+        // A collection the runtime made records no implementation, so it is asked for first.
+        let collection = receiver_type
+            .filter(|&ty| self.file.mapped_collection(ty).is_some())
+            .and_then(|ty| {
+                super::lists::collection_runtime_member(self.file, ty, signature, params)
+                    .or_else(|| self.iteration_protocol_member(ty, signature))
+            })
+            .filter(|(_, carried, _)| carried.len() == args.len() + 1);
+        if let Some((symbol, carried, answer)) = collection {
+            return self.collection_interface_call(
+                "kt_is_runtime_collection",
+                RuntimeEntry {
+                    symbol,
+                    carried: &carried,
+                    answer,
+                },
+                InterfaceStub {
+                    number,
+                    params: &declared_member_params,
+                    ret: declared_ret,
+                },
+                object,
+                &applied_operands,
+                ret,
+            );
+        }
         let produced = self.dispatch_runtime_implementations(
             &runtime,
             object,
@@ -641,6 +667,24 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 },
             }]);
         }
+        // `CharSequence.subSequence` of a string or a builder is the runtime's cut, a `String`,
+        // which is the declared `CharSequence`. Every other object runs its own member.
+        if signature.name == "subSequence"
+            && signature.params == [Ty::Int, Ty::Int]
+            && signature
+                .owner
+                .semantic_classifier()
+                .is_some_and(|owner| owner == krusty::types::type_name("kotlin/CharSequence"))
+        {
+            return Ok(vec![RuntimeImplementation {
+                receiver: RuntimeReceiver::Predicate("kt_has_text_storage"),
+                call: RuntimeCall::Function {
+                    symbol: "kt_string_substring",
+                    parameters: vec![any(), Ty::Int, Ty::Int],
+                    result: Ty::String,
+                },
+            }]);
+        }
         let mut implementations = Vec::new();
         if super::super::super::intrinsics::is_comparable_compare_to(signature) {
             implementations.push(RuntimeImplementation {
@@ -910,7 +954,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         let mut operands = Vec::with_capacity(call.args.len());
         for argument in call.args {
-            let Some(operand) = self.operand(*argument)? else {
+            let Some(operand) = self.handed_over(*argument)? else {
                 return Ok(None);
             };
             operands.push(operand);
@@ -1003,7 +1047,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             };
             values.push(converted);
         }
-        if symbol == "kt_iterable_iterator" && self.frame_iterator_site && values.len() == 1 {
+        if symbol == "kt_iterable_iterator" && self.frame.iterator_site && values.len() == 1 {
             return self.frame_iterator_of(object, runtime_answer, ret);
         }
         let Some(produced) = self.runtime_call(symbol, carried, runtime_answer, &values)? else {

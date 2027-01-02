@@ -41,6 +41,9 @@ pub enum CollectionBridgeFailure {
 pub struct CollectionBridgePolicy {
     pub checked_parameters: &'static [u16],
     pub failure: CollectionBridgeFailure,
+    /// kotlinc's erased collection parameter (`ERASED_COLLECTION_PARAMETER_SIGNATURES`): the one
+    /// parameter is passed as the JVM `Object` it is declared as, so a call asserts no argument.
+    pub erases_argument: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +54,7 @@ struct CollectionBridgePolicyRow {
     kind: MappedBuiltinMemberKind,
     checked_parameters: &'static [u16],
     failure: CollectionBridgeFailure,
+    erases_argument: bool,
 }
 
 /// JVM type-safe collection policy from kotlinc's special generic signatures. Declaration shape
@@ -144,6 +148,11 @@ fn collection_bridge_policies() -> &'static [CollectionBridgePolicyRow] {
                     kind: Function,
                     checked_parameters,
                     failure,
+                    // The single-argument members whose neutral result is fixed are kotlinc's
+                    // erased signatures; `getOrDefault` returns its argument and `remove(key,
+                    // value)` takes two, so both keep their generic parameters.
+                    erases_argument: checked_parameters.len() == 1
+                        && !matches!(failure, Argument(_)),
                 }
             },
         )
@@ -169,7 +178,16 @@ pub fn collection_bridge_policy_for_declaration(
         .map(|row| CollectionBridgePolicy {
             checked_parameters: row.checked_parameters,
             failure: row.failure,
+            erases_argument: row.erases_argument,
         })
+}
+
+/// Whether a type-safe collection declaration with a checked argument is named `name`: a cheap
+/// filter before walking a class's hierarchy for the declaration one of its methods overrides.
+pub fn names_a_collection_bridge(name: &str) -> bool {
+    collection_bridge_policies()
+        .iter()
+        .any(|row| row.source_name == name)
 }
 
 /// The complete declared signature of one overridden declaration, before any substitution.
@@ -192,7 +210,42 @@ pub struct OverriddenSignature<'a> {
 pub fn type_safe_override_realization(
     declaration: OverriddenSignature<'_>,
 ) -> Option<crate::libraries::OverriddenCallRealization> {
-    if declaration.receiver.is_some() {
+    let (descriptor, _) = type_safe_declaration_policy(declaration)?;
+    Some(crate::libraries::OverriddenCallRealization {
+        kind: crate::libraries::OverriddenCallKind::Function,
+        declaration_owner: declaration.owner,
+        physical_name: declaration.name.to_string(),
+        descriptor,
+    })
+}
+
+/// Whether this declaration is one of kotlinc's erased collection signatures
+/// (`ERASED_COLLECTION_PARAMETER_SIGNATURES`) or overrides one: the call passes its one argument as
+/// the JVM `Object` it is declared as, so no call asserts it. The declaration is authenticated by
+/// its complete declared signature, the same way a bridge is.
+pub fn declaration_erases_collection_argument(
+    declaration: &crate::types::OverriddenDeclaration,
+) -> bool {
+    type_safe_declaration_policy(OverriddenSignature {
+        owner: declaration.owner,
+        name: &declaration.name,
+        receiver: declaration.receiver,
+        parameters: &declaration.params,
+        result: declaration.ret,
+    })
+    .is_some_and(|(_, policy)| policy.erases_argument)
+}
+
+/// The erased descriptor and policy row of the type-safe collection declaration `declaration`
+/// names. A member extension never names a collection declaration.
+fn type_safe_declaration_policy(
+    declaration: OverriddenSignature<'_>,
+) -> Option<(String, CollectionBridgePolicy)> {
+    if declaration.receiver.is_some()
+        || !collection_bridge_policies().iter().any(|row| {
+            row.declaration_owner == declaration.owner && row.source_name == declaration.name
+        })
+    {
         return None;
     }
     let parameters = declaration
@@ -204,18 +257,13 @@ pub fn type_safe_override_realization(
         &parameters,
         crate::jvm::bridge_erasure::bridge_erasure(declaration.result),
     );
-    collection_bridge_policy_for_declaration(
+    let policy = collection_bridge_policy_for_declaration(
         declaration.owner,
         declaration.name,
         &descriptor,
         MappedBuiltinMemberKind::Function,
     )?;
-    Some(crate::libraries::OverriddenCallRealization {
-        kind: crate::libraries::OverriddenCallKind::Function,
-        declaration_owner: declaration.owner,
-        physical_name: declaration.name.to_string(),
-        descriptor,
-    })
+    Some((descriptor, policy))
 }
 
 /// How kotlinc writes the generic signature of one exact Kotlin collection declaration's
@@ -553,6 +601,25 @@ pub(super) fn is_property_realization(
             && realization.physical_name == physical_name
             && realization.descriptor == descriptor
     })
+}
+
+/// The Kotlin declaration of the property that the classfile method `physical_name` of the mapped
+/// Java classifier `physical_owner` realizes: `java/lang/CharSequence.length()` is
+/// `kotlin/CharSequence.length`.
+pub(super) fn property_realization_declaration(
+    physical_owner: TypeName,
+    physical_name: &str,
+    descriptor: &str,
+) -> Option<TypeName> {
+    special_realizations()
+        .iter()
+        .find(|realization| {
+            realization.kind == MappedBuiltinMemberKind::Property
+                && realization.physical_owner == physical_owner
+                && realization.physical_name == physical_name
+                && realization.descriptor == descriptor
+        })
+        .map(|realization| realization.declaration_owner)
 }
 
 /// Overlay source-semantic constructor facts onto the matching physical constructors.

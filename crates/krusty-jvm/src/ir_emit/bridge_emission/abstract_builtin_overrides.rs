@@ -21,6 +21,7 @@ const ACC_ABSTRACT: u16 = 0x0400;
 pub(super) fn emit(ir: &IrFile, class: &IrClass, cw: &mut ClassWriter, env: &EmitEnv<'_>) {
     let formatter = JvmSignatureFormatter::new(ir, env);
     let host = StubHost {
+        ir,
         run: env.run,
         class,
     };

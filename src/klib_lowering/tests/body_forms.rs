@@ -726,6 +726,31 @@ fn a_nullable_function_value_without_a_null_proof_is_not_invoked() {
 }
 
 #[test]
+fn a_branch_value_read_after_its_null_test_failed_narrows_as_source_does() {
+    for (origin, source) in [
+        (
+            "IF",
+            "fun f(a: String?): String {\n return if (a == null) \"x\" else a\n}\n",
+        ),
+        (
+            "WHEN",
+            "fun f(a: String?): String {\n return when {\n a == null -> \"x\"\n else -> a\n }\n}\n",
+        ),
+    ] {
+        let demo = demo(&[("f", &[T::NullableString], T::String)], |_, body| {
+            let checked = body.param(0);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let condition = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+            let absent = body.string("x");
+            let present = body.param(0);
+            let value = body.when_(origin, vec![(condition, absent)], present, T::String);
+            Some(vec![body.ret(value)])
+        });
+        assert_eq!(lowered_f(&demo), source_body(source, "f", 1), "{origin}");
+    }
+}
+
+#[test]
 fn a_nullable_function_value_under_a_null_proof_invokes_as_source_does() {
     let parameter = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
         let checked = body.param(0);
@@ -1569,6 +1594,67 @@ fn an_implicit_cast_of_a_primitive_to_another_application_of_its_supertype_boxes
         "scope {scope {return@Some(0) ImplicitCoercion<Obj(TypeName(\"kotlin/Comparable\"), \
          [Nullable(Obj(TypeName(\"kotlin/Any\"), []))])>(v0!: Int): Obj(TypeName(\"kotlin/Comparable\"), \
          [Nullable(Obj(TypeName(\"kotlin/Any\"), []))]): Nothing}: Nothing}"
+    );
+}
+
+/// A class that implements the builtin function classifier of the function type it is used as
+/// applies its own type arguments (a runtime's function value answers `Any?` where its consumer
+/// declares `Unit`); kotlinc's backends compare none of them.
+#[test]
+fn a_class_implementing_a_function_classifier_is_a_value_of_the_function_type() {
+    use crate::ir::{IrExpr, IrTypeOp};
+
+    struct ArrayListIsFunction;
+    impl crate::assignable::TypeOracle for ArrayListIsFunction {
+        fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+            if ty.non_null().type_args().len() == 1 && ty.non_null() == array_list() {
+                let any = Ty::nullable(Ty::obj("kotlin/Any"));
+                vec![Ty::obj_args("kotlin/Function1", &[any, any])]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    fn array_list() -> Ty {
+        Ty::obj_args(
+            "kotlin/collections/ArrayList",
+            &[Ty::nullable(Ty::obj("kotlin/Any"))],
+        )
+    }
+
+    let demo = demo(
+        &[("f", &[T::ArrayListNullableAny], T::Function1AnyUnit)],
+        |_, body| {
+            let value = body.param(0);
+            Some(vec![body.ret(value)])
+        },
+    );
+    let classes = ArrayListIsFunction;
+    let facts = KlibCalleeFacts::default().with_type_oracle(&classes);
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function(demo.callable("f"), &demo.bodies, &facts)
+        .expect("the class implements the function classifier of the function type");
+    let ir = unit.ir();
+    validated(ir);
+    let returned = ir
+        .exprs
+        .iter()
+        .find_map(|expr| match expr {
+            IrExpr::Return(Some(value)) => Some(*value),
+            _ => None,
+        })
+        .expect("the function returns its value");
+    assert!(
+        matches!(
+            ir.expr(returned),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                ..
+            }
+        ),
+        "expected a representation coercion, got {:?}",
+        ir.expr(returned)
     );
 }
 

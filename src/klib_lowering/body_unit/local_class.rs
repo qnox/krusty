@@ -1,6 +1,7 @@
 //! Installing a same-library class into the unit that lowers its bodies, and linking calls of
 //! the members it installs.
 
+use super::super::function_type_invoke::InvokeImplementation;
 use super::*;
 use crate::ir::{IrExpr, IrFile};
 use crate::klib_libraries::FileLocalFunctionKind;
@@ -309,6 +310,7 @@ impl<'s> Linker<'_, 's> {
                 ir,
                 prepared.classifier,
                 function,
+                &member.function_type_invokes,
                 &member.overrides,
                 self.sources.externals,
                 self.sources.declarations,
@@ -361,9 +363,9 @@ impl<'s> Linker<'_, 's> {
     }
 
     /// Record that `function`, a method of the installed class `class`, overrides each member of
-    /// an installed interface of `module` that `overridden` names. The interface member and the
-    /// override share one signature: a member whose signature differs would need a bridge, which
-    /// an installed interface does not have.
+    /// an installed interface of `module` that `overridden` names. Whether the override carries
+    /// its values as the interface member does, or enters through a bridge, is the backend's
+    /// decision, as for any other override.
     fn record_installed_overrides(
         &self,
         ir: &mut IrFile,
@@ -382,17 +384,11 @@ impl<'s> Linker<'_, 's> {
                     "an overridden non-public interface member was not installed".to_owned(),
                 ));
             };
-            let declared = &ir.functions[member.function as usize];
-            let implementation = &ir.functions[function as usize];
-            let parameters = super::super::klib_types::KlibTypeParameters::default();
-            let classes = self.declared_classes();
-            if !overrides_without_bridge(
-                &|sub, sup| classes.is_subtype(&parameters, sub, sup),
-                (&declared.params, declared.ret),
-                (&implementation.params, implementation.ret),
-            ) {
+            // The itable plan compares parameter and result representations, not the suspend
+            // modifier, so an override that differs in it stays declined here.
+            if ir.suspend_funs.contains(&member.function) != ir.suspend_funs.contains(&function) {
                 return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-                    "an override of a non-public interface member with another signature",
+                    "an override of a non-public interface member with another suspend modifier",
                 ));
             }
             let edge = crate::ir::IrInstalledOverride {
@@ -582,6 +578,7 @@ impl<'s> Linker<'_, 's> {
                 ir,
                 prepared.classifier,
                 function,
+                &member.function_type_invokes,
                 &member.overrides,
                 self.sources.externals,
                 self.sources.declarations,
@@ -753,18 +750,30 @@ impl<'s> Linker<'_, 's> {
                 "a type-parameter bound `{name:?}` has no exact serialized class declaration"
             ))
         };
+        // A bound a library whose bodies are not read declares (`Any` among them) is answered by
+        // its published metadata, as the provider answers for every other classifier.
+        let published = || {
+            self.sources
+                .declarations
+                .classifier(name)
+                .map(|record| record.is_interface())
+                .ok_or_else(missing)
+        };
         let bodies = self.sources.bodies;
-        let class = match types.bound_classifier(name).ok_or_else(missing)? {
-            KlibIrSignature::Public(signature) => match bodies.public_class(module, signature) {
-                LocatedClass::One(class) => class,
-                LocatedClass::Missing => return Err(missing()),
-                LocatedClass::Several => {
-                    return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-                        "multiple libraries serialize type-parameter bound `{name:?}`"
-                    )));
+        let class = match types.bound_classifier(name) {
+            None => return published(),
+            Some(KlibIrSignature::Public(signature)) => {
+                match bodies.public_class(module, signature) {
+                    LocatedClass::One(class) => class,
+                    LocatedClass::Missing => return published(),
+                    LocatedClass::Several => {
+                        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+                            "multiple libraries serialize type-parameter bound `{name:?}`"
+                        )));
+                    }
                 }
-            },
-            signature => bodies
+            }
+            Some(signature) => bodies
                 .module_declared_class(module, signature)
                 .map(|(_, class)| class)
                 .ok_or_else(missing)?,
@@ -1092,19 +1101,45 @@ fn publish_overrides(
     ir: &mut IrFile,
     owner: crate::types::TypeName,
     function: crate::ir::FunId,
+    function_type_invokes: &[KlibPublicIdSignature],
     overrides: &[super::super::same_library_class::MemberOverride],
     externals: &HashMap<KlibDependencyCallable, EmittedDependencyCallable>,
     declarations: &dyn crate::symbol_source::SymbolSource,
 ) -> Result<(), KlibBodyDeclineReason> {
-    if overrides.is_empty() {
-        return Ok(());
-    }
     let implementation = &ir.functions[function as usize];
     let implementation_parameters = implementation.params.clone();
     let implementation_result = implementation.ret;
     let name = implementation.name.clone();
+    let suspend = ir.suspend_funs.contains(&function);
+    let parameter_identities = (0..implementation_parameters.len())
+        .map(|ordinal| crate::fir::ResolvedParameterIdentity::Unnamed {
+            ordinal: u32::try_from(ordinal).expect("a parameter ordinal fits u32"),
+        })
+        .collect::<Vec<_>>();
+    for signature in function_type_invokes {
+        super::super::function_type_invoke::publish_signature(
+            declarations,
+            ir,
+            signature,
+            InvokeImplementation {
+                implementation: None,
+                function: Some(function),
+                owner,
+                name: &name,
+                parameters: &implementation_parameters,
+                parameter_identities: &parameter_identities,
+                result: implementation_result,
+                suspend,
+            },
+        )?;
+    }
     for edge in overrides {
         let external = registered_override_handle(&edge.identity, externals, declarations)?;
+        if edge.suspend != suspend {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "an override's suspend modifier differs from its member declaration".to_owned(),
+            ));
+        }
         if edge.declared_parameters.len() != implementation_parameters.len()
             || edge.applied_parameters.len() != implementation_parameters.len()
         {
@@ -1156,7 +1191,7 @@ fn publish_overrides(
                     edge.declared_parameter_identities.clone()
                 },
                 implementation_result,
-                suspend: ir.suspend_funs.contains(&function),
+                suspend,
                 has_kotlin_superclass_override: false,
                 depth: 1,
             });
@@ -1284,96 +1319,5 @@ pub(super) fn installed_identity(
     super::super::same_library_class::LocalIdentity {
         module: identity.module.clone(),
         signature,
-    }
-}
-
-/// Whether an override with the signature `implementation` takes the vtable slot of the installed
-/// interface member with `declared`: each parameter is the same type once type arguments are
-/// erased to their classifiers, and the result is that of the member or one of its subtypes (a
-/// covariant override), as `is_subtype` decides. The declarations apply the type parameters of
-/// their own classes, which erasure leaves aside as the backends do.
-fn overrides_without_bridge(
-    is_subtype: &dyn Fn(Ty, Ty) -> bool,
-    declared: (&[Ty], Ty),
-    implementation: (&[Ty], Ty),
-) -> bool {
-    fn erased(ty: Ty) -> Ty {
-        use crate::types::TyKind;
-        let any = Ty::nullable(Ty::obj("kotlin/Any"));
-        let non_null = ty.non_null();
-        let erased = match non_null.kind() {
-            TyKind::Obj(name, arguments) => {
-                let stars = arguments
-                    .iter()
-                    .map(|_| Ty::star_projection(any))
-                    .collect::<Vec<_>>();
-                Ty::obj_args_name(name, &stars)
-            }
-            TyKind::TyParam(..) => non_null.ty_param_bound().map_or(any, erased),
-            _ => non_null,
-        };
-        if ty.is_nullable() {
-            Ty::nullable(erased)
-        } else {
-            erased
-        }
-    }
-    let (declared_params, declared_result) = declared;
-    let (implementation_params, implementation_result) = implementation;
-    declared_params.len() == implementation_params.len()
-        && declared_params
-            .iter()
-            .zip(implementation_params)
-            .all(|(declared, implementation)| erased(*declared) == erased(*implementation))
-        && {
-            let (declared, implementation) =
-                (erased(declared_result), erased(implementation_result));
-            declared == implementation || is_subtype(implementation, declared)
-        }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::overrides_without_bridge;
-    use crate::types::Ty;
-
-    fn applied(classifier: &str, argument: Ty) -> Ty {
-        Ty::obj_args(classifier, &[argument])
-    }
-
-    fn mutable_iterator_is_an_iterator(sub: Ty, sup: Ty) -> bool {
-        let is = |ty: Ty, name: &str| {
-            matches!(ty.non_null().kind(),
-                crate::types::TyKind::Obj(found, _) if found == crate::types::type_name(name))
-        };
-        is(sub, "kotlin/collections/MutableIterator") && is(sup, "kotlin/collections/Iterator")
-    }
-
-    #[test]
-    fn a_covariant_result_over_another_type_argument_takes_the_slot() {
-        let any = Ty::nullable(Ty::obj("kotlin/Any"));
-        let declared = applied("kotlin/collections/Iterator", any);
-        let implementation = applied("kotlin/collections/MutableIterator", Ty::String);
-        assert!(overrides_without_bridge(
-            &mutable_iterator_is_an_iterator,
-            (&[], declared),
-            (&[], implementation),
-        ));
-    }
-
-    #[test]
-    fn another_parameter_or_an_unrelated_result_needs_a_bridge() {
-        let any = Ty::nullable(Ty::obj("kotlin/Any"));
-        let iterator = applied("kotlin/collections/Iterator", any);
-        assert!(!overrides_without_bridge(
-            &|_, _| false,
-            (&[], iterator),
-            (&[], applied("kotlin/collections/MutableIterator", any)),
-        ));
-        assert!(!overrides_without_bridge(
-            &|_, _| true,
-            (&[Ty::Int], Ty::Unit),
-            (&[Ty::String], Ty::Unit),
-        ));
     }
 }

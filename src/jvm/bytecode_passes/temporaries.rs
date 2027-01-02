@@ -79,6 +79,12 @@ pub(crate) fn eliminate_before_inlining(method: &mut MethodNode, owned: &Range<u
     run(method, &BTreeSet::new(), false, false, owned, true, false);
 }
 
+/// [`eliminate_before_inlining`] over an inline lambda's body. kotlinc's marked lambda bodies keep
+/// the copies the inlined calls inside them made: only a called function's own body forwards them.
+pub(crate) fn eliminate_lambda_before_inlining(method: &mut MethodNode, owned: &Range<u16>) {
+    run(method, &BTreeSet::new(), false, false, owned, false, false);
+}
+
 /// The same pass over a body a splice already put into its caller: the `nop`s the splice placed
 /// stay for the caller's own sweep, as kotlinc has none of them when it preprocesses the body.
 pub(crate) fn eliminate_spliced_body(method: &mut MethodNode, owned: &Range<u16>) {
@@ -141,8 +147,7 @@ fn rewrite(
         dead_code_removed,
     )?;
     changed |= folds.folded;
-    let mut analyzed = method.clone();
-    analyzed.nodes = body.list.to_nodes();
+    let analyzed = method.with_nodes(body.list.to_nodes());
     let found = temporary_values::temporaries(&analyzed, owned)?;
     let instructions = body.instructions();
     let temporaries = found
@@ -164,8 +169,7 @@ fn rewrite(
 
 /// The one rule kotlinc's marked bodies show: see [`copy_forwarding`].
 fn forward_copies(body: &mut Body, method: &MethodNode, owned: &Range<u16>) -> Option<Elimination> {
-    let mut analyzed = method.clone();
-    analyzed.nodes = body.list.to_nodes();
+    let analyzed = method.with_nodes(body.list.to_nodes());
     let found = temporary_values::temporaries(&analyzed, owned)?;
     let instructions = body.instructions();
     let temporaries: Vec<_> = found

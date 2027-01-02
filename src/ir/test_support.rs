@@ -75,6 +75,7 @@ pub fn blank_class(fq: &str) -> IrClass {
         has_primary_ctor: true,
         applied_annotations: DeclarationAnnotations::default(),
         primary_ctor_annotations: DeclarationAnnotations::default(),
+        primary_ctor_spellings: None,
         annotation_retention: None,
     }
 }
