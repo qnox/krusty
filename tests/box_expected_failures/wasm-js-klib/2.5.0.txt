@@ -25,7 +25,6 @@ casts/asToNothing.kt
 casts/kt65197.kt
 casts/wasmCastMessages.kt
 casts/wasmCastMessagesWasmJs.kt
-classes/nestedInitBlocksWithLambda.kt
 closures/closuresAsSingleton.kt
 constants/kt9532.kt
 coroutines/controlFlow/breakFinally.kt
