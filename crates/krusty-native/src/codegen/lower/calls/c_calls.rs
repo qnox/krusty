@@ -94,7 +94,8 @@ impl BodyLowering<'_, '_, '_> {
                     return Ok(None);
                 };
                 let id = self.file.import(symbol, &carried, ret)?;
-                let result = self.foreign_call(&mut |body| {
+                let waits = !self.file.non_blocking_c_functions.contains(symbol);
+                let result = self.foreign_call(waits, &mut |body| {
                     let func_ref = body.func_ref(id);
                     Ok(body.builder.ins().call(func_ref, &arguments))
                 })?;
@@ -426,7 +427,7 @@ impl BodyLowering<'_, '_, '_> {
                 signature.clone(),
             )?)
         };
-        let result = self.foreign_call(&mut |body| {
+        let result = self.foreign_call(true, &mut |body| {
             Ok(match stub {
                 None => {
                     let func_ref = body.func_ref(id);
@@ -450,10 +451,20 @@ impl BodyLowering<'_, '_, '_> {
     /// before the exception check, so a C function that blocks, or calls back into Kotlin on this
     /// or another thread, does not hold every other thread of the program (`kt_native_enter` and
     /// `kt_native_leave`, which also keep this frame's references roots while it is away).
+    ///
+    /// A function that `waits` as little as the compiler can prove (see
+    /// [`super::CraneliftBackend::with_non_blocking_c_functions`]) is called in place: it ends
+    /// after a fixed run of its own instructions, so no other thread has anything to gain from the
+    /// lock and nothing it calls can raise an exception or reach a safepoint.
     pub(super) fn foreign_call(
         &mut self,
+        waits: bool,
         call: &mut dyn FnMut(&mut Self) -> Result<Inst, Unsupported>,
     ) -> Result<Option<Value>, Unsupported> {
+        if !waits {
+            let call = call(self)?;
+            return Ok(self.builder.inst_results(call).first().copied());
+        }
         let enter = self.file.import("kt_native_enter", &[], any())?;
         let leave = self.file.import("kt_native_leave", &[any()], Ty::Unit)?;
         let enter = self.func_ref(enter);

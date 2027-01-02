@@ -1022,8 +1022,12 @@ impl BodyFirChecker<'_> {
     }
 
     fn uses_constructor_prefix_capture(&self, binding: ClassCaptureBinding) -> bool {
+        // A captured cell and a captured receiver never change, so constructor code, a lambda
+        // there included, reads the constructor parameter as kotlinc's does.
+        let immutable = binding.shared_cell
+            || (binding.semantic_receiver_depth.is_some() && !self.property_reference_delegate);
         self.reads_constructor_prefix_capture(binding.owner, binding.enclosing_depth)
-            || (binding.shared_cell && self.constructor_owns_capture(binding))
+            || (immutable && self.constructor_owns_capture(binding))
     }
 
     /// Read a capture as its physical storage/holder operand without dereferencing a shared cell.
@@ -2025,7 +2029,7 @@ impl BodyFirChecker<'_> {
             self.class_receiver_binding_at(selected_depth)
         };
         if let Some(binding) = captured_binding {
-            let kind = self.constructor_code_capture_read(binding, origin)?;
+            let kind = self.class_storage_read_kind(binding, origin)?;
             let receiver_ty = selected_ty;
             let value = self.body.add_expr(FirExpr {
                 origin,
@@ -2131,7 +2135,7 @@ impl BodyFirChecker<'_> {
             capture_identity: None,
             lexical_binding: None,
         };
-        let kind = self.constructor_code_capture_read(binding, origin)?;
+        let kind = self.class_storage_read_kind(binding, origin)?;
         let receiver_ty = selected_ty;
         let value = self.body.add_expr(FirExpr {
             origin,

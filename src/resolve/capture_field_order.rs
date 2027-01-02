@@ -964,7 +964,8 @@ fn stored_captures(
                 || (matches!(
                     capture.receiver,
                     Some(
-                        crate::fir::FirCapturedReceiver::Context { .. }
+                        crate::fir::FirCapturedReceiver::Enclosing { .. }
+                            | crate::fir::FirCapturedReceiver::Context { .. }
                             | crate::fir::FirCapturedReceiver::Callable { .. }
                             | crate::fir::FirCapturedReceiver::Lambda(_)
                     )
@@ -1878,6 +1879,8 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         }
         let receivers = self.receiver_expression_uses.get(&expression).cloned();
         for capture in receivers.into_iter().flatten() {
+            // A lambda the constructor creates takes the receiver from the constructor parameter,
+            // as it takes a value.
             if self.use_site != CaptureUseSite::Body {
                 uses.direct.push(capture);
             } else {

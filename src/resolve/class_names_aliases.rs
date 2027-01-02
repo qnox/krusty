@@ -38,9 +38,15 @@ impl ClassNames {
         self.alias_expansions.get(&identity)
     }
 
+    /// Whether `identity` is a source `typealias` declaration, which is never a classifier.
+    pub fn is_source_alias(&self, identity: TypeName) -> bool {
+        self.source_alias_declarations.contains(&identity)
+    }
+
     /// Record that `spelling` names the SOURCE `typealias` declared as `identity`.
     pub fn insert_source_alias_identity(&mut self, spelling: String, identity: TypeName) {
         self.source_alias_identities.insert(spelling, identity);
+        self.source_alias_declarations.insert(identity);
     }
 
     /// The fully-qualified `typealias` this spelling names — source or classpath — or `None` when

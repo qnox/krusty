@@ -39,7 +39,7 @@ mod generic_inference;
 pub(crate) use generic_inference::{reified_runtime_type, ReifiedDeclarations};
 mod builtin_overrides;
 pub(crate) use builtin_overrides::{
-    builtin_implementation_facts, represented_implementation_facts,
+    builtin_implementation_facts, class_member_overrides, represented_implementation_facts,
 };
 pub(crate) mod hierarchy_projection;
 mod indexed_convention_selection;
@@ -96,8 +96,8 @@ pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, reached_through_bounds, CallArgKind, ProvisionalResult,
 };
 pub(crate) use callable_shapes::{
-    classifier_callable_signature, classifier_callable_signatures, declared_function_type,
-    value_callable_signatures,
+    classifier_callable_signature, classifier_callable_signatures, classifier_callable_view,
+    declared_function_type, value_callable_signatures,
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
@@ -3317,7 +3317,7 @@ mod tests {
             explicit_type_argument_count,
             &GSigBinds::default(),
             &mut bindings,
-            ExpectedResult::new(&expected_bindings, expected),
+            ExpectedResult::new(&expected_bindings, expected, &Default::default()),
             |actual, bound| bound == Ty::obj("kotlin/Any") || actual == bound,
         );
         bindings.get("T").copied()
