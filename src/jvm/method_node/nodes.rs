@@ -1,5 +1,6 @@
 //! The node types: ASM's tree API reduced to what a method body needs.
 
+use super::operand::Operand;
 use crate::kt_string::KtString;
 use std::collections::BTreeSet;
 
@@ -56,25 +57,25 @@ pub enum Insn {
     /// array class, its descriptor.
     Type {
         op: u8,
-        class: String,
+        class: Operand,
     },
     Field {
         op: u8,
-        owner: String,
-        name: String,
-        desc: String,
+        owner: Operand,
+        name: Operand,
+        desc: Operand,
     },
     Method {
         op: u8,
-        owner: String,
-        name: String,
-        desc: String,
+        owner: Operand,
+        name: Operand,
+        desc: Operand,
         /// Whether `owner` is an interface (`InterfaceMethodref`).
         interface: bool,
     },
     InvokeDynamic {
-        name: String,
-        desc: String,
+        name: Operand,
+        desc: Operand,
         bootstrap: Handle,
         arguments: Vec<Constant>,
     },
@@ -96,7 +97,7 @@ pub enum Insn {
         labels: Vec<LabelId>,
     },
     MultiANewArray {
-        desc: String,
+        desc: Operand,
         dims: u8,
     },
 }
@@ -111,8 +112,8 @@ pub enum Constant {
     Double(u64),
     String(KtString),
     /// A class constant: an internal name or an array descriptor.
-    Class(String),
-    MethodType(String),
+    Class(Operand),
+    MethodType(Operand),
     Handle(Handle),
 }
 
@@ -127,9 +128,9 @@ impl Constant {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handle {
     pub kind: u8,
-    pub owner: String,
-    pub name: String,
-    pub desc: String,
+    pub owner: Operand,
+    pub name: Operand,
+    pub desc: Operand,
     /// Whether the member is named through an `InterfaceMethodref`.
     pub interface: bool,
 }
@@ -140,7 +141,7 @@ pub struct TryCatchBlock {
     pub end: LabelId,
     pub handler: LabelId,
     /// The caught class, or `None` for a catch-all (`finally`) handler.
-    pub catch_type: Option<String>,
+    pub catch_type: Option<Operand>,
 }
 
 /// A `LocalVariableTable` entry: `name` of type `desc` lives in `slot` over `[start, end)`.
@@ -178,6 +179,12 @@ pub struct MethodNode {
     pub(crate) marker_ends: Vec<LabelId>,
     /// Targets of dead jumps recorded during emission, kept as arrivals for temporary cleanup.
     pub(crate) dead_arrival_labels: Vec<LabelId>,
+    /// Labels a dead `goto` stood in front of: kotlinc's body has that `goto` until dead code is
+    /// removed, so nothing falls into these labels while the temporaries rules run.
+    pub(crate) flow_ended_labels: BTreeSet<LabelId>,
+    /// The labels standing right after a return copied out of an inlined lambda's body, which
+    /// kotlinc's inliner leaves without the `nop` its code generator put after it.
+    pub(crate) inlined_return_ends: Vec<LabelId>,
     /// The labels standing where the builder dropped no dead instruction. A body without that
     /// provenance leaves this empty, which keeps every label as one kotlinc may have retained
     /// from deleted dead code.
@@ -191,6 +198,29 @@ pub struct MethodNode {
 }
 
 impl MethodNode {
+    /// This method with `nodes` as its body: a copy for a rewrite or an analysis that replaces
+    /// the instruction list, which leaves the list it replaces uncopied.
+    pub(crate) fn with_nodes(&self, nodes: Vec<Node>) -> MethodNode {
+        MethodNode {
+            access: self.access,
+            name: self.name.clone(),
+            desc: self.desc.clone(),
+            nodes,
+            try_catch_blocks: self.try_catch_blocks.clone(),
+            local_variables: self.local_variables.clone(),
+            inline_local_ranges: self.inline_local_ranges.clone(),
+            marker_ends: self.marker_ends.clone(),
+            dead_arrival_labels: self.dead_arrival_labels.clone(),
+            labels_without_dropped_dead_code: self.labels_without_dropped_dead_code.clone(),
+            unnamed_labels: self.unnamed_labels.clone(),
+            flow_ended_labels: self.flow_ended_labels.clone(),
+            inlined_return_ends: self.inlined_return_ends.clone(),
+            max_stack: self.max_stack,
+            max_locals: self.max_locals,
+            label_count: self.label_count,
+        }
+    }
+
     /// An empty body, the start of a node built from scratch rather than read.
     pub fn new(access: u16, name: &str, desc: &str) -> MethodNode {
         MethodNode {
@@ -203,6 +233,8 @@ impl MethodNode {
             inline_local_ranges: Vec::new(),
             marker_ends: Vec::new(),
             dead_arrival_labels: Vec::new(),
+            flow_ended_labels: BTreeSet::new(),
+            inlined_return_ends: Vec::new(),
             labels_without_dropped_dead_code: BTreeSet::new(),
             unnamed_labels: Vec::new(),
             max_stack: 0,

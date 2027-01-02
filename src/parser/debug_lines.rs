@@ -67,6 +67,11 @@ pub(super) fn attach(file: &mut File, src: &str) {
     for stmt in &mut file.stmt_arena {
         if let crate::ast::Stmt::LocalFun(function) = stmt {
             function.sig_line = span_line_at(function.span, function.span.lo);
+            function.param_lines = function
+                .params
+                .iter()
+                .map(|param| span_line_at(param.span, param.span.lo))
+                .collect();
         }
     }
     for stmt in &mut file.stmt_arena {
@@ -194,6 +199,11 @@ pub(super) fn attach(file: &mut File, src: &str) {
                 // or every member method keeps line 0 and gets no `LineNumberTable`.
                 for m in &mut c.methods {
                     m.sig_line = line_at(m.span.lo);
+                    m.param_lines = m
+                        .params
+                        .iter()
+                        .map(|param| line_at(param.span.lo))
+                        .collect();
                     m.decl_line = body_line(&m.body, m.sig_line);
                     m.body_lines = function_lines(&m.body, m.span);
                 }
@@ -218,19 +228,9 @@ pub(super) fn attach(file: &mut File, src: &str) {
                     p.decl_line = line_at(p.span.lo);
                     p.accessor_lines = accessor_lines(p, line_at, body_lines);
                 }
-                // An entry's class body declares methods and properties of its own, with the same
-                // lines as a class member.
+                // The entry's class body is a class declaration of its own.
                 for e in &mut c.enum_entries {
                     e.decl_line = line_at(e.span.lo);
-                    for m in &mut e.methods {
-                        m.sig_line = line_at(m.span.lo);
-                        m.decl_line = body_line(&m.body, m.sig_line);
-                        m.body_lines = function_lines(&m.body, m.span);
-                    }
-                    for p in &mut e.props {
-                        p.decl_line = line_at(p.span.lo);
-                        p.accessor_lines = accessor_lines(p, line_at, body_lines);
-                    }
                 }
                 // A secondary constructor is a declaration of its own, and its lines are its own:
                 // kotlinc anchors the synthetic `$default` overload on the `constructor` keyword
@@ -254,6 +254,11 @@ pub(super) fn attach(file: &mut File, src: &str) {
             }
             Decl::Fun(f) => {
                 f.sig_line = line_at(f.span.lo);
+                f.param_lines = f
+                    .params
+                    .iter()
+                    .map(|param| line_at(param.span.lo))
+                    .collect();
                 f.decl_line = body_line(&f.body, f.sig_line);
                 f.body_lines = function_lines(&f.body, f.span);
             }
@@ -261,6 +266,20 @@ pub(super) fn attach(file: &mut File, src: &str) {
             Decl::Property(p) => {
                 p.decl_line = line_at(p.span.lo);
                 p.accessor_lines = accessor_lines(p, line_at, body_lines);
+                // The implicit setter's value parameter spans the written property type.
+                // Its return belongs to the last type token, before any initializer.
+                if p.is_var && p.setter.is_none() {
+                    if let Some(ty) = &p.ty {
+                        let span = file
+                            .written_type_spans
+                            .get(&ty.span)
+                            .copied()
+                            .unwrap_or(ty.span);
+                        if span.hi > span.lo {
+                            p.accessor_lines.setter_end = line_at(span.hi - 1);
+                        }
+                    }
+                }
             }
         }
     }

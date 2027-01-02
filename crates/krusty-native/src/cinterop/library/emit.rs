@@ -159,7 +159,11 @@ fn fragment(
     let mut fragment = Pb::new();
     fragment.field_message(1, &st.string_table()); // PackageFragment.strings = 1
     fragment.field_message(2, &st.qualified_name_table()); // PackageFragment.qualified_names = 2
-    fragment.field_message(3, &package_message); // PackageFragment.package = 3
+                                                           // A fragment of classes alone has no package message: Kotlin/Native writes one only for the
+                                                           // aliases, functions and properties it holds.
+    if !(aliases.is_empty() && functions.is_empty() && properties.is_empty()) {
+        fragment.field_message(3, &package_message); // PackageFragment.package = 3
+    }
     for class in &class_messages {
         fragment.repeated_message(4, class); // PackageFragment.class = 4
     }
@@ -323,8 +327,10 @@ fn type_alias(st: &mut StringTable<'_>, alias: &TypeAlias) -> Pb {
     st.put_type(&mut message, 4, 5, &underlying); // TypeAlias.underlying_type(_id) = 4 / 5
     let expanded_type = expanded(st, &alias.underlying);
     st.put_type(&mut message, 6, 7, &expanded_type); // TypeAlias.expanded_type(_id) = 6 / 7
-    let annotation = annotation_message(st, &Annotation::experimental());
-    message.repeated_message(8, &annotation); // TypeAlias.annotation = 8
+    for annotation in &alias.annotations {
+        let annotation = annotation_message(st, annotation);
+        message.repeated_message(8, &annotation); // TypeAlias.annotation = 8
+    }
     message
 }
 

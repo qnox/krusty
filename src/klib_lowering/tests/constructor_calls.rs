@@ -204,8 +204,21 @@ fn a_compiled_constructor_authenticates_the_provider_paired_callback_type() {
         .external_callable_by_dependency(&identity)
         .unwrap();
     let selected = provider.klib_body_callable().unwrap();
-    super::super::constructor_calls::authenticate(selected, libraries.declaration_bodies())
-        .unwrap_or_else(|reason| panic!("the exact compiled constructor: {reason:?}"));
+    let declaration =
+        super::super::constructor_calls::authenticate(selected, libraries.declaration_bodies())
+            .unwrap_or_else(|reason| panic!("the exact compiled constructor: {reason:?}"));
+    // A call passes the callback at the physical type the producer's constructor takes: the
+    // composer and change mask precede the result of the declared `@Composable` function type.
+    assert_eq!(
+        declaration.declared_parameters(),
+        [
+            Ty::fun(
+                vec![Ty::obj("androidx/compose/runtime/Composer"), Ty::Int],
+                Ty::Unit
+            ),
+            Ty::obj("kotlin/String")
+        ]
+    );
 
     let trees = read_declaration_trees(&KlibArchive::open(&path).unwrap()).unwrap();
     let mut trees = trees.into_trees();
@@ -558,7 +571,7 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
             delegated_forwarder: None,
             target: to_target,
             default_provider: None,
-            params: to.callable.params.clone(),
+            params: to.callable.params.to_vec(),
             ret: to.callable.ret,
             substitutions: Vec::new(),
             defaults: Vec::new(),
@@ -571,7 +584,7 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
     selections.add_expr(IrExpr::New {
         internal: type_name("kotlin/Pair"),
         args: Vec::new(),
-        ctor_params: Some(constructor.callable.params.clone()),
+        ctor_params: Some(constructor.callable.params.to_vec()),
         declared_params: None,
         ctor_desc: None,
         external_target: Some(constructor_target),
@@ -646,7 +659,7 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
         panic!("the body constructs exactly one Pair");
     };
     assert_eq!(*classifier, type_name("kotlin/Pair"));
-    assert_eq!(*parameters, &Some(to.callable.params.clone()));
+    assert_eq!(*parameters, &Some(to.callable.params.to_vec()));
     assert_eq!(*descriptor, &None);
     assert_eq!(*target, Some(constructor_target));
     assert!(defaults.is_empty());

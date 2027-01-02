@@ -69,6 +69,7 @@ pub(super) fn build(
     Realized {
         slots,
         initializer,
+        initialized_flag: flag,
         values,
         value_of,
         entries,
@@ -457,7 +458,7 @@ fn values(
         let element = read_slot(ir, slots[index], enum_ty);
         let store = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::Intrinsic {
-                operation: IrIntrinsic::ArraySet,
+                operation: IrIntrinsic::array_set(),
                 ret: Ty::Unit,
             }),
             dispatch_receiver: Some(target),

@@ -157,7 +157,7 @@ pub(crate) fn declared_function(
         callable.declared_ret = declared_suspend_result(generic_sig.ret);
     }
     callable.source_receiver = generic_sig.receiver;
-    callable.generic_sig = Some(Box::new(generic_sig.clone()));
+    callable.generic_sig = Some(crate::shared::Shared::from(generic_sig.clone()));
     callable.declared_params = Some(generic_sig.parameters_with_receiver(function.context_count));
     if function.is_suspend {
         callable.declared_ret = crate::libraries::declared_nonnull_return(generic_sig.ret);
@@ -165,7 +165,7 @@ pub(crate) fn declared_function(
     callable.reified_type_parameter_ordinals = reified.clone().into_boxed_slice();
     callable.inline_modifiers = function.inline_modifiers.clone().into_boxed_slice();
     callable.context_count = function.context_count;
-    callable.annotations = function.annotations.clone();
+    callable.annotations = function.annotations.clone().into();
     callable.return_value_status = Some(function.return_value_status);
     callable.contract = function
         .contract
@@ -200,7 +200,7 @@ pub(crate) fn declared_function(
         Vec::new(),
         function.vararg,
     );
-    normalized.call_sig.parameter_identities = parameters.arguments.clone();
+    normalized.call_sig.parameter_identities = parameters.arguments.clone().into();
     normalized.call_sig.inline_modifiers = function.inline_modifiers.clone();
     normalized.call_sig.only_input_type_formals =
         only_input_type_formals_with_identities(&function.formals, type_parameters);
@@ -220,6 +220,7 @@ pub(crate) fn declared_function(
         inherited_by_delegation: false,
         signature_polymorphic: false,
         return_value_status: Some(function.return_value_status),
+        hidden_renamed: false,
         realizes_kotlin_property: false,
     };
     normalized
@@ -306,7 +307,7 @@ pub(crate) fn declared_property(
                             .annotations
                             .contains(&crate::types::type_name("kotlin/internal/InlineOnly"))),
             );
-            callable.annotations = modifiers.annotations.clone();
+            callable.annotations = modifiers.annotations.clone().into();
             callable.reified_type_parameter_ordinals = reified.clone().into_boxed_slice();
             callable.source_receiver = receiver;
             callable.context_count = property.context_count;
@@ -330,7 +331,7 @@ pub(crate) fn declared_property(
     );
     for annotation in &property.annotations {
         if !getter.annotations.contains(annotation) {
-            getter.annotations.push(*annotation);
+            getter.annotations.edit(|values| values.push(*annotation));
         }
     }
     let mut setter = accessors.setter.map(|name| {
@@ -354,9 +355,15 @@ pub(crate) fn declared_property(
             let mut setter_sig = generic_sig.clone();
             setter_sig.params.push(ty);
             setter_sig.ret = Ty::Unit;
-            setter.generic_sig = Some(Box::new(setter_sig));
+            setter.generic_sig = Some(crate::shared::Shared::from(setter_sig));
         }
-        getter.generic_sig = Some(Box::new(generic_sig.clone()));
+        getter.generic_sig = Some(crate::shared::Shared::from(generic_sig.clone()));
+    }
+    // A property typed by a bare type parameter declares it: once specialized to a primitive-bound
+    // argument (`Map.Entry<String, Int>.value`) only the declaration tells the erased slot from
+    // the applied type.
+    if matches!(ty.kind(), crate::types::TyKind::TyParam(..)) {
+        getter.declared_ret = Some(ty);
     }
 
     let compile_time_constant = property

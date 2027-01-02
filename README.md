@@ -74,6 +74,10 @@ the order in which classes initialize. Either flag can name the quirks it fixes
 (`-Xfix-kotlinc-defects=<quirk>,...`), and the output then differs from kotlinc's wherever a fixed
 quirk applies.
 
+On Kotlin/Native krusty's runtime is its own and favors speed where Kotlin promises nothing, such
+as the class behind a `List`. `-Xkotlinc-native-runtime` reproduces kotlinc-native's runtime in
+those details too; see [the compatibility policy](docs/COMPATIBILITY.md).
+
 ### Gradle
 
 Download `krusty-gradle-plugin-<version>.zip` from the
@@ -187,9 +191,9 @@ shows the newest. On the command line, anything not listed here fails the build 
 
 ### Compiler plugins
 
-krusty cannot run kotlinc's FIR/IR plugin jars. It reimplements the plugins below natively and
-selects them from the same jar and options kotlinc receives, so a build switches compilers without
-changing its plugin configuration.
+krusty reimplements the plugins below natively and selects them from the same jar and options
+kotlinc receives, so a build switches compilers without changing its plugin configuration. Where a
+row says so, the plugin's own jar runs in krusty's plugin host instead.
 
 | Plugin | Support |
 | --- | --- |

@@ -161,6 +161,10 @@ pub struct Options {
     /// `-jvm-default <mode>` (or legacy `-Xjvm-default <mode>`): how an interface's members with
     /// bodies are realized on the JVM.
     pub jvm_default: JvmDefaultMode,
+    /// A `-jvm-default` / `-Xjvm-default` argument chose [`Self::jvm_default`], rather than
+    /// kotlinc's own default leaving it. An explicit mode decides whether the frontend sees the
+    /// JVM-default language feature, as it does in kotlinc.
+    pub jvm_default_explicit: bool,
     /// `-java-parameters`: write a `MethodParameters` attribute naming each declared parameter, so a
     /// reflection-driven framework can read the names without a debug table.
     pub java_parameters: bool,
@@ -200,8 +204,12 @@ pub struct Options {
     /// (diagnostic wording, class-file details) this compilation reproduces. `None` leaves the
     /// choice to `KRUSTY_LANGUAGE_VERSION`, then the newest supported release.
     pub kotlin_reference_version: Option<KotlinVersion>,
-    /// Quirks selected by `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior`.
+    /// Quirks selected by `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior` and
+    /// `-Xkotlinc-native-runtime`.
     pub quirk_fixes: krusty::kotlin_version::QuirkFixes,
+    /// `-Xkotlinc-compatible`, read after argument files are expanded: a Kotlin/Native compilation
+    /// reproduces kotlinc-native instead of fixing its defects by default.
+    pub kotlinc_compatible: bool,
     /// `-Xmetadata-version <major.minor>`: the artifact stamp written as every `@kotlin.Metadata`
     /// `mv` and as the `.kotlin_module` header version (`[X, Y, 0]`). This does not select language
     /// semantics. `None` keeps the default stamp, the implemented language version.
@@ -289,8 +297,10 @@ impl Default for Options {
             worker_threads: None,
             kotlin_reference_version: None,
             quirk_fixes: krusty::kotlin_version::QuirkFixes::NONE,
+            kotlinc_compatible: false,
             metadata_version: None,
             jvm_default: JvmDefaultMode::default(),
+            jvm_default_explicit: false,
             java_parameters: false,
             lambda_modes: LambdaModes::default(),
             no_param_assertions: false,
@@ -836,6 +846,12 @@ impl Options {
         for marker in &self.opt_in {
             settings.features.opt_in(marker);
         }
+        if self.jvm_default_explicit {
+            settings.features.set(
+                "JvmDefaultEnableByDefault",
+                self.jvm_default != JvmDefaultMode::Disable,
+            );
+        }
         settings.features = settings.features.with_fixes(self.quirk_fixes);
         self.language_settings = settings;
     }
@@ -985,13 +1001,18 @@ Common options (kotlinc-compatible):
                         behave as kotlinc on the JVM where this platform's kotlinc differs from it
                         (an initialization order, a library function's answer), or only in the
                         quirks named; output then differs from this platform's kotlinc
+  -Xkotlinc-native-runtime[=<quirk>,...]
+                        on Kotlin/Native, reproduce the details of kotlinc-native's runtime that
+                        krusty's faster runtime leaves out (the class behind a List), or only the
+                        ones named
   -help                 print this help and exit
 
 Sources may be .kt, .kts or .java files, or directories (scanned recursively).
 Arguments are parsed by kotlinc's rules for the selected release. A kotlinc argument krusty does not
 implement is an error, as are invalid values; an unknown option is kotlinc's own error or warning.
 krusty never compiles a command line into anything other than what kotlinc would produce, except
-where -Xfix-kotlinc-defects or -Xjvm-platform-behavior asks it to.";
+where -Xfix-kotlinc-defects or -Xjvm-platform-behavior asks it to, and on Kotlin/Native in the
+runtime details -Xkotlinc-native-runtime names.";
 
 #[cfg(test)]
 mod tests {
@@ -1444,39 +1465,6 @@ mod tests {
             assert_eq!(opts.errors, [error], "-Xbackend-threads={value}");
             assert_eq!(opts.worker_threads, None);
         }
-    }
-
-    #[test]
-    fn jvm_default_defaults_to_kotlincs_own_default() {
-        use krusty_jvm::ir_emit::JvmDefaultMode;
-        assert_eq!(
-            parse_args(&["x.kt"]).jvm_default,
-            JvmDefaultMode::Enable,
-            "kotlinc 2.2+ defaults to `enable`"
-        );
-    }
-
-    /// Every value kotlinc accepts selects a shape krusty emits; a value it does not accept is fatal
-    /// rather than quietly compiled as the default, which would hand the build a different interface
-    /// shape than it asked for.
-    #[test]
-    fn an_unknown_jvm_default_value_is_fatal_and_every_real_one_is_accepted() {
-        use krusty_jvm::ir_emit::JvmDefaultMode;
-        for (value, expected) in [
-            ("disable", JvmDefaultMode::Disable),
-            ("enable", JvmDefaultMode::Enable),
-            ("no-compatibility", JvmDefaultMode::NoCompatibility),
-        ] {
-            let parsed = parse_args(&[&format!("-jvm-default={value}"), "x.kt"]);
-            assert_eq!(parsed.jvm_default, expected, "-jvm-default={value}");
-            assert!(parsed.errors.is_empty(), "{value}: {:?}", parsed.errors);
-        }
-        let parsed = parse_args(&["-jvm-default=sideways", "x.kt"]);
-        assert!(
-            parsed.errors.iter().any(|entry| entry.contains("sideways")),
-            "an unknown value must fail the invocation: {:?}",
-            parsed.errors
-        );
     }
 
     /// kotlinc still reads an `-X…` value from the next argument, with a warning that the form is

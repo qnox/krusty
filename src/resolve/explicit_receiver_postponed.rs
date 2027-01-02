@@ -105,6 +105,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             if original == expect {
                 return None;
             }
+            checker.record_reference_own_formals(argument, &signature.formals);
             checker.record_reference_type_variable_inputs(argument, declared);
             let target = if expect.non_null().is_fun() {
                 expect
@@ -113,6 +114,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
             };
             return Some(checker.expr_expected(scope, argument, target));
         }
+        checker.record_reference_own_formals(argument, &signature.formals);
         checker.record_reference_type_variable_inputs(argument, declared);
         let (nominal, function) = checker.check_postponed_reference_argument(
             scope,
@@ -207,6 +209,7 @@ impl<'a> ExplicitReceiverPostponed<'a> {
                 label: self.label,
                 formals: &shape.generic_formals,
                 declared: shape.argument_parameters.get(index).copied(),
+                expected_only: &shape.expected_only_formals,
                 types,
                 context_count: function.context_count,
                 suspend: function.suspend,

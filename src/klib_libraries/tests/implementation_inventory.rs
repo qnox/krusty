@@ -171,6 +171,9 @@ fn record_callable(
                     signature.native_c_integer_conversion().is_some()
                         || signature.native_memory_access().is_some()
                         || signature.is_native_pointer_size()
+                        || signature.is_native_cpointer_raw_value()
+                        || signature.is_static_c_function()
+                        || signature.is_associated_object_lookup()
                 })
             || libraries
                 .inventory
@@ -602,6 +605,7 @@ fn fact(
 
 pub(super) fn fixture_property(name: &str, mutable: bool) -> KotlinProperty {
     KotlinProperty {
+        deprecated_hidden: false,
         name: name.to_owned(),
         receiver: None,
         context_params: Vec::new(),
@@ -780,6 +784,7 @@ fn loaded_constructors_and_implicit_enum_callables_are_inventory_entries() {
     let module = "classifier-callables";
     let package = ["fixture"];
     let constructor = KotlinConstructor {
+        deprecated_hidden: false,
         is_primary: true,
         params: vec![class("kotlin/Int", false)],
         param_names: vec!["value".to_owned()],

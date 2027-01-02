@@ -451,28 +451,36 @@ fn publish_checked_local_signatures_selected(
         false
     }
 
+    /// Whether `declaration` belongs to the body class of the enum entry `entry`. The entry's
+    /// own work unit covers its arguments; the body class is checked as a classifier.
+    fn inside_entry_body_of(
+        index: &crate::fir::ResolvedModuleIndex,
+        entry: DeclarationId,
+        declaration: DeclarationId,
+    ) -> bool {
+        let mut current = declaration;
+        while let Some(owner) = index
+            .declaration_anchor(current)
+            .and_then(|anchor| anchor.owner)
+        {
+            if owner == entry {
+                return index
+                    .declaration_header(current)
+                    .is_some_and(|header| header.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS));
+            }
+            current = owner;
+        }
+        false
+    }
+
     fn local_interface_delegations(
         file: &File,
         info: &TypeInfo,
         index: &crate::fir::ResolvedModuleIndex,
         declaration: DeclarationId,
-        transient: DeclId,
         class: &ClassDecl,
     ) -> Option<Vec<super::super::interface_delegation::InterfaceDelegationInput>> {
-        let anonymous_construction =
-            file.anonymous_object_classes
-                .iter()
-                .find_map(|(construction, candidate)| {
-                    (*candidate == transient).then_some(*construction)
-                });
-        let anonymous_capture_count = anonymous_construction
-            .and_then(|construction| {
-                info.anonymous_object_captures_by_construction
-                    .get(&construction)
-            })
-            .map_or(0, Vec::len);
         let checked_supertypes = info.checked_local_supertypes.get(&declaration);
-        let mut synthetic_delegate_count = 0usize;
         class
             .interface_delegations
             .iter()
@@ -507,15 +515,6 @@ fn publish_checked_local_signatures_selected(
                                 ordinal,
                             )
                         }
-                    }
-                    None if anonymous_construction.is_some() => {
-                        let parameter = anonymous_capture_count
-                            .checked_add(synthetic_delegate_count)
-                            .and_then(|parameter| u32::try_from(parameter).ok())?;
-                        synthetic_delegate_count += 1;
-                        crate::fir::ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(
-                            parameter,
-                        )
                     }
                     None => crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer,
                 };
@@ -685,6 +684,8 @@ fn publish_checked_local_signatures_selected(
         .local_class_declarations()
         .iter()
         .copied()
+        // A generated member its class replaces has no signature to publish.
+        .filter(|declaration| !index.is_suppressed_generated_callable(*declaration))
         .filter_map(|declaration| {
             let header = index.declaration_header(declaration)?;
             let subtree = inline_owners.is_some_and(|owners| {
@@ -709,7 +710,8 @@ fn publish_checked_local_signatures_selected(
             let selected_active = active_root.is_none_or(|(active, root, bodies)| {
                 bodies.iter().any(|body| {
                     stable_ancestor_or_same(active, index, declaration, *body)
-                        || stable_ancestor_or_same(active, index, *body, declaration)
+                        || (stable_ancestor_or_same(active, index, *body, declaration)
+                            && !inside_entry_body_of(index, *body, declaration))
                         // Siblings share an owner at or below `root`, not an enclosing outer class.
                         || header.owner.is_some_and(|owner| {
                             stable_ancestor_or_same(active, index, root, owner)
@@ -962,7 +964,7 @@ fn publish_checked_local_signatures_selected(
                 continue;
             }
             let Some(interface_delegations) =
-                local_interface_delegations(file, info, index, declaration, transient, class_decl)
+                local_interface_delegations(file, info, index, declaration, class_decl)
             else {
                 failed.push(declaration);
                 continue;
@@ -1043,7 +1045,7 @@ fn publish_checked_local_signatures_selected(
             continue;
         }
         let Some(interface_delegations) =
-            local_interface_delegations(file, info, index, declaration, transient, class_decl)
+            local_interface_delegations(file, info, index, declaration, class_decl)
         else {
             failed.push(declaration);
             continue;

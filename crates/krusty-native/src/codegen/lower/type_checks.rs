@@ -8,7 +8,13 @@
 //! answers the same questions through the descriptor its own emission defines; see
 //! `super::objects`.
 
+mod exact_class;
+mod library_results;
+
+pub(super) use library_results::coerced_results;
+
 use super::*;
+use crate::intrinsics::reflection_types;
 
 /// What the checker recorded about a cast, beside its operand and target.
 #[derive(Clone, Copy, Default)]
@@ -17,6 +23,8 @@ pub(super) struct CastFacts {
     pub(super) erased: Option<Ty>,
     /// The operand's type and the target erase to one classifier.
     pub(super) same_erased_upper_bound: bool,
+    /// The type flow proved the cast: nothing remains to ask the object.
+    pub(super) flow_proven: bool,
 }
 use krusty::ir::TypeCheckRole;
 use krusty::types::TypeName;
@@ -310,12 +318,12 @@ impl<'a> FileLowering<'a> {
             // the type written at the site.
             _ if target
                 .obj_internal()
-                .and_then(super::super::super::intrinsics::reflection_type_descriptor)
+                .and_then(reflection_types::reflection_type_descriptor)
                 .is_some() =>
             {
                 target
                     .obj_internal()
-                    .and_then(super::super::super::intrinsics::reflection_type_descriptor)
+                    .and_then(reflection_types::reflection_type_descriptor)
                     .expect("just matched")
             }
             _ => return self.nominal_descriptor(target),
@@ -333,13 +341,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(());
         }
         let is_null = self.is_null(receiver);
-        let fail = self.builder.create_block();
-        let proceed = self.builder.create_block();
-        self.builder.ins().brif(is_null, fail, &[], proceed, &[]);
-        self.continue_in(fail);
-        self.runtime_call("kt_null_receiver", &[], Ty::Unit, &[])?;
-        self.builder.ins().trap(TrapCode::unwrap_user(2));
-        self.continue_in(proceed);
+        let (branch, passed) = self.fail_if(is_null, CheckFailure::NullReceiver, &[])?;
+        self.checks
+            .record(branch, dominated_checks::Fact::NotNull(receiver), passed);
         Ok(())
     }
 
@@ -349,20 +353,61 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok((!self.terminated).then_some(value))
     }
 
+    /// The call whose bare type parameter result `expression` reads at a value class carried as
+    /// its value, and that class, non-null.
+    fn generic_result_read_at_value_class(&self, expression: u32) -> Option<(u32, Ty)> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.file.ir.expr(expression)
+        else {
+            return None;
+        };
+        let class = type_operand.non_null();
+        (self
+            .file
+            .ir
+            .declaration_result_coercions
+            .contains(&expression)
+            && self
+                .declared_call_result(arg)
+                .is_some_and(|declared| declared.non_null().is_ty_param())
+            && self.file.values.unboxed(class).is_some())
+        .then_some((arg, class))
+    }
+
     /// Realize `x!!`: evaluate the receiver once, reject `null`, and otherwise pass its value
     /// through. A nullable primitive is unboxed after the check.
     pub(super) fn not_null_assert(&mut self, operand: u32) -> Result<Option<Value>, Unsupported> {
+        // `!!` over a generic result read at a value class is a question about the object the
+        // call left, not about the value inside it, which may itself be `null`. The non-null cast
+        // of that object asks it and then reads the value out.
+        if let Some((result, class)) = self.generic_result_read_at_value_class(operand) {
+            return self.type_operation(
+                IrTypeOp::CastNonNull,
+                result,
+                class,
+                CastFacts::default(),
+                false,
+                None,
+            );
+        }
         let ty = self.physical_type(operand);
         let value = match ty {
             // Preserve the expression's representation across `!!`. In particular, a value
             // class over a reference carrier is already a nullable pointer, but coercing it
             // to `Any` here would allocate its value-class box and hand that box to a
             // consumer which still expects the underlying carrier.
-            Some(_) => {
+            Some(ty) => {
                 let Some(value) = self.expression(operand)? else {
                     return Ok(None);
                 };
-                value
+                if self.terminated {
+                    return Ok(None);
+                }
+                self.checked_library_result(operand, value, ty)?
             }
             None => self.reference(operand)?,
         };
@@ -371,14 +416,14 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         }
         // A reference carrier can be null and is checked in place; a scalar cannot represent
         // null, so `!!` is only the identity operation for it.
-        let checked = if ty.is_none_or(|ty| self.carrier(ty) == Carrier::Ref) {
-            self.runtime_call("kt_not_null", &[any()], any(), &[value])?
-                .expect("`kt_not_null` returns its argument")
-        } else {
-            value
-        };
-        if self.terminated {
-            return Ok(None);
+        // `!!` raises the same `NullPointerException` a member access on `null` does, so the two
+        // share the frame's cold block. It is the program's own check: it stays where receivers go
+        // unchecked.
+        if ty.is_none_or(|ty| self.carrier(ty) == Carrier::Ref) {
+            let is_null = self.is_null(value);
+            let (branch, passed) = self.fail_if(is_null, CheckFailure::NullReceiver, &[])?;
+            self.checks
+                .record(branch, dominated_checks::Fact::NotNull(value), passed);
         }
         // `!!` changes the semantic occurrence from nullable to non-null even when both happen to
         // use a reference carrier. That distinction matters for value classes: `Outer?` may be a
@@ -386,8 +431,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         // reference itself. Convert between the two semantic types rather than comparing only
         // their machine carriers.
         match ty {
-            Some(source) => self.convert(checked, Some(source), source.non_null()),
-            None => Ok(Some(checked)),
+            Some(source) => self.convert(value, Some(source), source.non_null()),
+            None => Ok(Some(value)),
         }
     }
 
@@ -403,7 +448,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ///
     /// `function_interface` is the function interface the cast asks for, which common lowering
     /// records on a type operation ([`krusty::ir::IrTypeCheck::function_interface`]).
-    fn checked_cast_target(
+    pub(super) fn checked_cast_target(
         &mut self,
         ty: Ty,
         function_interface: Option<TypeCheckRole>,
@@ -472,7 +517,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.checked_reference(value, tested, descriptor)
     }
 
-    fn checked_reference(
+    pub(super) fn checked_reference(
         &mut self,
         value: Value,
         ty: Ty,
@@ -485,8 +530,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         } else {
             "kt_cast_non_null"
         };
-        let descriptor = self.data_address(descriptor);
-        let checked = self.runtime_call(helper, &[any(), any()], any(), &[value, descriptor])?;
+        let checked = self.cast_call(helper, value, ty, descriptor)?;
         checked.ok_or_else(|| declined!("a `{helper}` that answers no value"))
     }
 
@@ -578,7 +622,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ) -> Result<Option<Value>, Unsupported> {
         match checked {
             Some(object) if !self.terminated => {
-                self.convert(object, Some(Ty::nullable(any())), target)
+                self.convert_checked_reference(object, Some(Ty::nullable(any())), target)
             }
             other => Ok(other),
         }
@@ -625,6 +669,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let CastFacts {
             erased,
             same_erased_upper_bound,
+            flow_proven,
         } = facts;
         match op {
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => {
@@ -663,20 +708,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let Some(object) = self.receiver(arg)? else {
                     return Ok(None);
                 };
-                let descriptor = self.data_address(descriptor);
-                let mut result = self
-                    .runtime_call(
-                        "kt_is_instance",
-                        &[any(), any()],
-                        Ty::Boolean,
-                        &[object, descriptor],
-                    )?
-                    .expect("`kt_is_instance` returns a Boolean");
-                if tested.is_nullable() {
-                    // `x is T?` admits `null`; `kt_is_instance(null, …)` is false, so `or` it in.
-                    let is_null = self.is_null(object);
-                    result = self.builder.ins().bor(result, is_null);
-                }
+                let mut result =
+                    self.instance_test(object, tested, descriptor, tested.is_nullable())?;
                 if op == IrTypeOp::NotInstanceOf {
                     let one = self.builder.ins().iconst(types::I8, 1);
                     result = self.builder.ins().bxor(result, one);
@@ -687,6 +720,20 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // to anything else is a representation change, and the coercion is its whole
             // realization.
             IrTypeOp::Cast | IrTypeOp::CastNonNull => {
+                // A cast the type flow proved (a smart cast after `is` or a null test) cannot fail,
+                // so no descriptor test or null test is emitted; the value only changes
+                // representation. kotlinc-native checks nothing at these casts either.
+                if flow_proven
+                    && self.carrier(type_operand) == Carrier::Ref
+                    && self
+                        .physical_type(arg)
+                        .is_some_and(|source| self.carrier(source) == Carrier::Ref)
+                {
+                    let Some(object) = self.receiver(arg)? else {
+                        return Ok(None);
+                    };
+                    return self.checked_object(Some(object), type_operand);
+                }
                 // A cast the checker planned as erasing to its operand's classifier changes only
                 // type arguments or nullability. Where that classifier is a value class carried as
                 // its value (`CPointer<*>?` to `CPointer<T>`), the arguments are erased, so no
@@ -729,21 +776,23 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     let Some(object) = self.receiver(arg)? else {
                         return Ok(None);
                     };
-                    let descriptor = self.data_address(descriptor);
                     let helper = if type_operand.is_nullable() {
                         "kt_cast"
                     } else {
                         "kt_cast_non_null"
                     };
-                    let checked =
-                        self.runtime_call(helper, &[any(), any()], any(), &[object, descriptor])?;
+                    let checked = self.cast_call(helper, object, target, descriptor)?;
                     let Some(checked) = checked else {
                         return Ok(None);
                     };
                     if self.terminated {
                         return Ok(None);
                     }
-                    return self.convert(checked, Some(Ty::nullable(target)), type_operand);
+                    return self.convert_checked_reference(
+                        checked,
+                        Some(Ty::nullable(target)),
+                        type_operand,
+                    );
                 }
                 let Some(descriptor) =
                     self.checked_cast_target(erased.unwrap_or(type_operand), function_interface)?
@@ -785,9 +834,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let Some(object) = self.receiver(arg)? else {
                     return Ok(None);
                 };
-                let descriptor = self.data_address(descriptor);
-                let checked =
-                    self.runtime_call(helper, &[any(), any()], any(), &[object, descriptor])?;
+                let cast_to = erased.unwrap_or(type_operand);
+                let checked = self.cast_call(helper, object, cast_to, descriptor)?;
                 // What passed the check is an OBJECT; where the target is a value class carried
                 // as its value, the value is read out of it.
                 self.checked_object(checked, type_operand)

@@ -34,7 +34,7 @@ import kotlin.system.exitProcess
  * the real stdout for frames. The protocol is `crates/krusty-plugin-host/src/protocol.rs`; keep the
  * two in step and bump [PROTOCOL] on any change.
  */
-const val PROTOCOL = 11
+const val PROTOCOL = 37
 
 private const val HELLO = 0
 private const val LOAD = 1
@@ -55,6 +55,8 @@ private const val SCRIPT_DEFINITION = 15
 internal const val SCRIPT_DEFINED = 16
 private const val FIR_STATUS = 17
 private const val FIR_STATUSES = 18
+private const val FIR_GENERATE = 19
+private const val FIR_GENERATED = 20
 
 /**
  * Serves requests until krusty asks it to stop or closes stdin. Either way the JVM exits at once:
@@ -135,7 +137,17 @@ private fun serve() {
             }
             FIR_STATUS -> {
                 val reply = answer {
-                    FirStatuses(firStatuses(request.readModuleHeaders(), current?.firRegistrars ?: emptyList()))
+                    val headers = request.readModuleHeaders()
+                    val registrars = current?.firRegistrars ?: emptyList()
+                    FirStatuses(withSourceSession(registrars) { firStatuses(headers, it) })
+                }
+                send(frames) { reply.write(this) }
+            }
+            FIR_GENERATE -> {
+                val reply = answer {
+                    val headers = request.readModuleHeaders()
+                    val registrars = current?.firRegistrars ?: emptyList()
+                    FirGenerated(withSourceSession(registrars) { generateDeclarations(headers, it) })
                 }
                 send(frames) { reply.write(this) }
             }
@@ -206,6 +218,14 @@ private class FirStatuses(val statuses: ByteArray) : Reply {
     }
 }
 
+/** The declarations the plugins' FIR generators made, framed by [generateDeclarations]. */
+private class FirGenerated(val declarations: ByteArray) : Reply {
+    override fun write(out: DataOutputStream) {
+        out.writeByte(FIR_GENERATED)
+        out.write(declarations)
+    }
+}
+
 /** Each requested declaration, rendered as kotlinc renders IR, in request order. */
 private class Resolved(val declarations: List<String>) : Reply {
     override fun write(out: DataOutputStream) {
@@ -271,6 +291,7 @@ private class PluginSet(private val loader: URLClassLoader, private val resource
     /** Disposes the registrars' resources the way kotlinc's `Disposer` does, then closes the jars. */
     fun close() {
         try {
+            DeclarationKeys.clear()
             Disposer.dispose(resources)
         } finally {
             loader.close()
@@ -297,7 +318,7 @@ private var current: PluginSet? = null
 private fun load(entries: List<String>, registrars: List<String>, options: List<String>): Reply {
     unload()
     for (entry in entries) checkEntry(File(entry))
-    val loader = URLClassLoader(
+    val loader = PluginClassLoader(
         entries.map { File(it).toURI().toURL() }.toTypedArray(),
         CompilerPluginRegistrar::class.java.classLoader,
     )

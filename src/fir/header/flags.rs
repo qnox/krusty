@@ -5,6 +5,7 @@
 //! distinguish a modifier from the shape it happens to sit on.
 
 use crate::ast::TypeRef;
+use crate::fir::declaration_stub::DeclarationFlags;
 
 /// Every bit of parser-owned type syntax which affects semantic type resolution. This is a compact
 /// copy, not a semantic type: it exists only while explicit headers are resolved and is discarded
@@ -41,6 +42,11 @@ impl HeaderTypeFlags {
             }
         }
         Self(bits)
+    }
+
+    /// Every flag either type carries.
+    pub(super) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
     }
 
     pub const fn nullable(self) -> bool {
@@ -184,4 +190,15 @@ impl HeaderTypeParameterFlags {
     pub const fn is_reified(self) -> bool {
         self.0 & Self::REIFIED != 0
     }
+}
+
+/// A property setter's declaration flags. A written `private set` is the setter's own visibility,
+/// which an override's inherited property visibility never replaces.
+pub(super) fn setter_flags(is_inline: bool, written_visibility: bool) -> DeclarationFlags {
+    DeclarationFlags::default()
+        .with(DeclarationFlags::INLINE, is_inline)
+        .with(
+            DeclarationFlags::HAS_VISIBILITY_MODIFIER,
+            written_visibility,
+        )
 }

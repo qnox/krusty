@@ -28,7 +28,10 @@ fn apply_jvm_default(
     // continue with `Enable`, silently emitting a different interface shape than the invocation
     // requested. Every value kotlinc accepts is emitted, so there is no second rejection class.
     match parse_value(value) {
-        Some(mode) => opts.jvm_default = mode,
+        Some(mode) => {
+            opts.jvm_default = mode;
+            opts.jvm_default_explicit = true;
+        }
         None => opts
             .errors
             .push(format!("invalid value '{value}' for {flag}")),
@@ -172,14 +175,20 @@ pub(super) fn take_reference_version(arguments: Vec<String>, opts: &mut Options)
     rest
 }
 
-/// `-Xfix-kotlinc-defects` and `-Xjvm-platform-behavior` are krusty's own arguments, which kotlinc
-/// does not have: the compilation fixes those quirks of the reference release
-/// ([`QuirkFixes::from_argument`]) instead of reproducing them.
+/// `-Xfix-kotlinc-defects`, `-Xjvm-platform-behavior` and `-Xkotlinc-native-runtime` are krusty's
+/// own arguments, which kotlinc does not have: the compilation fixes those quirks of the reference
+/// release instead of reproducing them, or reproduces the Native runtime details it otherwise
+/// leaves out ([`QuirkFixes::from_argument`]).
 pub(super) fn take_quirk_fixes(arguments: Vec<String>, opts: &mut Options) -> Vec<String> {
     let mut rest = Vec::with_capacity(arguments.len());
     let mut sources_only = false;
     for argument in arguments {
         sources_only |= argument == "--";
+        // The JVM is kotlinc-compatible already; Kotlin/Native reads the choice from the options.
+        if !sources_only && argument == krusty::kotlin_version::KOTLINC_COMPATIBLE {
+            opts.kotlinc_compatible = true;
+            continue;
+        }
         match QuirkFixes::from_argument(&argument).filter(|_| !sources_only) {
             Some(Ok(fixes)) => opts.quirk_fixes = opts.quirk_fixes.union(fixes),
             Some(Err(error)) => opts.errors.push(error),
@@ -821,6 +830,68 @@ mod tests {
         assert_eq!(
             opts.refusals,
             ["-Xvalhalla-value-classes selects an output shape krusty does not emit"]
+        );
+    }
+
+    fn parse_args(args: &[&str]) -> Options {
+        crate::cli::parse(args.iter().map(|s| s.to_string()))
+    }
+
+    /// An explicit `-jvm-default` mode decides whether the frontend sees JVM default methods as on,
+    /// which is what lets a Kotlin interface call a Java default member through `super` when
+    /// `AllowSuperCallToJavaInterface` is off; with no mode, the language version's own switch stays.
+    #[test]
+    fn an_explicit_jvm_default_mode_sets_the_jvm_default_language_feature() {
+        let feature = |args: &[&str]| {
+            parse_args(args)
+                .language_settings
+                .features
+                .has("JvmDefaultEnableByDefault")
+        };
+        let default = feature(&["x.kt"]);
+        assert!(default, "enabled by default on the newest language version");
+        for (flag, enabled) in [
+            ("-jvm-default=enable", true),
+            ("-jvm-default=no-compatibility", true),
+            ("-jvm-default=disable", false),
+            ("-Xjvm-default=all", true),
+            ("-Xjvm-default=all-compatibility", true),
+            ("-Xjvm-default=disable", false),
+        ] {
+            assert_eq!(feature(&[flag, "x.kt"]), enabled, "{flag}");
+        }
+    }
+
+    #[test]
+    fn jvm_default_defaults_to_kotlincs_own_default() {
+        use krusty_jvm::ir_emit::JvmDefaultMode;
+        assert_eq!(
+            parse_args(&["x.kt"]).jvm_default,
+            JvmDefaultMode::Enable,
+            "kotlinc 2.2+ defaults to `enable`"
+        );
+    }
+
+    /// Every value kotlinc accepts selects a shape krusty emits; a value it does not accept is fatal
+    /// rather than quietly compiled as the default, which would hand the build a different interface
+    /// shape than it asked for.
+    #[test]
+    fn an_unknown_jvm_default_value_is_fatal_and_every_real_one_is_accepted() {
+        use krusty_jvm::ir_emit::JvmDefaultMode;
+        for (value, expected) in [
+            ("disable", JvmDefaultMode::Disable),
+            ("enable", JvmDefaultMode::Enable),
+            ("no-compatibility", JvmDefaultMode::NoCompatibility),
+        ] {
+            let parsed = parse_args(&[&format!("-jvm-default={value}"), "x.kt"]);
+            assert_eq!(parsed.jvm_default, expected, "-jvm-default={value}");
+            assert!(parsed.errors.is_empty(), "{value}: {:?}", parsed.errors);
+        }
+        let parsed = parse_args(&["-jvm-default=sideways", "x.kt"]);
+        assert!(
+            parsed.errors.iter().any(|entry| entry.contains("sideways")),
+            "an unknown value must fail the invocation: {:?}",
+            parsed.errors
         );
     }
 }

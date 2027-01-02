@@ -6,12 +6,21 @@
 
 use super::{IrFile, IrStaticAccessor, TypeName};
 
+/// Facade synthetic annotation markers for package properties and typealiases. Populated only
+/// by JVM realization; common lowering carries only semantic annotation facts.
+#[derive(Default)]
+pub(super) struct JvmPackageAnnotationMarkers {
+    pub(super) properties: crate::fx_hash::HashMap<crate::fir::PropertyId, u32>,
+    pub(super) type_aliases: crate::fx_hash::HashMap<u32, u32>,
+}
+
 impl IrFile {
     /// Every exact property annotation carrier recorded by the JVM, on classes and package parts.
     pub fn jvm_property_annotation_markers(&self) -> impl Iterator<Item = u32> + '_ {
         self.property_annotation_markers
             .values()
-            .chain(self.jvm_package_property_annotation_markers.values())
+            .chain(self.jvm_package_annotation_markers.properties.values())
+            .chain(self.jvm_package_annotation_markers.type_aliases.values())
             .copied()
     }
 
@@ -33,15 +42,33 @@ impl IrFile {
         property: crate::fir::PropertyId,
         function: u32,
     ) {
-        self.jvm_package_property_annotation_markers
+        self.jvm_package_annotation_markers
+            .properties
             .insert(property, function);
+    }
+
+    /// Record the facade method that carries the annotations of the package alias declared at
+    /// `source_order`.
+    pub fn mark_jvm_type_alias_annotation_marker(&mut self, source_order: u32, function: u32) {
+        self.jvm_package_annotation_markers
+            .type_aliases
+            .insert(source_order, function);
+    }
+
+    /// Whether `function` is the annotation marker of a package typealias.
+    pub fn is_jvm_type_alias_annotation_marker(&self, function: u32) -> bool {
+        self.jvm_package_annotation_markers
+            .type_aliases
+            .values()
+            .any(|&marker| marker == function)
     }
 
     pub fn jvm_package_property_annotation_marker(
         &self,
         property: crate::fir::PropertyId,
     ) -> Option<u32> {
-        self.jvm_package_property_annotation_markers
+        self.jvm_package_annotation_markers
+            .properties
             .get(&property)
             .copied()
     }
@@ -200,16 +227,8 @@ impl IrFile {
             .map(|declaration| &declaration.annotations[..])
         });
         let hoisted = || {
-            self.jvm_companion_property_statics
-                .iter()
-                .find(|(_, static_index)| **static_index == index)
-                .and_then(|((companion, property), _)| {
-                    let class = self
-                        .classes
-                        .iter()
-                        .find(|class| class.fq_name == *companion)?;
-                    Some(&class.properties.get(*property as usize)?.annotations[..])
-                })
+            self.hoisted_companion_property(index)
+                .map(|(_, property)| &property.annotations[..])
         };
         let block = || {
             self.companion_blocks
@@ -220,6 +239,22 @@ impl IrFile {
             .or_else(hoisted)
             .or_else(block)
             .unwrap_or_default()
+    }
+
+    /// The companion property static `index` stores, when it was hoisted onto the outer class.
+    pub fn hoisted_companion_property(
+        &self,
+        index: u32,
+    ) -> Option<(&crate::ir::IrClass, &crate::ir::IrProperty)> {
+        let ((companion, property), _) = self
+            .jvm_companion_property_statics
+            .iter()
+            .find(|(_, static_index)| **static_index == index)?;
+        let class = self
+            .classes
+            .iter()
+            .find(|class| class.fq_name == *companion)?;
+        Some((class, class.properties.get(*property as usize)?))
     }
 
     /// Whether static `index` is published through a compiler-default `getX`. A `const val`

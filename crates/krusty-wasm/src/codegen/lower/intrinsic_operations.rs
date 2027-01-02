@@ -12,6 +12,8 @@ pub(super) fn member_operation(
 ) -> Option<IrIntrinsic> {
     match operation {
         krusty::libraries::CompilerIntrinsic::StringGet => Some(IrIntrinsic::StringGet),
+        // A forwarder that delegates `CharSequence` to a `String` calls the getter as it stands.
+        krusty::libraries::CompilerIntrinsic::StringLength => Some(IrIntrinsic::StringLength),
         // `toString` of a primitive or `Any?` is the string a template makes of its operand.
         krusty::libraries::CompilerIntrinsic::NullableAnyToString => {
             Some(IrIntrinsic::NullableAnyToString {
@@ -66,6 +68,13 @@ pub(super) fn call_frame(
                 Err("an authenticated `toString` with a mismatched call frame".into())
             }
         }
+        IrIntrinsic::StringLength => {
+            if params.is_empty() && ret == Ty::Int && defaults.is_empty() && extension.is_none() {
+                Ok(())
+            } else {
+                Err("an authenticated `String.length` with a mismatched call frame".into())
+            }
+        }
         _ => string_get_frame(params, ret, defaults, extension),
     }
 }
@@ -93,17 +102,18 @@ impl Body<'_> {
         match operation {
             IrIntrinsic::ArrayGet {
                 element_null_is_class_cast,
+                index: check,
             } => {
                 let (Some(receiver), [index]) = (receiver, args) else {
                     return Err("an array read with malformed operands".into());
                 };
-                self.array_get(receiver, *index, element_null_is_class_cast.wasm)
+                self.array_get(receiver, *index, element_null_is_class_cast.wasm, check)
             }
-            IrIntrinsic::ArraySet => {
+            IrIntrinsic::ArraySet { index: check } => {
                 let (Some(receiver), [index, value]) = (receiver, args) else {
                     return Err("an array store with malformed operands".into());
                 };
-                self.array_set(receiver, *index, *value)
+                self.array_set(receiver, *index, *value, check)
             }
             IrIntrinsic::ArraySize => {
                 let (Some(receiver), []) = (receiver, args) else {

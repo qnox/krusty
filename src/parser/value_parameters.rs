@@ -59,6 +59,11 @@ impl Parser<'_> {
             let is_crossinline = pmods.iter().any(|modifier| modifier == "crossinline");
             let (pname, name_span) = if self.at(TokenKind::Ident) {
                 let name = (self.text().to_string(), Some(self.tok().span));
+                if name.0.bytes().all(|byte| byte == b'_') && !self.escaped_ident() {
+                    self.file
+                        .unescaped_underscore_names
+                        .record_declaration(self.tok().span.lo);
+                }
                 self.bump();
                 name
             } else {
@@ -125,6 +130,9 @@ impl Parser<'_> {
     /// checker can see that the parameter's own type is the array of it.
     pub(super) fn parse_vararg_aware_type(&mut self, is_vararg: bool) -> TypeRef {
         let mut ty = self.parse_type();
+        // A `vararg` parameter's own type is the array, so the written element type is not the
+        // declared one.
+        self.note_declared_type(&ty, !is_vararg);
         ty.flags = ty.flags.with_vararg_element(is_vararg);
         ty
     }

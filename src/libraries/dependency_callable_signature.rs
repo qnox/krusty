@@ -79,6 +79,30 @@ impl DependencyCallableSignature<'_> {
         NativeMemoryAccess::of_shape(&parameters, shape(self.result))
     }
 
+    /// `kotlinx.cinterop.getRawValue`, the `@TypedIntrinsic("IDENTITY")` extension of a non-null
+    /// `CPointer<*>` that answers the `NativePtr` the pointer is.
+    pub fn is_native_cpointer_raw_value(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        let exactly = |ty: Ty, classifier: &str| {
+            !ty.is_nullable()
+                && ty
+                    .nominal_classifier()
+                    .is_some_and(|name| name.matches(classifier))
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "getRawValue"
+            && self.kind == ExternalCallableKind::Extension
+            && matches!(
+                self.parameters,
+                [receiver] if exactly(*receiver, "kotlinx/cinterop/CPointer")
+            )
+            && exactly(self.result, "kotlin/native/internal/NativePtr")
+            && signature.package().segments() == ["kotlinx", "cinterop"]
+            && signature.declaration().segments() == ["getRawValue"]
+    }
+
     /// `kotlinx.cinterop.getPointerSize(): Int`, the byte width of the target's pointers.
     pub fn is_native_pointer_size(self) -> bool {
         let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
@@ -93,11 +117,19 @@ impl DependencyCallableSignature<'_> {
             && signature.declaration().segments() == ["getPointerSize"]
     }
 
-    /// The declared shape of `kotlinx.cinterop.staticCFunction(function: FunctionN<…>):
-    /// CPointer<CFunction<FunctionN<…>>>`, which a Kotlin/Native build answers with the address of
-    /// a C-callable entry for `function`. Every arity is its own declaration; each takes exactly
-    /// the one function. The frontend checks the argument by this shape; a target authenticates
-    /// the serialized identity before it realizes the call.
+    /// `kotlinx.cinterop.staticCFunction(function: FunctionN<…>): CPointer<CFunction<FunctionN<…>>>`,
+    /// which a Kotlin/Native build answers with the address of a C-callable entry for `function`.
+    /// Every arity is its own declaration; each takes exactly the one function.
+    pub fn is_static_c_function(self) -> bool {
+        matches!(self.declaration, Some(KlibDeclarationSignature::Public(signature))
+            if signature.package().segments() == ["kotlinx", "cinterop"]
+                && signature.declaration().segments() == ["staticCFunction"])
+            && self.has_static_c_function_shape()
+    }
+
+    /// The declared shape of `staticCFunction`, without its serialized identity. The frontend
+    /// checks the argument by this shape; a target authenticates the identity
+    /// ([`Self::is_static_c_function`]) before it realizes the call.
     pub fn has_static_c_function_shape(self) -> bool {
         let [function] = self.parameters else {
             return false;
@@ -115,6 +147,61 @@ impl DependencyCallableSignature<'_> {
                 .result
                 .nominal_classifier()
                 .is_some_and(|class| class.matches("kotlinx/cinterop/CPointer"))
+    }
+
+    /// `kotlin.native.internal.findAssociatedObject`, which `KClass.findAssociatedObject` of the
+    /// stdlib calls: `internal fun KClass<*>.findAssociatedObject(keyClass: KClass<*>): Any?`. The
+    /// stdlib body reads a class's type information through its own `KClass` implementation, so a
+    /// target that builds its classes differently answers the lookup itself.
+    pub fn is_associated_object_lookup(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlin/native/internal"))
+            && self.name == "findAssociatedObject"
+            && self.kind == ExternalCallableKind::Extension
+            && matches!(self.parameters, [receiver, key] if is_kclass(receiver) && is_kclass(key))
+            && self.result == Ty::nullable(Ty::obj_name(crate::types::wk::any()))
+            && signature.package().segments() == ["kotlin", "native", "internal"]
+            && signature.declaration().segments() == ["findAssociatedObject"]
+    }
+
+    /// `kotlin.wasm.internal.findAssociatedObject`, which `KClass.findAssociatedObject` of the
+    /// Wasm stdlib calls: `internal fun findAssociatedObject(klass: KClass<*>, key: KClass<*>):
+    /// Any?`. The stdlib body reads a class's type id through its own `KClass` implementation and
+    /// asks a getter function a module descriptor registers, so a target that builds its classes
+    /// and its module differently answers the lookup itself.
+    pub fn is_wasm_associated_object_lookup(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlin/wasm/internal"))
+            && self.name == "findAssociatedObject"
+            && self.kind == ExternalCallableKind::TopLevel
+            && matches!(self.parameters, [klass, key] if is_kclass(klass) && is_kclass(key))
+            && self.result == Ty::nullable(Ty::obj_name(crate::types::wk::any()))
+            && signature.package().segments() == ["kotlin", "wasm", "internal"]
+            && signature.declaration().segments() == ["findAssociatedObject"]
+    }
+
+    /// `operator fun <P1, …, R> CPointer<CFunction<(P1, …) -> R>>.invoke(…): R`, which a
+    /// Kotlin/Native build answers with an indirect C call through the pointer's address. Every
+    /// arity is its own declaration; each takes the pointer as its extension receiver.
+    pub fn is_c_function_invoke(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "invoke"
+            && self.kind == ExternalCallableKind::Extension
+            && self.parameters.first().is_some_and(|receiver| {
+                !receiver.is_nullable()
+                    && receiver
+                        .nominal_classifier()
+                        .is_some_and(|class| class.matches("kotlinx/cinterop/CPointer"))
+            })
+            && signature.package().segments() == ["kotlinx", "cinterop"]
+            && signature.declaration().segments() == ["invoke"]
     }
 
     /// `kotlinx.cinterop.typeOf<T>(): CVariable.Type`, which a Kotlin/Native build answers with
@@ -135,4 +222,12 @@ impl DependencyCallableSignature<'_> {
             && signature.package().segments() == ["kotlinx", "cinterop"]
             && signature.declaration().segments() == ["typeOf"]
     }
+}
+
+/// A non-null `kotlin.reflect.KClass<*>`.
+fn is_kclass(ty: &Ty) -> bool {
+    !ty.is_nullable()
+        && ty
+            .nominal_classifier()
+            .is_some_and(|class| class.matches("kotlin/reflect/KClass"))
 }

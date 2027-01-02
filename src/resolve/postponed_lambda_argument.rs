@@ -25,6 +25,9 @@ pub(super) struct PostponedLambdaArgument<'a> {
     pub(super) formals: &'a [crate::types::TyParamName],
     /// The declared parameter this argument binds.
     pub(super) declared: Option<Ty>,
+    /// The formals only the call's expected result solved: each bounds a lambda's result from
+    /// above, and a lambda producing one keeps its own result type.
+    pub(super) expected_only: &'a [crate::types::TyParamName],
     pub(super) types: PostponedLambdaTypes,
     pub(super) context_count: usize,
     pub(super) suspend: bool,
@@ -136,11 +139,16 @@ impl Checker<'_> {
             label,
             formals,
             declared,
+            expected_only,
             types,
             context_count,
             suspend,
             inlining,
         } = lambda;
+        let bounded = self.delegate_receiver_expectation != Some(call)
+            && declared
+                .and_then(Ty::fun_ret)
+                .is_some_and(|result| ty_mentions_param(result, expected_only));
         // Only the still-open declaration variables belong to the postponed frame; freshening a
         // formal already replaced by an enclosing type parameter turns that fixed caller identity
         // back into a callee-owned variable.
@@ -168,14 +176,21 @@ impl Checker<'_> {
             // gives a lambda literal its underlying function signature as its contextual shape.
             if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.non_null().kind()) {
                 return if fixed == expected {
-                    c.check_lambda_with_fixed_function_type_and_params_labeled(
-                        scope,
-                        argument,
-                        signature,
-                        &parameters,
-                        receiver.is_some(),
-                        label,
-                    )
+                    {
+                        let result_constraint =
+                            c.lambda_result_constraint(scope, argument, signature.ret, bounded);
+                        c.check_lambda_with_function_type_and_params_mode_labeled(
+                            scope,
+                            argument,
+                            super::FunctionLambdaShape {
+                                signature,
+                                specialized_params: &parameters,
+                                has_receiver: receiver.is_some(),
+                                result_constraint,
+                            },
+                            label,
+                        )
+                    }
                 } else {
                     c.check_lambda_with_function_type_and_params_labeled(
                         scope,
@@ -295,12 +310,28 @@ impl Checker<'_> {
         // formal and re-check the call, so a member error the finalized recheck could not answer
         // remains outside the shared sink until the statement commits.
         let deferred_mark = expected.is_none().then_some(self.diags.diags.len());
-        for (expression, diagnostic_span, name) in state.aggregate.deferred_member_errors.drain(..)
-        {
-            if self.expr_types[expression.0 as usize] != Ty::Error {
-                continue;
-            }
-            let message = unresolved_reference(&name);
+        for error in state.aggregate.deferred_member_errors.drain(..) {
+            let diagnostic_span = error.span;
+            let message = match &error.unconstrained {
+                Some(variable) => crate::diagnostic_wording::unresolved_reference_on(
+                    &error.name,
+                    self.file
+                        .language
+                        .reference
+                        .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+                        .then(|| {
+                            format!(
+                                "TypeVariable({})",
+                                crate::types::type_parameter_source_name(variable)
+                            )
+                        })
+                        .as_deref(),
+                ),
+                None if self.expr_types[error.expression.0 as usize] == Ty::Error => {
+                    unresolved_reference(&error.name)
+                }
+                None => continue,
+            };
             let already_reported = self.postponed_diagnostics.contains(
                 self.diags,
                 self.file_index,

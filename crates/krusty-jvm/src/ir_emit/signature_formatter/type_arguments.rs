@@ -19,8 +19,10 @@ impl JvmSignatureFormatter<'_> {
     ) -> Option<String> {
         // In a return-like position a projection that only restates the parameter's declared
         // variance is declaration-site variance too, and is not written.
-        let restated =
-            |projection: TypeVariance| wildcards.is_suppressed() && declaration == projection;
+        let restated = |projection: TypeVariance| {
+            (wildcards.is_suppressed() || wildcards == Wildcards::Omitted)
+                && declaration == projection
+        };
         match argument.kind() {
             TyKind::StarProjection(_) => Some("*".to_string()),
             _ if is_star(declaration, argument) => Some("*".to_string()),
@@ -102,8 +104,7 @@ impl JvmSignatureFormatter<'_> {
             return Some(true);
         }
         let chain = self.classifier_signature_chain(owner)?;
-        let declared = chain.iter().map(|segment| segment.variances.len()).sum();
-        let arguments = self.classifier_usage_arguments(owner, arguments, declared)?;
+        let arguments = self.classifier_usage_arguments(&chain, arguments)?;
         let variances = chain
             .iter()
             .flat_map(|segment| segment.variances.iter().copied());

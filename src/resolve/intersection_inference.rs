@@ -8,6 +8,7 @@
 use super::*;
 use crate::types::TyKind;
 
+pub(in crate::resolve) mod reduction;
 mod sam_arguments;
 pub(in crate::resolve) use sam_arguments::completed;
 
@@ -74,6 +75,17 @@ impl SelectedGenericCall {
             .iter()
             .all(Option::is_some)
             .then_some(&self.arguments)
+    }
+
+    /// Approximate the solver-local captures a substitution still mentions, by the rule the call's
+    /// own result follows (see `Checker::approximate_selected_call_results`): kotlinc records the
+    /// approximated type as the call's type argument, so the argument and the result agree.
+    pub(super) fn approximate_captures(&mut self, approximate: &dyn Fn(Ty) -> Ty) {
+        for argument in self.arguments.iter_mut().flatten() {
+            if argument.mentions_capture() {
+                *argument = approximate(*argument);
+            }
+        }
     }
 
     pub(crate) fn materialized_arguments(&self) -> impl Iterator<Item = (usize, Ty)> + '_ {
@@ -547,7 +559,7 @@ impl Checker<'_> {
         }
         drop(signature);
         CallableCandidateSelection::Selected(Box::new(SelectedCallable {
-            call_site_params: info.callable.params.clone(),
+            call_site_params: info.callable.params.to_vec(),
             info,
             bindings,
             intersection_bindings,
@@ -893,7 +905,11 @@ impl Checker<'_> {
             None,
         );
         for (formal, actual) in inferred {
-            bindings.entry(formal).or_insert(actual);
+            // A parameter the selection left over its own formal (`U?`, a Java `U!` given a
+            // nullable value) is no evidence about that formal; its argument is, below.
+            if !actual.mentions_open_ty_param(&|name| name != formal.as_str()) {
+                bindings.entry(formal).or_insert(actual);
+            }
         }
         if ret != Ty::Error && !ret.mentions_pending() {
             crate::symbol_resolver::unify_ty_from_symbols(
@@ -902,6 +918,23 @@ impl Checker<'_> {
                 ret,
                 &mut bindings,
             );
+        }
+        // A formal only the parameters mention is fixed by the values passed to them. This reads
+        // the arguments before the result below, which overrides it for a formal it decides.
+        if let Some(commitment) = self.resolved_call_arg_slots.get(&call) {
+            let arguments = commitment.argument_bindings.iter().filter_map(|binding| {
+                let parameter = *parameter_indices.get(binding.parameter)?;
+                Some((
+                    parameter,
+                    self.expr_types[binding.argument.0 as usize],
+                    true,
+                ))
+            });
+            for (formal, actual) in crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+                &source, &signature, arguments, None,
+            ) {
+                bindings.entry(formal).or_insert(actual);
+            }
         }
         // The selection's own result decides the formals it fixes (`Box<T1>` for a lambda that
         // returns its parameter, `T2 := T1`), read through the bindings the arguments solved
@@ -953,6 +986,9 @@ impl Checker<'_> {
             Default::default(),
             ret,
         );
+        // A method type parameter bounded by the classifier's (`<R : T> resume(value: R)`) makes
+        // its argument evidence for the receiver's still-open builder variable.
+        self.publish_postponed_declaration_bounds(call, &signature, &bindings);
         ret
     }
 
@@ -976,6 +1012,7 @@ impl Checker<'_> {
     /// its denotable primary before an outer `if`, `when`, elvis, or `try` joins it again.
     pub(super) fn publish_conditional_intersection(
         &mut self,
+        scope: &CheckerScope<'_>,
         expression: ExprId,
         edges: impl IntoIterator<Item = (ExprId, Ty)>,
         selected_result: Ty,
@@ -996,7 +1033,13 @@ impl Checker<'_> {
                     through_flexible |= fact.through_flexible;
                     fact.parts
                 } else {
-                    vec![ty]
+                    // A smart cast to an unrelated type leaves the value both types.
+                    let flow = self.explicit_receiver_intersection(scope, value);
+                    if flow.len() > 1 && flow.contains(&ty) {
+                        flow
+                    } else {
+                        vec![ty]
+                    }
                 }
             })
             .collect::<Vec<_>>();

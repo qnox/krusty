@@ -9,7 +9,10 @@ use crate::ir::{CastParameterNames, SelectedAliasShape, WrittenNameSource};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
-use super::scope::{NarrowPath, ScopeKind};
+pub(crate) mod signature_evaluation;
+
+use super::scope::{NarrowPath, PathRoot, ScopeKind};
+use super::stable_path::StablePathRead;
 use super::{Checker, CheckerScope, ExprLowering};
 
 impl Checker<'_> {
@@ -47,6 +50,20 @@ impl Checker<'_> {
         }
         .filter(|names| !names.is_empty())
         .map(Box::new);
+        // A written cast requires no narrowed operand, so kotlinc casts a smart-cast property
+        // at its declared type, and the cast is planned against that type.
+        // A value the narrowing makes a value class of the target's class is the one exception:
+        // kotlinc keeps that narrowed value and writes no cast at all.
+        let narrowed_value_class_of_target = self.ty_is_value_class(operand)
+            && crate::symbol_resolver::resolution_subtype(
+                &self.fed_source(),
+                operand.non_null(),
+                target.non_null(),
+            );
+        let declared_operand = self
+            .declared_property_operand(scope, e, operand)
+            .filter(|_| !narrowed_value_class_of_target);
+        let operand = declared_operand.unwrap_or(operand);
         let erased = self.runtime_cast_erasure(scope, target, safe_cast);
         let same_erased_upper_bound =
             crate::erased_upper_bound::same_erased_upper_bound(&self.fed_source(), operand, target);
@@ -64,8 +81,30 @@ impl Checker<'_> {
                 same_erased_upper_bound,
                 statically_satisfied,
                 parameter_names,
+                declared_operand,
             },
         );
+    }
+
+    /// The declared type of the property the cast `e` reads, when a smart cast narrowed that read
+    /// to `narrowed`.
+    fn declared_property_operand(
+        &self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        narrowed: Ty,
+    ) -> Option<Ty> {
+        let Expr::As { operand, .. } = self.file.expr(e) else {
+            return None;
+        };
+        let path = self.expr_access_path(*operand)?;
+        if path.segments.is_empty() && !matches!(path.root, PathRoot::TopLevel(_)) {
+            return None;
+        }
+        self.lookup_path_narrowing(scope, &path)?;
+        StablePathRead::new(self)
+            .declared_ty(scope, &path)
+            .filter(|declared| *declared != narrowed)
     }
 
     /// The parameter names `written` spells for the function types inside the checked `target`.
@@ -136,26 +175,12 @@ impl Checker<'_> {
     /// with a fixed application (`typealias IntAuto = Auto<Int>`) stays `Auto<Int>`, and a type
     /// parameter target (`x as T`) is already complete.
     pub(super) fn cast_target_with_operand_arguments(&self, operand: Ty, target: Ty) -> Ty {
-        // The operand's type arguments are read, not written: a capture among them is the
-        // projection it was made from (`Gen<Cap(*)>` is `Gen<*>`).
-        let operand = operand.approximate_captures();
-        let classifier = target.non_null();
-        if !classifier.type_args().is_empty()
-            || classifier.is_ty_param()
-            || operand.contains_error()
-        {
-            return target;
-        }
-        let applied = crate::symbol_resolver::apply_subtype_arguments_from_supertype(
+        crate::symbol_resolver::hierarchy_projection::bare_cast_target(
             &self.fed_source(),
-            target.non_null(),
-            operand.non_null(),
-        );
-        if target.is_nullable() {
-            Ty::nullable(applied)
-        } else {
-            applied
-        }
+            target,
+            || Ok::<_, std::convert::Infallible>(operand),
+        )
+        .unwrap_or(target)
     }
 
     /// Collect checked-cast facts from subexpressions that certainly ran when `expression` ran.

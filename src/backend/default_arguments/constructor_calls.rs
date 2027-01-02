@@ -168,6 +168,7 @@ fn super_call(ir: &mut IrFile, entries: &mut Entries, class: ClassId) {
         return;
     };
     if ir.external_super_constructors.contains_key(&name) {
+        external_super_call(ir, name, omitted.clone());
         return;
     }
     let Some(parent) = ir.class_id_by_name(declaration.superclass) else {
@@ -212,6 +213,7 @@ fn delegation(ir: &mut IrFile, entries: &mut Entries, class: ClassId, ordinal: u
         crate::ir::CtorDelegateTarget::Super { owner, target, .. } => {
             let key = (declaration.fq_name_id(), ordinal as u32);
             if ir.external_secondary_super_constructors.contains_key(&key) {
+                external_delegation(ir, class, ordinal, key);
                 return;
             }
             (ir.class_id_by_name(*owner), *target, true)
@@ -300,11 +302,11 @@ fn enum_constant(ir: &mut IrFile, entries: &mut Entries, class: ClassId, constan
 fn omitting(
     operands: &[ExprId],
     prefix: usize,
-    constructor: &DeclaredConstructor,
+    constructor: &impl SourceParameters,
     omitted: &[u32],
 ) -> Option<Frame> {
     let supplied = operands.get(prefix..)?;
-    if supplied.len() != constructor.parameters.len()
+    if supplied.len() != constructor.source_parameter_count()
         || omitted
             .iter()
             .any(|&ordinal| ordinal as usize >= supplied.len())
@@ -318,6 +320,23 @@ fn omitting(
             .map(|(ordinal, &operand)| (!omitted.contains(&(ordinal as u32))).then_some(operand))
             .collect(),
     )
+}
+
+/// The source parameters of a constructor a delegation passes arguments to.
+trait SourceParameters {
+    fn source_parameter_count(&self) -> usize;
+}
+
+impl SourceParameters for DeclaredConstructor {
+    fn source_parameter_count(&self) -> usize {
+        self.parameters.len()
+    }
+}
+
+impl SourceParameters for Vec<Ty> {
+    fn source_parameter_count(&self) -> usize {
+        self.len()
+    }
 }
 
 /// The entry of the constructor `target` of `class` selects, and its operands for `frame` after
@@ -347,4 +366,93 @@ fn entry_parameters(ir: &IrFile, class: ClassId, entry: IrConstructorTarget) -> 
     ir.classes[class as usize].secondary_ctors[entry.ordinal as usize - 1]
         .params
         .clone()
+}
+
+/// The `super(…)` of `class` to a dependency's constructor, which leaves arguments out: the
+/// dependency's own default-argument entry fills them, so the call passes the enclosing instance
+/// of an inner superclass as it was, then the constructor's whole frame with a placeholder in each
+/// omitted parameter, and the omission masks after it.
+fn external_super_call(ir: &mut IrFile, name: crate::types::TypeName, omitted: Vec<u32>) {
+    let Some(class) = ir.class_id_by_name(name) else {
+        return;
+    };
+    let Some(prefix) = ir
+        .external_super_constructors
+        .get(&name)
+        .map(|target| target.prefix as usize)
+    else {
+        return;
+    };
+    let declaration = &ir.classes[class as usize];
+    let Some(parameters) = declaration
+        .super_ctor_params
+        .get(prefix..)
+        .map(<[Ty]>::to_vec)
+    else {
+        return;
+    };
+    let Some(frame) = omitting(&declaration.super_args, prefix, &parameters, &omitted) else {
+        return;
+    };
+    let operands = arguments(ir, &parameters, frame);
+    let declaration = &mut ir.classes[class as usize];
+    declaration.super_args.truncate(prefix);
+    declaration.super_args.extend(operands);
+    declaration
+        .super_ctor_params
+        .splice(prefix.., with_mask_words(parameters));
+    if let Some(target) = ir.external_super_constructors.get_mut(&name) {
+        target.default_entry = true;
+    }
+    ir.super_constructor_default_arguments.remove(&name);
+}
+
+/// The `super(…)` of secondary constructor `ordinal` of `class` to a dependency's constructor,
+/// which leaves arguments out; see [`external_super_call`].
+fn external_delegation(
+    ir: &mut IrFile,
+    class: ClassId,
+    ordinal: usize,
+    key: (crate::types::TypeName, u32),
+) {
+    let Some(prefix) = ir
+        .external_secondary_super_constructors
+        .get(&key)
+        .map(|target| target.prefix as usize)
+    else {
+        return;
+    };
+    let secondary = &ir.classes[class as usize].secondary_ctors[ordinal];
+    let crate::ir::CtorDelegateTarget::Super { target_params, .. } = &secondary.delegate else {
+        return;
+    };
+    let Some(parameters) = target_params.get(prefix..).map(<[Ty]>::to_vec) else {
+        return;
+    };
+    let Some(frame) = omitting(
+        &secondary.delegate_args,
+        prefix,
+        &parameters,
+        &secondary.default_parameters,
+    ) else {
+        return;
+    };
+    let operands = arguments(ir, &parameters, frame);
+    let secondary = &mut ir.classes[class as usize].secondary_ctors[ordinal];
+    secondary.delegate_args.truncate(prefix);
+    secondary.delegate_args.extend(operands);
+    secondary.default_parameters.clear();
+    if let crate::ir::CtorDelegateTarget::Super { target_params, .. } = &mut secondary.delegate {
+        target_params.splice(prefix.., with_mask_words(parameters));
+    }
+    if let Some(target) = ir.external_secondary_super_constructors.get_mut(&key) {
+        target.default_entry = true;
+    }
+}
+
+/// `parameters` followed by the `Int` mask words an entry for them takes.
+fn with_mask_words(mut parameters: Vec<Ty>) -> Vec<Ty> {
+    let words = super::masks::mask_words(parameters.len());
+    parameters.extend(std::iter::repeat_n(Ty::Int, words));
+    parameters
 }

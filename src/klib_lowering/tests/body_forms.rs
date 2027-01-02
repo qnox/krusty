@@ -726,6 +726,31 @@ fn a_nullable_function_value_without_a_null_proof_is_not_invoked() {
 }
 
 #[test]
+fn a_branch_value_read_after_its_null_test_failed_narrows_as_source_does() {
+    for (origin, source) in [
+        (
+            "IF",
+            "fun f(a: String?): String {\n return if (a == null) \"x\" else a\n}\n",
+        ),
+        (
+            "WHEN",
+            "fun f(a: String?): String {\n return when {\n a == null -> \"x\"\n else -> a\n }\n}\n",
+        ),
+    ] {
+        let demo = demo(&[("f", &[T::NullableString], T::String)], |_, body| {
+            let checked = body.param(0);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let condition = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+            let absent = body.string("x");
+            let present = body.param(0);
+            let value = body.when_(origin, vec![(condition, absent)], present, T::String);
+            Some(vec![body.ret(value)])
+        });
+        assert_eq!(lowered_f(&demo), source_body(source, "f", 1), "{origin}");
+    }
+}
+
+#[test]
 fn a_nullable_function_value_under_a_null_proof_invokes_as_source_does() {
     let parameter = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
         let checked = body.param(0);
@@ -769,6 +794,39 @@ fn a_nullable_function_value_under_a_null_proof_invokes_as_source_does() {
             "f",
             1
         )
+    );
+}
+
+#[test]
+fn a_local_initialized_from_a_read_a_null_test_proved_is_proven_too() {
+    // if (a != null) { val g: (() -> Int)? = a; return g() }; return 0
+    // where the producer declares the local nullable and serializes the bare read of `g`, as it
+    // does the temporary of a destructuring declaration
+    let demo = demo(&[("f", &[T::NullableFunction0Int], T::Int)], |_, body| {
+        let checked = body.param(0);
+        let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+        let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+        let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+        let initial = body.param(0);
+        let (variable, symbol) = body.val(T::NullableFunction0Int, initial);
+        let function = body.get(&symbol, T::NullableFunction0Int);
+        let invoke = super::demo_package::operator(&["kotlin"], Some("Function0"), "invoke", &[]);
+        let invocation = body.call_signature(invoke.0, vec![function], None, T::Int);
+        let returned = body.ret(invocation);
+        let then = body.block(vec![variable, returned], T::Unit);
+        let otherwise = body.block(Vec::new(), T::Unit);
+        let guarded = body.when_("IF", vec![(condition, then)], otherwise, T::Unit);
+        let zero = body.int(0);
+        Some(vec![KlibIrStatement::Expression(guarded), body.ret(zero)])
+    });
+    // The local keeps its declared nullable type, and the read of it under the proof is cast to
+    // the non-null function type the invocation needs.
+    assert_eq!(
+        lowered_f(&demo),
+        "scope {scope {exhaustive:Unit when[Ne.Structural(v0!: () -> Int?, Null: Null): Boolean -> \
+         {val v1: () -> Int? = v0!: () -> Int?; return@Some(0) invoke(Cast<() -> Int>(v1!: () -> \
+         Int?): () -> Int): Int: Nothing}: Nothing, else -> {{}: Unit => Unit}: Unit]: Unit; \
+         return@Some(0) Int(0): Int: Nothing}: Nothing}"
     );
 }
 
@@ -2370,7 +2428,7 @@ fn stdlib_range_literal_negation_lowers_past_the_membership() {
     let libraries = stdlib(&root);
     let fact = frozen_function(&libraries, "kotlin/text", "checkRadix", None, &[Ty::Int]);
     let callable = fact.klib_body_callable().expect("signed");
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [callable],
@@ -2420,7 +2478,7 @@ fn stdlib_range_literal_membership_is_a_bounds_comparison_after_realization() {
     // A target laying out `CharRange` itself, as Native and Wasm do: the range operator is the
     // construction checked FIR lowers a source `a..b` to.
     let represents_every_classifier = |_: crate::types::TypeName| true;
-    let checked = crate::resolve::for_checked_klib_bodies(
+    let checked = crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
         &libraries,
         libraries.declaration_bodies(),
         [callable],

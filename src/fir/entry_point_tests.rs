@@ -272,7 +272,7 @@ fn member_and_local_boxes_are_not_the_box_entry() {
     let unit = single(
         "class Host { fun box(): String = \"OK\" }\n\
          object Launcher { fun box(): String = \"OK\" }\n\
-         fun outer(): String { fun box(): String = \"OK\"; return box() }\n",
+         fun outer(): String { fun box(): String = \"OK\"\n return box() }\n",
     );
     assert_eq!(unit.names(), ["outer"]);
     assert_eq!(unit.box_entry, None);

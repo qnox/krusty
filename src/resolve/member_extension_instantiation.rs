@@ -112,11 +112,16 @@ pub(super) fn instantiate_member_extension_with(
         .collect::<crate::symbol_resolver::GSigBinds>();
     // The receiver is applicable only as the instantiated declaration: `Column<U?>` admits a
     // caller's `Column<A>` (`A : Any`) structurally, but `U? = A` has no solution.
-    if !crate::symbol_resolver::resolution_subtype(
+    // A variable of an enclosing postponed call is not yet a fixed type: the candidate applies
+    // when some value of it makes the receiver fit, as for a top-level extension.
+    let specialized = apply_inference_bindings(declared_receiver, &bindings);
+    let fitted = crate::symbol_resolver::bind_receiver_type_variables(
         source,
+        specialized,
         extension_receiver,
-        apply_inference_bindings(declared_receiver, &bindings),
-    ) {
+        deferred_type_variables,
+    );
+    if !crate::symbol_resolver::resolution_subtype(source, fitted, specialized) {
         return None;
     }
     let declared_params = generic.map_or(function.signature.params.as_slice(), |signature| {
@@ -279,6 +284,7 @@ pub(super) fn instantiate_member_extension_with(
     // only lower bounds solved, but never contradicts their solution or decides applicability.
     // A contradiction is the call's result mismatch, not an inapplicable candidate. A formal it
     // fills can expose another through that formal's bound.
+    let mut expected_only_formals = Vec::new();
     if let Some(expected) = result_constraint.expected() {
         let declared_ret = generic.map_or(function.signature.ret, |signature| signature.ret);
         let declared_ret = result_constraint.declaration_result(declared_ret);
@@ -335,6 +341,9 @@ pub(super) fn instantiate_member_extension_with(
         // (`U` of an enclosing `wrongTable<U>`) are fixed types, never variables of this call.
         let mut completed = bindings.clone();
         let mut refined = false;
+        // The formals only the expectation solved: it bounds each from above, so a lambda that
+        // produces one keeps its own result type.
+        let mut solved_by_expected = Vec::new();
         for (formal, solution) in from_expected {
             let name = formal.to_string();
             let own_formal = generic.is_some_and(|generic| generic.formals.contains(&formal));
@@ -352,6 +361,9 @@ pub(super) fn instantiate_member_extension_with(
                 }
             };
             if admitted {
+                if !completed.contains_key(&formal) {
+                    solved_by_expected.push(formal);
+                }
                 completed.insert(formal, solution);
                 refined = true;
             }
@@ -373,6 +385,7 @@ pub(super) fn instantiate_member_extension_with(
                 |actual, bound| crate::symbol_resolver::resolution_subtype(source, actual, bound),
             ) {
                 bindings = completed;
+                expected_only_formals = solved_by_expected;
             }
         }
     }
@@ -481,12 +494,25 @@ pub(super) fn instantiate_member_extension_with(
         visible_params,
         open_visible_params,
         open_formals,
+        expected_only_formals,
         context_sources,
         ret,
         call_sig,
         physical_vararg_index: full_call_sig.vararg_index,
-        score,
-        result_preference,
+        ranked: RankedMemberExtension {
+            score,
+            preference: result_preference,
+            declaration: DeclarationShape {
+                params: supplied_declaration_parameters(
+                    declared_params,
+                    &parameter_indices,
+                    &argument_parameters,
+                    full_call_sig.vararg_index,
+                    &is_spread_arg,
+                ),
+                generic: generic.is_some(),
+            },
+        },
         argument_parameters,
         type_arguments,
         bindings,
@@ -506,12 +532,13 @@ pub(super) struct InstantiatedMemberExtension {
     pub(super) open_visible_params: Vec<Ty>,
     /// The method formals that evidence leaves open in `open_visible_params`.
     pub(super) open_formals: Vec<crate::types::TyParamName>,
+    /// The method formals only the call's expected result solved.
+    pub(super) expected_only_formals: Vec<crate::types::TyParamName>,
     pub(super) context_sources: Vec<Option<ResolvedContextArgument>>,
     pub(super) ret: Ty,
     pub(super) call_sig: crate::libraries::CallSig,
     pub(super) physical_vararg_index: Option<usize>,
-    pub(super) score: (usize, std::cmp::Reverse<usize>, bool),
-    pub(super) result_preference: ResultPreference,
+    pub(super) ranked: RankedMemberExtension,
     pub(super) argument_parameters: Vec<(usize, usize)>,
     /// Solved method type arguments in formal order. Published on the call when every formal
     /// has one, matching an ordinary extension call.
@@ -560,4 +587,48 @@ impl ResultPreference {
             |candidate| preference(candidate).discards_reference_result,
         );
     }
+}
+
+/// The declaration side of a member extension's overload ranking: its declared parameters and
+/// whether it has type variables of its own, as declaration specificity compares them.
+#[derive(Clone, Debug)]
+pub(super) struct DeclarationShape {
+    pub(super) params: Box<[Ty]>,
+    pub(super) generic: bool,
+}
+
+/// Everything overload selection ranks a member extension by.
+#[derive(Clone, Debug)]
+pub(super) struct RankedMemberExtension {
+    pub(super) score: (usize, std::cmp::Reverse<usize>, bool),
+    pub(super) preference: ResultPreference,
+    pub(super) declaration: DeclarationShape,
+}
+
+/// The declared parameters the call's arguments map to, in argument order: a parameter the call
+/// omits (a default) takes no part in specificity, and a vararg parameter stands for the element
+/// its one argument supplies, unless that argument is a spread, which keeps the array shape.
+fn supplied_declaration_parameters(
+    declared_params: &[Ty],
+    parameter_indices: &[usize],
+    argument_parameters: &[(usize, usize)],
+    vararg_index: Option<usize>,
+    is_spread_arg: &dyn Fn(usize) -> bool,
+) -> Box<[Ty]> {
+    let mut mapped = argument_parameters.to_vec();
+    mapped.sort_by_key(|&(_, source)| source);
+    mapped
+        .into_iter()
+        .filter_map(|(visible_parameter, source)| {
+            let parameter = *parameter_indices.get(visible_parameter)?;
+            let declared = *declared_params.get(parameter)?;
+            Some(
+                if vararg_index == Some(parameter) && !is_spread_arg(source) {
+                    declared.array_read_elem().unwrap_or(declared)
+                } else {
+                    declared
+                },
+            )
+        })
+        .collect()
 }

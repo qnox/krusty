@@ -4,11 +4,12 @@
 //! the same first-visit sorter as a compiled lambda. An exit that transfers a live local to the
 //! caller, or a debug local that straddles the boundary, keeps the shared slot layout.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
 use super::analysis::{analyze_liveness_with_graph, ControlFlowGraph, VariableLiveness};
-use super::insn_list::EditableMethod;
+use super::fix_stack::InlineSpill;
+use super::insn_list::{EditableMethod, NodeId};
 use super::optimization_limits::fits_optimization;
 use crate::jvm::inliner::local_sorter::{instruction_slot, local_width, Sorter};
 
@@ -71,6 +72,17 @@ fn record_moved(moved: &mut BTreeSet<u16>, from: u16, to: u16, width: u16) {
     moved.extend(to..to + width);
 }
 
+/// How the operand stacks FixStack saved constrain the sort of each splice, by its opening label.
+#[derive(Default)]
+struct SavedStackLayout {
+    /// The nodes of a splice that restore a stack saved before it opened, with the result stores
+    /// around them: their slots belong to the caller and no body local is numbered onto them.
+    pinned: BTreeMap<LabelId, BTreeSet<usize>>,
+    /// Splices around a stack FixStack saved inside them: sorted here, in the folded body's order,
+    /// and not sorted again later.
+    saved_inside: BTreeSet<LabelId>,
+}
+
 fn remap_range(
     method: &MethodNode,
     positions: &Positions,
@@ -78,9 +90,19 @@ fn remap_range(
     first_local: u16,
     liveness: &mut Option<BoundaryLiveness>,
     preprocessed_order: Option<&[(u16, u16)]>,
+    pinned: &BTreeSet<usize>,
 ) -> Option<Remap> {
     let body = positions.instructions(nodes.clone());
     let mut sorter = Sorter::new(first_local);
+    // The slots a saved operand stack holds stay put, and no body local moves onto them.
+    for &index in pinned.range(nodes.clone()) {
+        let Node::Insn(original) = &method.nodes[index] else {
+            continue;
+        };
+        if let Some((slot, width)) = instruction_slot(&mut original.clone()) {
+            sorter.pin(*slot, width);
+        }
+    }
     // The inliner's sorter first meets the body as `preprocessNodeBeforeInline` left it.
     for &(slot, width) in preprocessed_order.unwrap_or_default() {
         sorter.remap(slot, width)?;
@@ -89,6 +111,9 @@ fn remap_range(
     let mut instructions = Vec::new();
     for (offset, node) in method.nodes[nodes.clone()].iter().enumerate() {
         let Node::Insn(original) = node else { continue };
+        if pinned.contains(&(nodes.start + offset)) {
+            continue;
+        }
         let mut changed = original.clone();
         let Some((slot, width)) = instruction_slot(&mut changed) else {
             continue;
@@ -175,7 +200,11 @@ fn preprocessed_slot_order(method: &MethodNode, scope: &InlineLocalRange) -> Vec
 
 /// Apply the ranges in close order. An inner lambda's laid-out slots become inputs to the outer
 /// lambda's sorter, as when the inliner inserts its node before visiting the enclosing body.
-fn sort_ranges(method: &mut MethodNode, preprocess: bool) -> (bool, BTreeSet<LabelId>) {
+fn sort_ranges(
+    method: &mut MethodNode,
+    preprocess: bool,
+    layout: &SavedStackLayout,
+) -> (bool, BTreeSet<LabelId>) {
     let ranges = std::mem::take(&mut method.inline_local_ranges);
     if ranges.is_empty() {
         return (false, BTreeSet::new());
@@ -212,6 +241,7 @@ fn sort_ranges(method: &mut MethodNode, preprocess: bool) -> (bool, BTreeSet<Lab
             scope.first_local,
             &mut liveness,
             order.as_deref(),
+            layout.pinned.get(&scope.start).unwrap_or(&BTreeSet::new()),
         ) else {
             continue;
         };
@@ -228,7 +258,7 @@ fn sort_ranges(method: &mut MethodNode, preprocess: bool) -> (bool, BTreeSet<Lab
 }
 
 fn sort_scoped_locals_with_mode(method: &mut MethodNode, preprocess: bool) -> bool {
-    let (changed, boundaries) = sort_ranges(method, preprocess);
+    let (changed, boundaries) = sort_ranges(method, preprocess, &SavedStackLayout::default());
     if !boundaries.is_empty() {
         method
             .nodes
@@ -297,11 +327,10 @@ fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
                 _ => None,
             })
             .collect();
-        let mut body = method.clone();
+        let mut body = method.with_nodes(method.nodes[region.clone()].to_vec());
         body.inline_local_ranges.clear();
         body.marker_ends.clear();
         body.dead_arrival_labels.clear();
-        body.nodes = method.nodes[region.clone()].to_vec();
         body.try_catch_blocks = method
             .try_catch_blocks
             .iter()
@@ -352,8 +381,17 @@ fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
                 open.name == local.name && open.desc == local.desc && open.start == local.start
             })
         });
-        let mut folded = method.clone();
-        folded.nodes.splice(region, body.nodes);
+        let body_labels = body.label_count();
+        let mut nodes = Vec::with_capacity(method.nodes.len());
+        nodes.extend_from_slice(&method.nodes[..region.start]);
+        nodes.extend(body.nodes);
+        nodes.extend_from_slice(&method.nodes[region.end..]);
+        let mut folded = method.with_nodes(nodes);
+        // Folding the standalone copy may have allocated labels of its own; they come back with
+        // its nodes, so the method has to count them too.
+        while folded.label_count() < body_labels {
+            folded.new_label();
+        }
         // Entries of the standalone copy replace the originals it was built from, where the
         // first of them stood.
         folded.local_variables = replace_in_place(
@@ -402,24 +440,196 @@ fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
     changed
 }
 
+/// One stack FixStack saved: where its operands were stored, and the nodes that restore them under
+/// the call's result (the result's own store and load included).
+struct SavedStack {
+    saved_at: usize,
+    restored: BTreeSet<usize>,
+}
+
+fn saved_stacks(body: &EditableMethod, spills: &[InlineSpill]) -> Vec<SavedStack> {
+    spills
+        .iter()
+        .filter_map(|spill| {
+            let first = spill.stores.first()?;
+            Some(SavedStack {
+                saved_at: body.insns.index_of(*first),
+                restored: spill
+                    .restores
+                    .iter()
+                    .map(|id| body.insns.index_of(*id))
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// For each node of `body`, whether it lies inside a structurally spliced inline body.
+pub(super) fn nodes_in_splices(body: &EditableMethod) -> Vec<bool> {
+    let method = body.snapshot();
+    let positions = Positions::new(&method);
+    let mut inside = vec![false; method.nodes.len()];
+    for range in &method.inline_local_ranges {
+        for index in positions.nodes(range.start, range.end) {
+            inside[index] = true;
+        }
+    }
+    inside
+}
+
+/// For each node of `body` inside a structurally spliced inline body, the end of the highest local
+/// slot that body (the innermost one around the node, nested bodies included) accesses; zero outside
+/// any splice. kotlinc saves a stack inside a body above every local the body already holds.
+pub(super) fn splice_local_ends(body: &EditableMethod) -> Vec<u16> {
+    let method = body.snapshot();
+    let positions = Positions::new(&method);
+    let mut ends = vec![0u16; method.nodes.len()];
+    let mut ranges: Vec<Range<usize>> = method
+        .inline_local_ranges
+        .iter()
+        .map(|range| positions.nodes(range.start, range.end))
+        .collect();
+    // Outer ranges first, so the innermost range around a node writes last.
+    ranges.sort_by_key(|nodes| std::cmp::Reverse(nodes.len()));
+    for nodes in ranges {
+        let end = nodes
+            .clone()
+            .filter_map(|index| match &method.nodes[index] {
+                Node::Insn(insn) => {
+                    instruction_slot(&mut insn.clone()).map(|(slot, width)| *slot + width)
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        for index in nodes {
+            ends[index] = end;
+        }
+    }
+    ends
+}
+
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
-/// the anchors already owned by the coroutine transformer.
-pub(super) fn sort_after_fix_stack(body: &mut EditableMethod) {
+/// the anchors already owned by the coroutine transformer. `saved` holds the nodes FixStack
+/// inserted to save a live operand stack.
+pub(super) fn sort_after_fix_stack(
+    body: &mut EditableMethod,
+    saved: &HashSet<NodeId>,
+    spills: &[InlineSpill],
+) {
     if body.method.inline_local_ranges.is_empty() {
         return;
     }
     let mut method = body.snapshot();
-    let (changed, boundaries) = sort_ranges(&mut method, false);
-    body.method.inline_local_ranges.clear();
-    for (id, node) in body.insns.ids().into_iter().zip(method.nodes) {
-        if matches!(&node, Node::Label(label) if boundaries.contains(label)) {
+    let saved_stacks = saved_stacks(body, spills);
+    let inline_restored: BTreeSet<usize> = saved_stacks
+        .iter()
+        .flat_map(|stack| stack.restored.iter().copied())
+        .collect();
+    let ids = body.insns.ids();
+    let positions = Positions::new(&method);
+    let mut layout = SavedStackLayout::default();
+    for range in &body.method.inline_local_ranges {
+        let nodes = positions.nodes(range.start, range.end);
+        let inside: Vec<usize> = nodes
+            .clone()
+            .filter(|&index| saved.contains(&ids[index]))
+            .collect();
+        if inside.is_empty() {
+            continue;
+        }
+        let before: BTreeSet<u16> = (0..nodes.start)
+            .filter_map(|index| match &method.nodes[index] {
+                Node::Insn(insn) => saved_store_slot(insn),
+                _ => None,
+            })
+            .collect();
+        // One bracket's saved nodes stand together: the result store, the restore of the saved
+        // words and the result load. A bracket opened before this splice and closed inside it
+        // belongs to the caller: its words and its result are numbered after the saved stack,
+        // not among the body's locals. A bracket this splice's own enclosing body opened
+        // inside it numbers its locals in the body's first-meet order like any other local.
+        let mut caller_owned: BTreeSet<usize> = inside
+            .iter()
+            .copied()
+            .filter(|index| {
+                saved_stacks
+                    .iter()
+                    .any(|stack| stack.saved_at < nodes.start && stack.restored.contains(index))
+            })
+            .collect();
+        let mut run: Vec<usize> = Vec::new();
+        let flush = |run: &mut Vec<usize>, owned: &mut BTreeSet<usize>| {
+            let restores_before = run.iter().any(|&index| {
+                matches!(&method.nodes[index], Node::Insn(insn)
+                    if saved_access_slot(insn).is_some_and(|slot| before.contains(&slot)))
+            });
+            if restores_before {
+                owned.extend(run.iter().copied());
+            }
+            run.clear();
+        };
+        for index in nodes.clone() {
+            match &method.nodes[index] {
+                Node::Insn(_)
+                    if saved.contains(&ids[index]) && !inline_restored.contains(&index) =>
+                {
+                    run.push(index)
+                }
+                Node::Insn(_) => flush(&mut run, &mut caller_owned),
+                Node::Label(_) | Node::Line { .. } => {}
+            }
+        }
+        flush(&mut run, &mut caller_owned);
+        if caller_owned.is_empty() {
+            layout.saved_inside.insert(range.start);
+        } else {
+            layout.pinned.insert(range.start, caller_owned);
+        }
+    }
+    // A splice around saved slots is laid out once here. Every other splice stays
+    // pending afterwards: kotlinc folds an inlined body's temporaries before its locals are
+    // sorted, so the fold and the sort that precede the optimizer still have to run over it.
+    let ranges = std::mem::take(&mut body.method.inline_local_ranges);
+    method.inline_local_ranges = ranges.clone();
+    let (changed, boundaries) = sort_ranges(&mut method, true, &layout);
+    let laid_out =
+        |start: LabelId| layout.pinned.contains_key(&start) || layout.saved_inside.contains(&start);
+    let closed: BTreeSet<LabelId> = ranges
+        .iter()
+        .filter(|range| laid_out(range.start))
+        .flat_map(|range| [range.start, range.end])
+        .filter(|label| boundaries.contains(label))
+        .collect();
+    body.method.inline_local_ranges = ranges
+        .into_iter()
+        .filter(|range| !laid_out(range.start))
+        .collect();
+    for (id, node) in ids.into_iter().zip(method.nodes) {
+        if matches!(&node, Node::Label(label) if closed.contains(label)) {
             body.insns.remove(id);
         } else if changed && *body.insns.node(id) != node {
             body.insns.set(id, node);
         }
     }
-    body.method.local_variables = method.local_variables;
-    body.method.max_locals = method.max_locals;
+    if changed {
+        body.method.local_variables = method.local_variables;
+        body.method.max_locals = method.max_locals;
+    }
+}
+
+fn saved_store_slot(insn: &Insn) -> Option<u16> {
+    match insn {
+        Insn::Var { op, slot } if (0x36..=0x3a).contains(op) => Some(*slot),
+        _ => None,
+    }
+}
+
+fn saved_access_slot(insn: &Insn) -> Option<u16> {
+    match insn {
+        Insn::Var { slot, .. } => Some(*slot),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

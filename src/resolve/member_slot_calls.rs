@@ -2,6 +2,7 @@
 
 use super::*;
 
+use super::candidate_mapping_failures::{MappingRecord, RecordedFamily, RungMapping};
 use super::intersection_receiver_selection::IntersectionMemberResult;
 
 impl Checker<'_> {
@@ -51,6 +52,17 @@ impl Checker<'_> {
                 }
             }
         }
+        let mut beside_cast =
+            self.members_beside_smart_cast(scope, &tower_rung, rt, name, &member_overloads);
+        let beside_count = beside_cast
+            .iter()
+            .map(|group| group.members.len())
+            .sum::<usize>();
+        member_overloads.extend(
+            beside_cast
+                .iter()
+                .flat_map(|group| group.members.iter().cloned()),
+        );
         let mut extension_overloads = callables
             .functions()
             .iter()
@@ -125,27 +137,57 @@ impl Checker<'_> {
             }
         }
         // kotlinc lists a member level's constructors ahead of its functions.
-        let overloads = inner_constructors
-            .iter()
-            .chain(&member_overloads)
-            .chain(&extension_overloads)
-            .cloned()
-            .collect::<Vec<_>>();
-        let rejected_candidates = overloads.clone();
-        let extension_offset = inner_constructors.len() + member_overloads.len();
+        let (rejected_candidates, extension_offset, extension_family, mapping, selection) = loop {
+            let overloads = inner_constructors
+                .iter()
+                .chain(&member_overloads)
+                .chain(&extension_overloads)
+                .cloned()
+                .collect::<Vec<_>>();
+            let rejected_candidates = overloads.clone();
+            let extension_offset = inner_constructors.len() + member_overloads.len();
+            let extension_family = extension_offset..extension_offset + extension_overloads.len();
 
-        let selection = self.select_callable_candidate(
-            scope,
-            CallArgs {
-                call,
-                args,
-                arg_tys: &arg_tys,
-            },
-            &type_arguments,
-            Some(rt),
-            CallResultConstraint::direct(expected),
-            overloads,
-        );
+            let mut mapping = MappingRecord::default();
+            let selection = self.select_callable_candidate(
+                scope,
+                CallArgs {
+                    call,
+                    args,
+                    arg_tys: &arg_tys,
+                },
+                &type_arguments,
+                Some(rt),
+                CallResultConstraint::direct(expected),
+                RecordedFamily {
+                    overloads,
+                    mapping: Some(&mut mapping),
+                },
+            );
+            // Candidates beside the cast are discriminated when they are ambiguous with the
+            // narrowed type's: the call keeps the smart-cast scope's.
+            if let Some(CallableCandidateSelection::Ambiguous(_, positions)) = &selection {
+                if !beside_cast.is_empty() {
+                    let beside_start =
+                        inner_constructors.len() + member_overloads.len() - beside_count;
+                    let beside = |position: &usize| {
+                        (beside_start..beside_start + beside_count).contains(position)
+                    };
+                    if positions.iter().any(beside) && !positions.iter().all(beside) {
+                        member_overloads.truncate(member_overloads.len() - beside_count);
+                        beside_cast.clear();
+                        continue;
+                    }
+                }
+            }
+            break (
+                rejected_candidates,
+                extension_offset,
+                extension_family,
+                mapping,
+                selection,
+            );
+        };
         let selected = match selection {
             Some(CallableCandidateSelection::Selected(selected)) => {
                 if let Some(alias) = selected.info.constructor_alias() {
@@ -170,6 +212,7 @@ impl Checker<'_> {
                         extension: ExtensionRungSelection {
                             selection: Some(CallableCandidateSelection::Selected(selected)),
                             overloads: extension_overloads,
+                            mapping: RungMapping::new(mapping, extension_family.clone()),
                         },
                         member_mapping_failure: None,
                         rejected_candidates,
@@ -195,6 +238,7 @@ impl Checker<'_> {
                     extension: ExtensionRungSelection {
                         selection: Some(CallableCandidateSelection::MissingContext(selected)),
                         overloads: extension_overloads,
+                        mapping: RungMapping::new(mapping, extension_family.clone()),
                     },
                     member_mapping_failure: None,
                     rejected_candidates,
@@ -211,6 +255,7 @@ impl Checker<'_> {
                     extension: ExtensionRungSelection {
                         selection: None,
                         overloads: extension_overloads,
+                        mapping: RungMapping::new(mapping, extension_family.clone()),
                     },
                     member_mapping_failure: None,
                     rejected_candidates,
@@ -235,6 +280,7 @@ impl Checker<'_> {
                                     .collect(),
                             )),
                             overloads: extension_overloads,
+                            mapping: RungMapping::new(mapping, extension_family.clone()),
                         },
                         member_mapping_failure: None,
                         rejected_candidates,
@@ -245,21 +291,19 @@ impl Checker<'_> {
                 return MemberSlotCall::Ambiguous;
             }
             None => {
-                let mapping_failure = self
-                    .unanimous_callable_mapping_failure(
-                        scope,
-                        call,
-                        args,
-                        &type_arguments,
-                        &member_overloads,
-                    )
-                    .map(|(failure, candidate)| {
-                        Box::new(MemberMappingFailure { failure, candidate })
-                    });
+                let member_family =
+                    inner_constructors.len()..inner_constructors.len() + member_overloads.len();
+                let mapping_failure =
+                    mapping
+                        .unanimous_failure(member_family)
+                        .map(|(failure, candidate)| {
+                            Box::new(MemberMappingFailure { failure, candidate })
+                        });
                 return MemberSlotCall::ExtensionRung {
                     extension: ExtensionRungSelection {
                         selection: None,
                         overloads: extension_overloads,
+                        mapping: RungMapping::new(mapping, extension_family.clone()),
                     },
                     member_mapping_failure: mapping_failure,
                     rejected_candidates,
@@ -268,10 +312,26 @@ impl Checker<'_> {
             }
         };
 
-        let unnarrowed = self.unnarrowed_member_receiver(scope, &tower_rung, rt, &selected);
+        let selected_beside = beside_cast.iter().find(|group| {
+            group.members.iter().any(|member| {
+                crate::symbol_resolver::same_callable_declaration(member, &selected)
+                    && member.semantic_params() == selected.semantic_params()
+            })
+        });
+        // A member of a type only a cast proved is called through that smart cast.
+        if let (Some(group), Some(receiver)) = (
+            selected_beside.filter(|group| !group.declared),
+            tower_rung.explicit_receiver,
+        ) {
+            self.project_receiver_view(receiver, group.view);
+        }
+        let unnarrowed = selected_beside
+            .filter(|group| group.declared || tower_rung.explicit_receiver.is_none())
+            .map(|group| group.view)
+            .or_else(|| self.unnarrowed_member_receiver(scope, &tower_rung, rt, &selected));
         match unnarrowed {
-            Some(declared) => self.unnarrowed_dispatch_calls.insert(call, declared),
-            None => self.unnarrowed_dispatch_calls.remove(&call),
+            Some(declared) => self.unnarrowed_reads.dispatch_calls.insert(call, declared),
+            None => self.unnarrowed_reads.dispatch_calls.remove(&call),
         };
         let selected_receiver = unnarrowed
             // A type parameter's lookup receiver is its complete declared bound intersection;
@@ -315,16 +375,18 @@ impl Checker<'_> {
         // access permits an inherited call through the subclass receiver and rejects the same call
         // through an arbitrary base-typed value.
         member.receiver = selected_receiver;
-        if tower_rung.explicit_receiver.is_some()
-            && member
-                .member
-                .owner
-                .is_some_and(|owner| !self.selected_member_visible(&member, owner))
+        // A member the site cannot see yields to whatever a later rung offers, whether its
+        // receiver is written or implicit.
+        if member
+            .member
+            .owner
+            .is_some_and(|owner| !self.selected_member_visible(&member, owner))
         {
             return MemberSlotCall::ExtensionRung {
                 extension: ExtensionRungSelection {
                     selection: None,
                     overloads: extension_overloads,
+                    mapping: RungMapping::new(mapping, extension_family),
                 },
                 member_mapping_failure: None,
                 rejected_candidates,

@@ -20,8 +20,10 @@ use krusty_native::{NativeCompileOptions, NativeProduct, NativeSource, NativeTar
 use crate::cli::LanguageArgument;
 
 /// The shared compiler arguments other than the language settings that a native compilation
-/// honors: the multiplatform fragment structure, the opt-ins and the compiler plugins.
+/// honors: the multiplatform fragment structure, the opt-ins, the compiler plugins and the report
+/// of a failed compilation's warnings.
 const SHARED_ARGUMENTS: &[&str] = &[
+    "-Xreport-all-warnings",
     "-Xplugin",
     "-Xcompiler-plugin",
     "-P",
@@ -57,6 +59,10 @@ Options:
         reproducing them (krusty's own)
     -Xjvm-platform-behavior[=<quirk>,...] -> behave as kotlinc on the JVM where kotlinc-native
         differs from it, or only in the quirks named (krusty's own)
+    -Xkotlinc-native-runtime[=<quirk>,...] -> reproduce the details of kotlinc-native's runtime
+        that krusty's faster runtime leaves out, or only the ones named (krusty's own)
+    -Xnative-parallel -> let the program's threads run on several cores (krusty's own; off by
+        default while it is built; today a program's threads still take turns)
     -help, -h -> usage info
 The language settings, -opt-in, -Xmulti-platform, the -Xfragments structure and the compiler
 plugin options are read as kotlinc reads them.
@@ -82,10 +88,16 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut target = None;
     let mut library = false;
     let mut nopack = false;
+    let mut parallel = false;
     let mut module_name = None;
     let mut fixes = QuirkFixes::NONE;
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
+        if argument == krusty::kotlin_version::KOTLINC_COMPATIBLE {
+            // The shared reader takes it, after it has expanded the argument files.
+            shared.push(argument.clone());
+            continue;
+        }
         if let Some(requested) = QuirkFixes::from_argument(argument) {
             fixes = fixes.union(requested?);
             continue;
@@ -117,6 +129,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
                 }
             },
             "-nopack" => nopack = true,
+            "-Xnative-parallel" => parallel = true,
             "-output" | "-o" => output = Some(PathBuf::from(value()?)),
             "-target" => target = Some(value()?),
             "-module-name" => module_name = Some(value()?),
@@ -170,6 +183,12 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             )
         })?,
     };
+    if parallel && target.konan_name() != Some("linux_x64") {
+        return Err(format!(
+            "-Xnative-parallel is supported on linux_x64 only, not {}",
+            target.konan_name().unwrap_or("this target")
+        ));
+    }
     if !has_sources {
         return Err("no source files".to_string());
     }
@@ -201,11 +220,22 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
         })
         .collect();
     let mut options = NativeCompileOptions::new(sources, target);
+    // Kotlin/Native follows the language and the declared library contracts by default; only
+    // `-Xkotlinc-compatible` reproduces kotlinc-native's defects and platform behaviors. The
+    // shared reader has also read the quirk arguments of argument files.
+    let fixes = fixes.union(read.quirk_fixes);
+    let fixes = if read.kotlinc_compatible {
+        fixes
+    } else {
+        QuirkFixes::contract().union(fixes)
+    };
     options.features = read.language_settings.features.with_fixes(fixes);
     options.api_version = read.language_settings.api_version;
     options.libraries = libraries;
     options.plugins = read.plugins;
     options.worker_threads = read.worker_threads;
+    options.report_all_warnings = read.report_all_warnings;
+    options.parallel = parallel;
     options.output = output;
     options.module_name = module_name;
     options.separate_fragment_libraries = read.separate_fragment_libraries.clone();
@@ -225,6 +255,30 @@ mod tests {
     }
 
     #[test]
+    fn native_parallel_is_refused_where_it_is_not_supported() {
+        assert_eq!(
+            parse(&arguments("-target linux_arm64 -Xnative-parallel a.kt")).unwrap_err(),
+            "-Xnative-parallel is supported on linux_x64 only, not linux_arm64"
+        );
+    }
+
+    #[test]
+    fn native_parallel_is_off_unless_asked_for() {
+        let Invocation::Compile(plain) =
+            parse(&arguments("-target linux_x64 a.kt")).expect("parses")
+        else {
+            panic!("a compilation")
+        };
+        assert!(!plain.parallel);
+        let Invocation::Compile(parallel) =
+            parse(&arguments("-target linux_x64 -Xnative-parallel a.kt")).expect("parses")
+        else {
+            panic!("a compilation")
+        };
+        assert!(parallel.parallel);
+    }
+
+    #[test]
     fn kotlin_native_spellings_build_the_options() {
         let Invocation::Compile(options) = parse(&arguments(
             "-p program -o out/app -target linux_arm64 -l a.klib -library=b -module-name app \
@@ -233,7 +287,7 @@ mod tests {
         .expect("parses") else {
             panic!("not a compilation");
         };
-        assert_eq!(options.features.reference().fixes(), QuirkFixes::NONE);
+        assert_eq!(options.features.reference().fixes(), QuirkFixes::contract());
         let mut expected = NativeCompileOptions::new(
             vec![
                 NativeSource::plain(PathBuf::from("a.kt")),
@@ -243,7 +297,8 @@ mod tests {
         );
         expected.features = crate::cli::language_settings(Vec::<String>::new())
             .settings
-            .features;
+            .features
+            .with_fixes(QuirkFixes::contract());
         expected.libraries = vec![PathBuf::from("a.klib"), PathBuf::from("b")];
         expected.output = Some(PathBuf::from("out/app"));
         expected.module_name = Some("app".to_string());
@@ -390,6 +445,40 @@ mod tests {
     }
 
     #[test]
+    fn kotlin_native_follows_the_contract_unless_it_asks_to_be_kotlinc_compatible() {
+        let fixes = |line: &str| {
+            let Invocation::Compile(options) = parse(&arguments(line)).expect("parses") else {
+                panic!("not a compilation");
+            };
+            options.features.reference().fixes()
+        };
+        assert_eq!(fixes("-target linux_x64 a.kt"), QuirkFixes::contract());
+        assert_eq!(
+            fixes("-Xkotlinc-compatible -target linux_x64 a.kt"),
+            QuirkFixes::NONE
+        );
+    }
+
+    #[test]
+    fn an_argument_file_can_ask_for_kotlinc_compatibility() {
+        let directory = std::env::temp_dir().join(format!("compat-args-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a scratch directory");
+        let file = directory.join("compat.args");
+        std::fs::write(&file, "-Xkotlinc-compatible\n").expect("an argument file");
+        let Invocation::Compile(options) = parse(&[
+            "-target".to_string(),
+            "linux_x64".to_string(),
+            "a.kt".to_string(),
+            format!("@{}", file.display()),
+        ])
+        .expect("parses") else {
+            panic!("not a compilation");
+        };
+        assert_eq!(options.features.reference().fixes(), QuirkFixes::NONE);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn fixing_kotlinc_quirks_is_asked_by_name() {
         use krusty::kotlin_version::{Quirk, QuirkKind};
         let fixes = |line: &str| {
@@ -397,6 +486,13 @@ mod tests {
                 panic!("not a compilation");
             };
             options.features.reference().fixes()
+        };
+        // Compatible with kotlinc, so that only the fixes a line names are asked for.
+        let fixes = |line: &str| {
+            fixes(&format!(
+                "{} {line}",
+                krusty::kotlin_version::KOTLINC_COMPATIBLE
+            ))
         };
         assert_eq!(
             fixes("-Xfix-kotlinc-defects -target linux_x64 a.kt"),
@@ -411,6 +507,13 @@ mod tests {
              -target linux_x64 a.kt",
         );
         assert!(named.fixes(Quirk::ArrayListAddAllGrowsBeforeReadingItsArgument));
+        assert_eq!(
+            fixes("-Xkotlinc-native-runtime -target linux_x64 a.kt"),
+            QuirkFixes::all(QuirkKind::NativeRuntime)
+        );
+        let reproduced =
+            fixes("-Xkotlinc-native-runtime=SingleElementListIsArrayList -target linux_x64 a.kt");
+        assert!(reproduced.reproduces(Quirk::SingleElementListIsArrayList));
         let Err(error) = parse(&arguments(
             "-Xfix-kotlinc-defects=true -target linux_x64 a.kt",
         )) else {

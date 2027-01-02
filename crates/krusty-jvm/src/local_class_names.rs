@@ -4,7 +4,9 @@ use krusty::fx_hash::HashMap;
 
 mod continuations;
 
-pub(crate) use continuations::{continuation_class_name, continuation_ordinal, name_continuation};
+pub(crate) use continuations::{
+    continuation_class_name, continuation_ordinal, continuation_source_name, name_continuation,
+};
 
 use krusty::ir::local_class_names::push_declaration_tail;
 use krusty::ir::{
@@ -85,8 +87,18 @@ fn declaration_path(
         Some(IrLocalClassOwner::External(owner)) => qualified_name(owner),
         None => qualified_name(provenance.source.facade(facade)),
     };
-    push_declaration_tail(&mut path, provenance, &provenance.parents);
+    push_declaration_tail(&mut path, provenance, row_parents(&provenance.parents));
     path
+}
+
+/// The declarations a row's qualified name runs through. kotlinc lifts a class written in a member
+/// initializer to the class itself before it names the row, so only a constructor's own classes
+/// keep `<init>` there.
+fn row_parents(parents: &[EnclosingDeclaration]) -> &[EnclosingDeclaration] {
+    match parents.split_first() {
+        Some((EnclosingDeclaration::MemberInitializer, nested)) => nested,
+        _ => parents,
+    }
 }
 
 fn interface_companion_keeps_initializer(ir: &IrFile, outer: TypeName, companion: ClassId) -> bool {
@@ -203,10 +215,14 @@ pub(crate) fn realize_copied_lambda_class_names(
             Some((
                 function,
                 provenance_name(provenance, &facade, ir, &mut physical),
+                declaration_path(provenance, &facade, ir),
             ))
         })
         .collect::<Vec<_>>();
-    ir.lambda_class_names.extend(lambdas);
+    for (function, name, path) in lambdas {
+        ir.lambda_class_names.insert(function, name);
+        ir.declaration_paths.insert(name, path);
+    }
     let references = ir
         .callable_reference_provenance
         .iter()
@@ -231,11 +247,26 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
     let inline_lambdas = crate::inline_parameters::inlined_lambda_implementations(ir);
     let mut lambda_classes = HashMap::<TypeName, Option<LiftedParent<'_>>>::default();
     for (&function, &class) in &ir.lambda_class_names {
-        let parent = ir.lifted_names.get(&function).map(|name| LiftedParent {
-            name,
-            retains_parent: ir.inline_only_fns.contains(&function)
-                || inline_lambdas.contains(&function),
-        });
+        // A lambda written in a class's instance initializer (`<init>`) is lifted out of kotlinc's
+        // `<init>` scope without leaving its lifted name in the path of what it declares. An `object`
+        // or `companion object` initializes its properties in `<clinit>`, whose lifted lambdas sort
+        // after methods like other lifted declarations.
+        let in_instance_initializer = matches!(
+            ir.lambda_written_in(function),
+            Some(IrEnclosure::ClassInitializer(class_id))
+                if !crate::ir_emit::storage_kind::has_static_class_initializer(
+                    &ir.classes[class_id as usize]
+                )
+        );
+        let parent = ir
+            .lifted_names
+            .get(&function)
+            .filter(|_| !in_instance_initializer)
+            .map(|name| LiftedParent {
+                name,
+                retains_parent: ir.inline_only_fns.contains(&function)
+                    || inline_lambdas.contains(&function),
+            });
         lambda_classes
             .entry(class)
             .and_modify(|previous| {
@@ -286,11 +317,16 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             Some(IrLocalClassOwner::External(owner)) => Some(owner),
             None => None,
         };
+        let in_member_initializer =
+            provenance.parents.first() == Some(&EnclosingDeclaration::MemberInitializer);
         let lambdas = std::iter::successors(class.exact_nested_owner(), |owner| {
             owner.exact_nested_owner()
         })
         .take_while(|&owner| Some(owner) != lexical_owner)
         .filter_map(|owner| match lambda_classes.get(&owner).copied() {
+            // Lifting a class out of a member initializer takes it out of that initializer's
+            // lambdas too, whether they are inlined there or lifted to methods of their own.
+            Some(Some(_)) if in_member_initializer => Some(LambdaParent::Elided),
             Some(Some(lifted)) => Some(LambdaParent::Lifted(lifted)),
             Some(None) => Some(if ir.class_id_by_name(owner).is_some() {
                 LambdaParent::Class
@@ -311,13 +347,17 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             continue;
         };
         let mut lexical_tail = String::new();
-        push_declaration_tail(&mut lexical_tail, provenance, &provenance.parents);
+        push_declaration_tail(
+            &mut lexical_tail,
+            provenance,
+            row_parents(&provenance.parents),
+        );
         if let Some(owner) = path.strip_suffix(&lexical_tail) {
             let mut path = updated_owner.map_or_else(|| owner.to_owned(), String::clone);
             push_declaration_tail(
                 &mut path,
                 provenance,
-                parents.as_deref().unwrap_or(&provenance.parents),
+                row_parents(parents.as_deref().unwrap_or(&provenance.parents)),
             );
             updated.insert(class, path);
         }
@@ -423,7 +463,34 @@ fn realized_parents(
     let mut lambdas = (lambda_count == lambdas.len()).then(|| lambdas.into_iter());
     let mut parents = Vec::new();
     let mut changed = false;
-    for declaration in source.iter().rev() {
+    for (position, declaration) in source.iter().enumerate().rev() {
+        // A lambda that is a class of its own is `<no name provided>`, and the method its body
+        // lowers into (`invokeSuspend`) is a segment below it. The function written around the
+        // lambda keeps its own name above it.
+        if let (EnclosingDeclaration::Lambda, Some(LambdaParent::Class)) = (
+            declaration,
+            lambdas.as_ref().and_then(|lambdas| lambdas.clone().next()),
+        ) {
+            let outer = position.checked_sub(1).and_then(|outer| source.get(outer));
+            let method = match (named, outer) {
+                (Some((written, method)), Some(EnclosingDeclaration::Function(outer)))
+                    if written == outer =>
+                {
+                    Some(method)
+                }
+                _ => None,
+            };
+            if let Some(method) = method {
+                named = None;
+                lambdas.as_mut().and_then(Iterator::next);
+                changed = true;
+                parents.push(EnclosingDeclaration::Function(method.name.to_owned()));
+                parents.push(EnclosingDeclaration::Function(
+                    "<no name provided>".to_owned(),
+                ));
+                continue;
+            }
+        }
         let mut matched_elided_lambda = false;
         let parent = match declaration {
             EnclosingDeclaration::Lambda => match lambdas.as_mut().and_then(Iterator::next) {
@@ -504,7 +571,7 @@ mod tests {
         IrFunction, IrLocalClassNameProvenance, IrLocalClassNameRoot, IrLocalClassOwner,
         IrModuleSource,
     };
-    use krusty::types::{type_name, InlineParameterModifier, Ty};
+    use krusty::types::{type_name, InlineParameterModifier, Ty, TypeName};
 
     fn source_root() -> IrLocalClassNameRoot {
         IrLocalClassNameRoot::Source(IrModuleSource {
@@ -815,7 +882,9 @@ mod tests {
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             },
         );
 
@@ -915,6 +984,92 @@ mod tests {
         assert_eq!(
             ir.declaration_paths[&lambda_inner_obj],
             "sample.Host.outer.<no name provided>"
+        );
+    }
+
+    #[test]
+    fn initializer_lambda_lifted_name_kept_only_for_static_initializers() {
+        let mut ir = IrFile::default();
+        let make_owner = |ir: &mut IrFile, fq: &str, is_object: bool, is_companion: bool| {
+            let name = type_name(fq);
+            let mut cls = IrClass::synthetic(name);
+            cls.is_object = is_object;
+            cls.is_companion = is_companion;
+            let id = ir.add_class(cls);
+            (id, name)
+        };
+        let (class_owner, class_name) = make_owner(&mut ir, "sample/Plain", false, false);
+        let (object_owner, object_name) = make_owner(&mut ir, "sample/Obj", true, false);
+        let host_name = type_name("sample/Host");
+        let (companion_owner, companion_name) = {
+            let name = host_name.nested_child("Companion");
+            let mut cls = IrClass::synthetic(name);
+            cls.is_object = true;
+            cls.is_companion = true;
+            (ir.add_class(cls), name)
+        };
+        let (anon_owner, anon_name) = make_owner(&mut ir, "sample/Plain$1", true, false);
+        ir.classes[anon_owner as usize].is_local_class = true;
+
+        let mut add_case = |owner: u32, owner_fq: TypeName, lambda_name: &str| {
+            let lambda_fn = ir.add_fun(IrFunction {
+                name: "lambda".to_string(),
+                params: Vec::new(),
+                ret: Ty::Unit,
+                body: None,
+                is_static: true,
+                dispatch_receiver: None,
+                param_checks: Vec::new(),
+            });
+            let lambda_class = owner_fq.nested_child("p").nested_child("2");
+            let obj_name = lambda_class.nested_child("1");
+            ir.lambda_class_names.insert(lambda_fn, lambda_class);
+            ir.lifted_names.insert(lambda_fn, lambda_name.to_string());
+            ir.facts_mut(lambda_fn).written_in = Some(IrEnclosure::ClassInitializer(owner));
+
+            let mut obj_cls = IrClass::synthetic(obj_name);
+            obj_cls.enclosure = Some(IrEnclosure::Lambda(lambda_fn));
+            let obj_id = ir.add_class(obj_cls);
+            ir.local_class_name_provenance.insert(
+                obj_id,
+                IrLocalClassNameProvenance {
+                    source: source_root(),
+                    lexical_owner: Some(IrLocalClassOwner::Class(owner)),
+                    segments: Box::new(["p".to_string(), "2".to_string(), "1".to_string()]),
+                    ordinal: Some(1),
+                    parents: Box::new([EnclosingDeclaration::Lambda]),
+                },
+            );
+            let owner_dotted = super::qualified_name(owner_fq);
+            ir.declaration_paths.insert(
+                obj_name,
+                format!("{owner_dotted}.<anonymous>.<no name provided>"),
+            );
+            obj_name
+        };
+
+        let class_obj = add_case(class_owner, class_name, "p$lambda$0");
+        let object_obj = add_case(object_owner, object_name, "p$lambda$0");
+        let companion_obj = add_case(companion_owner, companion_name, "p$lambda$0");
+        let anon_obj = add_case(anon_owner, anon_name, "p$lambda$0");
+
+        realize_lifted_declaration_paths(&mut ir);
+
+        assert_eq!(
+            ir.declaration_paths[&class_obj],
+            "sample.Plain.<no name provided>"
+        );
+        assert_eq!(
+            ir.declaration_paths[&anon_obj],
+            "sample.Plain.1.<no name provided>"
+        );
+        assert_eq!(
+            ir.declaration_paths[&object_obj],
+            "sample.Obj.p$lambda$0.<no name provided>"
+        );
+        assert_eq!(
+            ir.declaration_paths[&companion_obj],
+            "sample.Host.Companion.p$lambda$0.<no name provided>"
         );
     }
 }

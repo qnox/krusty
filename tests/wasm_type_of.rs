@@ -9,6 +9,9 @@ use super::{focused_wasm_lane_available, WasmLane};
 use crate::box_lane::{Lane, Outcome};
 use krusty_wasm::WasmTarget;
 
+#[path = "wasm_associated_objects.rs"]
+mod associated_objects;
+
 const SOURCE: &str = "import kotlin.reflect.typeOf\n\
 class G<T>\n\
 interface A\n\
@@ -20,7 +23,7 @@ fun box(): String {\n\
     val other: Any = typeOf<List<String>>()\n\
     if (typed::class != other::class) return \"fail type class shared\"\n\
     if (typed::class.simpleName != \"KTypeImpl\") return \"fail type simple ${typed::class.simpleName}\"\n\
-    if (typed::class.qualifiedName != \"kotlin.wasm.internal.KTypeImpl\") {\n\
+    if (typed::class.qualifiedName != \"kotlin.reflect.KTypeImpl\") {\n\
         return \"fail type qualified ${typed::class.qualifiedName}\"\n\
     }\n\
     val printed = \"${typeOf<List<String>>()}|${typeOf<Map<in Number, out String?>?>()}|\" +\n\

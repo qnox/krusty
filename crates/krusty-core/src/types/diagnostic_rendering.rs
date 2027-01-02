@@ -4,7 +4,7 @@
 //! needed by variance diagnostics: complete function-type shapes, nullability markers before a
 //! type parameter's owner wording, and Java collection mutability flexibility.
 
-use super::{type_parameter_source_name, FnSig, Ty, TypeName};
+use super::{type_parameter_source_name, CaptureId, FnSig, Ty, TypeName};
 use crate::types::TyKind;
 
 pub(super) fn function_type(
@@ -48,6 +48,10 @@ pub(super) fn function_type(
                 } else {
                     format!("({rendered}).")
                 }
+            }
+            // A nullable classifier reads unambiguously: `String?.() -> Int`.
+            TyKind::Nullable(inner) if matches!(inner.kind(), TyKind::Obj(..)) => {
+                format!("{}.", render(receiver))
             }
             TyKind::Nullable(_)
             | TyKind::PlatformNullable(_)
@@ -221,6 +225,110 @@ pub(super) fn raw_type(
         mark(nullability.lower),
         mark(nullability.upper)
     )
+}
+
+/// kotlinc words a capture by its projection alone, naming a parameter as written, without its
+/// owner; the identity stays in `name`. Captures of one projection that a single diagnostic tells
+/// apart are numbered in order of appearance across `context`, as kotlinc numbers them.
+pub(super) fn captured_type(
+    id: CaptureId,
+    projection: Ty,
+    context: &[Ty],
+    classifier: &dyn Fn(TypeName) -> Option<String>,
+    platform_upper_bound: &dyn Fn(Ty) -> Ty,
+) -> String {
+    let mut mentioned = Vec::new();
+    for ty in context {
+        ty.captures_in_order(&mut mentioned);
+    }
+    let same = mentioned
+        .iter()
+        .filter(|(_, known)| *known == projection)
+        .map(|(known, _)| *known)
+        .collect::<Vec<_>>();
+    let name = format!(
+        "CapturedType({})",
+        projection.source_name_with_classifier_in(
+            context,
+            &|name| type_parameter_source_name(name).to_string(),
+            classifier,
+            platform_upper_bound,
+        )
+    );
+    match same.iter().position(|known| *known == id) {
+        Some(position) if same.len() > 1 => format!("{name}#{}", position + 1),
+        _ => name,
+    }
+}
+
+/// Render a type for internal classifier details in empty-intersection diagnostics (`kotlin/Long`,
+/// `foo/bar/Outer.Inner<kotlin/Long?>`).
+impl Ty {
+    pub fn internal_diagnostic_name_with_classifier(
+        self,
+        type_parameter: &dyn Fn(&str) -> String,
+        classifier: &dyn Fn(TypeName) -> Option<String>,
+        platform_upper_bound: &dyn Fn(Ty) -> Ty,
+    ) -> String {
+        let render = |ty: Ty| {
+            ty.internal_diagnostic_name_with_classifier(
+                type_parameter,
+                classifier,
+                platform_upper_bound,
+            )
+        };
+        let builtin = |simple: &str| {
+            let identity = super::type_name(&format!("kotlin/{simple}"));
+            classifier(identity).unwrap_or_else(|| format!("kotlin/{simple}"))
+        };
+        match self.kind() {
+            TyKind::INT => builtin("Int"),
+            TyKind::BYTE => builtin("Byte"),
+            TyKind::SHORT => builtin("Short"),
+            TyKind::LONG => builtin("Long"),
+            TyKind::FLOAT => builtin("Float"),
+            TyKind::DOUBLE => builtin("Double"),
+            TyKind::BOOLEAN => builtin("Boolean"),
+            TyKind::CHAR => builtin("Char"),
+            TyKind::UBYTE => builtin("UByte"),
+            TyKind::USHORT => builtin("UShort"),
+            TyKind::UINT => builtin("UInt"),
+            TyKind::ULONG => builtin("ULong"),
+            TyKind::STRING => builtin("String"),
+            TyKind::Unit => builtin("Unit"),
+            TyKind::Obj(n, args) => {
+                let base = classifier(n).unwrap_or_else(|| n.render().replace('$', "."));
+                if args.is_empty() {
+                    base
+                } else {
+                    let arguments = args
+                        .iter()
+                        .map(|argument| render(*argument))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("{base}<{arguments}>")
+                }
+            }
+            TyKind::Nullable(inner) if !inner.is_raw_application() => {
+                super::intersection::spell_nullable(inner, render, true)
+            }
+            TyKind::InProjection(inner) => format!("in {}", render(inner)),
+            TyKind::OutProjection(inner) => format!("out {}", render(inner)),
+            TyKind::StarProjection(_) => "*".to_string(),
+            TyKind::DefinitelyNotNull(inner) => format!("{} & Any", render(inner)),
+            TyKind::Intersection(parts) => parts
+                .iter()
+                .map(|part| render(*part))
+                .collect::<Vec<_>>()
+                .join(" & "),
+            _ => self.source_name_with_classifier_in(
+                &[],
+                type_parameter,
+                classifier,
+                platform_upper_bound,
+            ),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -298,6 +298,7 @@ pub(super) fn module_member_lambda_shape(
             ),
             expected_types: Some(shape.expected_types.clone()),
             fixed_expected_types: None,
+            expected_only_formals: Vec::new(),
             bounded_results: None,
             receivers: Some(shape.receivers.clone()),
             // The context parameters of each expected function type; a parameter that is not
@@ -456,7 +457,9 @@ pub(super) fn functional_argument_expectation(
         let param = param.non_null();
         match param.kind() {
             TyKind::Fun(signature) => {
-                let (receiver, skip) = if has_receiver {
+                // A parameter declared as a type variable carries no receiver flag of its own; the
+                // function type the variable was bound to says it has a receiver.
+                let (receiver, skip) = if has_receiver || signature.has_receiver {
                     // Prefer the call-site-substituted function input: it retains declaration type
                     // arguments and nullability. The compact metadata receiver is recovery data for an
                     // erased function shape, never a precision upgrade.

@@ -24,6 +24,36 @@ impl Checker<'_> {
         argument: ExprId,
         prepared_receiver: Option<Ty>,
     ) -> bool {
+        // Without an in-place operator the statement checks the same operands again as an ordinary
+        // value. What they prove here (`s = f(x) + (x as String)`) must not reach the reads that
+        // run before the proof, so the attempt has a frame of its own.
+        let entry = scope.flow_snapshot();
+        let attempt = scope.child(ScopeKind::Block);
+        let in_place = self.in_place_assignment(
+            &attempt,
+            statement,
+            operation,
+            receiver,
+            argument,
+            prepared_receiver,
+        );
+        if in_place {
+            CompletedFlow::capture(self, &attempt).publish(self, scope);
+        } else {
+            scope.restore_flow(&entry);
+        }
+        in_place
+    }
+
+    fn in_place_assignment(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        statement: StmtId,
+        operation: BinOp,
+        receiver: ExprId,
+        argument: ExprId,
+        prepared_receiver: Option<Ty>,
+    ) -> bool {
         let Some(name) = assign_op_name(operation) else {
             return false;
         };
@@ -62,6 +92,7 @@ impl Checker<'_> {
                 scope,
                 site: receiver,
                 receiver: receiver_ty,
+                operand: Some(receiver),
                 name,
                 arg_tys: &[argument_ty],
                 arg_exprs: &[argument],
