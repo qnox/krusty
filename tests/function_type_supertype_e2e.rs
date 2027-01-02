@@ -390,6 +390,14 @@ fn assert_same_method(sources: &[(&str, &str)], class: &str, method: &str) {
 }
 
 #[test]
+fn a_nested_alias_does_not_shadow_the_supertype_it_is_named_after() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/supertypeShadowedByNestedAlias.kt"),
+        "supertype-shadowed-by-nested-alias",
+    );
+}
+
+#[test]
 fn a_parenthesized_function_supertype() {
     common::expect_box_same_as_kotlinc(
         include_str!("box_regressions/parenthesizedFunctionSupertype.kt"),
