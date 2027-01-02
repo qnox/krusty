@@ -4947,6 +4947,15 @@ impl<'a> Checker<'a> {
             );
         }
 
+        if let Some(ret) = self.record_applicable_member_property_invoke(
+            scope,
+            (call, args),
+            (callee, receiver_ty, name),
+            (self.span(call), expected),
+        ) {
+            return ClassifierValueCall::Checked(ret);
+        }
+
         // `Classifier.name()` can denote the classifier's companion singleton as an ordinary
         // value receiver.  Keep the lexical and implicit-receiver levels in that value's scope
         // tower just as `value.name()` and `value?.name()` do.  `classifier_value_ty` has already
@@ -5012,18 +5021,12 @@ impl<'a> Checker<'a> {
                 }
             }
             if self.value_type_claims_call(scope, property_ty) {
-                let value_ty = self.record_callee_property(scope, callee, selection);
-                if let Some(ret) = self.record_invoke_or_report(
+                if let Some(ret) = self.record_member_property_invoke(
                     scope,
-                    CallArgs {
-                        call,
-                        args,
-                        arg_tys: &argument_types,
-                    },
+                    (call, args),
                     callee,
-                    value_ty,
-                    self.span(call),
-                    CallResultConstraint::direct(expected),
+                    selection,
+                    (self.span(call), expected),
                 ) {
                     return ClassifierValueCall::Checked(ret);
                 }
@@ -8685,6 +8688,14 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
+                if let Some(ret) = self.record_applicable_member_property_invoke(
+                    scope,
+                    (call, args),
+                    (callee, rt, &name),
+                    (span, expected),
+                ) {
+                    return ret;
+                }
                 // A primitive's own operator method (`Int.rem`) is NOT `infix`, so the infix notation
                 // (`a rem b`) cannot select it — only a user `infix` extension can answer such a call.
                 // When one is in scope, every builtin/member path below is skipped and the call goes to
@@ -8868,20 +8879,12 @@ impl<'a> Checker<'a> {
                 };
                 if let Some((property_ty, selection)) = property_value {
                     if self.value_type_claims_call(scope, property_ty) {
-                        let value_ty = self.record_callee_property(scope, callee, selection);
-                        let invoke_arg_tys =
-                            self.invoke_operator_arg_tys(scope, call, value_ty, args);
-                        if let Some(ret) = self.record_invoke_or_report(
+                        if let Some(ret) = self.record_member_property_invoke(
                             scope,
-                            CallArgs {
-                                call,
-                                args,
-                                arg_tys: &invoke_arg_tys,
-                            },
+                            (call, args),
                             callee,
-                            value_ty,
-                            span,
-                            CallResultConstraint::direct(expected),
+                            selection,
+                            (span, expected),
                         ) {
                             return ret;
                         }
@@ -36184,18 +36187,26 @@ impl<'a> Checker<'a> {
                                 inaccessible_member,
                             } => {
                                 let result = self
-                                    .record_scope_level_receiver_call(
+                                    .record_applicable_safe_member_property_invoke(
                                         scope,
-                                        CallArgs {
-                                            call: e,
-                                            args: a,
-                                            arg_tys,
-                                        },
-                                        receiver,
-                                        recv,
-                                        &name,
-                                        safe_search,
+                                        (e, a),
+                                        (recv, &name),
+                                        (self.span(e), expected),
                                     )
+                                    .or_else(|| {
+                                        self.record_scope_level_receiver_call(
+                                            scope,
+                                            CallArgs {
+                                                call: e,
+                                                args: a,
+                                                arg_tys,
+                                            },
+                                            receiver,
+                                            recv,
+                                            &name,
+                                            safe_search,
+                                        )
+                                    })
                                     .or_else(|| {
                                         let call_args = CallArgs {
                                             call: e,
@@ -36261,18 +36272,26 @@ impl<'a> Checker<'a> {
                                 inaccessible_member,
                             } => {
                                 let result = self
-                                    .record_scope_level_receiver_call(
+                                    .record_applicable_safe_member_property_invoke(
                                         scope,
-                                        CallArgs {
-                                            call: e,
-                                            args: a,
-                                            arg_tys,
-                                        },
-                                        receiver,
-                                        recv,
-                                        &name,
-                                        safe_search,
+                                        (e, a),
+                                        (recv, &name),
+                                        (self.span(e), expected),
                                     )
+                                    .or_else(|| {
+                                        self.record_scope_level_receiver_call(
+                                            scope,
+                                            CallArgs {
+                                                call: e,
+                                                args: a,
+                                                arg_tys,
+                                            },
+                                            receiver,
+                                            recv,
+                                            &name,
+                                            safe_search,
+                                        )
+                                    })
                                     .or_else(|| {
                                         let call_args = CallArgs {
                                             call: e,
@@ -36387,37 +36406,13 @@ impl<'a> Checker<'a> {
                         Ok(Some(_) | None) | Err(_) => None,
                     };
                     if let Some(property) = property {
-                        let property_ty = self.record_property_read(scope, Some(e), property);
-                        if let Some(property_lowering) = self.expr_lowers.remove(&e) {
-                            checked_arg_tys =
-                                self.invoke_operator_arg_tys(scope, e, property_ty, arguments);
-                            if let InvokeResolution::Selected(selected_result) = self.record_invoke(
-                                scope,
-                                CallArgs {
-                                    call: e,
-                                    args: arguments,
-                                    arg_tys: &checked_arg_tys,
-                                },
-                                e,
-                                property_ty,
-                                self.span(e),
-                                // Nullable-wrapped expectation; see the invoke selection above.
-                                CallResultConstraint::safe_lifted(expected),
-                            ) {
-                                let invoke = self.expr_lowers.remove(&e);
-                                if let Some(ExprLowering::Invoke { params, kind, .. }) = invoke {
-                                    self.expr_lowers.insert(
-                                        e,
-                                        ExprLowering::SafePropertyInvoke {
-                                            property: Box::new(property_lowering),
-                                            property_ty,
-                                            params,
-                                            kind,
-                                        },
-                                    );
-                                    result = selected_result;
-                                }
-                            }
+                        if let Some(selected_result) = self.record_safe_property_invoke(
+                            scope,
+                            (e, arguments),
+                            classifier_associated::CalleeProperty::Member(property),
+                            (self.span(e), expected),
+                        ) {
+                            result = selected_result;
                         }
                     }
                 }
