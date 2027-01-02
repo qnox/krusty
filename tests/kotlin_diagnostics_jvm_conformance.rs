@@ -331,6 +331,12 @@ fn with_directory_defaults(key: &str, mut source: Assembled, release: KotlinVers
                     .splice(0..0, Assembled::added("// API_VERSION: 2.5\n"));
             }
         }
+        // kotlinc's runner compiles this directory in header mode, without a directive.
+        if path.starts_with("headerMode/") {
+            source
+                .chunks
+                .splice(0..0, Assembled::added("// HEADER_MODE\n"));
+        }
         if release >= KotlinVersion::V2_5_0 {
             let language_default = match path.split_once('/').map(|(directory, _)| directory) {
                 Some("collectionLiterals") => "// LANGUAGE: +CollectionLiterals\n",

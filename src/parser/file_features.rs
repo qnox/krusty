@@ -1,5 +1,7 @@
 //! Language-policy bits a parsed file carries into later phases.
 
+mod header_mode;
+
 use crate::ast::File;
 use crate::features::LangFeatures;
 
@@ -237,6 +239,7 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
     file.language.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
     file.language.api_version = features.api_version();
     file.language.opted_in_markers = features.opted_in().map(str::to_string).collect();
+    header_mode::leave_bodies_out(file, features);
 }
 
 /// `feature`'s deprecation policy, or `None` when this release has no such feature.

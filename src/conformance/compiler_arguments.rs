@@ -262,7 +262,9 @@ fn case_cli_arguments(
 /// The kotlinc arguments only the reference compile of a case receives.
 ///
 /// `// USE_INLINE_SCOPES_NUMBERS` selects `-Xuse-inline-scopes-numbers`, which krusty's compile
-/// receives as [`UnitCompilerConfiguration::inline_scopes_numbers`] instead.
+/// receives as [`UnitCompilerConfiguration::inline_scopes_numbers`] instead. `// HEADER_MODE`
+/// selects `-Xheader-mode`, which krusty's frontend reads from the same directive (a command line
+/// still refuses the argument, as no backend emits header-mode output yet).
 pub fn reference_only_kotlinc_arguments(src: &str) -> Result<Vec<String>, String> {
     reference_only_kotlinc_arguments_for_target(src, super::TestTarget::Jvm)
 }
@@ -275,6 +277,9 @@ pub fn reference_only_kotlinc_arguments_for_target(
     let mut arguments = Vec::new();
     if target == super::TestTarget::Jvm && super::directive(src, "USE_INLINE_SCOPES_NUMBERS") {
         arguments.push("-Xuse-inline-scopes-numbers".to_string());
+    }
+    if target == super::TestTarget::Jvm && super::directive(src, "HEADER_MODE") {
+        arguments.push("-Xheader-mode".to_string());
     }
     Ok(arguments)
 }
@@ -638,6 +643,16 @@ mod tests {
         assert_eq!(
             reference_only_kotlinc_arguments(source),
             Ok(vec!["-Xuse-inline-scopes-numbers".to_string()])
+        );
+    }
+
+    #[test]
+    fn the_header_mode_directive_reaches_the_reference_compiler_only() {
+        let source = "// HEADER_MODE\nfun box() = \"OK\"\n";
+        assert_eq!(arguments(source), Vec::<String>::new());
+        assert_eq!(
+            reference_only_kotlinc_arguments(source),
+            Ok(vec!["-Xheader-mode".to_string()])
         );
     }
 
