@@ -1876,7 +1876,7 @@ impl Checker<'_> {
             receiver: property_ty,
             declaring_receiver: None,
             member,
-            physical_params: selected.callable.physical_params.clone(),
+            physical_params: selected.callable.physical_params.to_vec(),
             context_args: Vec::new(),
             ret,
             projected_return_hazard: selected.projected_return_hazard,
