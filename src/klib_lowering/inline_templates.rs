@@ -756,6 +756,36 @@ impl CallLinker for TemplateCalls<'_, '_> {
         super::continuation_intrinsics::authenticate(callable)
     }
 
+    fn enum_reflection(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<Option<super::enum_reflection::EnumReflectionCall>, KlibBodyDeclineReason> {
+        let KlibDeclarationSignature::Public(_) = signature else {
+            return Ok(None);
+        };
+        let binding = match self.callees.references.get(self.module, signature) {
+            KlibReferenceOrigin::Exact(binding) => binding,
+            KlibReferenceOrigin::Ambiguous | KlibReferenceOrigin::Missing => return Ok(None),
+        };
+        let Some((_target, realization)) = self
+            .callees
+            .source
+            .external_callable_by_dependency(&binding.declaration)
+        else {
+            return Ok(None);
+        };
+        let Some(callable) = realization.klib_body_callable() else {
+            return Ok(None);
+        };
+        if callable.identity() != &binding.declaration {
+            return Err(KlibBodyDeclineReason::SignatureMismatch(
+                "the selected enum reflection intrinsic resolves to another provider identity"
+                    .to_owned(),
+            ));
+        }
+        super::enum_reflection::authenticate(callable)
+    }
+
     fn unintercepted_suspension(
         &self,
         signature: &KlibDeclarationSignature,
@@ -931,7 +961,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
         symbol: &crate::metadata::klib_ir::KlibIrSymbol,
         supertypes: &[crate::types::Ty],
         declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
-        property: bool,
+        accessor: Option<crate::libraries::KlibAccessorRole>,
     ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         use crate::metadata::id_signature::KlibDeclarationSignature;
         use crate::metadata::klib_ir::KlibIrSignature;
@@ -976,7 +1006,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
                 self.callees.source,
                 self.bodies,
                 supertypes,
-                property,
+                accessor,
                 &|sub, owner| self.applied_supertype(sub, owner),
             )? {
                 overrides.push(record);
@@ -1066,12 +1096,24 @@ impl CallLinker for TemplateCalls<'_, '_> {
                 "the selected callable resolves another accessor of the property".to_owned(),
             )));
         }
-        let mut linked = super::accessor_calls::authenticate(selected, self.callees.declarations)?
-            .ok_or_else(|| {
-                declined(KlibBodyDeclineReason::UnsupportedOperation(
-                    "an inline-template property accessor without an exact selected contract",
-                ))
-            })?;
+        // A call of a callable that must be inlined has no call to fall back to, so its template
+        // links the accessor of either role. An optional expansion keeps declining at a setter,
+        // as a backend lowers only the writes of the classes it realizes itself.
+        let expansion_required = self
+            .callees
+            .source
+            .external_callable_by_dependency(self.identity)
+            .is_some_and(|(_, template)| template.callable.inline.must_inline());
+        let authenticated = if expansion_required {
+            super::accessor_calls::authenticate_export(selected, self.callees.declarations)?
+        } else {
+            super::accessor_calls::authenticate(selected, self.callees.declarations)?
+        };
+        let mut linked = authenticated.ok_or_else(|| {
+            declined(KlibBodyDeclineReason::UnsupportedOperation(
+                "an inline-template property accessor without an exact selected contract",
+            ))
+        })?;
         linked.callable = Some(target);
         Ok(LinkedAccessorCall::Property(linked))
     }
@@ -1091,11 +1133,16 @@ impl CallLinker for TemplateCalls<'_, '_> {
         let KlibDeclarationSignature::Public(callee) = signature else {
             return Ok(None);
         };
-        // A prepared body can retain a numeric conversion even on a builtin whose physical
-        // declaration is virtual. Its exact scalar contract is the same as in an ordinary KLIB.
+        // A prepared body can retain a numeric conversion or comparison even on a builtin whose
+        // physical declaration is virtual. Its exact scalar contract is the same as in an ordinary
+        // KLIB. A range construction is not read here: whether it is a common operation depends on
+        // the range classes the target lays out, which a template does not know.
+        use crate::libraries::CompilerIntrinsic::{NumericConversion, PrimitiveCompare};
         self.provider_fact(signature, callee, |callable| {
-            (callable.compiler_intrinsic()
-                == Some(crate::libraries::CompilerIntrinsic::NumericConversion))
+            matches!(
+                callable.compiler_intrinsic(),
+                Some(NumericConversion | PrimitiveCompare)
+            )
             .then(|| super::primitive_calls::authenticate(callable, self.callees.declarations))
         })?
         .transpose()
@@ -1427,7 +1474,7 @@ fn generic_call(
             delegated_forwarder: None,
             target,
             default_provider: None,
-            params: params.clone(),
+            params: params.to_vec(),
             ret,
             substitutions: Vec::new(),
             defaults: Vec::new(),
@@ -1435,7 +1482,7 @@ fn generic_call(
             operator: None,
         },
         receiver: None,
-        params,
+        params: params.to_vec(),
         ret,
         context_count,
         singleton_dispatch: None,
@@ -1520,7 +1567,7 @@ fn member_call(
             delegated_forwarder: None,
             target,
             default_provider: None,
-            params: params.clone(),
+            params: params.to_vec(),
             ret,
             substitutions: Vec::new(),
             defaults: Vec::new(),
@@ -1528,7 +1575,7 @@ fn member_call(
             operator: None,
         },
         receiver: Some(receiver),
-        params,
+        params: params.to_vec(),
         ret,
         context_count: realization.callable.context_count,
         singleton_dispatch: None,

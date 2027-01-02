@@ -665,6 +665,7 @@ impl BodyLowering<'_> {
         Ok(Some(
             self.ir.add_expr(IrExpr::CallableReference(Box::new(
                 crate::ir::IrCallableReference {
+                    lifting: None,
                     target: crate::ir::IrCallableReferenceTarget::Module(callable.id),
                     adapter: function,
                     bound_contexts: u32::try_from(context_captures.len())
@@ -1457,7 +1458,7 @@ impl BodyLowering<'_> {
             } => {
                 let target = &super::expect_realization::realized_property(self.index, *target);
                 let (dispatch_receiver, dispatch_class) =
-                    self.module_property_receiver(*target, dispatch_receiver)?;
+                    self.module_property_receiver(dispatch_receiver)?;
                 let operation = IrCheckedOperation::PropertyRead {
                     target: *target,
                     dispatch_receiver,
@@ -1551,7 +1552,7 @@ impl BodyLowering<'_> {
             } => {
                 let target = &super::expect_realization::realized_property(self.index, *target);
                 let (dispatch_receiver, dispatch_class) =
-                    self.module_property_receiver(*target, dispatch_receiver)?;
+                    self.module_property_receiver(dispatch_receiver)?;
                 let operation = IrCheckedOperation::PropertyWrite {
                     target: *target,
                     dispatch_receiver,
@@ -1779,7 +1780,7 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
     match operation {
         crate::fir::FirIntrinsic::Assert { mode } => crate::ir::IrIntrinsic::Assert { mode: *mode },
         crate::fir::FirIntrinsic::ArrayGet => crate::ir::IrIntrinsic::array_get(),
-        crate::fir::FirIntrinsic::ArraySet => crate::ir::IrIntrinsic::ArraySet,
+        crate::fir::FirIntrinsic::ArraySet => crate::ir::IrIntrinsic::array_set(),
         crate::fir::FirIntrinsic::StringGet => crate::ir::IrIntrinsic::StringGet,
         crate::fir::FirIntrinsic::StringPlus { .. } => {
             unreachable!("a String.plus call is a concatenation, lowered with its flattened parts")
@@ -1809,13 +1810,19 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
                 element: element.get(),
             }
         }
-        crate::fir::FirIntrinsic::EnumValueOf { classifier } => {
-            crate::ir::IrIntrinsic::EnumValueOf {
-                classifier: classifier.get(),
-            }
-        }
-        crate::fir::FirIntrinsic::EnumValues { classifier } => crate::ir::IrIntrinsic::EnumValues {
+        crate::fir::FirIntrinsic::EnumValueOf {
+            classifier,
+            inline_dependency,
+        } => crate::ir::IrIntrinsic::EnumValueOf {
             classifier: classifier.get(),
+            inline_dependency: *inline_dependency,
+        },
+        crate::fir::FirIntrinsic::EnumValues {
+            classifier,
+            inline_dependency,
+        } => crate::ir::IrIntrinsic::EnumValues {
+            classifier: classifier.get(),
+            inline_dependency: *inline_dependency,
         },
         crate::fir::FirIntrinsic::EnumEntries { classifier } => {
             crate::ir::IrIntrinsic::EnumEntries {

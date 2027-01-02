@@ -385,3 +385,139 @@ fn enclosing_super_accessor_rejects_target_parameter_identity_arity_mismatch() {
     .expect_err("mismatched parameter identity arity must not fall back");
     assert_eq!(err, ModuleRealizationTarget::Callable(target));
 }
+
+#[test]
+fn super_calls_preserve_jvm_name_for_same_file_and_sibling_members() {
+    let mut ir = IrFile::default();
+    let value_class = type_name("fixture/V");
+    ir.insert_external_value_class_name(value_class, Ty::String);
+
+    let sibling_plain = krusty::fir::CallableId::from_raw(10);
+    let sibling_value = krusty::fir::CallableId::from_raw(11);
+    let same_file_plain = krusty::fir::CallableId::from_raw(12);
+    let jvm_name_annotation = Box::new([krusty::ir::IrHeaderAnnotation {
+        identity: krusty::types::wk::jvm_name(),
+        string_arguments: Box::new(["jn".into()]),
+    }]);
+
+    let make_callable = |name: &str, param: Ty, ret: Ty| krusty::ir::IrModuleCallable {
+        source: krusty::ir::IrModuleSource {
+            source: krusty::fir::SourceFileId::from_raw(0),
+            package: type_name("fixture"),
+        },
+        name: name.into(),
+        owner: Some(type_name("fixture/Base")),
+        owner_kind: Some(krusty::ir::IrClassifierKind::Class),
+        visibility: krusty::types::Visibility::Public,
+        flags: Default::default(),
+        parameters: vec![param].into_boxed_slice(),
+        vararg_parameter: None,
+        default_parameters: Box::new([]),
+        type_parameters: Box::new([]),
+        owner_type_parameters: Box::new([]),
+        parameter_identities: vec![krusty::ir::IrParameterIdentity::source("v")].into_boxed_slice(),
+        result: ret,
+        annotations: jvm_name_annotation.clone(),
+        placement: krusty::ir::IrStaticPlacement::Package,
+        overridden_results: Box::new([]),
+        overridden_declarations: Box::new([]),
+    };
+    ir.referenced_module_callables
+        .insert(sibling_plain, make_callable("jn0", Ty::String, Ty::String));
+    ir.referenced_module_callables.insert(
+        sibling_value,
+        make_callable("jnv0", Ty::obj_name(value_class), Ty::obj_name(value_class)),
+    );
+
+    let local_fn = ir.add_fun(krusty::ir::IrFunction {
+        name: "jn".to_string(),
+        params: vec![Ty::String],
+        ret: Ty::String,
+        body: None,
+        is_static: false,
+        dispatch_receiver: Some(type_name("fixture/LocalBase")),
+        param_checks: Vec::new(),
+    });
+    ir.checked_callable_functions
+        .insert(same_file_plain, local_fn);
+
+    let mut add_super = |owner: TypeName, name: &str, ty: Ty, target: krusty::fir::CallableId| {
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        let arg = ir.add_expr(IrExpr::GetValue(1));
+        ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Super {
+                qualifier: owner,
+                owner,
+                dispatch_owner: type_name("fixture/C"),
+                enclosing_dispatch: false,
+                kind: IrSuperCallKind::Function,
+                name: name.to_string(),
+                params: vec![ty],
+                ret: ty,
+                interface: false,
+                realization: MemberRealization::Dispatch,
+                descriptor: String::new(),
+                declaration: Some(ResolvedFunctionOverrideTarget::Module(target)),
+                delegated_results: None,
+                defaults: Vec::new(),
+                source_member: None,
+            }),
+            dispatch_receiver: Some(receiver),
+            args: vec![arg],
+        })
+    };
+
+    let c_sibling_plain = add_super(type_name("fixture/Base"), "jn0", Ty::String, sibling_plain);
+    let c_sibling_value = add_super(
+        type_name("fixture/Base"),
+        "jnv0",
+        Ty::obj_name(value_class),
+        sibling_value,
+    );
+    let c_same_file = add_super(
+        type_name("fixture/LocalBase"),
+        "jn0",
+        Ty::String,
+        same_file_plain,
+    );
+
+    realize_super_calls(
+        &mut ir,
+        &NoClassifiers,
+        &CheckedBackendCallables::default(),
+        &mut PropertyRealizations::default(),
+        &mut super::SuperAccessors::default(),
+        crate::ir_emit::JvmDefaultMode::default(),
+    )
+    .expect("super calls with @JvmName realize cleanly");
+
+    let special = |expr: krusty::ir::ExprId| match ir.expr(expr) {
+        IrExpr::Call { callee, .. } => match &**callee {
+            Callee::Special {
+                name, descriptor, ..
+            } => (name.clone(), descriptor.clone()),
+            other => panic!("expected Callee::Special, got {other:?}"),
+        },
+        other => panic!("expected call, got {other:?}"),
+    };
+    assert_eq!(
+        special(c_sibling_plain),
+        (
+            "jn".to_string(),
+            "(Ljava/lang/String;)Ljava/lang/String;".to_string()
+        )
+    );
+    let (mangled_name, mangled_desc) = special(c_sibling_value);
+    assert!(
+        mangled_name.starts_with("jn-"),
+        "expected @JvmName value-class member to start with jn-, got {mangled_name}"
+    );
+    assert_eq!(mangled_desc, "(Ljava/lang/String;)Ljava/lang/String;");
+    assert_eq!(
+        special(c_same_file),
+        (
+            "jn".to_string(),
+            "(Ljava/lang/String;)Ljava/lang/String;".to_string()
+        )
+    );
+}

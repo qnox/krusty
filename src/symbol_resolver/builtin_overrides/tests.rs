@@ -376,3 +376,59 @@ fn provider_publishes_one_memo_that_answers_like_a_fresh_query() {
         }
     }
 }
+
+#[test]
+fn a_class_nothing_extends_names_the_member_it_overrides_each_supertype_member_with() {
+    for stdlib in wasm_stdlibs() {
+        let duration = type_name("kotlin/time/Duration");
+        let compare_to = member(&stdlib, "kotlin/Comparable", "compareTo");
+        let overrides = class_member_overrides(&stdlib, duration);
+        let comparison = overrides
+            .iter()
+            .find(|declaration| declaration.overridden == compare_to)
+            .expect("Duration overrides Comparable.compareTo");
+        assert_eq!(
+            comparison.function,
+            member(&stdlib, "kotlin/time/Duration", "compareTo")
+        );
+        assert_eq!(*comparison.params, [Ty::obj_name(duration)]);
+        assert_eq!(comparison.ret, Ty::Int);
+        // `Duration` declares another `toString(unit, decimals)`, which overrides nothing.
+        let (own, _) =
+            declared_member_declarations(&stdlib, Ty::obj_name(duration), "toString").into_parts();
+        let own_without_arguments = own
+            .overloads
+            .iter()
+            .filter(|function| function_declaration_identity(function).params.is_empty())
+            .map(|function| function.callable.external_identity.unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!((own.overloads.len(), own_without_arguments.len()), (2, 1));
+        let to_string = member(&stdlib, "kotlin/Any", "toString");
+        assert_eq!(
+            overrides
+                .iter()
+                .filter(|declaration| declaration.overridden == to_string)
+                .map(|declaration| declaration.function)
+                .collect::<Vec<_>>(),
+            own_without_arguments
+        );
+    }
+}
+
+#[test]
+fn an_extensible_a_generic_or_a_represented_class_names_no_overrides() {
+    for stdlib in wasm_stdlibs() {
+        for class in [
+            "kotlin/Throwable",
+            "kotlin/Comparable",
+            "kotlin/Pair",
+            "kotlin/String",
+            "kotlin/Int",
+        ] {
+            assert!(
+                class_member_overrides(&stdlib, type_name(class)).is_empty(),
+                "{class}"
+            );
+        }
+    }
+}

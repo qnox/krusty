@@ -2,6 +2,17 @@
 
 use crate::types::Ty;
 
+/// Whether an array access still has to check its index against the array's length.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IrIndexCheck {
+    /// The index may be outside the array.
+    #[default]
+    Required,
+    /// The index is inside the array on every path that reaches the access
+    /// ([`crate::backend::index_bounds`]).
+    Proven,
+}
+
 /// A compiler-supplied operation selected from a real semantic declaration. This is an operation
 /// identity, not a library name: backends implement it without recovering signature facts from text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,8 +28,12 @@ pub enum IrIntrinsic {
     /// `ClassCastException` ([`crate::ir::IrFile::record_klib_checks`]).
     ArrayGet {
         element_null_is_class_cast: crate::ir::IrKlibChecks<bool>,
+        index: IrIndexCheck,
     },
-    ArraySet,
+    /// An array element store.
+    ArraySet {
+        index: IrIndexCheck,
+    },
     ArraySize,
     StringGet,
     StringLength,
@@ -37,12 +52,18 @@ pub enum IrIntrinsic {
     /// it into the exact enum classifier without reopening resolution.
     EnumValueOf {
         classifier: Ty,
+        /// The selected standard-library declaration, which a library body that holds this
+        /// operation is serialized as a call of.
+        inline_dependency: Option<crate::fir::ExternalCallableId>,
     },
     /// Kotlin's compiler-supplied `enumValues<T>()`. `classifier` may remain a declaration-owned
     /// reified type parameter in the emitted inline template; call-site inline specialization turns
     /// it into the exact enum classifier without reopening resolution.
     EnumValues {
         classifier: Ty,
+        /// The selected standard-library declaration, which a library body that holds this
+        /// operation is serialized as a call of.
+        inline_dependency: Option<crate::fir::ExternalCallableId>,
     },
     /// Kotlin's compiler-supplied zero-argument `enumEntries<T>()`. `classifier` may remain a
     /// declaration-owned reified type parameter in the emitted inline template; call-site inline
@@ -109,10 +130,33 @@ impl IrIntrinsic {
     /// declaration's own template it is still that declaration's parameter.
     pub fn enum_reflection_classifier(self) -> Option<Ty> {
         match self {
-            Self::EnumValueOf { classifier }
-            | Self::EnumValues { classifier }
+            Self::EnumValueOf { classifier, .. }
+            | Self::EnumValues { classifier, .. }
             | Self::EnumEntries { classifier } => Some(classifier),
             _ => None,
+        }
+    }
+
+    /// The enum and standard-library declaration of an `enumValueOf` or `enumValues`
+    /// operation that a library body is serialized as a call of.
+    pub fn enum_reflection_call(self) -> Option<(Ty, crate::fir::ExternalCallableId)> {
+        match self {
+            Self::EnumValueOf {
+                classifier,
+                inline_dependency: Some(identity),
+            }
+            | Self::EnumValues {
+                classifier,
+                inline_dependency: Some(identity),
+            } => Some((classifier, identity)),
+            _ => None,
+        }
+    }
+
+    /// A store that checks its index.
+    pub fn array_set() -> Self {
+        Self::ArraySet {
+            index: IrIndexCheck::Required,
         }
     }
 
@@ -120,6 +164,7 @@ impl IrIntrinsic {
     pub fn array_get() -> Self {
         Self::ArrayGet {
             element_null_is_class_cast: crate::ir::IrKlibChecks::default(),
+            index: IrIndexCheck::Required,
         }
     }
 }

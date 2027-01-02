@@ -64,6 +64,9 @@ impl StaticValues<'_> {
                 ..
             } => self.is_static(function, *arg),
             IrExpr::GetValue(index) => self.local_is_static(function, expression, *index),
+            IrExpr::StringConcat(parts, ..) => {
+                parts.iter().all(|&part| self.is_static(function, part))
+            }
             IrExpr::Call {
                 callee,
                 dispatch_receiver,

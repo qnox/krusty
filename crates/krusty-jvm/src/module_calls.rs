@@ -14,6 +14,7 @@ use super::default_call_operands::{DefaultCallOperand, DefaultCallOperands, Defa
 #[cfg(test)]
 mod tests;
 
+mod relocated_super_calls;
 mod super_accessors;
 pub(super) use super_accessors::SuperAccessors;
 
@@ -819,6 +820,9 @@ pub(super) fn realize_default_calls(
                     &stub_boxed,
                 )
                 .ok_or(failure)?;
+                // The stub's operands are the declaration's parameters, omitted ones included, after
+                // the receiver it takes first.
+                let mut declared_parameters = provider.parameters.to_vec();
                 // A named object's `@JvmStatic` member has a static stub that takes no receiver.
                 let static_member =
                     super::ir_emit::jvm_static_members::module_singleton_static_owner(
@@ -836,13 +840,17 @@ pub(super) fn realize_default_calls(
                                 .then_some(receiver);
                     }
                     Some(receiver) => {
-                        params.insert(0, dispatch_receiver_ty.ok_or(failure)?);
+                        let receiver_ty = dispatch_receiver_ty.ok_or(failure)?;
+                        params.insert(0, receiver_ty);
+                        declared_parameters.insert(0, receiver_ty);
                         args.insert(0, receiver);
                         plan.insert(0, DefaultCallOperand::supplied(receiver));
                     }
                     None if dispatch_receiver_ty.is_some() => return Err(failure),
                     None => {}
                 }
+                ir.call_declared_params
+                    .insert(raw as ExprId, declared_parameters.into_boxed_slice());
                 Some((
                     IrExpr::Call {
                         callee: Box::new(Callee::CrossFile {
@@ -881,6 +889,7 @@ pub(super) fn realize_super_calls(
     accessors: &mut SuperAccessors,
     jvm_default: crate::ir_emit::JvmDefaultMode,
 ) -> Result<(), ModuleRealizationTarget> {
+    let relocated = relocated_super_calls::find(ir);
     for raw in 0..ir.exprs.len() {
         // `super` dispatch: the checker fixed the supertype declaration, so only the PHYSICAL
         // descriptor is left to choose, and that is a JVM ABI decision derived from the semantic
@@ -944,7 +953,8 @@ pub(super) fn realize_super_calls(
         };
         // A holder static is public, so `super@Outer` from an inner class calls it directly
         // with the outer receiver; only a real nonvirtual dispatch needs the outer accessor.
-        let enclosing_dispatch = enclosing_dispatch && holder.is_none();
+        let through_accessor =
+            (enclosing_dispatch || relocated.contains(&(raw as ExprId))) && holder.is_none();
         let (owner, descriptor, realization) = match holder {
             Some(holder) => (
                 holder.owner,
@@ -1026,24 +1036,30 @@ pub(super) fn realize_super_calls(
                     .filter(|callable| !ir.checked_callable_functions.contains_key(callable))
                     .and_then(|callable| ir.referenced_module_callables.get(&callable));
                 let entry = match elsewhere {
-                    Some(callable)
-                        if header_jvm_name(&callable.annotations)
+                    Some(callable) => {
+                        let physical = header_jvm_name(&callable.annotations)
                             .map_err(|()| ModuleRealizationTarget::Classifier(owner))?
-                            .is_none() =>
-                    {
-                        Some(crate::value_classes::member_entry(
+                            .unwrap_or(&name);
+                        let (mangled, descriptor) = crate::value_classes::member_entry(
                             ir,
-                            &name,
+                            physical,
                             &ir.call_declared_params[&(raw as ExprId)],
                             &ret,
                             ir.suspend_calls.contains_key(&(raw as ExprId)),
-                        ))
-                        .filter(|(mangled, _)| *mangled != name)
+                        );
+                        (mangled != name).then_some((mangled, descriptor))
                     }
-                    _ => None,
+                    None => None,
                 };
-                let (name, descriptor) = entry
-                    .unwrap_or_else(|| (name, krusty::jvm::names::method_descriptor(&params, ret)));
+                let (name, descriptor) = entry.unwrap_or_else(|| {
+                    let name = source
+                        .filter(|_| kind == krusty::ir::IrSuperCallKind::Function)
+                        .and_then(|callable| ir.checked_callable_functions.get(&callable))
+                        .map_or(name, |&function| {
+                            ir.functions[function as usize].name.clone()
+                        });
+                    (name, krusty::jvm::names::method_descriptor(&params, ret))
+                });
                 (name, descriptor, source)
             }
             None => (name, descriptor, source),
@@ -1061,7 +1077,7 @@ pub(super) fn realize_super_calls(
                 selected_parameters: params.clone().into_boxed_slice(),
             },
         );
-        if enclosing_dispatch {
+        if through_accessor {
             let selected = SuperAccessors::select(
                 ir,
                 classifiers,
@@ -1144,7 +1160,11 @@ pub(super) fn realize_super_calls(
                         ));
                     }
                 };
-                if decl_line != 0 {
+                // An accessor to a suspend member suspends with it: it takes the caller's
+                // continuation, hands it to the member and returns the member's answer as it is.
+                // Its signature is the declaration's, whatever this call substitutes into it.
+                let suspends = ir.suspend_calls.contains_key(&(raw as ExprId));
+                if decl_line != 0 && !suspends {
                     ir.mark_dispatch_line(invocation, decl_line);
                 }
                 if let Some(result) = boxed_result {
@@ -1156,7 +1176,7 @@ pub(super) fn realize_super_calls(
                 // The bridge forwards its own parameters, which are the declaration's.
                 ir.call_declared_params
                     .insert(invocation, params.clone().into_boxed_slice());
-                let body = if ret == krusty::types::Ty::Unit {
+                let body = if ret == krusty::types::Ty::Unit && !suspends {
                     let returned = ir.add_expr(IrExpr::Return(None));
                     ir.add_expr(IrExpr::Block {
                         stmts: vec![invocation, returned],
@@ -1164,6 +1184,10 @@ pub(super) fn realize_super_calls(
                     })
                 } else {
                     let returned = ir.add_expr(IrExpr::Return(Some(invocation)));
+                    // kotlinc's suspend accessor starts its line with the accessor itself.
+                    if decl_line != 0 && suspends {
+                        ir.set_statement_line(returned, decl_line);
+                    }
                     ir.add_expr(IrExpr::Block {
                         stmts: vec![returned],
                         value: None,
@@ -1184,6 +1208,10 @@ pub(super) fn realize_super_calls(
                 });
                 ir.classes[class].methods.push(function);
                 ir.synthetic_methods.insert(function);
+                if suspends {
+                    ir.suspend_funs.push(function);
+                    ir.suspend_calls.insert(invocation, ret);
+                }
                 ir.publish_generated_debug_member(
                     dispatch_owner,
                     krusty::ir::IrGeneratedFunctionPublication {
@@ -1196,6 +1224,16 @@ pub(super) fn realize_super_calls(
                 accessors.record(selected, function, invocation);
                 function
             };
+            // The call now passes the enclosing receiver ahead of the declaration's arguments, so
+            // its declared parameters are the accessor's.
+            let mut declared = ir
+                .call_declared_params
+                .remove(&(raw as ExprId))
+                .map(Vec::from)
+                .unwrap_or_default();
+            declared.insert(0, krusty::types::Ty::obj_name(dispatch_owner));
+            ir.call_declared_params
+                .insert(raw as ExprId, declared.into_boxed_slice());
             let mut bridge_call_arguments = Vec::with_capacity(args.len() + 1);
             bridge_call_arguments.push(
                 dispatch_receiver.ok_or(ModuleRealizationTarget::Classifier(dispatch_owner))?,

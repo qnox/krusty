@@ -28,7 +28,7 @@ use crate::types::{Ty, TyKind};
 
 use super::{
     applied_owner_type, applied_property_receiver, applied_property_signature, effective_function,
-    effective_property, function_call, property_call, PropertyCallShape,
+    effective_property, function_call, property_call, PropertyCallShape, PropertyDeclarations,
 };
 use crate::resolve::override_plans::realizers::{
     can_realize_interface_member, can_realize_interface_property,
@@ -38,10 +38,11 @@ use crate::resolve::override_plans::realizers::{
 /// `delegate`.
 pub(in crate::resolve) fn delegate_member_calls(
     source: &dyn SymbolSource,
-    index: &ResolvedModuleIndex,
+    declarations: &PropertyDeclarations<'_>,
     delegation: &ResolvedInterfaceDelegation,
     delegate: Ty,
 ) -> Option<Box<[ResolvedDelegateMemberCalls]>> {
+    let index = declarations.index;
     let interface = delegation.interface.get();
     // A type-parameter delegate offers its bound's members.
     let mut delegate = delegate.non_null();
@@ -72,7 +73,7 @@ pub(in crate::resolve) fn delegate_member_calls(
                         .map(ResolvedDelegateMemberCalls::Function)
                 }
                 ResolvedDelegatedMember::Property(property) => {
-                    delegate_property_calls(source, index, interface, delegate, property)
+                    delegate_property_calls(source, declarations, interface, delegate, property)
                 }
             };
             crate::trace_compiler!(
@@ -206,11 +207,12 @@ fn delegate_function_call(
 
 fn delegate_property_calls(
     source: &dyn SymbolSource,
-    index: &ResolvedModuleIndex,
+    declarations: &PropertyDeclarations<'_>,
     interface: Ty,
     delegate: Ty,
     forwarded: &ResolvedDelegatedProperty,
 ) -> Option<ResolvedDelegateMemberCalls> {
+    let index = declarations.index;
     let declaration =
         forwarded_property_declaration(source, index, interface, delegate, forwarded)?;
     let available =
@@ -223,9 +225,9 @@ fn delegate_property_calls(
                 property,
             )
     });
-    let (getter, setter) = effective_property(source, index, delegate, candidates)?;
+    let (getter, setter) = effective_property(source, declarations, delegate, candidates)?;
     let (context_parameters, property_type) =
-        applied_property_signature(source, index, delegate, getter)?;
+        applied_property_signature(source, declarations, delegate, getter)?;
     if context_parameters.len() != forwarded.context_parameters.len() {
         return None;
     }
@@ -253,13 +255,13 @@ fn delegate_property_calls(
             .into_boxed_str()
     });
     let getter_call = ResolvedDelegateCall {
-        call: property_call(index, delegate, getter, shape(false))?,
+        call: property_call(declarations, delegate, getter, shape(false))?,
         result_check,
     };
     let setter_call = match (&forwarded.setter, setter) {
         (None, _) => None,
         (Some(_), Some(setter)) => Some(ResolvedDelegateCall {
-            call: property_call(index, delegate, setter, shape(true))?,
+            call: property_call(declarations, delegate, setter, shape(true))?,
             result_check: None,
         }),
         (Some(_), None) => return None,
@@ -494,7 +496,7 @@ mod tests {
         };
         let calls = delegate_member_calls(
             &without_public_accessor,
-            &index,
+            &PropertyDeclarations::published(&index),
             &delegation,
             Ty::obj_name(delegate),
         )
@@ -519,7 +521,7 @@ mod tests {
         };
         let calls = delegate_member_calls(
             &with_public_accessor,
-            &index,
+            &PropertyDeclarations::published(&index),
             &delegation,
             Ty::obj_name(delegate),
         )
@@ -590,8 +592,13 @@ class Derived(val d: Impl) : Base by d
             .first()
             .expect("Derived interface delegation");
         let module_source = crate::fir::StreamedModuleSymbols::for_file(index, 0);
-        let calls = delegate_member_calls(&module_source, index, delegation, Ty::obj("Impl"))
-            .expect("delegate member calls");
+        let calls = delegate_member_calls(
+            &module_source,
+            &PropertyDeclarations::published(index),
+            delegation,
+            Ty::obj("Impl"),
+        )
+        .expect("delegate member calls");
         assert_eq!(delegation.members.len(), 4);
         assert_eq!(calls.len(), 4);
 

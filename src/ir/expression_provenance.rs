@@ -58,8 +58,14 @@ pub enum IrWhenOrigin {
     /// A source `when`.
     When,
     /// A null-guarded selector (`receiver?.selector`) that proves `guarded_local` non-null along
-    /// its selector branch.
-    SafeCallGuard { guarded_local: u32 },
+    /// its selector branch. `chain_line` is the line an elvis chain starts on when the guard is the
+    /// chain's last link, a safe call selecting a value that is never null that the chain's elvis
+    /// folded into it (`0` otherwise).
+    SafeCallGuard { guarded_local: u32, chain_line: u32 },
+    /// A safe call's guard that a primitive equality was folded into: the null branch answers
+    /// `false` where the safe call's own `null` (`null_arm`, which carries its source position)
+    /// stood.
+    SafeCallEquality { null_arm: u32 },
     /// A branch the compiler builds for another construct, which names no source form.
     Synthesized,
 }
@@ -69,6 +75,40 @@ pub enum IrWhenOrigin {
 pub enum IrShortCircuitKind {
     And,
     Or,
+}
+
+impl super::IrFile {
+    /// The two operands of a source `&&`/`||` and which it is, read from the generic `when` the
+    /// lowering made of it. A target that branches on a condition tests the operands one after the
+    /// other instead of materializing the Boolean the `when` produces. The shape is an IR
+    /// invariant: two ordered branches, the second the `else`, and a constant that stands for the
+    /// operator's short-circuit result (`false` for `&&`, `true` for `||`) as the other result.
+    pub fn short_circuit_operands(
+        &self,
+        expression: super::ExprId,
+    ) -> Option<(super::ExprId, super::ExprId, IrShortCircuitKind)> {
+        let kind = *self.short_circuits.get(&expression)?;
+        let super::IrExpr::When { branches, .. } = self.expr(expression) else {
+            panic!("short-circuit provenance must identify an IrExpr::When");
+        };
+        let [(Some(first), first_result), (None, else_result)] = branches.as_slice() else {
+            panic!("short-circuit provenance must retain two ordered branches");
+        };
+        let (second, sentinel, expected_sentinel) = match kind {
+            IrShortCircuitKind::And => (*first_result, *else_result, false),
+            IrShortCircuitKind::Or => (*else_result, *first_result, true),
+        };
+        let constant = match self.expr(sentinel) {
+            super::IrExpr::Const(super::IrConst::Boolean(value)) => Some(*value),
+            _ => None,
+        };
+        assert_eq!(
+            constant,
+            Some(expected_sentinel),
+            "short-circuit sentinel must agree with its recorded operator"
+        );
+        Some((*first, second, kind))
+    }
 }
 
 /// A source operator, conversion, indexing or member call the frontend selected as a builtin

@@ -17,6 +17,9 @@ pub(super) struct PostponedDiagnostics {
     entries: Vec<(ExprId, Vec<Diagnostic>)>,
     captured: crate::fx_hash::HashSet<ExprId>,
     open_types: Vec<(ExprId, OpenPostponedType)>,
+    /// Calls seen with a receiver still typed by a builder variable. A later recheck reads the
+    /// variable's solution, but kotlinc completes such a call with the builder, not on its own.
+    pub(super) builder_receiver_calls: std::cell::RefCell<crate::fx_hash::HashSet<ExprId>>,
 }
 
 impl PostponedDiagnostics {
@@ -119,6 +122,24 @@ impl PostponedDiagnostics {
         self.captured.remove(&key);
     }
 
+    /// `lambda` is about to be checked again from closed inputs: drop its verdict and every one
+    /// inside `span`. A probe of an expression nested in it is captured under that expression.
+    pub(super) fn supersede(&mut self, lambda: ExprId, file: u32, span: Span) {
+        self.discard(lambda);
+        let captured = &mut self.captured;
+        self.entries.retain(|(key, diagnostics)| {
+            let nested = diagnostics.iter().all(|diagnostic| {
+                diagnostic.file == file
+                    && diagnostic.span.lo >= span.lo
+                    && diagnostic.span.hi <= span.hi
+            });
+            if nested {
+                captured.remove(key);
+            }
+            !nested
+        });
+    }
+
     pub(super) fn contains(&self, sink: &DiagSink, file: u32, span: Span, message: &str) -> bool {
         sink.diags
             .iter()
@@ -144,5 +165,13 @@ impl PostponedDiagnostics {
         for (_, diagnostics) in self.entries.drain(..) {
             sink.diags.extend(diagnostics);
         }
+    }
+}
+
+impl super::Checker<'_> {
+    pub(super) fn supersede_probe_verdicts(&mut self, lambda: ExprId) {
+        let span = self.span(lambda);
+        self.postponed_diagnostics
+            .supersede(lambda, self.file_index, span);
     }
 }

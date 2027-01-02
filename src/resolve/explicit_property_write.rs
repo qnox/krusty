@@ -176,7 +176,7 @@ impl Checker<'_> {
         );
         let vt = match selection.expected_value_ty() {
             Some(expected) => {
-                let nominal = self.expr_expected(scope, value, expected);
+                let nominal = self.expr_declared(scope, value, expected);
                 self.recorded_expression_type_for_expected(scope, value, nominal, expected)
             }
             None => self.expr(scope, value),
@@ -367,6 +367,52 @@ impl Checker<'_> {
         }
     }
 
+    /// A write is governed by the setter, not merely by the visibility of the readable property.
+    /// Every implicit-dispatch origin resolves that semantic fact here; lowering receives only an
+    /// already-authorized accessor plan.
+    pub(super) fn check_member_extension_setter_access(
+        &mut self,
+        name: &str,
+        property: &MemberExtensionProperty,
+        span: Span,
+    ) {
+        let visibility = property.setter_visibility.unwrap_or(property.visibility);
+        if visibility == Visibility::Public {
+            return;
+        }
+        let identity = property
+            .setter
+            .as_ref()
+            .and_then(|setter| setter.external_identity)
+            .or_else(|| {
+                property
+                    .getter
+                    .as_ref()
+                    .and_then(|getter| getter.external_identity)
+            });
+        self.reject_callable_if_inaccessible(visibility, name, property.owner, identity, span);
+    }
+
+    /// The implicit receivers that supply `context_args`.
+    pub(super) fn context_implicit_receivers(
+        &self,
+        scope: &CheckerScope<'_>,
+        context_args: &[ResolvedContextArgument],
+    ) -> Vec<ImplicitReceiver> {
+        let receivers = self.implicit_receivers(scope);
+        context_args
+            .iter()
+            .filter_map(|source| {
+                let ResolvedContextArgument::ImplicitReceiver(selected) = source else {
+                    return None;
+                };
+                receivers.iter().copied().find(|receiver| {
+                    receiver.ty == selected.ty && receiver.current == selected.current
+                })
+            })
+            .collect()
+    }
+
     fn write_member_extension_property(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -374,40 +420,20 @@ impl Checker<'_> {
         property: MemberExtensionProperty,
     ) {
         let target_span = self.assignment_target_span(site.stmt);
-        // A write is governed by the setter, not merely by the visibility of the readable
-        // property. Resolve that semantic fact here for every implicit-dispatch origin; lowering
-        // receives only an already-authorized accessor plan.
-        let write_visibility = property.setter_visibility.unwrap_or(property.visibility);
-        if write_visibility != Visibility::Public {
-            self.reject_callable_if_inaccessible(
-                write_visibility,
-                site.name,
-                property.owner,
-                property
-                    .setter
-                    .as_ref()
-                    .and_then(|setter| setter.external_identity)
-                    .or_else(|| {
-                        property
-                            .getter
-                            .as_ref()
-                            .and_then(|getter| getter.external_identity)
-                    }),
-                target_span,
-            );
+        self.check_member_extension_setter_access(site.name, &property, target_span);
+        if let Some(actual) = property.postponed_receiver {
+            let span = self.span(site.receiver);
+            self.constrain_postponed_receiver(property.declared_receiver, actual, span);
+        }
+        if let Some(actual) = property.postponed_receiver {
+            let span = self.span(site.receiver);
+            self.constrain_postponed_receiver(property.declared_receiver, actual, span);
         }
         self.mark_extension_receiver_stmt_used(site.stmt, property.dispatch_receiver);
-        for source in &property.context_args {
-            let ResolvedContextArgument::ImplicitReceiver(selected) = source else {
-                continue;
-            };
-            if let Some(receiver) = self
-                .implicit_receivers(scope)
-                .into_iter()
-                .find(|receiver| receiver.ty == selected.ty && receiver.current == selected.current)
-            {
-                self.mark_extension_receiver_stmt_used(site.stmt, receiver);
-            }
+        let declared = property.declared_receiver;
+        self.narrow_extension_write_receiver(site.stmt, Some(declared), declared);
+        for receiver in self.context_implicit_receivers(scope, &property.context_args) {
+            self.mark_extension_receiver_stmt_used(site.stmt, receiver);
         }
         if !property.is_var {
             self.report_val_reassignment(target_span);
@@ -454,6 +480,7 @@ impl Checker<'_> {
         if property.setter.is_none() {
             self.report_val_reassignment(target_span);
         }
+        self.narrow_extension_property_write_receiver(site.stmt, &property);
         self.expect_assignable(
             property.ty,
             site.value_ty,

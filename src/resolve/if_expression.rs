@@ -185,6 +185,13 @@ impl Checker<'_> {
                         },
                         e,
                     );
+                    let result = conditional_branch::declared_conditional_result(
+                        self,
+                        e,
+                        fixed,
+                        result,
+                        conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+                    );
                     self.record_flexible_join(e, [then_branch, eb], result, false);
                     self.record_conditional_flow_type(e, [(then_branch, tt), (eb, et)]);
                     let result = self.complete_conditional_branches(
@@ -236,6 +243,7 @@ impl Checker<'_> {
         };
         if let Some(else_branch) = else_branch {
             self.publish_conditional_intersection(
+                scope,
                 e,
                 [
                     (then_branch, self.expr_types[then_branch.0 as usize]),

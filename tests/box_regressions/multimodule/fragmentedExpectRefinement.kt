@@ -1,39 +1,41 @@
 // LANGUAGE: +MultiPlatformProjects +ExpectRefinement
 // WITH_STDLIB
+// An `expect` class of the common fragment is refined with one more member in an intermediate
+// fragment; each fragment's code calls the members it can see, and the platform supplies both.
 // MODULE: common
 // FILE: Common.kt
-package refinement
+package badges
 
-expect class Foo {
-    fun foo(): String
+expect class Badge {
+    fun initial(): String
 }
 
-fun common(foo: Foo): String {
-    return foo.foo()
-}
+fun fromCommon(badge: Badge): String = badge.initial()
 
 // MODULE: intermediate()()(common)
 // FILE: Intermediate.kt
-package refinement
+package badges
 
 @OptIn(kotlin.ExperimentalMultiplatform::class)
 @kotlin.experimental.ExpectRefinement
-expect class Foo {
-    fun foo(): String
-    fun bar(): String
+expect class Badge {
+    fun initial(): String
+    fun rest(): String
 }
 
-fun intermediate(foo: Foo): String {
-    return foo.bar()
-}
+fun fromIntermediate(badge: Badge): String = badge.initial() + badge.rest()
 
 // MODULE: platform()()(intermediate)
 // FILE: Platform.kt
-package refinement
+package badges
 
-actual class Foo {
-    actual fun foo(): String = "O"
-    actual fun bar(): String = "K"
+actual class Badge {
+    actual fun initial(): String = "O"
+    actual fun rest(): String = "K"
 }
 
-fun box(): String = common(Foo()) + intermediate(Foo())
+fun box(): String {
+    val badge = Badge()
+    if (fromCommon(badge) != "O") return "Fail common: ${fromCommon(badge)}"
+    return fromIntermediate(badge)
+}

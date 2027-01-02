@@ -71,7 +71,7 @@ impl Parser<'_> {
         let ty = if self.eat(TokenKind::Colon) {
             // `… (':' NL* type)?` — the type may start on the next line, which is where a formatter
             // puts a long generic one. An explicit `;` still ends the declaration.
-            Some(self.parse_type())
+            Some(self.parse_declared_type())
         } else {
             None
         };
@@ -110,6 +110,8 @@ impl Parser<'_> {
         let mut getter_span: Option<Span> = None;
         let mut getter_declaration_start = 0;
         let mut getter_inline = false;
+        let mut getter_visibility = None;
+        let mut getter_visibility_span = None;
         let mut getter_ty: Option<TypeRef> = None;
         let mut getter_annotations = Vec::new();
         let mut setter: Option<PropAccessor> = None;
@@ -179,7 +181,7 @@ impl Parser<'_> {
                 );
                 self.bump();
                 let field_ty = if self.eat(TokenKind::Colon) {
-                    Some(self.parse_type())
+                    Some(self.parse_declared_type())
                 } else {
                     None
                 };
@@ -244,7 +246,9 @@ impl Parser<'_> {
                     accessor_keyword.lo,
                     self.t[self.i.saturating_sub(1)].span.hi,
                 ));
-                getter_ty = self.eat(TokenKind::Colon).then(|| self.parse_type());
+                getter_ty = self
+                    .eat(TokenKind::Colon)
+                    .then(|| self.parse_declared_type());
                 if self.at(TokenKind::Eq) || self.at(TokenKind::LBrace) {
                     getter = Some(self.parse_accessor_body());
                 } else if had_parens {
@@ -255,7 +259,8 @@ impl Parser<'_> {
                         "expected '=' or '{' for a property getter".to_string(),
                     );
                 }
-                let _ = visibility; // getter visibility not modeled (rare); ignored
+                getter_visibility = visibility;
+                getter_visibility_span = visibility_span;
             } else {
                 // setter: optional `(param)` then optional body; `private set` has neither.
                 let (param, param_annotations) = self.parse_setter_param();
@@ -334,6 +339,8 @@ impl Parser<'_> {
             getter_declared,
             getter_span,
             getter_declaration_start,
+            getter_visibility,
+            getter_visibility_span,
             getter_inline,
             getter_ty,
             getter_annotations,

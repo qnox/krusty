@@ -79,8 +79,10 @@ fn validate_intrinsic(operation: &IrIntrinsic) -> Result<(), UndeterminedIrType>
         | IrIntrinsic::Ieee754Equals { operand } => reject("intrinsic operand", *operand),
         IrIntrinsic::UnsignedToString { source } => reject("intrinsic source", *source),
         IrIntrinsic::PrimitiveArrayNew { element } => reject("intrinsic array element", *element),
-        IrIntrinsic::EnumValueOf { classifier } => reject("enum valueOf classifier", *classifier),
-        IrIntrinsic::EnumValues { classifier } => reject("enum values classifier", *classifier),
+        IrIntrinsic::EnumValueOf { classifier, .. } => {
+            reject("enum valueOf classifier", *classifier)
+        }
+        IrIntrinsic::EnumValues { classifier, .. } => reject("enum values classifier", *classifier),
         IrIntrinsic::EnumEntries { classifier } => reject("enum entries classifier", *classifier),
         IrIntrinsic::TypeOf { ty } => reject("typeOf type argument", *ty),
         IrIntrinsic::GeneratedPropertyEquals { ty }
@@ -88,7 +90,7 @@ fn validate_intrinsic(operation: &IrIntrinsic) -> Result<(), UndeterminedIrType>
         | IrIntrinsic::GeneratedPropertyArrayToString { ty } => reject("intrinsic property", *ty),
         IrIntrinsic::Assert { .. }
         | IrIntrinsic::ArrayGet { .. }
-        | IrIntrinsic::ArraySet
+        | IrIntrinsic::ArraySet { .. }
         | IrIntrinsic::ArraySize
         | IrIntrinsic::StringGet
         | IrIntrinsic::StringLength
@@ -247,6 +249,13 @@ fn validate_checked_operation(operation: &IrCheckedOperation) -> Result<(), Unde
         } => {
             reject_all("foreign struct call parameter", parameters.iter().copied())?;
             reject("foreign struct call result", *result)?;
+            Ok(())
+        }
+        IrCheckedOperation::IndirectCCall {
+            parameters, result, ..
+        } => {
+            reject_all("indirect C call parameter", parameters.iter().copied())?;
+            reject("indirect C call result", *result)?;
             Ok(())
         }
         IrCheckedOperation::ExternalPropertyRead {
@@ -456,6 +465,7 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         | IrExpr::EnumSwitchKey { .. }
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::ReifiedTypeOp { .. }
+        | IrExpr::LocalClassDeclaration(_)
         | IrExpr::UnitInstance
         | IrExpr::NoResult
         | IrExpr::CurrentContinuation

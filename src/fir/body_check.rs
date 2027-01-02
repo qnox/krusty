@@ -83,6 +83,7 @@ mod receiver_provenance;
 #[cfg(test)]
 mod receiver_tests;
 mod redeclared_members;
+mod reference_name_reads;
 #[cfg(test)]
 mod reference_tests;
 mod references;
@@ -95,7 +96,7 @@ pub(crate) use string_plus::{is_string_plus_call, is_string_plus_extension_calla
 #[cfg(test)]
 mod sub_int_comparison_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 mod try_expressions;
 mod type_materialization;
 #[cfg(test)]
@@ -621,7 +622,7 @@ struct BodyFirChecker<'a> {
     outer_lambda_return_depths: HashMap<ExprId, u32>,
     /// Distance to the nearest named/anonymous function body. A bare return inside nested inline
     /// lambdas targets that function; entering a local function resets the distance to zero.
-    function_return_depth: u32,
+    function_return: returns::FunctionReturn,
     loops: Vec<(Option<String>, u32, ControlTargetId)>,
     local_callable_scopes: Vec<HashMap<StmtId, LocalCallableId>>,
     /// Temporary AST-expression replacements used while publishing evaluation-order-sensitive
@@ -956,7 +957,7 @@ impl BodyFirChecker<'_> {
             return_target,
             lambda_return_source: None,
             outer_lambda_return_depths: HashMap::default(),
-            function_return_depth: 0,
+            function_return: Default::default(),
             loops: Vec::new(),
             local_callable_scopes: vec![HashMap::default()],
             expression_substitutions: HashMap::default(),
@@ -1238,9 +1239,6 @@ impl BodyFirChecker<'_> {
                 Some(ExprLowering::AssociatedPropertyRead { .. }) => {
                     Some(self.info.semantic_ty(expression))
                 }
-                Some(ExprLowering::EnumEntryPropertyRead { .. }) => {
-                    Some(self.info.semantic_ty(expression))
-                }
                 Some(
                     ExprLowering::ConstructorCaptures(_)
                     | ExprLowering::BuiltinUnaryCall { .. }
@@ -1249,7 +1247,6 @@ impl BodyFirChecker<'_> {
                     | ExprLowering::ExtensionFunctionBinding { .. }
                     | ExprLowering::PluginExpression(_)
                     | ExprLowering::ClassStorageRead(_)
-                    | ExprLowering::EnumEntryStorageRead { .. }
                     | ExprLowering::BackingFieldRead { .. }
                     | ExprLowering::ImplicitPropertyIncDec(_)
                     | ExprLowering::LateinitInitialized { .. }
@@ -1398,6 +1395,7 @@ impl BodyFirChecker<'_> {
                 }
                 Expr::Name(name) => {
                     if name == "this"
+                        && !self.file.is_escaped_name_expr(expression)
                         && !matches!(
                             self.info.expr_lowers.get(&expression),
                             Some(ExprLowering::SingletonValue(_))
@@ -1819,7 +1817,7 @@ impl BodyFirChecker<'_> {
                 }
                 Expr::SafeIndex {
                     receiver, element, ..
-                } => self.safe_index_read(expression, *receiver, *element)?,
+                } => self.safe_index_read(*receiver, *element)?,
                 Expr::SafeIndexIncDec { .. } => self.safe_index_inc_dec_expr(expression)?,
                 Expr::Index { array, indices } => {
                     // The checker selected the `get` operator for every subscript read, an
@@ -2471,20 +2469,15 @@ impl BodyFirChecker<'_> {
                             )?
                         }
                     }
-                } else if let Some(StmtLowering::DeferredPropertyWrite {
-                    enum_entry_property,
-                    ..
-                }) = self.info.stmt_lowers.get(&statement)
-                {
+                } else if matches!(
+                    self.info.stmt_lowers.get(&statement),
+                    Some(StmtLowering::DeferredPropertyWrite { .. })
+                ) {
                     // A deferred `val` assigned from an `init` block or a constructor body. The
                     // checker already committed the owner and type; the write is a direct backing
                     // field store, exactly as an initializer would have been.
                     let span = self.file.stmt_spans.get(statement.0 as usize).copied();
-                    let target = match enum_entry_property {
-                        Some(selected) => self.selected_enum_entry_property(*selected),
-                        None => self.classifier_property_named(name),
-                    }
-                    .ok_or_else(|| {
+                    let target = self.classifier_property_named(name).ok_or_else(|| {
                         self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget)
                     })?;
                     // The resolver selects no receiver for this write: it runs in the owner's own
@@ -2493,30 +2486,7 @@ impl BodyFirChecker<'_> {
                     // boundary that could name the object value instead.
                     let dispatch_receiver =
                         self.backing_field_dispatch_receiver(target, origin, span, None)?;
-                    let missing_target =
-                        || self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget);
-                    let header = self.index.property(target).ok_or_else(missing_target)?;
-                    if enum_entry_property.is_some() && header.mutable {
-                        let value_target = self
-                            .index
-                            .signature(header.declaration)
-                            .map(|signature| signature.result)
-                            .ok_or_else(missing_target)?;
-                        let (checked_value, conversion) =
-                            self.checked_assigned_value(*value, value_target, origin)?;
-                        FirExprKind::PropertyWrite {
-                            target: FirPropertyTarget::of_module(target),
-                            dispatch_receiver,
-                            extension_receiver: None,
-                            context_arguments: Box::new([]),
-                            value: checked_value,
-                            conversion,
-                            substitutions: Box::new([]),
-                            delegated_forwarder: None,
-                        }
-                    } else {
-                        self.backing_field_write_kind(target, dispatch_receiver, *value, origin)?
-                    }
+                    self.backing_field_write_kind(target, dispatch_receiver, *value, origin)?
                 } else if let Some(property) =
                     self.source_property_write(statement, None, *value)?
                 {
