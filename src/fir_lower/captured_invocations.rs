@@ -52,3 +52,13 @@ pub(super) fn mark(ir: &mut IrFile, roots: &[ExprId], captured: HashSet<u32>) {
         }
     }
 }
+
+/// Drop captured-invocation marks on a suspend functional-interface lambda, whose method is never
+/// inlined.
+pub(super) fn unmark_suspend_lambda(ir: &mut IrFile, expression: ExprId) {
+    if let IrExpr::Lambda { impl_fn, .. } = ir.exprs[expression as usize] {
+        if let Some(body) = ir.functions[impl_fn as usize].body {
+            ir.unmark_captured_invocations(body);
+        }
+    }
+}
