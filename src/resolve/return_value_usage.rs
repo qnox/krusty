@@ -249,7 +249,8 @@ impl Checker<'_> {
     }
 
     /// Whether `expression` is a value of the lambda being checked whose result type is still
-    /// being inferred: a terminal value of its body or the operand of a return to it.
+    /// being inferred: its body (including a block-trailing conditional), a terminal value of its
+    /// body, or the operand of a return to it.
     pub(super) fn is_inferred_lambda_result(&self, expression: ExprId) -> bool {
         let Some((lambda, body, constraint)) = self.lambda_returns.active_result() else {
             return false;
@@ -257,7 +258,22 @@ impl Checker<'_> {
         if matches!(constraint, LambdaResultConstraint::Fixed(_)) {
             return false;
         }
-        if self.lambda_returns.is_result_value(expression) {
+        let mut value = expression;
+        for frame in self
+            .conditional_flow
+            .expectation_frames
+            .iter()
+            .rev()
+            .skip(1)
+        {
+            let parent = frame.expression();
+            if !matches!(self.file.expr(parent), Expr::Block { trailing, .. } if *trailing == Some(value))
+            {
+                break;
+            }
+            value = parent;
+        }
+        if self.lambda_returns.is_result_value(value) {
             return true;
         }
         let mut values = Vec::new();
