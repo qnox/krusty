@@ -51,8 +51,6 @@ fn unavailable_dispatch_receiver(
     scope: &CheckerScope<'_>,
 ) -> Option<(usize, usize)> {
     if checker.this_unavailable.is_none()
-        || checker.static_companion_this.is_some()
-        || checker.static_singleton_this.is_some()
         || !checker.this_labels.iter().any(|(_, _, class, _)| *class)
     {
         return None;
