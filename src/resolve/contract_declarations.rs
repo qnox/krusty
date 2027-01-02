@@ -18,7 +18,7 @@ use crate::types::{Ty, TypeName};
 /// The declaration whose block body begins with a statement.
 enum BodyOwner<'a> {
     /// A function that may declare a contract; its description is checked against it.
-    Function(&'a FunDecl),
+    Function(&'a FunDecl, Option<&'a str>),
     /// A property accessor or a secondary constructor: a contract is allowed and not checked here.
     Accessor,
     OpenOrOverride,
@@ -63,7 +63,9 @@ impl Checker<'_> {
                 "contracts are not allowed for open or override functions.",
             ),
             Some(BodyOwner::Accessor) => {}
-            Some(BodyOwner::Function(function)) => self.check_contract_description(function, call),
+            Some(BodyOwner::Function(function, class)) => {
+                self.check_contract_description(function, class, call)
+            }
         }
     }
 
@@ -77,7 +79,12 @@ impl Checker<'_> {
 
     /// Report kotlinc's "error in contract description" findings for the description of `call`,
     /// decoded from the declarations its checked calls selected.
-    fn check_contract_description(&mut self, function: &FunDecl, call: ExprId) {
+    fn check_contract_description(
+        &mut self,
+        function: &FunDecl,
+        class: Option<&str>,
+        call: ExprId,
+    ) {
         let Some(description) = Description::read(self.file, call) else {
             return;
         };
@@ -90,6 +97,7 @@ impl Checker<'_> {
                 params: &params,
                 name: &function.name,
                 has_receiver: function.receiver.is_some(),
+                dispatch_class: class,
             },
             &mut CheckedDescriptionBinder {
                 checker: self,
@@ -140,7 +148,7 @@ fn first_statement_owner(file: &File, statement: BlockElement) -> Option<BodyOwn
     for declaration in &file.decl_arena {
         match declaration {
             Decl::Fun(function) if starts(&function.body) => {
-                return Some(BodyOwner::Function(function));
+                return Some(BodyOwner::Function(function, None));
             }
             Decl::Fun(_) => {}
             Decl::Class(class) => {
@@ -156,7 +164,7 @@ fn first_statement_owner(file: &File, statement: BlockElement) -> Option<BodyOwn
                     return Some(if open {
                         BodyOwner::OpenOrOverride
                     } else {
-                        BodyOwner::Function(method)
+                        BodyOwner::Function(method, Some(class.name.as_str()))
                     });
                 }
                 if class

@@ -9,7 +9,7 @@
 //!
 //! A `Unit` frame has no result slot. Its labeled return is still a `break` of that frame, and the
 //! break uses the frame's own loop exit. That exit is bound after the lambda's closing-brace `nop`.
-//! Only the frame's synthetic trailing `break` keeps the fallthrough that enters the `nop`. A nested
+//! The frame's synthetic trailing `break` is no jump: the body falls into the `nop`. A nested
 //! lambda does not lend its exit to an outer return. A lambda body placed into its caller's code
 //! (a coroutine's splice) has no method return to land after, so its frame exit stays in the body.
 
@@ -24,9 +24,7 @@ pub(super) struct InlineReturnState {
     /// last. Each names the frames it owns.
     braces: Vec<UnitLambdaBrace>,
     /// Trailing synthetic breaks of `Unit` frames whose bodies are being emitted, innermost last.
-    /// The label is the fallthrough into that frame's closing brace, when the loop exit itself is
-    /// bound after the brace.
-    trailing: Vec<TrailingUnitReturn>,
+    trailing: Vec<ExprId>,
     /// Lambda bodies being emitted, innermost last: whether each is a lambda method's body, which
     /// ends with the method's return, or a body placed into its caller's code, which ends with the
     /// value it leaves for the caller.
@@ -54,12 +52,6 @@ struct UnitLambdaBrace {
     /// The loop exit is the instruction after this lambda method's own return. The return is what
     /// the inliner turns into the closing-brace `nop`, so the exit cannot be bound in the body.
     after_return: bool,
-}
-
-struct TrailingUnitReturn {
-    frame: String,
-    trailing: ExprId,
-    fallthrough: Option<Label>,
 }
 
 impl InlineReturnState {
@@ -147,33 +139,6 @@ impl InlineReturnState {
             .iter()
             .rev()
             .any(|brace| brace.frames.iter().any(|candidate| candidate == frame))
-    }
-
-    fn enter_trailing(&mut self, frame: String, trailing: ExprId, fallthrough: Option<Label>) {
-        self.trailing.push(TrailingUnitReturn {
-            frame,
-            trailing,
-            fallthrough,
-        });
-    }
-
-    fn leave_trailing(&mut self) {
-        self.trailing
-            .pop()
-            .expect("a unit inline-return frame was entered");
-    }
-
-    /// The fallthrough into `frame`'s closing brace when `transfer` is that frame's trailing break.
-    fn fallthrough_for(&self, frame: &str, transfer: ExprId) -> Option<(ExprId, Label)> {
-        let trailing = self
-            .trailing
-            .iter()
-            .rev()
-            .find(|candidate| candidate.frame == frame)?;
-        if trailing.trailing != transfer {
-            return None;
-        }
-        trailing.fallthrough.map(|label| (trailing.trailing, label))
     }
 }
 
@@ -291,36 +256,24 @@ impl Emitter<'_> {
         landed
     }
 
-    pub(super) fn enter_unit_return_frame(
-        &mut self,
-        frame: String,
-        trailing: ExprId,
-        fallthrough: Option<Label>,
-    ) {
-        self.inline_returns
-            .enter_trailing(frame, trailing, fallthrough);
+    pub(super) fn enter_unit_return_frame(&mut self, trailing: ExprId) {
+        self.inline_returns.trailing.push(trailing);
     }
 
     pub(super) fn leave_unit_return_frame(&mut self) {
-        self.inline_returns.leave_trailing();
+        self.inline_returns
+            .trailing
+            .pop()
+            .expect("a unit inline-return frame was entered");
     }
 
     pub(super) fn has_open_unit_lambda_brace(&self, frame: &str) -> bool {
         self.inline_returns.owns_frame(frame)
     }
 
-    /// Where the synthetic trailing `break` of `frame` enters its closing brace.
-    ///
-    /// An earlier `break` of that frame is the labeled return. It keeps the loop exit resolved for
-    /// the frame, which is bound after the brace.
-    pub(super) fn unit_return_fallthrough(&self, transfer: ExprId, frame: &str) -> Option<Label> {
-        let (trailing, fallthrough) = self.inline_returns.fallthrough_for(frame, transfer)?;
-        match self.ir.expr(trailing) {
-            IrExpr::Break {
-                label: Some(found), ..
-            } if found == frame => Some(fallthrough),
-            _ => None,
-        }
+    /// Whether `transfer` is the synthetic trailing `break` of a `Unit` frame being emitted.
+    pub(super) fn is_trailing_unit_return(&self, transfer: ExprId) -> bool {
+        self.inline_returns.trailing.contains(&transfer)
     }
 
     /// Claim a deferred result slot after the expression producing its first value has closed its

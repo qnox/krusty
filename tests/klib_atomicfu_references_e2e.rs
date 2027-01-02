@@ -31,6 +31,8 @@ const TEMPLATE_CONSTANTS: &str =
     include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt");
 const LATEINIT_LOCAL: &str =
     include_str!("box_regressions/multimodule/DependencyBodyDeclaresALateinitLocal.kt");
+const DELEGATING_OBJECT_LITERAL: &str =
+    include_str!("box_regressions/multimodule/DependencyObjectLiteralDelegatesAnInterface.kt");
 const DEFAULT_LAMBDA_TWICE: &str =
     include_str!("box_regressions/multimodule/DependencyBodyExpandsADefaultLambdaTwice.kt");
 const INIT_BLOCK: &str =
@@ -220,6 +222,11 @@ fn a_dependency_returns_a_set_of_an_anonymous_object_as_its_supertype() {
 #[test]
 fn a_dependency_body_declares_a_lateinit_local() {
     atomicfu_consumer_runs(LATEINIT_LOCAL, &[]);
+}
+
+#[test]
+fn a_dependency_object_literal_delegates_an_interface() {
+    atomicfu_consumer_runs(DELEGATING_OBJECT_LITERAL, &[]);
 }
 
 #[test]

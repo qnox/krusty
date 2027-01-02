@@ -27,6 +27,32 @@ struct ClassInitializer {
     flag: u32,
 }
 
+/// What a throwing initialization leaves behind. One that leaves nothing runs unguarded, so its
+/// exception propagates and every state it wrote stays.
+#[derive(Clone, Copy, Default)]
+pub(super) struct FailedInitialization {
+    /// The global set to `STATICS_FAILED`. The exception then leaves as the cause of an
+    /// `ExceptionInInitializerError`; without the global it leaves as it is.
+    pub(super) remembered_in: Option<u32>,
+    /// The global of an object's published instance, cleared.
+    pub(super) unpublished: Option<u32>,
+    /// The global that says an object's construction started, cleared.
+    pub(super) restarted: Option<u32>,
+}
+
+impl FailedInitialization {
+    fn remembered_in(flag: Option<u32>) -> Self {
+        Self {
+            remembered_in: flag,
+            ..Self::default()
+        }
+    }
+
+    fn leaves_nothing(&self) -> bool {
+        self.remembered_in.is_none() && self.unpublished.is_none() && self.restarted.is_none()
+    }
+}
+
 /// When a file's top-level initializers run.
 #[derive(Clone, Copy)]
 pub(in crate::codegen) enum FileInitialization {
@@ -251,7 +277,7 @@ impl ClassInitializers {
             let eager = !self.files.as_ref().is_some_and(|files| files.lazy);
             let failure_flag = (eager && remembers_initialization_failure(body.ir))
                 .then(|| body.module.global(ValType::I32));
-            body.guard_initialization(failure_flag, None, |body| {
+            body.guard_initialization(FailedInitialization::remembered_in(failure_flag), |body| {
                 for (property, global) in file_statics() {
                     if let Some(init) = property.init {
                         body.value(init, property.ty)?;
@@ -299,7 +325,7 @@ impl ClassInitializers {
             .i32_const(STATICS_STARTED)
             .global_set(flag);
         if let Some(initializer) = initializer {
-            body.guard_initialization(failure_flag, None, |body| {
+            body.guard_initialization(FailedInitialization::remembered_in(failure_flag), |body| {
                 body.code.call(initializer);
                 Ok(())
             })?;
@@ -353,7 +379,10 @@ impl ClassInitializers {
                 body.code.end();
                 body.code.i32_const(STATICS_STARTED);
                 body.code.global_set(initializer.flag);
-                body.guard_class_initialization(Some(group.class), None, |body| {
+                let failure = FailedInitialization::remembered_in(
+                    body.class_initialization_failure_flag(group.class),
+                );
+                body.guard_initialization(failure, |body| {
                     for &index in statics.iter() {
                         let property = &ir.statics[index as usize];
                         if let Some(init) = property.init {
@@ -389,7 +418,7 @@ impl ClassInitializers {
 }
 
 impl Body<'_> {
-    fn class_initialization_failure_flag(&self, class: ClassId) -> Option<u32> {
+    pub(super) fn class_initialization_failure_flag(&self, class: ClassId) -> Option<u32> {
         self.class_initializers
             .classes
             .get(&class)
@@ -404,6 +433,15 @@ impl Body<'_> {
         let Some(flag) = self.class_initialization_failure_flag(class) else {
             return Ok(());
         };
+        self.check_failed_class_initialization_in(flag, class)
+    }
+
+    /// Throw when `flag` remembers that initializing `class` failed.
+    pub(super) fn check_failed_class_initialization_in(
+        &mut self,
+        flag: u32,
+        class: ClassId,
+    ) -> Result<(), Unsupported> {
         let owner = self.ir.classes[class as usize].fq_name().replace('/', ".");
         self.check_failed_initialization(flag, &format!("Could not initialize class {owner}"))
     }
@@ -419,25 +457,15 @@ impl Body<'_> {
         Ok(())
     }
 
-    pub(super) fn guard_class_initialization(
+    /// Run `initialize`, leaving `failure` behind when it throws.
+    pub(super) fn guard_initialization(
         &mut self,
-        class: Option<ClassId>,
-        singleton: Option<u32>,
+        failure: FailedInitialization,
         initialize: impl FnOnce(&mut Self) -> Result<(), Unsupported>,
     ) -> Result<(), Unsupported> {
-        let flag = class.and_then(|owner| self.class_initialization_failure_flag(owner));
-        self.guard_initialization(flag, singleton, initialize)
-    }
-
-    fn guard_initialization(
-        &mut self,
-        flag: Option<u32>,
-        singleton: Option<u32>,
-        initialize: impl FnOnce(&mut Self) -> Result<(), Unsupported>,
-    ) -> Result<(), Unsupported> {
-        let Some(flag) = flag else {
+        if failure.leaves_nothing() {
             return initialize(self);
-        };
+        }
         self.code.block(BlockType::Empty);
         let done = self.open();
         self.code.block(BlockType::Value(REFERENCE));
@@ -455,14 +483,21 @@ impl Body<'_> {
         self.close();
 
         let caught = self.local(REFERENCE);
-        self.code
-            .local_set(caught)
-            .i32_const(STATICS_FAILED)
-            .global_set(flag);
-        if let Some(singleton) = singleton {
-            self.code.ref_null(HeapType::Eq).global_set(singleton);
+        self.code.local_set(caught);
+        if let Some(instance) = failure.unpublished {
+            self.code.ref_null(HeapType::Eq).global_set(instance);
         }
-        self.throw_class_initializer_cause(caught)?;
+        if let Some(started) = failure.restarted {
+            self.code.i32_const(0).global_set(started);
+        }
+        if let Some(flag) = failure.remembered_in {
+            self.code.i32_const(STATICS_FAILED).global_set(flag);
+            self.throw_class_initializer_cause(caught)?;
+        } else {
+            self.code
+                .local_get(caught)
+                .throw(self.runtime.exceptions.tag);
+        }
         self.close();
         Ok(())
     }

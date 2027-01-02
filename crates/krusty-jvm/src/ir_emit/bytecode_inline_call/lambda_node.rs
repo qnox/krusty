@@ -972,7 +972,13 @@ impl Emitter<'_> {
         let caller_folded_safe_call =
             std::mem::replace(&mut self.inside_folded_elvis_safe_call, false);
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
-            if suspend || is_callable_reference {
+            if suspend {
+                emitter.emit_suspend_fn_body_inline(
+                    inline_body,
+                    &parameter_slots[..value_parameters],
+                    &mut scratch,
+                )
+            } else if is_callable_reference {
                 emitter.emit_fn_body_inline(
                     inline_body,
                     &parameter_slots[..value_parameters],
@@ -1546,6 +1552,17 @@ impl Emitter<'_> {
                 })
             })
             .collect::<Option<_>>()?;
+        let ranges: Vec<(u16, u16, u16)> = scratch
+            .inline_local_ranges()
+            .iter()
+            .filter_map(|(range, first_local)| {
+                Some((
+                    u16::try_from(range.start).ok()?,
+                    u16::try_from(range.end).ok()?,
+                    *first_local,
+                ))
+            })
+            .collect();
         let code = CodeAttribute {
             max_stack: scratch.max_stack,
             max_locals: scratch.max_locals,
@@ -1554,6 +1571,7 @@ impl Emitter<'_> {
             lines: scratch.line_marks(),
             locals: &locals,
             jumps_after_line: &[],
+            inline_local_ranges: &ranges,
             dead_lines: &[],
         };
         self.cw

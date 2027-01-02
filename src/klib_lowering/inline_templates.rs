@@ -1066,12 +1066,24 @@ impl CallLinker for TemplateCalls<'_, '_> {
                 "the selected callable resolves another accessor of the property".to_owned(),
             )));
         }
-        let mut linked = super::accessor_calls::authenticate(selected, self.callees.declarations)?
-            .ok_or_else(|| {
-                declined(KlibBodyDeclineReason::UnsupportedOperation(
-                    "an inline-template property accessor without an exact selected contract",
-                ))
-            })?;
+        // A call of a callable that must be inlined has no call to fall back to, so its template
+        // links the accessor of either role. An optional expansion keeps declining at a setter,
+        // as a backend lowers only the writes of the classes it realizes itself.
+        let expansion_required = self
+            .callees
+            .source
+            .external_callable_by_dependency(self.identity)
+            .is_some_and(|(_, template)| template.callable.inline.must_inline());
+        let authenticated = if expansion_required {
+            super::accessor_calls::authenticate_export(selected, self.callees.declarations)?
+        } else {
+            super::accessor_calls::authenticate(selected, self.callees.declarations)?
+        };
+        let mut linked = authenticated.ok_or_else(|| {
+            declined(KlibBodyDeclineReason::UnsupportedOperation(
+                "an inline-template property accessor without an exact selected contract",
+            ))
+        })?;
         linked.callable = Some(target);
         Ok(LinkedAccessorCall::Property(linked))
     }

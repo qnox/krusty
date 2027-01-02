@@ -357,17 +357,24 @@ pub(crate) fn lambdas_in_crossinline_literals(
     found
 }
 
-/// Lambda implementations passed to inline parameters of inline calls in `ir` (compiled module
-/// inline calls, same-module inline calls, and classpath inline calls).
+/// Lambda implementations passed to inline parameters of inline calls in `ir`.
 pub(crate) fn inlined_lambda_implementations(
     ir: &IrFile,
 ) -> krusty::fx_hash::HashSet<krusty::ir::FunId> {
-    let mut found = krusty::fx_hash::HashSet::default();
-    let mut record = |argument: ExprId| {
-        if let Some(IrExpr::Lambda { impl_fn, .. }) = ir.exprs.get(argument as usize) {
-            found.insert(*impl_fn);
-        }
-    };
+    inlined_arguments(ir)
+        .into_iter()
+        .filter_map(|argument| match ir.exprs.get(argument as usize) {
+            Some(IrExpr::Lambda { impl_fn, .. }) => Some(*impl_fn),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The operands passed to inline parameters of inline calls in `ir` (compiled module inline
+/// calls, same-module inline calls, and classpath inline calls).
+pub(crate) fn inlined_arguments(ir: &IrFile) -> Vec<ExprId> {
+    let mut found = Vec::new();
+    let mut record = |argument: ExprId| found.push(argument);
     for (call, _) in ir.compiled_inline_calls() {
         let takes_body = |parameter| is_inline_parameter(ir, call, parameter) == Some(true);
         match ir.exprs.get(call as usize) {
