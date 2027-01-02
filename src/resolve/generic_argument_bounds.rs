@@ -284,7 +284,7 @@ impl ArgumentContradictions {
             }
         }
         for (_, parameter) in &mut self.mismatches {
-            *parameter = crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &inferred);
+            *parameter = crate::types::ty_subst_keep_unbound_closed(*parameter, &inferred);
         }
     }
 
