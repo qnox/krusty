@@ -2235,6 +2235,7 @@ impl BodyFirChecker<'_> {
                         method: method(declaration.declaration)?,
                         parameters: resolved_all(&declaration.parameters)?,
                         result: resolved(declaration.result)?,
+                        answers_function_invoke: declaration.answers_function_invoke,
                     })
                 })
                 .collect::<Result<Box<[_]>, BodyCheckFailure>>()
