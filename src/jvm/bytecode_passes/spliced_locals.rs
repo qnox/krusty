@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
 use super::analysis::{analyze_liveness_with_graph, ControlFlowGraph, VariableLiveness};
+use super::fix_stack::InlineSpill;
 use super::insn_list::{EditableMethod, NodeId};
 use super::optimization_limits::fits_optimization;
 use crate::jvm::inliner::local_sorter::{instruction_slot, local_width, Sorter};
@@ -439,6 +440,30 @@ fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
     changed
 }
 
+/// One stack FixStack saved: where its operands were stored, and the nodes that restore them under
+/// the call's result (the result's own store and load included).
+struct SavedStack {
+    saved_at: usize,
+    restored: BTreeSet<usize>,
+}
+
+fn saved_stacks(body: &EditableMethod, spills: &[InlineSpill]) -> Vec<SavedStack> {
+    spills
+        .iter()
+        .filter_map(|spill| {
+            let first = spill.stores.first()?;
+            Some(SavedStack {
+                saved_at: body.insns.index_of(*first),
+                restored: spill
+                    .restores
+                    .iter()
+                    .map(|id| body.insns.index_of(*id))
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
 /// For each node of `body`, whether it lies inside a structurally spliced inline body.
 pub(super) fn nodes_in_splices(body: &EditableMethod) -> Vec<bool> {
     let method = body.snapshot();
@@ -487,11 +512,20 @@ pub(super) fn splice_local_ends(body: &EditableMethod) -> Vec<u16> {
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
 /// the anchors already owned by the coroutine transformer. `saved` holds the nodes FixStack
 /// inserted to save a live operand stack.
-pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<NodeId>) {
+pub(super) fn sort_after_fix_stack(
+    body: &mut EditableMethod,
+    saved: &HashSet<NodeId>,
+    spills: &[InlineSpill],
+) {
     if body.method.inline_local_ranges.is_empty() {
         return;
     }
     let mut method = body.snapshot();
+    let saved_stacks = saved_stacks(body, spills);
+    let inline_restored: BTreeSet<usize> = saved_stacks
+        .iter()
+        .flat_map(|stack| stack.restored.iter().copied())
+        .collect();
     let ids = body.insns.ids();
     let positions = Positions::new(&method);
     let mut layout = SavedStackLayout::default();
@@ -515,7 +549,15 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<No
         // belongs to the caller: its words and its result are numbered after the saved stack,
         // not among the body's locals. A bracket this splice's own enclosing body opened
         // inside it numbers its locals in the body's first-meet order like any other local.
-        let mut caller_owned: BTreeSet<usize> = BTreeSet::new();
+        let mut caller_owned: BTreeSet<usize> = inside
+            .iter()
+            .copied()
+            .filter(|index| {
+                saved_stacks
+                    .iter()
+                    .any(|stack| stack.saved_at < nodes.start && stack.restored.contains(index))
+            })
+            .collect();
         let mut run: Vec<usize> = Vec::new();
         let flush = |run: &mut Vec<usize>, owned: &mut BTreeSet<usize>| {
             let restores_before = run.iter().any(|&index| {
@@ -529,7 +571,11 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod, saved: &HashSet<No
         };
         for index in nodes.clone() {
             match &method.nodes[index] {
-                Node::Insn(_) if saved.contains(&ids[index]) => run.push(index),
+                Node::Insn(_)
+                    if saved.contains(&ids[index]) && !inline_restored.contains(&index) =>
+                {
+                    run.push(index)
+                }
                 Node::Insn(_) => flush(&mut run, &mut caller_owned),
                 Node::Label(_) | Node::Line { .. } => {}
             }

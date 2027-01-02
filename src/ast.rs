@@ -1562,6 +1562,9 @@ pub struct LocalClassNameProvenance {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiftingSite {
     pub owner: String,
+    /// Whether the owner is a local class or an anonymous object. kotlinc numbers everything such
+    /// a class declares in one sequence, whichever member declares it.
+    pub owner_is_local: bool,
     pub container: String,
     pub path: Vec<LiftingStep>,
     /// Whether a function's parameter default writes the callable: kotlinc moves a default into

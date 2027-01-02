@@ -38,7 +38,6 @@ delegatedProperty/genericDelegateUncheckedCast2.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/kt30102_comparable.kt
-enum/defaultCtor/noPrimaryConstructor.kt
 fakeOverride/intersectionInLocal.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
@@ -50,7 +49,6 @@ inference/pcla/memberScope.kt
 inline/crossModuleTypeOf.kt
 inline/crossinlineLambdaAllocation.kt
 inline/typeParameterSymbolIsUnbound.kt
-inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
 innerClass/noPrimaryConstructor.kt
@@ -85,7 +83,6 @@ sam/constructors/sameWrapperClass2.kt
 sam/samWithAbstractToString.kt
 sam/samWithAbstractToString2.kt
 sam/samWithAbstractToString3.kt
-secondaryConstructors/enums.kt
 secondaryConstructors/innerClasses.kt
 secondaryConstructors/innerClassesInheritance.kt
 specialBuiltins/enumAsOrdinaled.kt

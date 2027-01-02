@@ -3413,7 +3413,7 @@ struct FunctionLambdaShape<'a> {
 /// sees: a value's members, or a classifier's object/companion/static members.
 struct ProviderMemberFamily {
     result_constraint: CallResultConstraint,
-    receiver: Ty,
+    receiver: Option<Ty>,
     members: Vec<crate::libraries::FunctionInfo>,
 }
 
@@ -3831,11 +3831,12 @@ fn applied_symbol_hierarchy(source: &dyn SymbolSource, root: Ty) -> Vec<(TypeNam
 fn member_extension_function_shapes_in(
     source: &dyn SymbolSource,
     receivers: &[ImplicitReceiver],
-    extension_receiver: Ty,
+    (extension_receiver, open_variables): (Ty, &[crate::types::TyParamName]),
     name: &str,
 ) -> Vec<MemberExtensionFunctionShape> {
     let mut shapes = Vec::new();
-    let receiver_mro = crate::symbol_resolver::ReceiverMro::new(source, extension_receiver);
+    let receiver_mro = crate::symbol_resolver::ReceiverMro::new(source, extension_receiver)
+        .with_type_variables(open_variables);
     for (dispatch_rank, dispatch_receiver) in receivers.iter().copied().enumerate() {
         for (owner, owner_ty, dispatch_depth) in
             applied_symbol_hierarchy(source, dispatch_receiver.ty)
@@ -7348,16 +7349,16 @@ impl<'a> Checker<'a> {
                         ) {
                             return result;
                         }
-                        let (arg_tys, probe_mark) = self.probe_argument_types(scope, call, args);
-                        let targs: Vec<Ty> = self
-                            .file
-                            .call_type_args
-                            .get(&call.0)
-                            .map(|ts| ts.iter().map(|r| self.type_ref_ty(scope, r)).collect())
-                            .unwrap_or_default();
+                        let targs = self.explicit_call_type_args(scope, call);
                         let candidates = self
                             .resolver_in_scope(&pkg_scope)
                             .top_level_candidates(&name);
+                        let (arg_tys, probe_mark) = self.probe_function_family_arguments(
+                            scope,
+                            (call, &name, args),
+                            (&candidates, &targs),
+                            expected,
+                        );
                         let selection = self.select_callable_candidate(
                             scope,
                             CallArgs {
@@ -7560,11 +7561,10 @@ impl<'a> Checker<'a> {
                     if let Ok(ResolvedQualifier::Classifier(internal)) = member_qualifier {
                         let mut constructor_mapping_error = None;
                         let mut rejected_constructors = None;
-                        match self.record_resolved_library_constructor(
+                        match self.record_nested_library_constructor(
                             scope,
-                            call,
+                            (call, &name, args),
                             internal,
-                            args,
                             LibraryConstructorOptions {
                                 arg_names: arg_names.as_deref(),
                                 applied_classifier: qualified_alias_target,
@@ -7738,12 +7738,8 @@ impl<'a> Checker<'a> {
                                 ) {
                                     return Ty::Error;
                                 }
-                                if self.reject_unsupported_super_call(
-                                    &m,
-                                    &dispatch_receiver,
-                                    call,
-                                    &name,
-                                ) {
+                                if self.reject_unsupported_super_call(&m, &dispatch_receiver, call)
+                                {
                                     return Ty::Error;
                                 }
                                 let ret = m.ret;
@@ -7820,12 +7816,8 @@ impl<'a> Checker<'a> {
                             ) {
                                 return Ty::Error;
                             }
-                            if self.reject_unsupported_super_call(
-                                &member,
-                                &dispatch_receiver,
-                                call,
-                                &name,
-                            ) {
+                            if self.reject_unsupported_super_call(&member, &dispatch_receiver, call)
+                            {
                                 return Ty::Error;
                             }
                             let ret = member.ret;
@@ -7952,7 +7944,7 @@ impl<'a> Checker<'a> {
                             call,
                             ProviderMemberFamily {
                                 result_constraint: CallResultConstraint::direct(expected),
-                                receiver: classifier_receiver,
+                                receiver: Some(classifier_receiver),
                                 members: candidates.clone(),
                             },
                             &name,
@@ -22141,25 +22133,6 @@ pub(crate) fn context_argument_types(
         .collect()
 }
 
-impl<'a> Checker<'a> {
-    fn member_extension_function_shapes(
-        &self,
-        scope: &CheckerScope<'_>,
-        extension_receiver: Ty,
-        name: &str,
-    ) -> Vec<MemberExtensionFunctionShape> {
-        member_extension_function_shapes_in(
-            &self.fed_source(),
-            &member_extension_selection::ordinary_dispatch_first(
-                scope,
-                self.implicit_receivers(scope),
-            ),
-            extension_receiver,
-            name,
-        )
-    }
-}
-
 /// Select one member-extension function using caller-owned source, receivers, and call probes.
 fn member_extension_function_with(
     source: &dyn SymbolSource,
@@ -22183,7 +22156,8 @@ fn member_extension_function_with(
     let (mut candidates, mut convention_candidates, mut rejected_candidates) =
         (Vec::new(), Vec::new(), Vec::new());
     let full_arg_tys = arg_tys.iter().copied().map(Some).collect::<Vec<_>>();
-    for shape in member_extension_function_shapes_in(source, receivers, extension_receiver, name) {
+    let receiver = (extension_receiver, probes.deferred_type_variables);
+    for shape in member_extension_function_shapes_in(source, receivers, receiver, name) {
         if member_extension_selection::exclude_delegate_convention(
             &shape,
             selection,
@@ -30676,7 +30650,7 @@ impl<'a> Checker<'a> {
                                 }
                             };
                         let mut absent = !props.iter().any(inference_property);
-                        if checker.register_deferred_explicit_body_property(
+                        if checker.register_deferred_body_property(
                             property_scope,
                             current_owner,
                             property,
@@ -30714,8 +30688,8 @@ impl<'a> Checker<'a> {
                             continue;
                         }
                         let expression = property.init.or(match property.getter.as_ref() {
-                            Some(FunBody::Expr(getter)) => Some(*getter),
-                            Some(FunBody::Block(_) | FunBody::None) | None => None,
+                            Some(FunBody::Expr(getter)) if property.receiver.is_none() => Some(*getter),
+                            _ => None,
                         });
                         let initializer_scope = property_scope.child(ScopeKind::Block);
                         if property.init.is_some() {
@@ -32802,26 +32776,9 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             }
-            let contextual = match (self.file.expr(argument), expected.non_null().kind()) {
-                (Expr::Lambda { .. }, TyKind::Fun(signature)) => Some(
-                    self.check_lambda_with_fixed_function_type_and_params_labeled(
-                        scope,
-                        argument,
-                        signature,
-                        &signature.params,
-                        signature.has_receiver,
-                        None,
-                    ),
-                ),
-                (Expr::CallableRef { .. }, _) => {
-                    Some(self.expr_expected(scope, argument, expected))
-                }
-                _ if self.call_result_can_bind_expected(argument, expected) => {
-                    Some(self.expr_expected(scope, argument, expected))
-                }
-                _ => None,
-            };
-            if let Some(actual) = contextual {
+            if let Some(actual) =
+                self.check_seeded_source_constructor_argument(scope, argument, expected)
+            {
                 contextual_actuals.insert(argument, actual);
             }
         }

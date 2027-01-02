@@ -274,6 +274,7 @@ impl BodyLowering<'_> {
             .filter(|(_, (existing, _))| existing == &sequence)
             .filter_map(|(_, (_, site))| site.path.last().map(|step| step.position))
             .collect::<crate::fx_hash::HashSet<_>>();
+        let owner_is_local = in_local_classifier(self.index, self.body);
         let entries = self
             .ir
             .lifting_sequences
@@ -307,6 +308,7 @@ impl BodyLowering<'_> {
         entries.insert(
             position,
             crate::ir::IrLiftingEntry {
+                owner_is_local,
                 kind: crate::lifting_provenance::LiftingCallableKind::Lambda,
                 name: None,
                 lifted: true,
@@ -328,6 +330,7 @@ impl BodyLowering<'_> {
                 sequence.clone(),
                 crate::fir::FirLiftingSite {
                     owner: sequence.owner.clone(),
+                    owner_is_local,
                     container: sequence.container.clone(),
                     path: path.into(),
                     lifted: true,
@@ -403,6 +406,21 @@ impl BodyLowering<'_> {
             .copied()?;
         Some(self.ir.classes[class as usize].fq_name_id())
     }
+}
+
+/// Whether `body` is written in a local class or an anonymous object.
+fn in_local_classifier(
+    index: &crate::fir::ResolvedModuleIndex,
+    body: &crate::fir::FirBody,
+) -> bool {
+    body.lexical_class_owner()
+        .and_then(|owner| index.declaration_header(owner))
+        .is_some_and(|header| {
+            header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                || header
+                    .flags
+                    .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
+        })
 }
 
 /// The frontend's lifting owner for a declaration that lifts nothing else: a file member, or
