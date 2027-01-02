@@ -3810,16 +3810,11 @@ struct Emitter<'a> {
     /// stack-resident only when that label is bound; intervening handler emission must not consume
     /// an earlier jump's value.
     label_stack_resident_values: HashMap<Label, u32>,
-    /// Safe-call guards that share one null exit (`a?.b?.c`), by guard `When`: the label, and whether
-    /// this guard is the chain's outermost one, which binds it and yields the null result.
-    safe_call_null_exits: HashMap<u32, (Label, bool)>,
     /// An inline return frame's result already on the operand stack at its landing label. The one
     /// read of this value consumes it in place instead of loading a slot that was never stored.
     stack_resident_value: Option<u32>,
-    /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
-    /// need to adapt a value before the selector joins the null arm.
-    active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
-    /// Folded safe-call chain exits, members and value-class guards across this body.
+    /// Folded safe-call chain exits, active selector, answer lines, members and value-class guards
+    /// across this body.
     safe_call_chains: safe_calls::SafeCallChainState,
     /// Every `Variable` index → the JVM type of the slot it owns (file-wide); a `value_ty(GetValue)`
     /// fallback for a slot not registered in `slots` (queried before its declaration emits, or after
@@ -4049,9 +4044,7 @@ impl<'a> Emitter<'a> {
             unassigned_values: HashSet::default(),
             label_unassigned_values: HashMap::default(),
             label_stack_resident_values: HashMap::default(),
-            safe_call_null_exits: HashMap::default(),
             stack_resident_value: None,
-            active_safe_call_selector: None,
             safe_call_chains: safe_calls::SafeCallChainState::default(),
             var_types: collect_body_var_types(ir, roots.iter().copied()),
             value_stores: non_null_operands::ValueStores::collect(ir, &roots),
