@@ -1038,7 +1038,6 @@ impl BodyLowering<'_> {
                         reference_parameters,
                         reference_result: *reference_result,
                         suspend: *suspend,
-                        reflective: *reflective,
                     },
                 )?;
                 if *reflective {

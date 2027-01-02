@@ -168,31 +168,31 @@ pub(super) fn number(
     // and `fun `a #`()` -> `a__`) share one top-level numbering scope in declaration source
     // order, matching kotlinc's `LocalDeclarationsLowering`. Callables nested inside a lambda keep
     // their enclosing lambda's own scope (`(sequence, scope)`).
-    let mut grouped = HashMap::<(krusty::fir::SourceFileId, &str, String), Vec<_>>::default();
+    // A local class or anonymous object numbers everything it declares in one scope, whichever of
+    // its members declares it.
+    let mut grouped =
+        HashMap::<(krusty::fir::SourceFileId, &str, Option<String>), Vec<_>>::default();
     for (sequence, entries) in &ir.lifting_sequences {
         for (&position, entry) in entries {
-            // A local class's members number their lambdas in one sequence, in source order.
-            let group = if krusty::lifting_provenance::is_local_class_owner(&sequence.owner) {
-                String::new()
-            } else {
-                container_segment(ir, entry.container, &sequence.container)
-            };
+            let container = container_segment(ir, entry.container, &sequence.container);
+            let shared_with = (!entry.owner_is_local).then(|| container.clone());
             grouped
-                .entry((sequence.source, sequence.owner.as_ref(), group))
+                .entry((sequence.source, sequence.owner.as_ref(), shared_with))
                 .or_default()
-                .push((sequence, position, entry));
+                .push((sequence, position, entry, container));
         }
     }
-    for ((_source, _owner, _group), mut ordered) in grouped {
+    for mut ordered in grouped.into_values() {
         let mut scopes =
             HashMap::<Option<(&IrLiftingSequence, u32)>, (u32, HashSet<&str>)>::default();
-        let multiple_sequences = ordered.iter().any(|&(seq, _, _)| seq != ordered[0].0);
+        let multiple_sequences = ordered.iter().any(|&(seq, ..)| seq != ordered[0].0);
         // kotlinc's value-class lowering appends the primary `constructor-impl`, which runs the
         // `init` blocks, after the class's other declarations, so what it lifts numbers after what
         // a secondary constructor's `constructor-impl` lifts. `order` is source order otherwise,
         // including a SAM adapter inserted between two source callables.
-        ordered.sort_by_key(|&(sequence, position, entry)| {
-            let declaration_order = if multiple_sequences {
+        ordered.sort_by_key(|&(sequence, position, entry, _)| {
+            // A local class's positions already are source offsets across its sequences.
+            let declaration_order = if multiple_sequences && !entry.owner_is_local {
                 entry_source_order(ir, sequence, entry.container)
             } else {
                 0
@@ -205,11 +205,8 @@ pub(super) fn number(
                 sequence.container.as_ref(),
             )
         });
-        for &(sequence, position, entry) in &ordered {
-            containers.insert(
-                (sequence, position),
-                container_segment(ir, entry.container, &sequence.container),
-            );
+        for (sequence, position, entry, container) in ordered {
+            containers.insert((sequence, position), container);
             let reference = inlined_references.get(&(sequence, position));
             if !entry.lifted
                 && reference.is_none()
