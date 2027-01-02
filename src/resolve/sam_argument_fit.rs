@@ -120,7 +120,7 @@ impl Checker<'_> {
         let sam_function = sam.argument_function_shape();
         arity_fits
             && (params.is_empty()
-                || self.written_lambda_parameters_fit(*argument, written, sam_function))
+                || self.written_lambda_parameters_fit(scope, *argument, written, sam_function))
     }
 
     pub(super) fn function_value_fits_selected_sam(
