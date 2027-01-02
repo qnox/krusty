@@ -266,11 +266,11 @@ struct Inventor<'a> {
     names: InventedLocalNames,
     expression_depth: u32,
     visited_exprs: HashSet<ExprId>,
-    visited_nested_classifiers: HashSet<DeclId>,
     /// What resolution decided, once it has run.
     resolved: Option<&'a ResolvedNamingFacts>,
     /// Conversions numbered so far in each enclosing callable, innermost last.
     conversion_scopes: Vec<u32>,
+    local_member_classifiers: HashMap<StmtId, Vec<DeclId>>,
 }
 
 /// Record the provenance of every local node `file` declares. `counters` carries the per-chain
@@ -290,10 +290,10 @@ fn walk<'a>(
         names: InventedLocalNames::default(),
         expression_depth: 0,
         visited_exprs: HashSet::default(),
-        visited_nested_classifiers: HashSet::default(),
         resolved,
         // A script's top-level statements convert in the file's own scope.
         conversion_scopes: vec![0],
+        local_member_classifiers: file.local_member_classifiers().into_iter().collect(),
     };
     let file_chain = Chain::classifier(None, "file".to_string());
     for (_, arguments) in &file.file_annotations {
@@ -620,33 +620,6 @@ impl Inventor<'_> {
         }
     }
 
-    /// Name what the classifiers nested in the local class `statement` declares. They are hoisted
-    /// out of its body, and the file walk skips every declaration of a local class, so nothing
-    /// else reaches their bodies. A hoisted anonymous object is walked where it is constructed.
-    fn local_class_members(&mut self, statement: StmtId) {
-        let file = self.file;
-        let Some(nested) = file.local_class_nested.get(&statement) else {
-            return;
-        };
-        for &declaration in nested {
-            // A local class declared inside a member lists its own nested classifiers too, so
-            // the outer class's list repeats them. Each body is numbered once.
-            if file
-                .anonymous_object_classes
-                .values()
-                .any(|&object| object == declaration)
-                || !self.visited_nested_classifiers.insert(declaration)
-            {
-                continue;
-            }
-            let Decl::Class(class) = file.decl(declaration) else {
-                continue;
-            };
-            let own = Chain::classifier(Some(declaration), format!("local:{}", class.name_span.lo));
-            self.class_body(declaration, class, &own, false);
-        }
-    }
-
     fn initializers(&mut self, order: &[ClassInit], properties: &[PropDecl], chain: &Chain) {
         for step in order {
             match step {
@@ -868,6 +841,22 @@ impl Inventor<'_> {
         }
     }
 
+    /// The classifiers a local class declares as members. Each roots its own chain; its own name
+    /// follows its owner's, which declaration stabilization records.
+    fn local_member_classifier_bodies(&mut self, statement: StmtId, local_class: &Chain) {
+        let file = self.file;
+        let members = self.local_member_classifiers.get(&statement).cloned();
+        for member in members.into_iter().flatten() {
+            if let Decl::Class(class) = file.decl(member) {
+                let own = Chain {
+                    enclosing_function: local_class.enclosing_function,
+                    ..Chain::classifier(Some(member), format!("local:{}", class.span.lo))
+                };
+                self.class_body(member, class, &own, false);
+            }
+        }
+    }
+
     fn stmt(&mut self, statement: StmtId, chain: &Chain) {
         let file = self.file;
         match file.stmt(statement) {
@@ -902,9 +891,9 @@ impl Inventor<'_> {
                             )
                         };
                         self.class_body(declaration, hoisted, &own, false);
+                        self.local_member_classifier_bodies(statement, &own);
                     }
                 }
-                self.local_class_members(statement);
             }
             _ => {
                 let mut children = Vec::new();

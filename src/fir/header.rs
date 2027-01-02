@@ -36,7 +36,8 @@ use executable_owners::local_executable_owner;
 pub use flags::{HeaderParameterFlags, HeaderTypeFlags, HeaderTypeParameterFlags};
 use inventory_args::{header_arenas, stub_build, ClassStubKind, HeaderArenas, StubBuild};
 use nested_classifiers::{
-    bind_parser_identity, companion_declarations, companion_identity, nested_classifier_owners,
+    bind_companion_identities, bind_parser_identity, companion_declarations,
+    nested_classifier_owners,
 };
 use type_use_annotations::HeaderTypeUseAnnotationArena;
 pub(crate) use visibility_suppressions::HeaderVisibilitySuppressionApplication;
@@ -1444,18 +1445,13 @@ fn extract_file_stub_inventory(
         ids,
         &expect_keywords,
     );
-    // A companion classifier is emitted recursively with its owning class rather than as a second
-    // file-root block. Its stable anchor is nevertheless exact and occupies its parser declaration
-    // slot, so later signature publication does not need to rediscover it from names or ranges.
-    for (index, declaration) in file.decls.iter().copied().enumerate() {
-        if companion_declarations.contains(&declaration) {
-            source_declarations[index] =
-                companion_identity(file, source, ids, declaration, &nested_owners);
-            if let Some(stable) = source_declarations[index] {
-                bind_parser_identity(&mut stable_by_transient, declaration, stable);
-            }
-        }
-    }
+    bind_companion_identities(
+        file,
+        &companion_declarations,
+        &stubs,
+        &mut source_declarations,
+        &mut stable_by_transient,
+    );
     if !file.local_class_enclosing_declarations.is_empty() {
         let blocks = declaration_blocks
             .iter()

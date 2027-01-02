@@ -85,9 +85,9 @@ struct Walker<'a> {
     counters: &'a mut LiftingCounters,
     sites: LiftingSites,
     visited_exprs: HashSet<ExprId>,
-    visited_nested_classifiers: HashSet<DeclId>,
     /// Each local delegated property walked, with its lexical owner.
     local_delegate_owners: Vec<(StmtId, String)>,
+    local_member_classifiers: crate::fx_hash::HashMap<StmtId, Vec<DeclId>>,
 }
 
 /// Record the lifting site of every lambda, `::` reference and local function `file` declares.
@@ -97,8 +97,8 @@ pub(super) fn record(file: &File, counters: &mut LiftingCounters) -> LiftingSite
         counters,
         sites: LiftingSites::default(),
         visited_exprs: HashSet::default(),
-        visited_nested_classifiers: HashSet::default(),
         local_delegate_owners: Vec::new(),
+        local_member_classifiers: file.local_member_classifiers(),
     };
     let anonymous = file
         .anonymous_object_classes
@@ -455,25 +455,15 @@ impl Walker<'_> {
         format!("{kind}@{}", written.lo)
     }
 
-    /// Walk the classifiers nested in the local class `statement` declares. They are hoisted out
+    /// Walk the member classifiers of the local class `statement` declares. They are hoisted out
     /// of its body, and the file walk skips every declaration of a local class, so nothing else
     /// reaches their members. A hoisted anonymous object is walked where it is constructed.
     fn local_class_members(&mut self, statement: StmtId) {
         let file = self.file;
-        let Some(nested) = file.local_class_nested.get(&statement) else {
+        let Some(members) = self.local_member_classifiers.get(&statement).cloned() else {
             return;
         };
-        for &declaration in nested {
-            // A local class declared inside a member lists its own nested classifiers too, so
-            // the outer class's list repeats them.
-            if file
-                .anonymous_object_classes
-                .values()
-                .any(|&object| object == declaration)
-                || !self.visited_nested_classifiers.insert(declaration)
-            {
-                continue;
-            }
+        for declaration in members {
             if let Decl::Class(class) = file.decl(declaration) {
                 let owner = Self::local_owner("local", class.name_span);
                 self.class_body(
