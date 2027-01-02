@@ -17,6 +17,7 @@ mod body_work;
 mod builtin_implementation;
 mod capture;
 mod char_sequence_protocol;
+mod class_member_override;
 mod constant_operations;
 pub mod coverage;
 mod declaration_kind_and_owner;
@@ -67,6 +68,8 @@ pub use body_work::*;
 pub use builtin_implementation::*;
 pub use capture::*;
 pub use char_sequence_protocol::CharSequenceProtocol;
+pub use class_member_override::ClassMemberOverride;
+pub(crate) use class_member_override::ExternalMemberFacts;
 pub use constant_operations::*;
 pub use declared_receiver::DeclaredReceiver;
 pub use delegate_calls::*;
@@ -104,6 +107,8 @@ pub use type_parameters::*;
 mod body_check_tests;
 #[cfg(test)]
 mod entry_point_tests;
+#[cfg(test)]
+mod enum_entry_tests;
 #[cfg(test)]
 mod index_tests;
 #[cfg(test)]

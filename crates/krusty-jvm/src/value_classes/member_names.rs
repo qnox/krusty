@@ -44,6 +44,12 @@ pub(super) fn value_class_bound_occurrence(t: Ty, under: &Under) -> Ty {
     }
 }
 
+/// Whether a value of type `t` is one of a type parameter that has a reference slot. One bounded by
+/// a value class is represented as that class is.
+pub(super) fn is_erased_type_parameter(t: Ty, under: &Under) -> bool {
+    t.non_null().is_ty_param() && value_class_bound_occurrence(t, under) == t
+}
+
 /// The value classes a signature is mangled against: the value-class pass's underlying map, or,
 /// once it has run, every value class the file knows, natively carried ones included.
 pub(super) trait ValueClassNames {
@@ -257,31 +263,19 @@ pub(super) fn module_call_jvm_name(
     (name, replacements)
 }
 
-/// How a file declares the function [`declared_jvm_name`] names.
-pub(super) struct DeclaredShape {
-    /// A property accessor already named from its declared signature, before it gained the carrier.
-    pub(super) accessor: bool,
-    /// Realized statically over a value class's carrier: an instance member, or a block member,
-    /// which takes the same `-impl` name without gaining the carrier.
-    pub(super) over_carrier: bool,
-    /// A top-level function, whose value-class result does not mangle it.
-    pub(super) file_class: bool,
-    pub(super) suspend: bool,
-}
-
-/// The JVM name the declaring file gives a function `name` with this declared signature.
-pub(super) fn declared_jvm_name(
-    (name, params, ret): (&str, &[Ty], &Ty),
-    under: &(impl ValueClassNames + ?Sized),
-    shape: DeclaredShape,
-) -> String {
-    if shape.accessor {
-        name.to_owned()
-    } else if shape.over_carrier {
-        vc_member_impl_name(name, params, ret, under, shape.suspend)
-    } else {
-        vc_mangle(name, params, ret, under, shape.file_class, shape.suspend)
-    }
+/// Value-class helper methods synthesized by this pass rather than declared by Kotlin source.
+pub(super) fn is_synthesized_vc_method(name: &str) -> bool {
+    matches!(
+        name,
+        "box-impl"
+            | "unbox-impl"
+            | "constructor-impl"
+            | "equals-impl0"
+            | "equals-impl"
+            | "hashCode-impl"
+            | "toString-impl"
+            | "<init>"
+    )
 }
 
 /// kotlinc's name for a function whose JVM signature mentions a value class: `base-<hash>` (a

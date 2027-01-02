@@ -78,6 +78,33 @@ impl Checker<'_> {
             )
     }
 
+    /// Whether the callable reference `argument` could be converted to the SAM parameter
+    /// `expected` of a candidate that is still being ranked. An input or result the candidate has
+    /// not fixed accepts any, so only the shape and the fixed types rule a reference out. A
+    /// parameter that is no SAM interface is left to ordinary assignability.
+    pub(super) fn sam_method_takes_reference(
+        &self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        expected: Ty,
+    ) -> bool {
+        let Some(sam) = self.semantic_sam_signature(expected) else {
+            return true;
+        };
+        let open = |ty: Ty, any: Ty| if ty.mentions_ty_param() { any } else { ty };
+        let shape = Ty::fun_with_shape(
+            sam.params
+                .iter()
+                .map(|&input| open(input, Ty::Nothing))
+                .collect(),
+            open(sam.ret, Ty::nullable(Ty::obj("kotlin/Any"))),
+            sam.context_count,
+            sam.has_receiver,
+            sam.suspend,
+        );
+        self.postponed_callable_reference_fits(scope, argument, Some(shape), None)
+    }
+
     /// Whether one expression can reach a semantic SAM parameter through Kotlin's function-value
     /// conversion. Candidate providers must share this predicate: a source constructor parameter is
     /// not a different kind of applicability boundary from an ordinary callable parameter.
@@ -137,7 +164,7 @@ impl Checker<'_> {
                     signature.ret,
                     allows_unit_coercion,
                 )
-                && self.written_lambda_parameters_fit(argument, signature, sam_function))
+                && self.written_lambda_parameters_fit(scope, argument, signature, sam_function))
     }
 
     /// Whether `argument` is a callable reference that fits the `Unit`-returning SAM method of
@@ -178,11 +205,12 @@ impl Checker<'_> {
     /// The comparison is `sam_parameters_admit`, which classpath candidate selection shares.
     fn written_lambda_parameters_fit(
         &self,
+        scope: &CheckerScope<'_>,
         argument: ExprId,
         lambda: &crate::types::FnSig,
         sam_function: Ty,
     ) -> bool {
-        self.written_lambda_parameter_mismatch(argument, lambda, sam_function)
+        self.written_lambda_parameter_mismatch(scope, argument, lambda, sam_function)
             .is_none()
     }
 
@@ -190,6 +218,7 @@ impl Checker<'_> {
     /// do not take the SAM method's parameters.
     pub(super) fn written_lambda_parameter_mismatch(
         &self,
+        scope: &CheckerScope<'_>,
         argument: ExprId,
         lambda: &crate::types::FnSig,
         sam_function: Ty,
@@ -203,10 +232,16 @@ impl Checker<'_> {
             return None;
         };
         if !written
-            || crate::symbol_resolver::sam_parameters_admit(
+            || crate::symbol_resolver::sam_parameters_admit_where_open(
                 &self.fed_source(),
                 &sam.params,
                 &lambda.params,
+                // A type parameter of the enclosing declaration is a rigid type, not a variable
+                // inference fixes later.
+                |parameter| {
+                    parameter.mentions_ty_param()
+                        && !Self::type_is_lexically_fixed(scope, parameter)
+                },
             )
         {
             return None;
@@ -222,6 +257,7 @@ impl Checker<'_> {
     /// without a second message and without comparing the lambda to the interface type.
     pub(super) fn report_written_lambda_parameter_mismatch(
         &mut self,
+        scope: &CheckerScope<'_>,
         argument: ExprId,
         sam_function: Ty,
     ) -> bool {
@@ -241,7 +277,8 @@ impl Checker<'_> {
         let TyKind::Fun(lambda) = self.expr_types[argument.0 as usize].non_null().kind() else {
             return false;
         };
-        let Some(actual) = self.written_lambda_parameter_mismatch(argument, lambda, sam_function)
+        let Some(actual) =
+            self.written_lambda_parameter_mismatch(scope, argument, lambda, sam_function)
         else {
             return false;
         };

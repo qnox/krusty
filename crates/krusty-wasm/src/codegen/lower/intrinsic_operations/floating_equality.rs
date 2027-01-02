@@ -30,7 +30,12 @@ impl Body<'_> {
                 self.expression(side)?;
                 return Ok(());
             };
-            if checked.non_null().canonical_semantic() != operand {
+            // A value of a type parameter is compared as the floating type its bounds lead to.
+            let mut compared = checked.non_null().canonical_semantic();
+            while let Some(bound) = compared.ty_param_bound() {
+                compared = bound.non_null().canonical_semantic();
+            }
+            if compared != operand {
                 return Err(
                     "an IEEE equality whose checked operands do not match its floating type".into(),
                 );

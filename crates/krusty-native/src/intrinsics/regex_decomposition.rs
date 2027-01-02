@@ -44,10 +44,7 @@ mod tests {
 
     fn package(path: &str) -> DeclarationOwner {
         let physical = krusty::types::type_name(path);
-        DeclarationOwner {
-            physical,
-            semantic: Some(SemanticCallableOwner::Package(physical)),
-        }
+        DeclarationOwner::callable(physical, Some(SemanticCallableOwner::Package(physical)))
     }
 
     fn function<'a>(

@@ -4,6 +4,7 @@
 
 pub mod address_carriers;
 pub mod annotation_members;
+pub mod associated_objects;
 pub mod class_names;
 pub mod class_statics;
 pub mod class_tables;
@@ -21,6 +22,7 @@ mod dependency_facts;
 mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
+pub mod index_bounds;
 pub mod kotlinc_crashes;
 pub mod number_reads;
 pub(crate) use constructor_initializers::initializer_declarations;
@@ -442,6 +444,14 @@ pub trait Backend: Sync {
         _text: &FloatingPointText,
         _diags: &mut crate::diag::DiagSink,
     ) {
+    }
+
+    /// Whether the handoff declares a local of an expanded inline body at the one exact type it
+    /// holds and calls a class's own member on a receiver of exactly that class, in place of the
+    /// supertype's member. A target that boxes a value for a supertype gains from it; one that
+    /// must emit kotlinc's own code (the JVM) keeps the calls as checked.
+    fn calls_members_of_exact_receivers(&self) -> bool {
+        false
     }
 
     /// How common lowering realizes calls to same-module inline functions for this backend. A

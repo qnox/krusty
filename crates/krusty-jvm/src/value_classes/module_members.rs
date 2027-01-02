@@ -28,6 +28,24 @@ pub(super) fn declares_jvm_name(annotations: &krusty::ir::DeclarationAnnotations
         .any(|annotation| annotation.internal == krusty::types::wk::jvm_name())
 }
 
+/// Mangle a cross-file virtual call unless `@JvmName` already wrote the target's JVM name.
+pub(super) fn mangle_virtual_call_if_unwritten(
+    callables: &krusty::fx_hash::HashMap<krusty::fir::CallableId, IrModuleCallable>,
+    module_target: Option<krusty::fir::CallableId>,
+    name: &mut String,
+    params: &[Ty],
+    ret: &Ty,
+    under: &(impl super::member_names::ValueClassNames + ?Sized),
+    suspend: bool,
+) {
+    let written = module_target
+        .and_then(|target| callables.get(&target))
+        .is_some_and(writes_jvm_name);
+    if !written {
+        *name = super::member_names::vc_mangle_once(name, params, ret, under, false, suspend);
+    }
+}
+
 /// kotlinc's JVM name for the member: `base`, with the value-class hash when its declared
 /// signature mentions a value class, spelled as the declaring file spells it.
 pub(crate) fn module_member_jvm_name(
@@ -102,6 +120,24 @@ pub(crate) fn module_member_carrier(ir: &IrFile, ty: Ty) -> Ty {
     erase(&ty, &declarations)
 }
 
+/// The JVM name and descriptor of the member a class declares with this signature: the forwarder of
+/// an interface member it supplies by delegation, or a property's accessor.
+pub(crate) fn member_entry(
+    ir: &IrFile,
+    name: &str,
+    params: &[Ty],
+    ret: &Ty,
+    suspend: bool,
+) -> (String, String) {
+    let physical =
+        |ty: Ty| module_member_carrier(ir, super::representation::parameter_bound_underlying(ty));
+    let parameters = params.iter().map(|&ty| physical(ty)).collect::<Vec<_>>();
+    (
+        module_member_jvm_name(ir, name, params, ret, suspend),
+        krusty::jvm::names::method_descriptor(&parameters, physical(*ret)),
+    )
+}
+
 /// The parameter and result types a forwarder to an inherited member declares: the carriers of a
 /// member this module declares elsewhere, as its declaring file's value-class pass lowers them, or
 /// the recorded physical types of a dependency's member. kotlinc's forwarders declare, guard and
@@ -118,6 +154,18 @@ pub(crate) struct ForwardedMemberTypes {
     /// The value class a substitution carries unboxed in the result: the realization unboxes the
     /// inherited declaration's erased result.
     pub(crate) value_class_ret: Option<ValueClassAdapter>,
+    /// The scalar carrier of the member's Kotlin result, where the member returns its wrapper: a
+    /// declaration it overrides returns a reference, or a substitution makes a type parameter a
+    /// scalar.
+    pub(crate) boxed_scalar_ret: Option<Ty>,
+}
+
+/// The wrapper class of the scalar `carrier`, when the member's slot holds a reference.
+fn scalar_wrapper(carrier: Ty, reference_slot: bool) -> Option<Ty> {
+    (reference_slot && !krusty::jvm::method_descriptors::jvm_declared_ty(&carrier).is_reference())
+        .then(|| krusty::jvm::jvm_class_map::wrapper_type_name(carrier))
+        .flatten()
+        .map(Ty::obj_name)
 }
 
 /// The physical parameters that correspond to source-semantic parameters of a dependency member.
@@ -159,11 +207,18 @@ pub(crate) fn forwarded_member_types(
     callables: &krusty::backend::CheckedBackendCallables,
     default: &krusty::fir::ResolvedInheritedDefault,
 ) -> ForwardedMemberTypes {
-    let shape = match &default.body {
+    let declaration = match &default.body {
         krusty::fir::InheritedDefaultBody::Module => {
             // A function's descriptor erases a type-parameter parameter to its bound.
             let function = matches!(default.name, krusty::fir::InheritedMemberName::Function(_));
-            let ret = module_member_carrier(ir, default.result);
+            let carrier = module_member_carrier(ir, default.result);
+            let boxed = scalar_wrapper(
+                carrier,
+                !default.suspend
+                    && default.overridden_results.iter().any(|&overridden| {
+                        crate::override_results::scalar_over_reference(default.result, overridden)
+                    }),
+            );
             return ForwardedMemberTypes {
                 physical_params: default
                     .parameters
@@ -174,25 +229,34 @@ pub(crate) fn forwarded_member_types(
                     })
                     .map(|ty| module_member_carrier(ir, ty))
                     .collect(),
-                physical_ret: ret,
+                physical_ret: boxed.unwrap_or(carrier),
                 semantic_params: default
                     .parameters
                     .iter()
                     .map(|ty| module_member_carrier(ir, *ty))
                     .collect(),
-                semantic_ret: semantic_result(ir, default),
+                semantic_ret: boxed.unwrap_or_else(|| semantic_result(ir, default)),
                 value_class_params: vec![None; default.parameters.len()],
                 value_class_ret: None,
+                boxed_scalar_ret: boxed.map(|_| carrier),
             };
         }
         krusty::fir::InheritedDefaultBody::DependencyInterfaceMethod(declaration)
-        | krusty::fir::InheritedDefaultBody::DependencyHolder(declaration) => callables
-            .callable_declaration(*declaration)
-            .expect("an inherited dependency default has frozen backend facts"),
+        | krusty::fir::InheritedDefaultBody::DependencyHolder(declaration) => *declaration,
         krusty::fir::InheritedDefaultBody::JavaDefaultMethod => {
             unreachable!("a Java default method has no Kotlin forwarder")
         }
     };
+    let shape = callables
+        .callable_declaration(declaration)
+        .expect("an inherited dependency default has frozen backend facts");
+    let boxed = (!default.suspend)
+        .then(|| {
+            crate::override_results::external_boxed_result(callables, declaration, default.result)
+                .expect("an inherited dependency default has frozen backend facts")
+        })
+        .flatten()
+        .and_then(|scalar| scalar_wrapper(scalar, true).map(|wrapper| (scalar, wrapper)));
     let physical_params = dependency_source_physical_params(
         &shape.physical_params,
         &default.parameters,
@@ -200,15 +264,16 @@ pub(crate) fn forwarded_member_types(
     );
     ForwardedMemberTypes {
         physical_params: physical_params.to_vec(),
-        physical_ret: shape.physical_ret,
+        physical_ret: boxed.map_or(shape.physical_ret, |(_, wrapper)| wrapper),
         semantic_params: default
             .parameters
             .iter()
             .map(|ty| module_member_carrier(ir, *ty))
             .collect(),
-        semantic_ret: semantic_result(ir, default),
+        semantic_ret: boxed.map_or_else(|| semantic_result(ir, default), |(_, wrapper)| wrapper),
         value_class_params: vec![None; default.parameters.len()],
         value_class_ret: None,
+        boxed_scalar_ret: boxed.map(|(scalar, _)| scalar),
     }
 }
 
@@ -278,11 +343,13 @@ pub(crate) fn specialized_member_types(
     // A substituted value class takes its carrier whichever module declares the member; the
     // carrier of a boxed representation (`Z?` over a primitive) is the box itself, which crosses
     // the erased slot as it is.
+    // An unsigned integer names its own scalar carrier, which crosses that slot as its class.
     let carried = |declared: &Ty, applied: Ty| {
         let value_class = substituted_value_class(ir, declared, &applied)?;
         let carrier = module_member_carrier(ir, applied);
-        let adapter = (carrier.non_null().obj_internal() != Some(value_class))
-            .then(|| ValueClassAdapter::new(value_class, applied.is_nullable()));
+        let adapter = (carrier.is_jvm_scalar()
+            || carrier.non_null().obj_internal() != Some(value_class))
+        .then(|| ValueClassAdapter::new(value_class, applied.is_nullable()));
         Some((carrier, adapter))
     };
     let mut types = ForwardedMemberTypes {
@@ -292,6 +359,7 @@ pub(crate) fn specialized_member_types(
         semantic_ret: declared.semantic_ret,
         value_class_params: Vec::with_capacity(declared.semantic_params.len()),
         value_class_ret: None,
+        boxed_scalar_ret: declared.boxed_scalar_ret,
     };
     for (index, (declared_ty, applied)) in default
         .parameters
@@ -322,13 +390,10 @@ pub(crate) fn specialized_member_types(
         let applied = semantic(default.applied_result);
         let erased = krusty::jvm::method_descriptors::jvm_declared_ty(&declared.physical_ret);
         let realized = physical(applied);
-        let boxed = (erased.is_reference()
-            && !krusty::jvm::method_descriptors::jvm_declared_ty(&realized).is_reference())
-        .then(|| krusty::jvm::jvm_class_map::wrapper_type_name(realized))
-        .flatten()
-        .map(Ty::obj_name);
+        let boxed = scalar_wrapper(realized, erased.is_reference());
         types.physical_ret = boxed.unwrap_or(realized);
         types.semantic_ret = boxed.unwrap_or(applied);
+        types.boxed_scalar_ret = boxed.map(|_| realized);
     }
     types
 }

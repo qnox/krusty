@@ -55,6 +55,14 @@ fn an_enum_constant_reaches_the_secondary_constructor_it_selected() {
     expect_native_box(source, "EnumSecondaryConstructor", "OK");
 }
 
+/// Enum secondary constructors with no written delegation, reached by plain and bodied entries.
+#[test]
+fn an_enum_secondary_constructor_needs_no_written_delegation() {
+    let source = include_str!("box_regressions/enumSecondaryConstructorWithoutDelegation.kt");
+    expect_box_ok_with_stdlib(source, "EnumSecondaryConstructorWithoutDelegation");
+    expect_native_box(source, "EnumSecondaryConstructorWithoutDelegation", "OK");
+}
+
 /// The selected secondary constructor also owns its default-argument frame. The backend must not
 /// silently use the primary constructor's defaults merely because the call supplies no operands.
 #[test]
