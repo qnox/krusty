@@ -589,6 +589,22 @@ pub(super) fn placed_method_signature(
     }
 }
 
+/// The generic `Signature` retention policy for a placed method `fid`.
+pub(super) fn placed_method_signature_keeping(
+    ir: &IrFile,
+    env: &EmitEnv<'_>,
+    fid: u32,
+) -> super::method_signatures::SignatureKeeping {
+    super::method_signatures::SignatureKeeping {
+        when_synthetic: super::method_signatures::keeps_signature_when_synthetic(ir, fid),
+        descriptor_spelling: super::method_signatures::keeps_signature_spelling_descriptor(ir, fid)
+            || env
+                .override_results
+                .collection_signatures
+                .erases_checked_parameters(fid),
+    }
+}
+
 pub(super) fn placed_declared_method_signature(
     formatter: &JvmSignatureFormatter<'_>,
     ir: &IrFile,
