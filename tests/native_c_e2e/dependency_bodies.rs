@@ -1103,6 +1103,96 @@ fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
     );
 }
 
+const ARRAY_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import fixture.arrays.krusty_fixture_samples
+import fixture.arrays.krusty_samples
+import kotlinx.cinterop.get
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.set
+
+fun describe(): String {
+    val samples = krusty_fixture_samples()!!.pointed
+    val before = \"${samples.tag},${samples.values[0]},${samples.values[2]},${samples.small[1]},${samples.ratio}\"
+    samples.values[1] = 70
+    return \"$before;${samples.values[1]},${samples.values[3]},${samples.ratio}\"
+}
+";
+
+const ARRAY_CONSUMER: &str = "\
+import lib.describe
+
+fun box(): String {
+    val text = describe()
+    return if (text == \"5,10,30,2,0.25;70,40,0.25\") \"OK\" else \"wrong: $text\"
+}
+";
+
+/// The C record `krusty_fixture_samples` answers: in-place arrays before and after a scalar.
+const ARRAY_IMPLEMENTATION: &str = "\
+struct krusty_samples {
+    signed char tag;
+    int values[4];
+    short small[3];
+    double ratio;
+};
+static struct krusty_samples samples = {5, {10, 20, 30, 40}, {1, 2, 3}, 0.25};
+struct krusty_samples *krusty_fixture_samples(void) {
+    return &samples;
+}
+";
+
+#[test]
+fn an_official_library_body_reads_and_writes_the_in_place_arrays_of_an_interop_struct() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let scratch = Scratch::new();
+    let include = scratch.0.join("include");
+    std::fs::create_dir_all(&include).expect("create the include directory");
+    let def = Path::new(krusty::toolchain::checkout_root())
+        .join("tests/fixtures/native_cinterop/struct_array_members.def");
+    let arrays = common::kotlin_native_cinterop(
+        &def,
+        &include,
+        &[],
+        &scratch.0.join("struct_array_members"),
+    );
+    let Some(library) = official_library(
+        &scratch.0,
+        ARRAY_PRODUCER,
+        &["-l".to_owned(), arrays.display().to_string()],
+    ) else {
+        return require("the Kotlin/Native distribution");
+    };
+    let mut objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(arrays),
+            KlibLibraryInput::dependency(library),
+        ],
+        ARRAY_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(c_object(
+        &c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        ARRAY_IMPLEMENTATION,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "the library body reads and writes the C record's arrays in place at their offsets"
+    );
+}
+
 const GENERIC_PRODUCER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 package lib
@@ -1986,6 +2076,70 @@ fn several_threads_c_started_enter_kotlin_through_static_c_functions_and_allocat
         run_static(target, &scratch.0, &objects),
         format!("{}finished=4 kept=8", krusty_native::BOX_RESULT_FRAME),
         "each thread takes the mutator lock on entry, so their allocations and collections serialize"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop.staticCFunction` and `platform.posix` exist only in the
+// Kotlin/Native stdlib and platform libraries. A `@ThreadLocal` object lives in the thread record
+// of the OS thread that runs Kotlin, which `pthread_create` makes without the runtime's help.
+const STATIC_C_FUNCTION_THREAD_LOCAL_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.posix.*
+import kotlin.concurrent.AtomicInt
+import kotlin.native.concurrent.ThreadLocal
+
+@ThreadLocal
+object Counter {
+    var value = 0
+}
+
+val total = AtomicInt(0)
+
+@Suppress(\"RETURN_VALUE_NOT_USED\")
+fun count(data: COpaquePointer?): COpaquePointer? {
+    for (i in 0 until 1000) Counter.value += 1
+    total.addAndGet(Counter.value)
+    return null
+}
+
+fun box(): String {
+    val threads = nativeHeap.allocArray<ULongVar>(3)
+    for (i in 0 until 3) {
+        if (pthread_create(threads + i, null, staticCFunction(::count), null) != 0) return \"create\"
+    }
+    for (i in 0 until 3) pthread_join(threads[i], null)
+    return \"total=${total.value} main=${Counter.value}\"
+}
+";
+
+#[test]
+fn a_thread_c_started_keeps_its_own_thread_local_objects_across_its_callbacks() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", STATIC_C_FUNCTION_THREAD_LOCAL_CONSUMER),
+        "total=3000 main=0\n"
+    );
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(posix)],
+        STATIC_C_FUNCTION_THREAD_LOCAL_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}total=3000 main=0", krusty_native::BOX_RESULT_FRAME),
+        "each C-started thread has a thread record that lasts as long as the thread"
     );
 }
 

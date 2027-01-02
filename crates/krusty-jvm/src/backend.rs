@@ -64,6 +64,8 @@ pub(crate) struct BackendPassPlugins<'a> {
 #[derive(Default)]
 pub(crate) struct BackendPassFacts {
     continuation_metadata: crate::suspend::ContinuationMetadataMap,
+    /// Lambda implementations used only in branches a constant condition drops, still written.
+    retained_lambdas: krusty::fx_hash::HashSet<u32>,
     /// Suspend functions whose state machine is built during emission because their only suspension
     /// lives inside a body the emitter splices.
     emit_time_machines: crate::suspend::EmitTimeMachines,
@@ -280,7 +282,6 @@ fn run_backend_passes_after_plugins(
     crate::lambda_offsets::patch(ir, &facts.property_realizations, &facts.lambda_methods);
     // Every later pass reads a type parameter's JVM carrier off its occurrences. Select it once,
     // from the declarations' complete bounds, before any of them runs.
-    crate::enclosing_capture_storage::realize(ir).map_err(SkipReason::CallArguments)?;
     crate::type_parameter_carriers::realize(ir);
     crate::intersection_carriers::realize(ir, classifiers);
     let module_value_classes = classifiers.module().source_value_classes();
@@ -303,6 +304,7 @@ fn run_backend_passes_after_plugins(
     // declaration that has no class-file form. Before the value-class pass, which renames a marker
     // together with its mangled getter.
     crate::property_annotations::synthesize_property_annotation_markers(ir);
+    crate::property_annotations::synthesize_type_alias_annotation_markers(ir);
     // A package property remains a semantic declaration plus a checked common-IR layout. Join the
     // stable identities here, where `@JvmField` becomes a JVM storage decision.
     crate::property_storage::realize_top_level_jvm_fields(ir);
@@ -425,6 +427,7 @@ fn run_backend_passes_after_plugins(
             ir,
             classpath,
             classifiers,
+            classifiers.module(),
             &crate::internal_names::MangledMembers::plan(ir, module_name, facade),
         )?,
         abstract_overrides,
@@ -487,6 +490,7 @@ fn run_backend_passes_after_plugins(
         ir,
         &facts.local_delegate_access,
         &facts.physical_top_lambda_ordinals,
+        callables,
     );
     // Generic erasure and value-class projection have now fixed every declaration parameter's JVM
     // carrier. Consume and retarget the exact call-owned adapters before default/suspend/inline
@@ -520,6 +524,7 @@ fn run_backend_passes_after_plugins(
     // reads that holder from the cell, so the two have to agree before either pass.
     crate::shared_captures::restore_erased_escaping_capture_holders(ir);
     let null_out_dead_spills = crate::runtime_capabilities::null_out_spilled_variable(classpath);
+    crate::suspend::cps_returns::return_erased_generic_unit_calls(ir, &facts.default_call_operands);
     crate::suspend::lambda_placement::record(ir, classpath, &facts.default_call_operands)
         .map_err(SkipReason::SuspendLambdaPlacement)?;
     if !crate::suspend::lower_suspend(
@@ -532,6 +537,7 @@ fn run_backend_passes_after_plugins(
             suspended_result_returns: &mut facts.suspended_result_returns,
             intrinsic_probe_continuations: &mut facts.intrinsic_probe_continuations,
             specialized_lambda_classes: &mut facts.specialized_suspend_lambda_classes,
+            super_accessors: &facts.super_accessors,
         },
         null_out_dead_spills,
     ) {
@@ -1265,7 +1271,7 @@ impl JvmBackend {
             source_member_annotations,
             dependency_callables,
             inner_class_resolver,
-            pass_facts,
+            mut pass_facts,
             metadata,
             has_facade_members,
             native_plugins,
@@ -1336,7 +1342,8 @@ impl JvmBackend {
             );
             return outputs;
         };
-        let run = crate::ir_emit::EmitRun::default();
+        let mut run = crate::ir_emit::EmitRun::default();
+        run.retained_lambdas = std::mem::take(&mut pass_facts.retained_lambdas);
         let emit_metadata = crate::ir_emit::EmitMetadata {
             facade: metadata.as_ref(),
             continuations: &pass_facts.continuation_metadata,
@@ -1615,6 +1622,9 @@ impl Backend for JvmBackend {
         }
         crate::constant_when_subjects::realize(&mut file.ir);
         crate::inline_parameters::publish_external_inline_calls(&mut file.ir, &file.callables);
+        let retained_lambdas =
+            crate::dead_constant_branches::realize(&mut file.ir, self.lambda_modes);
+        file.ir.erase_local_class_declarations();
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,
@@ -1729,6 +1739,16 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
+        if !crate::value_classes::declaration_inventory::record_super_signatures(
+            &mut file.ir,
+            &file.classifiers,
+        ) {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                "internal error: cyclic value class in a super call".to_string(),
+            );
+            return Vec::new();
+        }
         if let Err(target) = crate::module_calls::realize(
             &mut file.ir,
             &file_classes,
@@ -1772,6 +1792,7 @@ impl Backend for JvmBackend {
             &file_classes,
             property_realizations,
             BackendPassFacts {
+                retained_lambdas,
                 super_accessors,
                 property_reference_realizations,
                 default_call_operands,
@@ -1984,6 +2005,7 @@ pub fn facade_package_metadata_from_ir(
                         None => krusty::jvm::names::property_getter_name(&declaration.name),
                     }),
                     value_class_accessor_descriptor(ir, getter_function)
+                        .or_else(|| retyped_getter_descriptor(ir, getter_function, declaration.ty))
                         .unwrap_or_else(|| format!("({descriptor_parameters}){value_descriptor}")),
                 )
             });
@@ -2093,6 +2115,18 @@ fn value_class_accessor_descriptor(
         &function.params,
         &function.ret,
     ))
+}
+
+/// The descriptor of a getter whose result a plugin retyped: kotlinc records the getter it emits,
+/// not the one the declared property type would give.
+fn retyped_getter_descriptor(
+    ir: &krusty::ir::IrFile,
+    getter: Option<u32>,
+    declared: Ty,
+) -> Option<String> {
+    let function = &ir.functions[getter? as usize];
+    (function.ret != declared)
+        .then(|| krusty::jvm::method_descriptors::ir_method_desc(&function.params, &function.ret))
 }
 
 /// The physical name and descriptor of the static field holding a delegated package property's
@@ -2724,6 +2758,7 @@ mod tests {
                 suspended_result_returns: &mut suspended_result_returns,
                 intrinsic_probe_continuations: &mut intrinsic_probe_continuations,
                 specialized_lambda_classes: &mut specialized_lambda_classes,
+                super_accessors: &crate::module_calls::SuperAccessors::default(),
             },
             true,
         ));

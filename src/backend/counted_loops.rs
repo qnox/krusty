@@ -537,7 +537,7 @@ impl Realizer<'_> {
     pub(super) fn step_operand(&mut self, step: ExprId, step_ty: Ty) -> Operand {
         let stable = constant_bound(self.ir, step).is_some()
             || (self.ir.binding_read_stability.get(&step) == Some(&IrBindingStability::Stable)
-                && self.ir.logical_type(step) == Some(step_ty)
+                && self.ir.logical_type(step).map(Ty::through_scalar_bound) == Some(step_ty)
                 && matches!(self.ir.expr(step), IrExpr::GetValue(_)));
         Operand {
             value: self.range_bound(step, step_ty),
@@ -597,8 +597,9 @@ impl Realizer<'_> {
                 return coerced;
             }
         }
+        let actual = self.ir.checked_type(expression);
         self.add_checked(
-            IrExpr::type_op(IrTypeOp::ImplicitCoercion, expression, target),
+            IrExpr::implicit_coercion(expression, actual, target),
             target,
         )
     }

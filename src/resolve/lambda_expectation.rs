@@ -493,7 +493,9 @@ pub(super) fn functional_argument_expectation(
         let param = param.non_null();
         match param.kind() {
             TyKind::Fun(signature) => {
-                let (receiver, skip) = if has_receiver {
+                // A parameter declared as a type variable carries no receiver flag of its own; the
+                // function type the variable was bound to says it has a receiver.
+                let (receiver, skip) = if has_receiver || signature.has_receiver {
                     // Prefer the call-site-substituted function input: it retains declaration type
                     // arguments and nullability. The compact metadata receiver is recovery data for an
                     // erased function shape, never a precision upgrade.
@@ -686,7 +688,7 @@ impl<'a> super::Checker<'a> {
         let gm = GenericMethod {
             signature,
             params: member.params.clone(),
-            param_names: member.call_sig.param_names.clone(),
+            param_names: member.call_sig.param_names.to_vec(),
         };
         let has_symbolic_signature =
             gm.signature.params.iter().any(|parameter| {

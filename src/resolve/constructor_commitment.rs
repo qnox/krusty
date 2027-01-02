@@ -148,10 +148,6 @@ pub(crate) enum ConstructorCaptureSource {
     /// A selected value or receiver beyond a class boundary crosses its exact checked capture.
     Captured,
     ClassStorage(super::ClassStorageSource),
-    EnumEntryProperty {
-        owner: TypeName,
-        ordinal: u32,
-    },
     /// The resolver selected this exact same-named binding in its lexical namespace.
     Lexical {
         name: String,
@@ -604,7 +600,17 @@ impl Checker<'_> {
             if !mentions_bounded {
                 continue;
             }
-            let substituted = crate::symbol_resolver::ty_subst_keep_unbound(symbolic, &seeded);
+            let substituted = {
+                let source = self.fed_source();
+                crate::symbol_resolver::instantiate_slot(
+                    &source,
+                    Some(signature),
+                    symbolic,
+                    &seeded,
+                    crate::symbol_resolver::TypePosition::In,
+                    crate::symbol_resolver::UnboundSpecialization::Preserve,
+                )
+            };
             let crate::types::TyKind::Fun(fn_sig) = substituted.non_null().kind() else {
                 continue;
             };
@@ -666,7 +672,16 @@ impl Checker<'_> {
         member.params = signature
             .params
             .iter()
-            .map(|parameter| crate::symbol_resolver::ty_subst_keep_unbound(*parameter, bindings))
+            .map(|parameter| {
+                crate::symbol_resolver::instantiate_slot(
+                    &source,
+                    Some(signature),
+                    *parameter,
+                    bindings,
+                    crate::symbol_resolver::TypePosition::In,
+                    crate::symbol_resolver::UnboundSpecialization::Preserve,
+                )
+            })
             .collect();
         for (source_index, (&parameter, argument_ty)) in selected
             .argument_slots

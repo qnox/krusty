@@ -17,6 +17,8 @@ mod classifier_signatures;
 mod collection_roles;
 mod compiled_entries;
 mod declaration_bodies;
+#[cfg(test)]
+pub(crate) use declaration_bodies::tests::parameter_default_errors::malformed_override;
 mod declaration_signatures;
 mod direct_c_calls;
 mod external_identities;
@@ -426,6 +428,10 @@ impl SymbolSource for KlibLibraries {
         &self,
     ) -> Option<&crate::symbol_source::BuiltinImplementationMemo> {
         Some(&self.per.memos.builtin_implementations)
+    }
+
+    fn class_member_override_memo(&self) -> Option<&crate::symbol_source::ClassMemberOverrideMemo> {
+        Some(&self.per.memos.class_member_overrides)
     }
 
     fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {

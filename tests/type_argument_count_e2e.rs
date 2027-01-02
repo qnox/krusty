@@ -149,3 +149,100 @@ fun broken() = undefined
         &["7:16: unresolved reference 'undefined'."],
     );
 }
+
+/// Once a qualifier of a callable-reference left-hand side writes type arguments, every classifier
+/// of the applied inner chain writes exactly its own. The captured parameters in the header are the
+/// outer classes' and, for a local class, the enclosing function's.
+#[test]
+fn a_callable_reference_qualifier_checks_the_arguments_it_writes() {
+    assert_errors_match_kotlinc(
+        "\
+class Outer<A> {
+    inner class Inner<B> {
+        fun foo() {}
+        inner class Deep<C> { fun bar() {} }
+    }
+}
+class Gen<T>
+fun test() {
+    Outer<Int>.Inner<String>::foo
+    Outer<String>::hashCode
+    Outer.Inner<String>::foo
+    Outer<Int>.Inner::foo
+    Outer<Int>.Inner<String, Int>::foo
+    Outer<Int, Int>.Inner<String>::foo
+    Outer<String, Int>::hashCode
+    Gen<String, Int>::hashCode
+    Outer.Inner<String, Int>.Deep::bar
+    Outer<Int>.Inner<String>.Deep::bar
+}
+fun <T> generic() {
+    class Local<A> {
+        inner class Inner<B> {
+            fun foo() {}
+        }
+        val own = Inner<String>::foo
+    }
+    Local<Int>.Inner<String>::foo
+    Local<String, Int>::hashCode
+    Local.Inner<String, Int>::foo
+    Local<Int>.Inner::foo
+}
+",
+        &[
+            "11:5: one type argument expected for 'class Outer<A> : Any'.",
+            "12:16: one type argument expected for 'inner class Inner<B, Outer(A)> : Any'.",
+            "13:21: one type argument expected for 'inner class Inner<B, Outer(A)> : Any'.",
+            "14:10: one type argument expected for 'class Outer<A> : Any'.",
+            "15:10: one type argument expected for 'class Outer<A> : Any'.",
+            "16:8: one type argument expected for 'class Gen<T> : Any'.",
+            "17:5: one type argument expected for 'class Outer<A> : Any'.",
+            "18:30: one type argument expected for 'inner class Deep<C, Outer(B), Outer(A)> : Any'.",
+            "28:10: one type argument expected for 'class Local<A, Outer(T)> : Any'.",
+            "29:5: one type argument expected for 'class Local<A, Outer(T)> : Any'.",
+            "30:16: one type argument expected for 'inner class Inner<B, Outer(A), Outer(T)> : Any'.",
+        ],
+    );
+}
+
+/// Each segment of a callable reference's left side takes its own parameters. One wrong chain is
+/// reported once, and none of its segments is applied.
+#[test]
+fn a_callable_reference_left_side_checks_every_segment() {
+    assert_errors_match_kotlinc(
+        "\
+class Outer<A> {
+    inner class Inner<B> {
+        inner class Innermost<C> { fun bar() {} }
+        fun foo() {}
+    }
+    fun members() {
+        Inner<String>.Innermost<Int>::bar
+        Inner.Innermost<Int, String>::bar
+        Inner<String, Int>::foo
+    }
+}
+fun outside() {
+    Outer<Int>.Inner<String>::foo
+    Outer<String, Int>.Inner::foo
+    Outer.Inner<String, Int>::foo
+    Outer.Inner<String>::foo
+}
+fun <T> generic() {
+    class Local<A> {
+        inner class Inner<B> { fun foo() {} }
+    }
+    Local<Int>.Inner<String>::foo
+    Local.Inner<String>::foo
+}
+",
+        &[
+            "8:9: one type argument expected for 'inner class Inner<B, Outer(A)> : Any'.",
+            "9:14: one type argument expected for 'inner class Inner<B, Outer(A)> : Any'.",
+            "14:10: one type argument expected for 'class Outer<A> : Any'.",
+            "15:5: one type argument expected for 'class Outer<A> : Any'.",
+            "16:5: one type argument expected for 'class Outer<A> : Any'.",
+            "23:5: one type argument expected for 'class Local<A, Outer(T)> : Any'.",
+        ],
+    );
+}

@@ -1,0 +1,17 @@
+fun len(s: String): Int = s.length
+
+val direct: suspend (String) -> Int = ::len
+val parenthesized: suspend (String) -> Int = (::len)
+fun branches(first: Boolean): suspend (String) -> Int = if (first) ::len else ::len
+val declaredResult: () -> suspend (String) -> Int = { ::len }
+val anonymousResult: () -> suspend (String) -> Int = fun(): suspend (String) -> Int { return ::len }
+
+fun take(block: () -> suspend (String) -> Int): () -> suspend (String) -> Int = block
+
+fun box(): String {
+    branches(true)
+    take { ::len }
+    take { return@take ::len }
+    if (listOf<Any>(declaredResult(), anonymousResult()).size != 2) return "fail"
+    return "OK"
+}

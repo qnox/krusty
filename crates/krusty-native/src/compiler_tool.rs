@@ -55,6 +55,10 @@ pub struct NativeCompileOptions {
     /// `-Xbackend-threads`: the threads the compilation spends on independent work, such as a
     /// module's files. `None` is one per core.
     pub worker_threads: Option<std::num::NonZeroUsize>,
+    /// `-Xreport-all-warnings`: a failed compilation reports its warnings beside its errors.
+    pub report_all_warnings: bool,
+    /// `-Xnative-parallel`: the program's threads may run on several cores.
+    pub parallel: bool,
 }
 
 /// What a Kotlin/Native compilation writes (`-produce`).
@@ -102,6 +106,8 @@ impl NativeCompileOptions {
             separate_fragment_libraries: Vec::new(),
             plugins: PluginConfig::default(),
             worker_threads: None,
+            report_all_warnings: false,
+            parallel: false,
         }
     }
 
@@ -326,10 +332,16 @@ pub fn compile_native(
         NativeProduct::Program => {
             let mut backend = CraneliftBackend::new(options.target)
                 .with_entry(Entry::Main)
+                .with_parallel(options.parallel)
                 .with_dependency_operations(DependencyOperations::reproducing(session.reference()));
             if let Some(actualization) = separate_actualization {
                 backend = backend.with_separate_actualization(actualization);
             }
+            backend = backend.with_non_blocking_c_functions(
+                stubs
+                    .non_blocking_symbols()
+                    .map_err(|error| failed(format!("link: {error}")))?,
+            );
             krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
         }
         NativeProduct::Library { .. } => {
@@ -357,6 +369,9 @@ pub fn compile_native(
         .zip(&texts)
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect::<Vec<_>>();
+    if diags.has_errors() && !options.report_all_warnings {
+        diags.retain_errors();
+    }
     let report = diags.render_all(&rendered, krusty::diag::DiagnosticNames::Hidden);
     if diags.has_errors() {
         return Err(NativeCompileError::Diagnostics(report));

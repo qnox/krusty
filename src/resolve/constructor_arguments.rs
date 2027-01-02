@@ -2,16 +2,6 @@
 
 use super::*;
 
-fn constructor_parameter_constraint(expected: Ty) -> ConstructorParameterConstraint {
-    if !expected.mentions_ty_param() {
-        ConstructorParameterConstraint::Concrete
-    } else if expected.non_null().is_fun() {
-        ConstructorParameterConstraint::GenericFunction
-    } else {
-        ConstructorParameterConstraint::Inferred
-    }
-}
-
 pub(super) enum SourceConstructorSelection {
     Selected {
         candidate_index: usize,
@@ -86,6 +76,97 @@ pub(super) struct ConstructionExpectations {
 }
 
 impl Checker<'_> {
+    fn constructor_expected_constraint(&self, expected: Ty) -> ConstructorParameterConstraint {
+        if !expected.mentions_ty_param() {
+            ConstructorParameterConstraint::Concrete
+        } else if self
+            .declared_function_semantic_type(expected)
+            .non_null()
+            .is_fun()
+        {
+            ConstructorParameterConstraint::GenericFunction
+        } else {
+            ConstructorParameterConstraint::Inferred
+        }
+    }
+
+    fn constructor_call_sig(&self, candidate: &CtorDelegationCandidate, params: &[Ty]) -> CallSig {
+        let functional_params = params
+            .iter()
+            .map(|&parameter| self.declared_function_semantic_type(parameter))
+            .collect::<Vec<_>>();
+        CallSig::source(
+            candidate.param_names.clone(),
+            candidate.defaults.clone(),
+            functional_params
+                .iter()
+                .map(|parameter| match parameter.non_null().kind() {
+                    TyKind::Fun(function) => function.params.clone(),
+                    _ => Vec::new(),
+                })
+                .collect(),
+            candidate.lambda_receivers.clone(),
+            functional_params
+                .iter()
+                .map(|parameter| match parameter.non_null().kind() {
+                    TyKind::Fun(function) => function.context_count,
+                    _ => 0,
+                })
+                .collect(),
+            required_arity(params.len(), &candidate.defaults),
+            candidate.vararg,
+        )
+    }
+
+    pub(super) fn check_seeded_source_constructor_argument(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        argument: ExprId,
+        shape: Ty,
+        expected: Ty,
+        bounded_above: &[crate::types::TyParamName],
+    ) -> Option<Ty> {
+        let semantic_expected = self.declared_function_semantic_type(expected);
+        match (
+            self.file.expr(argument),
+            semantic_expected.non_null().kind(),
+        ) {
+            (Expr::Lambda { .. }, TyKind::Fun(signature)) => {
+                let lambda_bounded = matches!(
+                    self.declared_function_semantic_type(shape).non_null().kind(),
+                    TyKind::Fun(declared_fn)
+                        if ty_mentions_param(declared_fn.ret, bounded_above)
+                );
+                let label = super::lambda_returns::call_implicit_lambda_label(self.file, call);
+                Some(if lambda_bounded {
+                    self.check_lambda_with_bounded_function_type_and_params_labeled(
+                        scope,
+                        argument,
+                        signature,
+                        &signature.params,
+                        signature.has_receiver,
+                        label,
+                    )
+                } else {
+                    self.check_lambda_with_fixed_function_type_and_params_labeled(
+                        scope,
+                        argument,
+                        signature,
+                        &signature.params,
+                        signature.has_receiver,
+                        label,
+                    )
+                })
+            }
+            (Expr::CallableRef { .. }, _) => Some(self.expr_expected(scope, argument, expected)),
+            _ if self.call_result_can_bind_expected(argument, expected) => {
+                Some(self.expr_expected(scope, argument, expected))
+            }
+            _ => None,
+        }
+    }
+
     /// Report why the only constructor a delegation or entry could reach rejected its arguments.
     ///
     /// kotlinc checks `super(...)`, `this(...)`, a class-header base call, and an enum entry's
@@ -134,7 +215,7 @@ impl Checker<'_> {
     /// A delegation no constructor accepted. The shared selector already mapped every candidate;
     /// this reports that mapping. Returns whether a diagnostic was emitted, so a caller can fall
     /// back to the call-shaped mapping error when none of these delegation forms apply.
-    pub(super) fn report_rejected_delegation(
+    pub(super) fn report_rejected_secondary_delegation(
         &mut self,
         scope: &CheckerScope<'_>,
         arguments: &CtorDelegationCall,
@@ -143,6 +224,21 @@ impl Checker<'_> {
         site: (DeclId, usize, Span),
     ) -> bool {
         let (class, secondary, span) = site;
+        let keyword = self
+            .delegation_keyword_span(class, secondary)
+            .unwrap_or(span);
+        self.report_rejected_delegation(scope, arguments, candidates, rejected, (class, keyword))
+    }
+
+    pub(super) fn report_rejected_delegation(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        arguments: &CtorDelegationCall,
+        candidates: &[CtorDelegationCandidate],
+        rejected: &[ConstructorCandidateRejection],
+        site: (DeclId, Span),
+    ) -> bool {
+        let (class, keyword) = site;
         let (candidates, rejected) = Self::rejections_keeping_type_mismatches(candidates, rejected);
         let reported_types = self.report_single_constructor_argument_mismatches(
             scope,
@@ -155,31 +251,16 @@ impl Checker<'_> {
         if reported_types || reported_excess {
             return true;
         }
-        if self.report_type_mismatch_candidates(
-            scope,
-            class,
-            secondary,
-            span,
-            &candidates,
-            &rejected,
-        ) {
+        if self.report_type_mismatch_candidates(scope, class, keyword, &candidates, &rejected) {
             return true;
         }
-        if self.report_single_delegation_mapping(
-            class,
-            secondary,
-            span,
-            arguments,
-            &candidates,
-            &rejected,
-        ) {
+        if self.report_single_delegation_mapping(keyword, arguments, &candidates, &rejected) {
             return true;
         }
         self.report_inapplicable_delegation_candidates(
             scope,
             class,
-            secondary,
-            span,
+            keyword,
             &candidates,
             &rejected,
         )
@@ -241,8 +322,7 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         class: DeclId,
-        secondary: usize,
-        span: Span,
+        keyword: Span,
         candidates: &[CtorDelegationCandidate],
         rejected: &[ConstructorCandidateRejection],
     ) -> bool {
@@ -279,10 +359,7 @@ impl Checker<'_> {
                 ));
             }
         }
-        let span = self
-            .delegation_keyword_span(class, secondary)
-            .unwrap_or(span);
-        self.diags.error(span, message);
+        self.diags.error(keyword, message);
         true
     }
 
@@ -341,9 +418,7 @@ impl Checker<'_> {
     /// One constructor rejected the call for a missing parameter or an unknown name.
     fn report_single_delegation_mapping(
         &mut self,
-        class: DeclId,
-        secondary: usize,
-        span: Span,
+        keyword: Span,
         arguments: &CtorDelegationCall,
         candidates: &[CtorDelegationCandidate],
         rejected: &[ConstructorCandidateRejection],
@@ -354,9 +429,6 @@ impl Checker<'_> {
         let Some(failure) = rejection.mapping_failure.as_ref() else {
             return false;
         };
-        let keyword = self
-            .delegation_keyword_span(class, secondary)
-            .unwrap_or(span);
         if failure
             .errors
             .iter()
@@ -409,18 +481,44 @@ impl Checker<'_> {
         true
     }
 
-    /// Every candidate rejected the call for a missing parameter or an unknown name.
+    /// Every candidate rejected the call for mapping errors (missing parameters, unknown names, or
+    /// excess arguments). Required parameters missing across every candidate are reported once as
+    /// shared `no value passed for parameter` diagnostics and omitted from individual candidates.
     fn report_inapplicable_delegation_candidates(
         &mut self,
         scope: &CheckerScope<'_>,
         class: DeclId,
-        secondary: usize,
-        span: Span,
+        keyword: Span,
         candidates: &[CtorDelegationCandidate],
         rejected: &[ConstructorCandidateRejection],
     ) -> bool {
         if candidates.len() < 2 || rejected.len() != candidates.len() {
             return false;
+        }
+        let mut shared_missing = Vec::new();
+        if let Some(first_failure) = rejected
+            .first()
+            .and_then(|rejection| rejection.mapping_failure.as_ref())
+        {
+            for error in &first_failure.errors {
+                if let CallArgMappingError::MissingRequired { name } = error {
+                    if !shared_missing.contains(name)
+                        && rejected.iter().all(|rejection| {
+                            rejection.mapping_failure.as_ref().is_some_and(|failure| {
+                                failure.errors.iter().any(|candidate_error| {
+                                matches!(
+                                    candidate_error,
+                                    CallArgMappingError::MissingRequired { name: candidate_name }
+                                        if candidate_name == name
+                                )
+                            })
+                            })
+                        })
+                    {
+                        shared_missing.push(name.clone());
+                    }
+                }
+            }
         }
         let mut entries = Vec::new();
         for rejection in rejected {
@@ -430,47 +528,59 @@ impl Checker<'_> {
             let Some(failure) = rejection.mapping_failure.as_ref() else {
                 return false;
             };
-            if failure.errors.iter().any(|error| {
-                !matches!(
-                    error,
-                    CallArgMappingError::MissingRequired { .. }
-                        | CallArgMappingError::NoParameterNamed { .. }
-                )
-            }) {
-                return false;
-            }
-            let mut reasons = Vec::new();
-            for error in &failure.errors {
-                match error {
-                    CallArgMappingError::MissingRequired { name } => {
-                        reasons.push(format!("No value passed for parameter '{name}'."));
-                    }
-                    CallArgMappingError::NoParameterNamed { name, .. } => {
-                        reasons.push(format!("No parameter with name '{name}' found."));
-                    }
-                    _ => return false,
-                }
-            }
-            if reasons.is_empty() {
+            if failure.errors.is_empty()
+                || failure.errors.iter().any(|error| {
+                    !matches!(
+                        error,
+                        CallArgMappingError::MissingRequired { .. }
+                            | CallArgMappingError::NoParameterNamed { .. }
+                            | CallArgMappingError::TooManyArguments { .. }
+                    )
+                })
+            {
                 return false;
             }
             let Some(signature) = self.constructor_candidate_signature(scope, class, candidate)
             else {
                 return false;
             };
+            let mut reasons = Vec::new();
+            for error in &failure.errors {
+                match error {
+                    CallArgMappingError::MissingRequired { name } => {
+                        if !shared_missing.contains(name) {
+                            reasons.push(format!("No value passed for parameter '{name}'."));
+                        }
+                    }
+                    CallArgMappingError::NoParameterNamed { name, .. } => {
+                        reasons.push(format!("No parameter with name '{name}' found."));
+                    }
+                    CallArgMappingError::TooManyArguments { .. } => {
+                        reasons.push(format!("Too many arguments for '{signature}'."));
+                    }
+                    _ => return false,
+                }
+            }
             entries.push((signature, reasons));
         }
         let mut message = String::from("none of the following candidates is applicable:");
         for (signature, reasons) in entries {
-            message.push_str(&format!("\n\n{signature}:"));
-            for reason in reasons {
-                message.push_str(&format!("\n  {reason}"));
+            if reasons.is_empty() {
+                message.push_str(&format!("\n\n{signature}"));
+            } else {
+                message.push_str(&format!("\n\n{signature}:"));
+                for reason in reasons {
+                    message.push_str(&format!("\n  {reason}"));
+                }
             }
         }
-        let span = self
-            .delegation_keyword_span(class, secondary)
-            .unwrap_or(span);
-        self.diags.error(span, message);
+        self.diags.error(keyword, message);
+        for name in shared_missing {
+            self.diags.report_error(
+                keyword,
+                crate::diagnostic_wording::no_value_for_parameter(&name),
+            );
+        }
         true
     }
 
@@ -606,10 +716,8 @@ impl Checker<'_> {
             .args
             .iter()
             .map(|argument| {
-                (!matches!(
-                    self.file.expr(*argument),
-                    Expr::Lambda { .. } | Expr::CallableRef { .. }
-                ))
+                (!(matches!(self.file.expr(*argument), Expr::CallableRef { .. })
+                    || self.file.yields_lambda_literal(*argument)))
                 .then_some(self.expr_types[argument.0 as usize])
             })
             .collect::<Vec<_>>();
@@ -634,27 +742,7 @@ impl Checker<'_> {
                     return None;
                 };
                 let params = candidate.target.params();
-                let call_sig = CallSig::source(
-                    candidate.param_names.clone(),
-                    candidate.defaults.clone(),
-                    params
-                        .iter()
-                        .map(|parameter| match parameter.non_null().kind() {
-                            TyKind::Fun(function) => function.params.clone(),
-                            _ => Vec::new(),
-                        })
-                        .collect(),
-                    candidate.lambda_receivers.clone(),
-                    params
-                        .iter()
-                        .map(|parameter| match parameter.non_null().kind() {
-                            TyKind::Fun(function) => function.context_count,
-                            _ => 0,
-                        })
-                        .collect(),
-                    required_arity(params.len(), &candidate.defaults),
-                    candidate.vararg,
-                );
+                let call_sig = self.constructor_call_sig(candidate, params);
                 let contextual = self.contextual_call_shape(
                     scope,
                     params,
@@ -903,7 +991,10 @@ impl Checker<'_> {
                 .is_none_or(|name| name.is_none())
         {
             parameter.array_read_elem()?
-        } else if candidate.vararg != Some(slot) && self.file.is_spread_arg(argument) {
+        } else if candidate.vararg == Some(slot) {
+            // A spread or named whole array fills a reference `vararg` as `Array<out E>`.
+            parameter.vararg_whole_array_expectation()
+        } else if self.file.is_spread_arg(argument) {
             return None;
         } else {
             parameter
@@ -914,8 +1005,8 @@ impl Checker<'_> {
             .parameter_constraints
             .get(slot)
             .copied()
-            .unwrap_or_else(|| constructor_parameter_constraint(expected));
-        let lambda_literal = matches!(self.file.expr(argument), Expr::Lambda { .. });
+            .unwrap_or_else(|| self.constructor_expected_constraint(expected));
+        let lambda_literal = self.file.yields_lambda_literal(argument);
         let fits = self.constructor_argument_fits(scope, argument, expected, actual, constraint);
         let mismatch = if (lambda_literal || actual != Ty::Error) && !fits {
             let implicit_integer_coercion = self.implicit_integer_coercion_applies(
@@ -957,6 +1048,37 @@ impl Checker<'_> {
         Some(CheckedConstructorArgument { expected, mismatch })
     }
 
+    /// A generic class-typed constructor parameter admits an argument whose owner is a subtype of
+    /// the parameter owner. A Java collection is published as the mutable face under platform
+    /// nullability (`MutableCollection<E>!`); the argument may be the read-only face (`List`
+    /// reaches `Collection`, the platform upper bound). A Kotlin `MutableCollection<T>` parameter
+    /// has no platform mark and does not accept that read-only face.
+    pub(super) fn generic_constructed_argument_reaches(
+        &self,
+        parameter: Ty,
+        actual_owner: TypeName,
+        expected_owner: TypeName,
+    ) -> bool {
+        if self.obj_name_is_subtype(actual_owner, expected_owner) {
+            return true;
+        }
+        // `@NotNull List<T>` is `(Mutable)List<T!>`: flexible in mutability alone.
+        let mutability_flexible = matches!(
+            parameter.non_null_keeping_mutability().kind(),
+            TyKind::MutabilityFlexible(_)
+        );
+        if !parameter.is_platform_nullable() && !mutability_flexible {
+            return false;
+        }
+        let upper = <Self as crate::assignable::TypeOracle>::platform_flexible_upper_bound(
+            self,
+            parameter.non_null(),
+        );
+        upper.obj_internal().is_some_and(|upper_owner| {
+            upper_owner != expected_owner && self.obj_name_is_subtype(actual_owner, upper_owner)
+        })
+    }
+
     /// Whether one mapped constructor argument fits its parameter. The success path and an excess
     /// call that still mapped a prefix share this predicate.
     fn constructor_argument_fits(
@@ -967,7 +1089,13 @@ impl Checker<'_> {
         actual: Ty,
         constraint: ConstructorParameterConstraint,
     ) -> bool {
-        let lambda_literal = matches!(self.file.expr(argument), Expr::Lambda { .. });
+        let lambda_literal = self.file.yields_lambda_literal(argument);
+        // A parameter written through its function classifier (`Function1<A, R>`) is a function
+        // slot like the written `(A) -> R`.
+        let function_slot = self
+            .declared_function_semantic_type(expected)
+            .non_null()
+            .is_fun();
         self.sam_argument_fits(scope, expected, actual, argument)
             || match constraint {
                 // A lambda literal must first land in a FUNCTION slot; its actual type is contextual
@@ -975,7 +1103,7 @@ impl Checker<'_> {
                 // constructor matcher, makes primary/secondary and file/module/classpath delegation
                 // agree instead of teaching the class-header path a private lambda exception.
                 ConstructorParameterConstraint::Concrete if lambda_literal => {
-                    expected.non_null().is_fun() || self.semantic_sam_signature(expected).is_some()
+                    function_slot || self.parameter_admits_function_value(expected)
                 }
                 // A numeric argument reaches another primitive slot the same way it does at a function
                 // call (`L(b: Long)` accepts `L(1)`): the emit site inserts the conversion. Subtyping
@@ -994,8 +1122,17 @@ impl Checker<'_> {
                         || self.argument_result_may_bind_expected(scope, argument, expected)
                 }
                 ConstructorParameterConstraint::Inferred => true,
+                // A lambda's arity is contextual, so its provisional type cannot reject a function
+                // slot that mentions the class's type parameters either.
+                ConstructorParameterConstraint::GenericConstructed
+                    if lambda_literal && function_slot =>
+                {
+                    true
+                }
                 ConstructorParameterConstraint::GenericConstructed => {
-                    if actual == Ty::Null {
+                    if self.argument_result_may_bind_expected(scope, argument, expected) {
+                        true
+                    } else if actual == Ty::Null {
                         expected.is_nullable()
                     } else if actual.is_nullable() && !expected.is_nullable() {
                         false
@@ -1054,27 +1191,7 @@ impl Checker<'_> {
             } => None,
         };
         let params = candidate.target.params();
-        let full_call_sig = CallSig::source(
-            candidate.param_names.clone(),
-            candidate.defaults.clone(),
-            params
-                .iter()
-                .map(|parameter| match parameter.non_null().kind() {
-                    TyKind::Fun(function) => function.params.clone(),
-                    _ => Vec::new(),
-                })
-                .collect(),
-            candidate.lambda_receivers.clone(),
-            params
-                .iter()
-                .map(|parameter| match parameter.non_null().kind() {
-                    TyKind::Fun(function) => function.context_count,
-                    _ => 0,
-                })
-                .collect(),
-            required_arity(params.len(), &candidate.defaults),
-            candidate.vararg,
-        );
+        let full_call_sig = self.constructor_call_sig(candidate, params);
         let contextual = self.contextual_call_shape(
             scope,
             params,
@@ -1187,6 +1304,7 @@ impl Checker<'_> {
                     .get(slot)
                     .copied()
                     .unwrap_or_else(|| {
+                        let expected = self.declared_function_semantic_type(expected);
                         matches!(expected.non_null().kind(), TyKind::Fun(signature) if signature.has_receiver)
                     }),
             );
