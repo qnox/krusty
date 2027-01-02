@@ -112,11 +112,16 @@ pub(super) fn instantiate_member_extension_with(
         .collect::<crate::symbol_resolver::GSigBinds>();
     // The receiver is applicable only as the instantiated declaration: `Column<U?>` admits a
     // caller's `Column<A>` (`A : Any`) structurally, but `U? = A` has no solution.
-    if !crate::symbol_resolver::resolution_subtype(
+    // A variable of an enclosing postponed call is not yet a fixed type: the candidate applies
+    // when some value of it makes the receiver fit, as for a top-level extension.
+    let specialized = apply_inference_bindings(declared_receiver, &bindings);
+    let fitted = crate::symbol_resolver::bind_receiver_type_variables(
         source,
+        specialized,
         extension_receiver,
-        apply_inference_bindings(declared_receiver, &bindings),
-    ) {
+        deferred_type_variables,
+    );
+    if !crate::symbol_resolver::resolution_subtype(source, fitted, specialized) {
         return None;
     }
     let declared_params = generic.map_or(function.signature.params.as_slice(), |signature| {
