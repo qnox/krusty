@@ -401,10 +401,7 @@ pub(super) fn emit_support_unit<'a, B: Backend>(
         }
         let unit_checked_facts = extended_checked_facts.as_ref().unwrap_or(checked_facts);
         let callees = KlibCalleeFacts::with_reference_declarations(
-            selected
-                .iter()
-                .copied()
-                .chain(added_coroutine_base.into_iter()),
+            selected.iter().copied().chain(added_coroutine_base),
             declarations_store
                 .iter()
                 .filter_map(|(target, declaration)| {
