@@ -6,9 +6,9 @@
 //! physical storage decisions.
 
 use crate::libraries::{
-    CallSig, Callables, FnFlags, FnKind, FunctionInfo, FunctionSet, GenericReturnPolicy,
-    GenericSig, InlineKind, LibraryCallable, LibraryMember, MemberRealization, Origin, ParamList,
-    PropKind, PropertyInfo, PropertySet, ResolvedSymbols,
+    CallSig, Callables, ClassifierFacet, FnFlags, FnKind, FunctionInfo, FunctionSet,
+    GenericReturnPolicy, GenericSig, InlineKind, LibraryCallable, LibraryMember, MemberRealization,
+    Origin, ParamList, PropKind, PropertyInfo, PropertySet, ResolvedSymbols,
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{stored_value_ty, Ty, TyKind, TypeName};
@@ -97,12 +97,20 @@ impl StreamedModuleProjectionCacheRef<'_> {
 /// Transient semantic projections shared by the bounded checkers of one Pass-2 source stream.
 /// The cache contains no syntax, source coordinates, or temporary signature graph. Publishing a
 /// body-local declaration changes the stable index size and invalidates every earlier projection.
+/// The symbol records one source view built, by name. A source view sees its own declarations, so
+/// it is part of the key.
+type SymbolRecords = crate::fx_hash::HashMap<
+    (Option<u32>, SymbolNamespace),
+    crate::fx_hash::HashMap<Box<str>, std::sync::Arc<ResolvedSymbols>>,
+>;
+
 #[derive(Default)]
 pub(crate) struct StreamedModuleProjectionCache {
     declaration_count: std::cell::Cell<usize>,
     classifiers: std::cell::RefCell<
         crate::fx_hash::HashMap<DeclarationId, std::sync::Arc<crate::libraries::LibraryType>>,
     >,
+    records: std::cell::RefCell<SymbolRecords>,
 }
 
 impl StreamedModuleProjectionCache {
@@ -111,6 +119,7 @@ impl StreamedModuleProjectionCache {
             return;
         }
         self.classifiers.borrow_mut().clear();
+        self.records.borrow_mut().clear();
         self.declaration_count.set(declaration_count);
     }
 }
@@ -662,7 +671,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             }
             projected.named_parameter_lists.push(ParamList {
                 visibility: constructor.visibility,
-                names: call_sig.param_names.clone(),
+                names: call_sig.param_names.to_vec(),
                 defaults: call_sig.param_defaults,
                 types: parameters,
                 recv_fun: call_sig.lambda_receiver_params,
@@ -814,16 +823,17 @@ impl<'a> StreamedModuleSymbols<'a> {
             return_value_status: None,
             deprecation: None,
             external_identity: None,
-            annotations: Vec::new(),
-            annotation_applications: Vec::new(),
+            annotations: Vec::new().into(),
+            annotation_applications: Vec::new().into(),
             signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,
             declaration_owner: None,
             owner: TypeName::ROOT,
-            name: name.to_owned(),
+            name: name.to_owned().into(),
             physical_name: None,
-            reflection_name: Some(name.to_owned()),
+            reflection_name: Some(name.to_owned().into()),
+            multifile_facade: None,
             compiler_intrinsic: None,
             semantic_role: None,
             property_accessor_role: None,
@@ -831,12 +841,12 @@ impl<'a> StreamedModuleSymbols<'a> {
             collection_barrier: None,
             inline_body_plan: None,
             plugin_expression: None,
-            descriptor: String::new(),
-            physical_params: parameters.clone(),
+            descriptor: String::new().into(),
+            physical_params: parameters.clone().into(),
             physical_parameter_plan: Some(
                 crate::libraries::physical_parameter_plan::source_parameter_plan(parameters.len()),
             ),
-            params: parameters,
+            params: parameters.into(),
             ret: result,
             physical_ret: result,
             suspend: false,
@@ -1298,7 +1308,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .index
                 .callable_equality_bound(callable_header.id)
                 .map(|bound| bound.get());
-            callable.generic_sig = generic_sig.clone().map(Box::new);
+            callable.generic_sig = generic_sig.clone().map(Into::into);
             callable.result_alias = signature.result_alias();
 
             let mut function = FunctionInfo::plain(
@@ -1341,8 +1351,11 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .declaration_anchor(declaration)
                 .map(|anchor| anchor.source.raw());
             function.stable_declaration = Some(declaration);
-            function.callable.annotations =
-                self.index.declaration_annotations(declaration).to_vec();
+            function.callable.annotations = self
+                .index
+                .declaration_annotations(declaration)
+                .to_vec()
+                .into();
             functions.push(function);
 
             let mut member =
@@ -1530,12 +1543,12 @@ impl<'a> StreamedModuleSymbols<'a> {
                     ret: public_ty,
                     return_policy: GenericReturnPolicy::Exact,
                 };
-                getter.generic_sig = Some(Box::new(generic.clone()));
+                getter.generic_sig = Some(crate::shared::Shared::from(generic.clone()));
                 if let Some(setter) = &mut setter {
                     let mut setter_generic = generic;
                     setter_generic.params.push(public_ty);
                     setter_generic.ret = Ty::Unit;
-                    setter.generic_sig = Some(Box::new(setter_generic));
+                    setter.generic_sig = Some(crate::shared::Shared::from(setter_generic));
                 }
             }
             let setter_visibility = self
@@ -1769,7 +1782,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 .index
                 .callable_equality_bound(callable_header.id)
                 .map(|bound| bound.get());
-            callable.generic_sig = generic_sig.clone().map(Box::new);
+            callable.generic_sig = generic_sig.clone().map(Into::into);
             let any = Ty::obj("kotlin/Any");
             let receiver_rank = if receiver.is_some_and(|receiver| {
                 receiver.non_null().is_ty_param() || receiver.non_null() == any
@@ -1811,8 +1824,11 @@ impl<'a> StreamedModuleSymbols<'a> {
             function.context_count = context_count;
             function.source_file = Some(anchor.source.raw());
             function.stable_declaration = Some(declaration);
-            function.callable.annotations =
-                self.index.declaration_annotations(declaration).to_vec();
+            function.callable.annotations = self
+                .index
+                .declaration_annotations(declaration)
+                .to_vec()
+                .into();
             functions.push(function);
         }
         functions.sort_by_key(|function| function.overload_rank);
@@ -1955,12 +1971,12 @@ impl<'a> StreamedModuleSymbols<'a> {
                     ret: public_ty,
                     return_policy: GenericReturnPolicy::Exact,
                 };
-                getter.generic_sig = Some(Box::new(generic.clone()));
+                getter.generic_sig = Some(crate::shared::Shared::from(generic.clone()));
                 if let Some(setter) = &mut setter {
                     let mut setter_generic = generic;
                     setter_generic.params.push(public_ty);
                     setter_generic.ret = Ty::Unit;
-                    setter.generic_sig = Some(Box::new(setter_generic));
+                    setter.generic_sig = Some(crate::shared::Shared::from(setter_generic));
                 }
             }
             let setter_visibility = self
@@ -2084,19 +2100,94 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
     }
 
     fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
+        if let Some(record) = self.built_record(namespace, name) {
+            return record;
+        }
+        let record = std::sync::Arc::new(self.build_record(namespace, name));
+        self.cache
+            .get()
+            .records
+            .borrow_mut()
+            .entry((self.source_file, namespace))
+            .or_default()
+            .insert(name.into(), record.clone());
+        record
+    }
+
+    fn classifier_symbols(
+        &self,
+        namespace: SymbolNamespace,
+        name: &str,
+    ) -> std::sync::Arc<ClassifierFacet> {
+        std::sync::Arc::new(match self.built_record(namespace, name) {
+            Some(record) => record.classifier_facet(),
+            None => self.classifier_half(namespace, name),
+        })
+    }
+}
+
+impl StreamedModuleSymbols<'_> {
+    /// The record this source view already built for the key.
+    fn built_record(
+        &self,
+        namespace: SymbolNamespace,
+        name: &str,
+    ) -> Option<std::sync::Arc<ResolvedSymbols>> {
+        let cache = self.cache.get();
+        cache.prepare(self.index.declaration_count());
+        cache
+            .records
+            .borrow()
+            .get(&(self.source_file, namespace))
+            .and_then(|records| records.get(name))
+            .cloned()
+    }
+
+    /// The classifier the key names in this source view, which needs no callable.
+    fn classifier_half(&self, namespace: SymbolNamespace, name: &str) -> ClassifierFacet {
         let ordinary_classifier = namespace.existing_classifier(name).filter(|internal| {
             self.index
                 .classifier_in_source(*internal, self.source_file)
                 .is_some()
         });
         let type_alias = self.type_alias_at(namespace, name);
-        let stable_classifier_name = type_alias
+        let classifier_name = type_alias
             .as_ref()
             .map(|alias| alias.target)
             .or(ordinary_classifier);
-        let classifier = stable_classifier_name
+        let classifier = classifier_name
             .and_then(|internal| self.stable_classifier(internal))
             .map(|classifier| self.with_visible_constructors(classifier));
+        // A classifier of a fragment that refines this one is no candidate in it either.
+        let hidden = classifier.as_ref().is_some_and(|classifier| {
+            !self.index.source_sees(
+                self.source_file,
+                classifier.source_file,
+                classifier.stable_declaration,
+            )
+        });
+        if hidden {
+            return ClassifierFacet::default();
+        }
+        ClassifierFacet {
+            classifier_name,
+            classifier_declaration: type_alias
+                .map(crate::libraries::ClassifierDeclaration::TypeAlias)
+                .or_else(|| {
+                    ordinary_classifier.map(crate::libraries::ClassifierDeclaration::Ordinary)
+                }),
+            classifier,
+            builtin_classifier: false,
+        }
+    }
+
+    fn build_record(&self, namespace: SymbolNamespace, name: &str) -> ResolvedSymbols {
+        let ClassifierFacet {
+            classifier_name,
+            classifier_declaration,
+            classifier,
+            builtin_classifier,
+        } = self.classifier_half(namespace, name);
         let mut functions = FunctionSet::default();
         let mut properties = PropertySet::default();
         let in_package = matches!(namespace, SymbolNamespace::Package(_));
@@ -2116,25 +2207,6 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
             functions.overloads.extend(associated_functions);
             properties.overloads.extend(associated_properties);
         }
-        // A classifier of a fragment that refines this one is no candidate in it either.
-        let classifier_hidden = classifier.as_ref().is_some_and(|classifier| {
-            !self.index.source_sees(
-                self.source_file,
-                classifier.source_file,
-                classifier.stable_declaration,
-            )
-        });
-        let (stable_classifier_name, type_alias, ordinary_classifier, classifier) =
-            if classifier_hidden {
-                (None, None, None, None)
-            } else {
-                (
-                    stable_classifier_name,
-                    type_alias,
-                    ordinary_classifier,
-                    classifier,
-                )
-            };
         // A HIDDEN-deprecated declaration stays in binary form but is never a Kotlin candidate.
         functions
             .overloads
@@ -2150,14 +2222,10 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
                 overloads: properties.overloads,
             },
         );
-        std::sync::Arc::new(ResolvedSymbols {
-            builtin_classifier: false,
-            classifier_name: stable_classifier_name,
-            classifier_declaration: type_alias
-                .map(crate::libraries::ClassifierDeclaration::TypeAlias)
-                .or_else(|| {
-                    ordinary_classifier.map(crate::libraries::ClassifierDeclaration::Ordinary)
-                }),
+        ResolvedSymbols {
+            builtin_classifier,
+            classifier_name,
+            classifier_declaration,
             classifier,
             callables,
             companion_extensions: Callables::from_parts(
@@ -2168,8 +2236,8 @@ impl SymbolSource for StreamedModuleSymbols<'_> {
                     overloads: companion_properties,
                 },
             ),
-            importable_declaration: stable_classifier_name.is_some(),
-        })
+            importable_declaration: classifier_name.is_some(),
+        }
     }
 }
 

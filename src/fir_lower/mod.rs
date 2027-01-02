@@ -39,6 +39,7 @@ mod declaration_results;
 mod delegated_calls;
 mod delegated_properties;
 mod dependency_templates;
+mod elvis_chain;
 #[cfg(test)]
 mod entry_point_tests;
 mod equals_guards;
@@ -46,6 +47,7 @@ mod erased_parameters;
 mod error;
 mod expect_realization;
 mod expression;
+mod expression_settlement;
 mod external_delegate_calls;
 mod external_references;
 #[cfg(test)]
@@ -61,12 +63,15 @@ mod inline_body;
 mod inline_catch_tests;
 mod inline_returns;
 mod inlining;
+#[cfg(test)]
+pub(crate) use inlining::owned_substituted_lambda_capture_edges;
 mod interface_delegation;
 mod local_callables;
+mod module_delegate_calls;
 pub(crate) use local_callables::{
     captured_value_parameter_identity, create_lambda_expression, finalize_lambda_bodies,
-    next_local_class_name_ordinal, record_lambda_origin, record_lambda_provenance, LambdaBodySpec,
-    LambdaExprSpec, LambdaOriginSpec,
+    record_lambda_origin, record_lambda_provenance, LambdaBodySpec, LambdaExprSpec,
+    LambdaOriginSpec,
 };
 mod local_delegates;
 #[cfg(test)]
@@ -77,14 +82,16 @@ mod loops;
 mod member_dispatch;
 mod metadata_constants;
 mod module_declarations;
-pub(crate) use module_declarations::{module_callable_record, publish_module_classifier};
+pub(crate) use module_declarations::{
+    module_callable_record, publish_callable, publish_module_classifier,
+    publish_module_construction, publish_property,
+};
 mod node_positions;
 mod package_declarations;
 mod properties;
 #[cfg(test)]
 mod property_dispatch_tests;
 mod property_references;
-mod safe_call_equality;
 mod sam_conversions;
 #[cfg(test)]
 mod sam_target_tests;
@@ -102,6 +109,7 @@ mod tailrec;
 mod type_operations;
 mod version_wrappers;
 mod when_expressions;
+use inlining::default_enclosure;
 use when_expressions::CheckedWhen;
 #[cfg(test)]
 mod when_result_type_tests;
@@ -434,6 +442,18 @@ pub(crate) fn lower_body_with_context(
     Ok(lowered)
 }
 
+/// A later link of an elvis chain `a ?: b ?: c`, which kotlinc folds into one `when`.
+#[derive(Clone, Copy)]
+struct ElvisChainLink {
+    /// The line the chain starts on.
+    start: u32,
+    /// Whether this link's left operand is the right side of a chain that starts on a safe call.
+    /// `JvmSafeCallChainFoldingLowering` inlines such a safe call's branches into the chain when
+    /// its selected result is not nullable; a safe call further along the chain stays a value the
+    /// chain tests.
+    follows_safe_call_head: bool,
+}
+
 struct BodyLowering<'a> {
     body: &'a FirBody,
     /// Constant values of this body's operations, folded as kotlinc's `ConstEvaluationLowering`
@@ -477,9 +497,9 @@ struct BodyLowering<'a> {
     /// Nesting depth of the recursive expression funnel, used to decide when to re-check the
     /// remaining stack. See [`BodyLowering::expression`].
     expression_depth: u32,
-    /// The start line of the elvis chain whose next link is being lowered. kotlinc folds
-    /// `a ?: b ?: c` into one chain, so every later link declares its temporary at the chain's start.
-    elvis_chain_start: Option<u32>,
+    /// The chain whose next link is being lowered. kotlinc folds `a ?: b ?: c` into one chain, so
+    /// every later link declares its temporary at the chain's start.
+    elvis_chain_start: Option<ElvisChainLink>,
     /// The executable scope the classes this body declares or generates belong to.
     enclosure: Option<crate::ir::IrEnclosure>,
     /// The declaration whose body or default fragment contains an inline expansion. Unlike
@@ -646,18 +666,6 @@ pub(super) fn root_enclosure(
         }
         _ => None,
     })
-}
-
-fn default_enclosure(enclosure: Option<crate::ir::IrEnclosure>) -> Option<crate::ir::IrEnclosure> {
-    match enclosure {
-        Some(crate::ir::IrEnclosure::Function(function)) => {
-            Some(crate::ir::IrEnclosure::DefaultFunction(function))
-        }
-        Some(crate::ir::IrEnclosure::Constructor { class, ordinal }) => {
-            Some(crate::ir::IrEnclosure::DefaultConstructor { class, ordinal })
-        }
-        other => other,
-    }
 }
 
 /// The class whose initialization runs `declaration`: the nearest classifier declaring it, or the

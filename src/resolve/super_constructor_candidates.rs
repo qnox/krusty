@@ -121,10 +121,9 @@ impl Checker<'_> {
                 call_sig.param_defaults,
                 call_sig.vararg_index,
             );
-            let supports_default_abi = realized
-                .map_or(constructor, |(_, paired)| paired)
-                .default_realization
-                .is_some();
+            let realized_constructor = realized.map_or(constructor, |(_, paired)| paired);
+            let supports_default_abi = realized_constructor.default_realization.is_some()
+                || realized_constructor.defaults_from_declaration;
             let (owner, selected) = realized.unwrap_or((owner, constructor));
             candidates.push(CtorDelegationCandidate {
                 visible: true,
@@ -137,7 +136,7 @@ impl Checker<'_> {
                     external_identity: selected.external_identity,
                 },
                 context_count: constructor.context_count,
-                param_names: call_sig.param_names,
+                param_names: call_sig.param_names.to_vec(),
                 defaults: call_sig.param_defaults.to_vec(),
                 vararg: call_sig.vararg_index,
                 supports_default_abi: selected.stable_declaration.is_some() || supports_default_abi,

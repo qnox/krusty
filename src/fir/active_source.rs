@@ -871,43 +871,12 @@ impl ActiveSourceDeclarations {
         ))
     }
 
-    pub(crate) fn enum_entry_declaration(
+    pub(crate) fn class_method_declaration(
         &self,
         class: DeclId,
-        entry: u32,
+        index: u32,
     ) -> Option<DeclarationId> {
-        self.first_bound(ActiveDeclarationRef::EnumEntry {
-            class,
-            index: entry,
-        })
-    }
-
-    pub(crate) fn enum_entry_property_declaration(
-        &self,
-        class: DeclId,
-        entry: u32,
-        property: u32,
-    ) -> Option<DeclarationId> {
-        self.first_bound(ActiveDeclarationRef::Property(
-            ActivePropertyRef::EnumEntry {
-                class,
-                entry,
-                index: property,
-            },
-        ))
-    }
-
-    pub(crate) fn enum_entry_method_declaration(
-        &self,
-        class: DeclId,
-        entry: u32,
-        method: u32,
-    ) -> Option<DeclarationId> {
-        self.first_bound(ActiveDeclarationRef::EnumEntryMethod {
-            class,
-            entry,
-            index: method,
-        })
+        self.first_bound(ActiveDeclarationRef::ClassMethod { class, index })
     }
 
     pub(crate) fn class_initializer_declaration(
@@ -916,19 +885,6 @@ impl ActiveSourceDeclarations {
         index: u32,
     ) -> Option<DeclarationId> {
         self.first_bound(ActiveDeclarationRef::ClassInitializer { class, index })
-    }
-
-    pub(crate) fn enum_entry_initializer_declaration(
-        &self,
-        class: DeclId,
-        entry: u32,
-        index: u32,
-    ) -> Option<DeclarationId> {
-        self.first_bound(ActiveDeclarationRef::EnumEntryInitializer {
-            class,
-            entry,
-            index,
-        })
     }
 
     pub(crate) fn constructor_declaration(
@@ -1006,10 +962,8 @@ impl ActiveSourceDeclarations {
                 class,
                 entry,
                 index,
-            } => class_decl(file, class)?
-                .enum_entries
-                .get(entry as usize)?
-                .methods
+            } => file
+                .enum_entry_methods(class_decl(file, class)?.enum_entries.get(entry as usize)?)
                 .get(index as usize),
             _ => None,
         }
@@ -1102,10 +1056,8 @@ impl ActiveSourceDeclarations {
                 class,
                 entry,
                 index,
-            } => match class_decl(file, class)?
-                .enum_entries
-                .get(entry as usize)?
-                .init_order
+            } => match file
+                .enum_entry_init_order(class_decl(file, class)?.enum_entries.get(entry as usize)?)
                 .get(index as usize)?
             {
                 ClassInit::Block(expression) => Some(*expression),
@@ -1580,10 +1532,8 @@ fn property_ref(file: &File, property: ActivePropertyRef) -> Option<&PropDecl> {
             class,
             entry,
             index,
-        } => class_decl(file, class)?
-            .enum_entries
-            .get(entry as usize)?
-            .props
+        } => file
+            .enum_entry_properties(class_decl(file, class)?.enum_entries.get(entry as usize)?)
             .get(index as usize),
         ActivePropertyRef::ConstructorParameter { .. } => None,
     }

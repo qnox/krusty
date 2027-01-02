@@ -84,15 +84,22 @@ impl BodyFirChecker<'_> {
                 .or_else(|| self.file.lambda_call_labels.get(&expression.0));
             (crate::fir::FirLambdaForm::Literal, label.cloned())
         };
-        let body_facts = self.info.lambda_body_facts.get(&expression).copied();
-        body.mark_source_lambda(crate::fir::FirSourceLambda::new(
-            form,
-            self.file.suspend_lambdas.contains(&expression.0),
-            signature.suspend,
-            body_facts.is_some_and(|facts| facts.restricted_receiver),
-            self.lambda_binding_name.clone(),
-            label,
-        ));
+        let body_facts = self.info.lambda_body_facts.get(&expression);
+        body.mark_source_lambda(
+            crate::fir::FirSourceLambda::new(
+                form,
+                self.file.suspend_lambdas.contains(&expression.0),
+                signature.suspend,
+                body_facts.is_some_and(|facts| facts.restricted_receiver),
+                self.lambda_binding_name.clone(),
+                label,
+            )
+            .with_result_spelling(
+                body_facts
+                    .map(|facts| facts.result_spelling.clone())
+                    .unwrap_or_default(),
+            ),
+        );
         body.set_close_line(
             self.file
                 .expr_end_lines
@@ -100,7 +107,7 @@ impl BodyFirChecker<'_> {
                 .copied()
                 .unwrap_or(0),
         );
-        if let Some(site) = self.file.lambda_lifting_sites.get(&expression.0) {
+        if let Some(site) = self.file.expression_lifting_sites.get(&expression.0) {
             // A suspend lambda becomes a class of its own rather than a lifted method.
             body.set_lifting_site(crate::fir::FirLiftingSite::from_source(
                 site,
@@ -189,10 +196,7 @@ impl BodyFirChecker<'_> {
             return_target,
             lambda_return_source: Some(expression),
             outer_lambda_return_depths,
-            function_return_depth: self
-                .function_return_depth
-                .checked_add(1)
-                .expect("too many nested lambdas"),
+            function_return: self.function_return.through_lambda(),
             loops: if matches!(
                 self.info.expr_lowers.get(&expression),
                 Some(ExprLowering::Lambda(crate::resolve::LambdaInfo {
@@ -292,6 +296,22 @@ impl BodyFirChecker<'_> {
             kind: FirStatementKind::Expression(result),
         });
         nested.body.push_root(statement);
+        // The annotations written on the lambda expression (`@Ann { … }`, `f @Ann { … }`) are the
+        // annotations of its implementation function.
+        if let Some(written) = self.file.expression_annotations.get(&expression) {
+            let written = written
+                .iter()
+                .map(|use_site| use_site.annotation.clone())
+                .collect::<Vec<_>>();
+            nested
+                .body
+                .set_local_annotations(crate::fir::FirLocalFunctionAnnotations {
+                    function: super::local_functions::checked_declaration_annotations(
+                        self.info, &written,
+                    ),
+                    parameters: Box::default(),
+                });
+        }
         Ok(FirExprKind::Lambda {
             callable,
             type_parameters,

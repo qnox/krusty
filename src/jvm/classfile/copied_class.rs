@@ -112,6 +112,16 @@ impl ClassWriter {
         self.add_copied_method_at(method, BodyStage::Emitted)
     }
 
+    /// [`Self::add_copied_method`] for the `$$forInline` copy kept beside a rebuilt state machine.
+    /// A release that does not key the optimizer's mandatory-only rule on the method name runs
+    /// only the mandatory passes over it, as it does over the body it was copied from.
+    pub(crate) fn add_copied_kept_for_inlining_method(
+        &mut self,
+        method: &ClassMethod,
+    ) -> Result<(), CopyError> {
+        self.add_copied_method_at(method, BodyStage::KeptForInlining)
+    }
+
     /// [`Self::add_copied_method`] for a body the coroutine transformer built: kotlinc's optimizer
     /// takes it as it takes any transformed suspend function.
     pub(crate) fn add_copied_transformed_method(
@@ -119,6 +129,16 @@ impl ClassWriter {
         method: &ClassMethod,
     ) -> Result<(), CopyError> {
         self.add_copied_method_at(method, BodyStage::Transformed)
+    }
+
+    /// Declare the last copied method after the one before it. kotlinc writes the body of a
+    /// `$$forInline` copy at once and the state machine built from it when its visitor ends, so
+    /// the copy's constants precede the machine's though the machine is declared first.
+    pub(crate) fn declare_last_method_after_previous(&mut self) {
+        let last = self.methods.len();
+        if last >= 2 {
+            self.methods.swap(last - 2, last - 1);
+        }
     }
 
     fn add_copied_method_at(
@@ -263,7 +283,7 @@ impl ClassWriter {
             quirks: self.optimizer_quirks,
             parameter_slots,
             post_coroutine: stage == BodyStage::Transformed,
-            kept_for_inlining: false,
+            kept_for_inlining: stage == BodyStage::KeptForInlining,
         };
         let mut optimized = node.clone();
         match pipeline::optimize(&mut optimized, &context) {

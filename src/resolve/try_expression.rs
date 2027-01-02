@@ -10,6 +10,7 @@ use crate::types::Ty;
 
 use super::catch_flow::TryBodyWrites;
 use super::control_flow_join::{LocalFlowExit, StableLocal};
+use super::receiver_flow::CompletedFlow;
 use super::scope::{FlowSnapshot, ScopeKind};
 use super::{conditional_branch, Checker, CheckerScope, Wanted};
 
@@ -20,6 +21,7 @@ struct CheckedCatch {
     ty: Ty,
     writes: TryBodyWrites,
     exit: LocalFlowExit,
+    flow: CompletedFlow,
 }
 
 /// A catch clause with the stable locals whose read types its exit joins.
@@ -50,14 +52,18 @@ impl Checker<'_> {
             .map(|local| local.declared)
             .collect::<Vec<_>>();
         let entry_reads = self.local_edge_reads(scope, &locals, &declared);
+        // Each edge is checked in its own frame: a fact it proves holds after the `try` only
+        // when every edge that completes proves it, and never in a catch or the finalizer.
+        let body_scope = scope.child(ScopeKind::Block);
         let (mut body_ty, mut written) = self.try_body_written_bindings(|checker| {
-            checker.joined_branch_result(scope, body, wanted, joined)
+            checker.joined_branch_result(&body_scope, body, wanted, joined)
         });
-        let mut body_exit = self.try_edge_exit(scope, &locals, &entry_reads, body);
+        let mut body_exit = self.try_edge_exit(scope, &body_scope, &locals, &entry_reads, body);
+        let mut body_flow = CompletedFlow::capture(self, &body_scope);
         let mut checked_catches = Vec::with_capacity(catches.len());
         for c in &catches {
             let caught = self.caught_type(scope, c);
-            let (ty, writes, exit) = self.check_catch(
+            let (ty, writes, exit, flow) = self.check_catch(
                 scope,
                 &entry_flow,
                 &written,
@@ -75,6 +81,7 @@ impl Checker<'_> {
                 ty,
                 writes,
                 exit,
+                flow,
             });
         }
 
@@ -98,22 +105,31 @@ impl Checker<'_> {
                         fixed,
                         |checker, expectation| {
                             scope.restore_flow(&entry_flow);
+                            let body_scope = scope.child(ScopeKind::Block);
                             let (ty, writes) = checker.try_body_written_bindings(|checker| {
                                 checker.expr_result(
-                                    scope,
+                                    &body_scope,
                                     body,
                                     Some(expectation),
                                     wanted.value_required,
                                 )
                             });
-                            let exit = checker.try_edge_exit(scope, &locals, &entry_reads, body);
-                            replaced = Some((writes, exit));
+                            let exit = checker.try_edge_exit(
+                                scope,
+                                &body_scope,
+                                &locals,
+                                &entry_reads,
+                                body,
+                            );
+                            let flow = CompletedFlow::capture(checker, &body_scope);
+                            replaced = Some((writes, exit, flow));
                             ty
                         },
                     );
-                    if let Some((writes, exit)) = replaced {
+                    if let Some((writes, exit, flow)) = replaced {
                         written = writes;
                         body_exit = exit;
+                        body_flow = flow;
                     }
                 } else {
                     let catch = &catches[index - 1];
@@ -125,7 +141,7 @@ impl Checker<'_> {
                         current,
                         fixed,
                         |checker, expectation| {
-                            let (ty, writes, exit) = checker.check_catch(
+                            let (ty, writes, exit, flow) = checker.check_catch(
                                 scope,
                                 &entry_flow,
                                 &written,
@@ -144,29 +160,45 @@ impl Checker<'_> {
                                     )
                                 },
                             );
-                            replaced = Some((writes, exit));
+                            replaced = Some((writes, exit, flow));
                             ty
                         },
                     );
                     let checked = &mut checked_catches[index - 1];
                     checked.ty = ty;
-                    if let Some((writes, exit)) = replaced {
+                    if let Some((writes, exit, flow)) = replaced {
                         checked.writes = writes;
                         checked.exit = exit;
+                        checked.flow = flow;
                     }
                 }
             }
         }
 
-        let mut result = body_ty;
+        let written_types = std::iter::once((body, body_ty))
+            .chain(
+                checked_catches
+                    .iter()
+                    .map(|checked| (checked.body, checked.ty)),
+            )
+            .collect::<Vec<_>>();
+        let facets = self.branch_join_facets(scope, &written_types);
+        let mut result = facets[0];
         let mut branch_types = vec![(body, body_ty)];
+        let mut completing_flows = Vec::new();
+        if body_exit.completes {
+            completing_flows.push(body_flow);
+        }
         let mut exits = vec![body_exit];
         let mut all_exit_writes = TryBodyWrites::default();
-        for checked in checked_catches {
-            let ht = checked.ty;
+        for (checked, &facet) in checked_catches.into_iter().zip(&facets[1..]) {
+            let ht = facet;
             all_exit_writes.extend(checked.writes);
+            if checked.exit.completes {
+                completing_flows.push(checked.flow);
+            }
             exits.push(checked.exit);
-            branch_types.push((checked.body, ht));
+            branch_types.push((checked.body, checked.ty));
             // In VALUE position, REFERENCE branches use the same full join as other conditional
             // expressions: `try { x } catch { null }` is `T?`, and different reference classes
             // join to `Any`. Two primitive branches deliberately do not take it: an integer
@@ -195,7 +227,16 @@ impl Checker<'_> {
             &branch_types,
             result,
         );
-        self.complete_conditional_branches(
+        if wanted.value_required {
+            result = conditional_branch::declared_conditional_result(
+                self,
+                e,
+                fixed,
+                result,
+                conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+            );
+        }
+        let result = self.complete_conditional_branches(
             scope,
             e,
             wanted.expected,
@@ -208,7 +249,7 @@ impl Checker<'_> {
             result,
             false,
         );
-        self.publish_conditional_intersection(e, branch_types.iter().copied(), result);
+        self.publish_conditional_intersection(scope, e, branch_types.iter().copied(), result);
         self.publish_joined_local_flow(scope, &locals, &entry_reads, &exits);
         let normal_continuation = scope.flow_snapshot();
         all_exit_writes.extend(written);
@@ -225,7 +266,12 @@ impl Checker<'_> {
                 self.try_body_written_bindings(|checker| checker.expr_statement(scope, f));
             let finalizer_local_flow = self.written_local_flow(scope, &finalizer_writes);
             let finalizer_exit = scope.flow_snapshot();
-            scope.restore_flow_with_delta(&normal_continuation, &finalizer_entry, &finalizer_exit);
+            // What the `try` proved held before the finalizer, so its writes end those facts.
+            scope.restore_flow(&normal_continuation);
+            CompletedFlow::publish_common(self, scope, &completing_flows);
+            self.clear_narrowings_a_try_body_writes(scope, &finalizer_writes);
+            let continuation = scope.flow_snapshot();
+            scope.restore_flow_with_delta(&continuation, &finalizer_entry, &finalizer_exit);
             // The delta carries every flow facet established by the finalizer: local read
             // types, path/intersection facts, exclusions, and saved Boolean implications.
             // Reapply exact local write results as well: a finalizer assignment dominates the
@@ -233,6 +279,8 @@ impl Checker<'_> {
             for (name, narrowing) in finalizer_local_flow {
                 self.record_local_read_fact(scope, &name, narrowing);
             }
+        } else {
+            CompletedFlow::publish_common(self, scope, &completing_flows);
         }
         self.set(e, result)
     }
@@ -284,10 +332,11 @@ impl Checker<'_> {
         edge: CatchEdge<'_>,
         caught: Ty,
         check_body: impl FnOnce(&mut Self, &CheckerScope<'_>) -> Ty,
-    ) -> (Ty, TryBodyWrites, LocalFlowExit) {
+    ) -> (Ty, TryBodyWrites, LocalFlowExit, CompletedFlow) {
         let c = edge.clause;
         scope.restore_flow(entry_flow);
         self.clear_narrowings_a_try_body_writes(scope, body_writes);
+        let mut flow = None;
         let (ty, writes) = self.try_body_written_bindings(|checker| {
             let catch_scope = scope.child(ScopeKind::Block);
             checker.declare(&catch_scope, &c.name, caught, false);
@@ -300,10 +349,12 @@ impl Checker<'_> {
             // The catch frame dies here, but the clause always runs on its edge: its
             // assignments to outer locals belong to the exit the continuation joins.
             checker.promote_block_flow(&catch_scope);
+            flow = Some(CompletedFlow::capture(checker, &catch_scope));
             ty
         });
-        let exit = self.try_edge_exit(scope, edge.locals, edge.entry_reads, c.body);
-        (ty, writes, exit)
+        let exit = self.try_edge_exit(scope, scope, edge.locals, edge.entry_reads, c.body);
+        let flow = flow.expect("the catch body was checked");
+        (ty, writes, exit, flow)
     }
 
     /// The state one try or catch edge leaves for the continuation: the flow it ends in and the
@@ -311,6 +362,7 @@ impl Checker<'_> {
     fn try_edge_exit(
         &self,
         scope: &CheckerScope<'_>,
+        edge: &CheckerScope<'_>,
         locals: &[StableLocal],
         entry_reads: &[Ty],
         body: ExprId,
@@ -318,8 +370,8 @@ impl Checker<'_> {
         LocalFlowExit {
             completes: self.normal_completion(body),
             parent_flow: scope.flow_snapshot(),
-            reads: self.local_edge_reads(scope, locals, entry_reads),
-            intersections: self.local_edge_intersections(scope, locals),
+            reads: self.local_edge_reads(edge, locals, entry_reads),
+            intersections: self.local_edge_intersections(edge, locals),
         }
     }
 }

@@ -15,7 +15,84 @@ pub(super) struct BoundReferenceSite<'a> {
     pub(super) constructor: Option<TypeName>,
 }
 
+/// The receiver a reference is named on.
+pub(super) struct NamedReceiver {
+    pub(super) ty: crate::fir::ResolvedTy,
+    pub(super) unbound: bool,
+    /// Not written at the site, so a member the site cannot see does not shadow farther names.
+    pub(super) implicit: bool,
+}
+
+impl NamedReceiver {
+    pub(super) fn written(ty: crate::fir::ResolvedTy, unbound: bool) -> Self {
+        Self {
+            ty,
+            unbound,
+            implicit: false,
+        }
+    }
+
+    pub(super) fn implicit(ty: crate::fir::ResolvedTy) -> Self {
+        Self {
+            ty,
+            unbound: false,
+            implicit: true,
+        }
+    }
+}
+
 impl Checker<'_> {
+    /// Whether `function` is a member the site cannot see: on an implicit receiver it does not
+    /// shadow a farther declaration of the same name.
+    pub(super) fn hidden_implicit_member(&self, function: &crate::libraries::FunctionInfo) -> bool {
+        !self.suppresses_diagnostic("INVISIBLE_MEMBER")
+            && !self.suppresses_diagnostic("INVISIBLE_REFERENCE")
+            && super::access_control::site_hides_member(self, function)
+    }
+
+    /// The candidates a bare reference finds on an implicit receiver.
+    pub(super) fn implicit_reference_candidates(
+        &self,
+        receiver: Ty,
+        name: &str,
+    ) -> CallableRefCandidates {
+        let mut candidates = self.callable_ref_candidates(receiver, name);
+        let found = candidates.overloads.len();
+        candidates
+            .overloads
+            .retain(|function| !self.hidden_implicit_member(function));
+        if candidates.overloads.len() != found {
+            candidates.method = crate::symbol_resolver::select_instance_reference_from_functions(
+                self,
+                receiver,
+                &candidates.overloads,
+            );
+        }
+        candidates
+    }
+
+    /// Report a bare reference no rung resolved: a hidden member it could have named is reported
+    /// as such, and otherwise the name is unresolved.
+    pub(super) fn report_hidden_or_unresolved_reference(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        name: &str,
+    ) {
+        for receiver in self.implicit_receivers(scope) {
+            let overloads = self.callable_ref_candidates(receiver.ty, name).overloads;
+            if let Some(hidden) = overloads
+                .iter()
+                .find(|function| self.hidden_implicit_member(function))
+            {
+                let span = self.member_name_span(expression, name);
+                self.reject_function_if_inaccessible(hidden, hidden.callable.owner, span);
+                return;
+            }
+        }
+        self.report_unresolved_callable_reference(expression, name);
+    }
+
     /// Resolve a bound reference under `expected`, which is `None` for a reference's natural
     /// type: a member of the receiver, then a local extension function, then an extension, then
     /// the constructor of an inner class, because an applicable function of the same name is
@@ -61,7 +138,13 @@ impl Checker<'_> {
                 candidate.signature.ret,
                 Some(site.extension_receiver),
             );
-            self.record_local_function_reference(expression, &candidate, expected_function, true);
+            self.record_local_function_reference(
+                scope,
+                expression,
+                &candidate,
+                expected_function,
+                true,
+            );
             return Some(expected_function.map_or_else(
                 || {
                     if candidate.signature.is_suspend() {

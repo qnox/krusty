@@ -78,6 +78,8 @@ pub(crate) struct PropertyReferenceRealization {
     /// This is the accessor's identity. The `access$…` bridge a private member is reached through
     /// exists for one exact method, and naming it by rebuilding a mangled spelling and looking for
     /// a method that answers to it makes a spelling the authority over a declaration.
+    /// The class and property the reference selected, when a class of this file declares it.
+    pub declared_member: Option<(krusty::ir::ClassId, u32)>,
     pub getter_function: Option<FunId>,
     pub setter_function: Option<FunId>,
     /// The selected module declaration requires the module suffix on this accessor. These facts
@@ -101,6 +103,9 @@ pub(crate) struct PropertyReferenceRealization {
     /// Exact semantic payload of a selected compile-time constant property. The carrier returns
     /// this value directly, as kotlinc does, instead of inventing a getter or reading storage.
     pub getter_constant: Option<krusty::ir::IrConst>,
+    /// The line the constant's declaration is on in this file, or 0: kotlinc marks the constant
+    /// there, ahead of the reference's own line at the return.
+    pub getter_constant_line: u32,
     /// The storage the reference reads and writes directly, when the selected declaration is
     /// realized as a field (`@JvmField`, a dependency's field-backed property) rather than through
     /// accessors. Decided where the declaration was selected, from its own realization; nothing

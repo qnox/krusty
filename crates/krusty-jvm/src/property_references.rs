@@ -40,6 +40,7 @@ struct DeclaredAccessors {
     bridged_getter: Option<crate::private_static_access::BridgedStorage>,
     bridged_setter: Option<crate::private_static_access::BridgedStorage>,
     value_class_storage: bool,
+    member: Option<(krusty::ir::ClassId, u32)>,
 }
 
 fn declared_accessors(ir: &IrFile, target: PropertyId) -> DeclaredAccessors {
@@ -58,6 +59,7 @@ fn declared_accessors(ir: &IrFile, target: PropertyId) -> DeclaredAccessors {
             bridged_getter: crate::private_static_access::bridged_getter(ir, *storage),
             bridged_setter: crate::private_static_access::bridged_setter(ir, *storage),
             value_class_storage: false,
+            member: None,
         },
         IrLocalPropertyLayout::TopLevelAccessor { getter, setter, .. } => DeclaredAccessors {
             getter: Some(*getter),
@@ -65,9 +67,11 @@ fn declared_accessors(ir: &IrFile, target: PropertyId) -> DeclaredAccessors {
             bridged_getter: None,
             bridged_setter: None,
             value_class_storage: false,
+            member: None,
         },
         IrLocalPropertyLayout::Member {
             class,
+            property,
             backing_field,
             getter,
             setter,
@@ -84,6 +88,7 @@ fn declared_accessors(ir: &IrFile, target: PropertyId) -> DeclaredAccessors {
                     .classes
                     .get(*class as usize)
                     .is_some_and(|owner| owner.is_value),
+            member: Some((*class, *property)),
         },
         IrLocalPropertyLayout::MemberExtension { getter, setter, .. } => DeclaredAccessors {
             getter: Some(*getter),
@@ -91,6 +96,7 @@ fn declared_accessors(ir: &IrFile, target: PropertyId) -> DeclaredAccessors {
             bridged_getter: None,
             bridged_setter: None,
             value_class_storage: false,
+            member: None,
         },
     }
 }
@@ -230,7 +236,10 @@ pub(super) fn realize(
                             .map_err(|_| PropertyReferenceRealizationTarget::Module(target))?
                             .map(Ty::nullable),
                     },
-                )?
+                )
+                .map(|(property_ref, realization)| {
+                    (property_ref, with_constant_line(ir, target, realization))
+                })?
             }
             FirPropertyReferenceTarget::SpecializedModule {
                 property,
@@ -255,7 +264,7 @@ pub(super) fn realize(
                 let setter_name = written_setter.or(setter_name.as_deref()).map(str::to_owned);
                 let (written_getter, written_setter) =
                     (written_getter.is_some(), written_setter.is_some());
-                let (property_ref, mut realization) = module_property(
+                let (property_ref, realization) = module_property(
                     declaration,
                     file_classes,
                     property,
@@ -281,6 +290,7 @@ pub(super) fn realize(
                             .map(Ty::nullable),
                     },
                 )?;
+                let mut realization = with_constant_line(ir, property, realization);
                 realization.module_suffix_getter &= !written_getter;
                 realization.module_suffix_setter &= !written_setter;
                 (property_ref, realization)
@@ -712,6 +722,7 @@ fn classifier_property(
             bridged_setter: None,
             package_owner: true,
             declared_on_file_facade: false,
+            declared_member: None,
             getter_function: None,
             setter_function: None,
             module_suffix_getter: false,
@@ -719,6 +730,7 @@ fn classifier_property(
             physical_getter_ret: None,
             physical_setter_value: None,
             getter_constant: None,
+            getter_constant_line: 0,
             getter_field: None,
             setter_field: None,
             declares_value_class_storage: false,
@@ -910,6 +922,7 @@ fn external_property(
             package_owner: true,
             declared_on_file_facade: false,
             // A dependency declares no function of this module.
+            declared_member: None,
             getter_function: None,
             setter_function: None,
             module_suffix_getter: false,
@@ -917,6 +930,7 @@ fn external_property(
             physical_getter_ret: Some(callable.physical_ret),
             physical_setter_value,
             getter_constant,
+            getter_constant_line: 0,
             getter_field,
             setter_field,
             declares_value_class_storage,
@@ -1047,6 +1061,21 @@ fn referenced_member_dispatch(
         class,
         is_interface,
     }))
+}
+
+/// A module constant's reference class marks the constant on its declaration's line.
+fn with_constant_line(
+    ir: &IrFile,
+    target: PropertyId,
+    mut realization: PropertyReferenceRealization,
+) -> PropertyReferenceRealization {
+    if realization.getter_constant.is_some() {
+        realization.getter_constant_line = ir
+            .checked_properties
+            .get(&target)
+            .map_or(0, |property| property.decl_line);
+    }
+    realization
 }
 
 fn module_property(
@@ -1291,6 +1320,7 @@ fn module_property(
             package_owner: property.placement == krusty::ir::IrStaticPlacement::Package,
             declared_on_file_facade: property.placement == krusty::ir::IrStaticPlacement::Package
                 && enclosing.is_none(),
+            declared_member: declared.member,
             getter_function: declared.getter,
             setter_function: reference_mutable.then_some(declared.setter).flatten(),
             module_suffix_getter: super::internal_names::module_getter_is_mangled(property),
@@ -1301,6 +1331,7 @@ fn module_property(
             physical_getter_ret: getter_descriptor.is_some().then_some(getter_ret),
             physical_setter_value,
             getter_constant,
+            getter_constant_line: 0,
             getter_field,
             setter_field,
             declares_value_class_storage: declared.value_class_storage,

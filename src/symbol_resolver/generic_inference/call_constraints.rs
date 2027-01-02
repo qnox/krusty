@@ -213,7 +213,7 @@ enum ConstraintPosition {
     Upper,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ConstraintOrigin {
     Receiver,
     Argument(usize),
@@ -235,6 +235,9 @@ impl ConstraintPosition {
 struct CallInferenceConstraints {
     lower: GSigBinds,
     lower_inputs: crate::fx_hash::HashMap<String, Vec<(Ty, ConstraintOrigin)>>,
+    /// The `T & Any` inputs that a nullable position made from a `T` or `T?` argument. Only these
+    /// may be read back as `T`; an argument that is itself `T & Any` stays one.
+    absorbed_nullability: crate::fx_hash::HashSet<(Ty, ConstraintOrigin)>,
     upper: crate::fx_hash::HashMap<String, Vec<Ty>>,
     /// Arguments whose parameter mentions the formal only at invariant positions. Their inputs fix
     /// the formal exactly, so a later argument's input must fit inside them.
@@ -390,6 +393,8 @@ pub(crate) struct InferredCallBindings {
     pub lower_inputs: crate::fx_hash::HashMap<String, Vec<Ty>>,
     pub upper_only: crate::fx_hash::HashSet<String>,
     pub upper_bounds: crate::fx_hash::HashMap<String, Vec<Ty>>,
+    /// Variables an argument fixes exactly, through an invariant position (`T` from a `Class<T>`).
+    pub invariantly_fixed: crate::fx_hash::HashSet<String>,
     /// Variables whose flexible root parameter was collapsed to a nullable argument.
     pub nullable_flexible_roots: crate::fx_hash::HashSet<String>,
     /// A definite violation from argument evidence. Bounds still containing this call's open
@@ -563,6 +568,15 @@ pub(crate) fn update_preliminary_argument_bindings(
 }
 
 impl CallInferenceConstraints {
+    /// [`nullable_generic_actual`], remembering a `T & Any` that the position itself introduced.
+    fn through_nullable_formal(&mut self, actual: Ty, origin: ConstraintOrigin) -> Ty {
+        let contributed = nullable_generic_actual(actual);
+        if contributed != actual && matches!(contributed.kind(), TyKind::DefinitelyNotNull(_)) {
+            self.absorbed_nullability.insert((contributed, origin));
+        }
+        contributed
+    }
+
     /// Record `actual` as a bound of `name`. Returns whether the system gained a constraint it did
     /// not already hold: an erroneous or self-referential input is dropped, and an input is stored
     /// in its normalized form, so a caller cannot compare the raw input against the stored set.
@@ -574,14 +588,6 @@ impl CallInferenceConstraints {
         position: ConstraintPosition,
         origin: ConstraintOrigin,
     ) -> bool {
-        if actual.mentions_error() {
-            return false;
-        }
-        let actual = inference_actual(actual);
-        if matches!(actual.kind(), TyKind::TyParam(actual_name, _) | TyKind::Var(actual_name, _) if actual_name == name)
-        {
-            return false;
-        }
         // A capture is evidence only as a whole argument; one nested in a type is read through
         // the projection it was made from, so the value that contributes it and the projection
         // it was written as are one lower bound.
@@ -596,6 +602,47 @@ impl CallInferenceConstraints {
         } else {
             actual
         };
+        self.record(source, name, actual, position, origin)
+    }
+
+    /// A variable that is itself an invariant classifier argument equals the actual argument, so
+    /// that type is its solution as it stands: a capture nested in it cannot be read through its
+    /// projection, which the invariant argument would then not admit.
+    fn insert_equality(
+        &mut self,
+        source: &dyn SymbolSource,
+        name: &str,
+        actual: Ty,
+        origin: ConstraintOrigin,
+    ) -> bool {
+        self.record(source, name, actual, ConstraintPosition::Lower, origin)
+    }
+
+    fn record(
+        &mut self,
+        source: &dyn SymbolSource,
+        name: &str,
+        actual: Ty,
+        position: ConstraintPosition,
+        origin: ConstraintOrigin,
+    ) -> bool {
+        if actual.mentions_error() {
+            return false;
+        }
+        // A variable of a nested call that nothing in that call fixes is solved by this call's
+        // parameter, so relating it to `name` constrains that nested variable, not `name`:
+        // `lc(S(), L())` for `lc(t: T, d: L<T>)` fixes `T` from `S()` alone.
+        if matches!(
+            actual.non_null().kind(),
+            TyKind::TyParam(nested, _) if crate::types::is_nested_result_type_variable(nested.as_str())
+        ) {
+            return false;
+        }
+        let actual = inference_actual(actual);
+        if matches!(actual.kind(), TyKind::TyParam(actual_name, _) | TyKind::Var(actual_name, _) if actual_name == name)
+        {
+            return false;
+        }
         match position {
             ConstraintPosition::Lower => {
                 let inputs = self.lower_inputs.entry(name.to_string()).or_default();
@@ -661,7 +708,9 @@ impl CallInferenceConstraints {
             let upper = self.upper.clone();
             for (formal, bounds) in signature.formals.iter().zip(&signature.formal_bounds) {
                 for bound in bounds {
-                    if matches!(bound.non_null().kind(), TyKind::Obj(..))
+                    // A function type is a classifier bound like any other: `T : (A) -> R`
+                    // reads `A` and `R` from the function `T` is bound to.
+                    if matches!(bound.non_null().kind(), TyKind::Obj(..) | TyKind::Fun(_))
                         && crate::types::ty_mentions_param(*bound, &signature.formals)
                         && !crate::types::ty_mentions_param(*bound, std::slice::from_ref(formal))
                     {
@@ -679,6 +728,8 @@ impl CallInferenceConstraints {
                                 origin,
                                 &mut incorporated,
                             );
+                            self.absorbed_nullability
+                                .extend(incorporated.absorbed_nullability);
                             for (bound_formal, inputs) in incorporated.lower_inputs {
                                 for (input, origin) in inputs {
                                     if type_depth(input) > depth_limit {
@@ -724,7 +775,7 @@ impl CallInferenceConstraints {
                         .unwrap_or_default()
                     {
                         let actual = if bound.is_nullable() {
-                            actual.contributed_through_nullable_formal()
+                            self.through_nullable_formal(actual, origin)
                         } else {
                             actual
                         };
@@ -903,7 +954,17 @@ impl CallInferenceConstraints {
             // intersection itself, so there is nothing to reduce.
             let fixed_invariantly = self.invariant_arguments.contains_key(formal.as_str());
             if let TyKind::DefinitelyNotNull(original) = current.kind() {
+                let introduced_here =
+                    self.lower_inputs
+                        .get(formal.as_str())
+                        .is_some_and(|inputs| {
+                            inputs
+                                .iter()
+                                .filter(|(actual, _)| *actual == current)
+                                .all(|input| self.absorbed_nullability.contains(input))
+                        });
                 let original_fits = !fixed_invariantly
+                    && introduced_here
                     && bounds.len() == declared_bounds.len()
                     && bounds.iter().all(|bound| {
                         resolution_subtype(
@@ -1010,6 +1071,7 @@ impl CallInferenceConstraints {
                 .collect(),
             upper_only,
             upper_bounds: self.upper,
+            invariantly_fixed: self.invariant_arguments.into_keys().collect(),
             nullable_flexible_roots: self.nullable_flexible_roots,
             bound_violation: bound_violations.first().copied(),
             bound_violations,
@@ -1132,7 +1194,7 @@ fn collect_call_inference_constraints(
             collect_call_inference_constraints(
                 source,
                 inner,
-                nullable_generic_actual(actual),
+                constraints.through_nullable_formal(actual, origin),
                 position,
                 origin,
                 constraints,
@@ -1144,17 +1206,17 @@ fn collect_call_inference_constraints(
         // uninferred and reports the mismatch, as kotlinc does.
         TyKind::DefinitelyNotNull(_) if matches!(actual.kind(), TyKind::Nullable(_)) => {}
         TyKind::DefinitelyNotNull(inner) => {
-            collect_call_inference_constraints(
-                source,
-                inner,
-                actual.non_null(),
-                position,
-                origin,
-                constraints,
-            );
+            // A flexible actual already stands for its non-null face: `String! <: T & Any` fixes
+            // `T` to `String!`, as kotlinc keeps the platform type of a bounded `T : Any`.
+            let face = if actual.is_platform_nullable() {
+                actual
+            } else {
+                actual.non_null()
+            };
+            collect_call_inference_constraints(source, inner, face, position, origin, constraints);
         }
         TyKind::PlatformNullable(inner) => {
-            let actual = nullable_generic_actual(actual);
+            let actual = constraints.through_nullable_formal(actual, origin);
             // A Java `List<T>!` is published as `MutableList<T>!`. `listOf("x")` reaches `List`,
             // not `MutableList`, so the element variable has to be read from the provider's
             // read-only face. A value that already reaches the mutable face keeps that face.
@@ -1200,30 +1262,17 @@ fn collect_call_inference_constraints(
         TyKind::Fun(function) => {
             // A nominal callable (`KFunction1<K, String>`, a class implementing `(A) -> R`) reaches
             // a function-typed formal through the callable supertype view of the formal's own
-            // shape, as extension-receiver applicability reads it. A class that implements several
-            // function supertypes contributes only the view with the formal's arity and
-            // suspension; views of another shape say nothing about this formal.
+            // shape, as extension-receiver applicability reads it.
             let actual = match actual.non_null().kind() {
                 TyKind::Fun(_) => actual.non_null(),
-                _ => {
-                    let mut views = crate::symbol_resolver::classifier_callable_signatures(
-                        source,
-                        actual.non_null(),
-                    )
-                    .into_iter()
-                    .filter(|view| {
-                        matches!(
-                            view.kind(),
-                            TyKind::Fun(view)
-                                if view.params.len() == function.params.len()
-                                    && view.suspend == function.suspend
-                        )
-                    });
-                    match (views.next(), views.next()) {
-                        (Some(view), None) => view,
-                        _ => return,
-                    }
-                }
+                _ => match crate::symbol_resolver::classifier_callable_view(
+                    source,
+                    actual.non_null(),
+                    function,
+                ) {
+                    Some(view) => view,
+                    None => return,
+                },
             };
             let TyKind::Fun(actual) = actual.kind() else {
                 return;
@@ -1342,7 +1391,7 @@ fn collect_call_inference_constraints(
                     TyKind::TyParam(name, _) | TyKind::Var(name, _),
                 ) = (declared_variance, argument.kind())
                 {
-                    constraints.insert(source, name.as_str(), actual, argument_position, origin);
+                    constraints.insert_equality(source, name.as_str(), actual, origin);
                     continue;
                 }
                 collect_call_inference_constraints(

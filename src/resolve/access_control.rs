@@ -104,6 +104,21 @@ pub(super) fn companion_of_extended_superclass(
     })
 }
 
+/// Whether `function` is a member `site` cannot see: named on an implicit receiver, it does not
+/// shadow a farther declaration of the same name.
+pub(super) fn site_hides_member(
+    site: &impl SourceMemberSite,
+    function: &crate::libraries::FunctionInfo,
+) -> bool {
+    function.kind == crate::libraries::FnKind::Member
+        && !site_callable_accessible(
+            site,
+            function.visibility,
+            function.callable.owner,
+            function.callable.external_identity,
+        )
+}
+
 /// [`site_callable_accessible`], plus the protected-receiver constraint.
 pub(super) fn site_receiver_callable_accessible(
     site: &impl SourceMemberSite,
@@ -377,6 +392,15 @@ impl<'a> Checker<'a> {
                 &invisible.classifier,
                 bindings,
             );
+        }
+        // A constructor the site could otherwise call is hidden only by its classifier, which is
+        // then what the report names.
+        if self.constructor_accessible(invisible.owner, &invisible.member) {
+            if let Expr::Call { callee, .. } = *self.file.expr(call) {
+                if self.reject_inaccessible_classifier_expression(callee, invisible.owner) {
+                    return;
+                }
+            }
         }
         self.diags.error_named(
             self.call_callee_name_span(call),

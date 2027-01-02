@@ -8,6 +8,8 @@
 void kt_program_entry(void) {
     int stack_bottom;
     kt_runtime_init(&stack_bottom);
+    /* Boxes keep their identity in a list under kotlinc-native's runtime details. */
+    kt_runtime_library_quirks(KT_LIBRARY_LISTS_KEEP_BOXED_INTS);
     KRef one = kt_box_int(1000);
     KRef two = kt_box_int(2000);
     KRef list = kt_mutable_list_new();

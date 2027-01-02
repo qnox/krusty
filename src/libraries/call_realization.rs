@@ -529,6 +529,18 @@ impl<'a> KlibBodyCallable<'a> {
         self.singleton_classifier
     }
 
+    /// The singleton an emitted body of this edge publishes as its dispatch receiver. An edge to a
+    /// companion extension (`Double.fromBits`) also names the singleton, but passes it as the
+    /// extension receiver: the declaration has no dispatch receiver, so its body publishes none.
+    pub(crate) fn published_receiver(self) -> Option<Ty> {
+        self.singleton_dispatch.filter(|_| self.is_member())
+    }
+
+    /// The classifier of [`Self::published_receiver`].
+    pub(crate) fn published_classifier(self) -> Option<TypeName> {
+        self.singleton_classifier.filter(|_| self.is_member())
+    }
+
     /// The contract of the class that declares the member, when this edge carries it. An edge
     /// may instead carry the contract of the singleton it dispatches to, which is not the
     /// declaration's own and says nothing about it.
@@ -683,6 +695,10 @@ pub struct ExternalCallableRealization {
     /// (`@ComposableInferredTarget`'s scheme, or `@ComposableTarget`'s applier as a one-applier
     /// scheme), which a caller's applier inference reads. `None` when it recorded none.
     pub target_scheme: Option<Box<str>>,
+    /// The declaration is a written `companion fun/val/var C.name` of a dependency's package: named
+    /// through its classifier, with no value receiver. A provider publishes it from the
+    /// declaration's metadata; a backend whose reference compiler cannot lower such a use reads it.
+    pub companion_extension: bool,
 }
 
 impl ExternalCallableRealization {
@@ -883,16 +899,17 @@ impl LibraryCallable {
             return_value_status: None,
             deprecation: None,
             external_identity: None,
-            annotations: Vec::new(),
-            annotation_applications: Vec::new(),
+            annotations: Vec::new().into(),
+            annotation_applications: Vec::new().into(),
             signature_polymorphic: false,
             external_default_provider: None,
             external_property_identity: None,
             declaration_owner: None,
             owner: owner.into(),
-            name: name.into(),
+            name: name.into().into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             compiler_intrinsic: None,
             semantic_role: None,
             property_accessor_role: None,
@@ -900,12 +917,12 @@ impl LibraryCallable {
             collection_barrier: None,
             plugin_expression: None,
             inline_body_plan: None,
-            physical_params: params.clone(),
+            physical_params: params.clone().into(),
             physical_parameter_plan: Some(parameter_plan),
-            params,
+            params: params.into(),
             ret,
             physical_ret,
-            descriptor: descriptor.into(),
+            descriptor: descriptor.into().into(),
             suspend: false,
             is_abstract: false,
             owner_is_interface: false,
@@ -950,7 +967,7 @@ impl LibraryCallable {
         descriptor: impl Into<String>,
     ) -> Self {
         let mut callable = Self::library(owner, name, params, ret, physical_ret, descriptor);
-        callable.declared_params = Some(callable.params.clone().into_boxed_slice());
+        callable.declared_params = Some(callable.params.as_slice().into());
         callable
     }
 
@@ -967,11 +984,11 @@ impl LibraryCallable {
             member.physical_ret,
             member.descriptor.clone(),
         );
-        callable.physical_name = member.physical_name.clone();
-        callable.reflection_name = Some("<init>".to_string());
+        callable.physical_name = member.physical_name.clone().map(Into::into);
+        callable.reflection_name = Some("<init>".to_string().into());
         callable.declared_params = Some(member.constructor_declaration_params().into());
         callable.semantic_role = member.semantic_role;
-        callable.physical_params = member.physical_params.clone();
+        callable.physical_params = member.physical_params.clone().into();
         callable.physical_parameter_plan = member.physical_parameter_plan.clone();
         callable.member_realization = member.realization;
         callable.default_realization = member.default_realization.clone();

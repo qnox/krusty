@@ -3,7 +3,9 @@
 //! These declarations are not yet present in the immutable module provider. The overlay still
 //! consumes the same provider-normalized accessor availability as ordinary member selection.
 
+use super::lexical_receivers::{lexical_context_receiver, lexical_receiver_declaration};
 use super::*;
+use crate::types::PropertyAnnotationSite;
 
 #[cfg(test)]
 mod tests;
@@ -70,11 +72,328 @@ struct RecordedLocalProperty {
 }
 
 impl Checker<'_> {
+    /// The type of a member extension property that states none: its expression getter's, typed
+    /// where the accessor runs, with the extension receiver and context parameters in scope.
+    fn infer_member_extension_getter(
+        &mut self,
+        header_scope: &CheckerScope<'_>,
+        property: &PropDecl,
+        (receiver_ref, receiver): (&TypeRef, Ty),
+        context_types: &[Ty],
+    ) -> Ty {
+        let Some(FunBody::Expr(getter)) = property.getter else {
+            return Ty::Error;
+        };
+        let context_receivers = property
+            .context_params
+            .iter()
+            .zip(context_types)
+            .map(|(parameter, &ty)| lexical_context_receiver(self.file, parameter, ty))
+            .collect::<Vec<_>>();
+        let accessor_scope = header_scope.declaration_function_child_with_context(
+            Some(receiver),
+            Some(lexical_receiver_declaration(self.file, receiver_ref)),
+            &context_receivers,
+        );
+        for context in &context_receivers {
+            if let Some(name) = context.name() {
+                self.declare(&accessor_scope, name, context.ty, false);
+                self.record_context_declaration(&accessor_scope, name, context);
+            }
+        }
+        let dispatch_extension_receiver = self.this_extension_receiver;
+        self.this_labels.push((
+            property.name.clone(),
+            receiver,
+            false,
+            Some(ReceiverDeclarationRole::Extension(receiver_ref.span)),
+        ));
+        self.extension_receiver_labels
+            .push((self.this_labels.len() - 1, receiver_ref.span));
+        self.this_extension_receiver = Some(receiver_ref.span);
+        // What the property and its getter suppress or opt into covers this check of the body.
+        let policy_depth = self.push_property_declaration_policies(
+            header_scope,
+            &property.annotations,
+            &property.annotation_args,
+        );
+        self.push_accessor_policies(header_scope, property, PropertyAnnotationSite::Getter);
+        let inferred = self.expr(&accessor_scope, getter);
+        self.active_lexical_policies.truncate(policy_depth);
+        self.extension_receiver_labels.pop();
+        self.this_labels.pop();
+        self.this_extension_receiver = dispatch_extension_receiver;
+        self.inferred_declaration_value_ty(getter, inferred)
+    }
+
+    /// Retry unresolved inferred local-property signatures after direct nested classifiers publish
+    /// their checked members. It owns receiver-less properties such as `val value = Inner().x`,
+    /// which cannot be inferred on the first sweep when `Inner.x` is body-local. This fixpoint keeps
+    /// every result in the active checker's stable declaration overlay; no syntax or side table
+    /// survives the unit.
+    pub(super) fn retry_body_local_properties_after_nested(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        declaration: DeclId,
+        class: &ClassDecl,
+        properties: &mut [ScopedProperty],
+    ) {
+        let property_scope = scope.child(ScopeKind::Block);
+        for property in properties.iter() {
+            if property.ty != Ty::Error {
+                self.declare_scoped_property(&property_scope, property, false);
+            }
+        }
+        let primary_parameter_count = class.props.len();
+        let primary_parameter_types = self
+            .checked_primary_constructor_shapes(Some(class))
+            .filter(|parameters| parameters.len() == primary_parameter_count)
+            .map(|parameters| parameters.into_iter().map(|(ty, _)| ty).collect::<Vec<_>>())
+            .unwrap_or_else(|| {
+                class
+                    .props
+                    .iter()
+                    .map(|parameter| self.type_ref_ty(&property_scope, &parameter.ty))
+                    .collect()
+            });
+        self.declare_initializer_parameters(&property_scope, &class.props, primary_parameter_types);
+        self.check_initializers_declaring_unsolved_members(&property_scope, class);
+
+        loop {
+            let mut progressed = false;
+            for (property_index, property) in class.body_props.iter().enumerate() {
+                if property.declared_ty().is_some() || property.receiver.is_some() {
+                    continue;
+                }
+                let source_member = crate::libraries::SourceMember::ClassProperty {
+                    file: self.file_index,
+                    owner: declaration.0,
+                    property: (class.props.len() + property_index) as u32,
+                };
+                // Prefer the exact coordinate; the name fallback is only for a transient view.
+                let exact = properties
+                    .iter()
+                    .position(|candidate| candidate.source_member == Some(source_member));
+                let unresolved = match exact {
+                    Some(index) => (properties[index].ty == Ty::Error).then_some(index),
+                    None => properties.iter().position(|candidate| {
+                        candidate.ty == Ty::Error && candidate.name == property.name
+                    }),
+                };
+                let Some(unresolved) = unresolved else {
+                    continue;
+                };
+                // What the property's annotations allow holds here too: these diagnostics are
+                // not retracted by its own later check.
+                let policies = self.push_property_declaration_policies(
+                    &property_scope,
+                    &property.annotations,
+                    &property.annotation_args,
+                );
+                let inferred = if let Some(delegate) = property.delegate {
+                    self.delegated_body_property_ty(
+                        &property_scope,
+                        declaration,
+                        class,
+                        property,
+                        delegate,
+                    )
+                } else {
+                    let expression = property.init.or(match property.getter.as_ref() {
+                        Some(FunBody::Expr(getter)) => Some(*getter),
+                        Some(FunBody::Block(_) | FunBody::None) | None => None,
+                    });
+                    expression.map_or(Ty::Error, |expression| {
+                        let inferred = self.expr(&property_scope, expression);
+                        self.inferred_declaration_value_ty(expression, inferred)
+                    })
+                };
+                self.active_lexical_policies.truncate(policies);
+                if inferred == Ty::Error || inferred.mentions_pending() {
+                    continue;
+                }
+                let stable_declaration = self
+                    .resolved_index
+                    .and_then(|index| {
+                        let owner = self
+                            .active_classifier_internal(declaration, class)
+                            .and_then(|owner| index.classifier_declaration(owner))?;
+                        index.owned_declaration(
+                            owner,
+                            crate::fir::DeclarationKind::Property,
+                            u32::try_from(primary_parameter_count + property_index)
+                                .expect("too many local class properties"),
+                        )
+                    })
+                    .or(properties[unresolved].stable_declaration);
+                self.property_decl_types
+                    .insert((property.span.lo, property.span.hi), inferred);
+                self.record_checked_source_member_result(
+                    source_member,
+                    stable_declaration,
+                    inferred,
+                );
+                let scoped = &mut properties[unresolved];
+                debug_assert_eq!(scoped.ty, Ty::Error);
+                scoped.ty = inferred;
+                if scoped.owner_storage_ty == Some(Ty::Error) {
+                    scoped.owner_storage_ty = Some(inferred);
+                }
+                self.declare_scoped_property(&property_scope, scoped, false);
+                progressed = true;
+            }
+            if !progressed {
+                break;
+            }
+        }
+    }
+
+    /// The type `delegate`'s `getValue` gives a property of `class` that writes none, selected
+    /// with the class as the dispatch receiver as the property's own check selects it.
+    fn delegated_body_property_ty(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        declaration: DeclId,
+        class: &ClassDecl,
+        property: &PropDecl,
+        delegate: ExprId,
+    ) -> Ty {
+        let Some(owner) = self.active_classifier_internal(declaration, class) else {
+            return Ty::Error;
+        };
+        let Some(receiver) = self
+            .implicit_receivers(scope)
+            .into_iter()
+            .find(|receiver| receiver.ty.obj_internal() == Some(owner))
+            .map(|receiver| receiver.ty)
+        else {
+            return Ty::Error;
+        };
+        let mut site = DelegateConventionSite::of(
+            property,
+            Some(receiver),
+            None,
+            self.file.language.reference,
+        );
+        let anonymous = self
+            .file
+            .anonymous_object_classes
+            .values()
+            .any(|&object| object == declaration);
+        site.dispatch_diagnostic_name = Some(if anonymous {
+            crate::fir::ResolvedDelegateDispatchName::Anonymous
+        } else {
+            crate::fir::ResolvedDelegateDispatchName::Source(
+                class_declaration_label(&class.name).into(),
+            )
+        });
+        let (_, result) =
+            self.check_delegate_getvalue(scope, delegate, receiver, receiver, None, &mut site);
+        result.map_or(Ty::Error, inferred_declaration_ty)
+    }
+
+    /// Check each inferred property's initializer that declares an anonymous object with a member
+    /// whose result is still to be inferred from its body. The class's methods may read that
+    /// member, and it is not on demand from them: an object's members are only checked where the
+    /// object is constructed. Such a member can depend on a nested classifier, so this runs once
+    /// those are checked.
+    fn check_initializers_declaring_unsolved_members(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        class: &ClassDecl,
+    ) {
+        let anonymous = self
+            .file
+            .anonymous_object_classes
+            .keys()
+            .copied()
+            .collect::<crate::fx_hash::HashSet<_>>();
+        for property in &class.body_props {
+            if property.declared_ty().is_some() || property.receiver.is_some() {
+                continue;
+            }
+            let Some(expression) = property.init.or(match property.getter.as_ref() {
+                Some(FunBody::Expr(getter)) => Some(*getter),
+                Some(FunBody::Block(_) | FunBody::None) | None => None,
+            }) else {
+                continue;
+            };
+            let mut constructions = crate::fx_hash::HashSet::default();
+            super::record_expression_targets(
+                self.file,
+                &anonymous,
+                [expression],
+                &mut constructions,
+            );
+            if constructions
+                .into_iter()
+                .any(|construction| self.declares_unsolved_member(&anonymous, construction))
+            {
+                let policies = self.push_property_declaration_policies(
+                    scope,
+                    &property.annotations,
+                    &property.annotation_args,
+                );
+                self.expr(scope, expression);
+                self.active_lexical_policies.truncate(policies);
+            }
+        }
+    }
+
+    /// Whether the object `construction` declares, or one its properties declare, has a member
+    /// whose result the module signatures do not carry.
+    fn declares_unsolved_member(
+        &self,
+        anonymous: &crate::fx_hash::HashSet<ExprId>,
+        construction: ExprId,
+    ) -> bool {
+        let Some(&declaration) = self.file.anonymous_object_classes.get(&construction) else {
+            return false;
+        };
+        let Decl::Class(class) = self.file.decl(declaration) else {
+            return false;
+        };
+        let owner = self.active_classifier_internal(declaration, class);
+        let unsolved_method = class.methods.iter().enumerate().any(|(index, method)| {
+            method.ret.is_none()
+                && !self.has_finalized_signature(self.member_declaration(declaration, owner, index))
+        });
+        unsolved_method
+            || class
+                .body_props
+                .iter()
+                .enumerate()
+                .any(|(index, property)| {
+                    let stable = self.active_declarations.and_then(|active| {
+                        active.class_body_property_declaration(
+                            declaration,
+                            u32::try_from(index).expect("too many class properties"),
+                        )
+                    });
+                    if property.declared_ty().is_none() && !self.has_finalized_signature(stable) {
+                        return true;
+                    }
+                    let Some(initializer) = property.init else {
+                        return false;
+                    };
+                    let mut nested = crate::fx_hash::HashSet::default();
+                    super::record_expression_targets(
+                        self.file,
+                        anonymous,
+                        [initializer],
+                        &mut nested,
+                    );
+                    nested
+                        .into_iter()
+                        .any(|construction| self.declares_unsolved_member(anonymous, construction))
+                })
+    }
+
     /// Install one deferred explicit body-property header before nested classifiers and sibling
     /// methods are checked. The active overlay is the same normalized candidate boundary used by
     /// ordinary selection; no declaration is published to the immutable module index here.
     /// Returns whether an ordinary (non-extension) property was added to `properties`.
-    pub(super) fn register_deferred_explicit_body_property(
+    pub(super) fn register_deferred_body_property(
         &mut self,
         scope: &CheckerScope<'_>,
         owner: Option<TypeName>,
@@ -90,7 +409,7 @@ impl Checker<'_> {
         if !self.has_deferred_local_header(stable_declaration) {
             return false;
         }
-        let (Some(owner), Some(declared)) = (owner, property.declared_ty()) else {
+        let Some(owner) = owner else {
             return false;
         };
         if let Some(receiver_ref) = property.receiver.as_ref() {
@@ -114,7 +433,6 @@ impl Checker<'_> {
                 property.reified_type_params.contains(name)
             });
             let receiver = self.check_declaration_type(&header_scope, receiver_ref);
-            let result = self.check_declaration_type(&header_scope, declared);
             let context_params = property
                 .context_params
                 .iter()
@@ -125,6 +443,28 @@ impl Checker<'_> {
                     )
                 })
                 .collect::<Vec<_>>();
+            let result = match property.declared_ty() {
+                Some(declared) => self.check_declaration_type(&header_scope, declared),
+                None => {
+                    let inferred = self.infer_member_extension_getter(
+                        &header_scope,
+                        property,
+                        (receiver_ref, receiver),
+                        &context_params,
+                    );
+                    // The declaration stated no type, so this one is its signature's.
+                    if inferred != Ty::Error && !inferred.mentions_pending() {
+                        self.property_decl_types
+                            .insert((property.span.lo, property.span.hi), inferred);
+                        self.record_checked_source_member_result(
+                            source_member,
+                            stable_declaration,
+                            inferred,
+                        );
+                    }
+                    inferred
+                }
+            };
             let type_params = property
                 .type_params
                 .iter()
@@ -204,6 +544,9 @@ impl Checker<'_> {
             );
             return false;
         }
+        let Some(declared) = property.declared_ty() else {
+            return false;
+        };
         // Generic property candidates require their own argument-selection shape. They never
         // enter the receiver-less overlay until that normalized shape exists.
         if !property.type_params.is_empty() {
@@ -248,7 +591,6 @@ impl Checker<'_> {
                 .find(|receiver| receiver.ty.obj_internal() == Some(owner))
                 .map(|receiver| receiver.identity),
             class_storage: None,
-            enum_entry_property: None,
             source_visible: true,
             source_member: Some(source_member),
             stable_declaration,
@@ -374,7 +716,6 @@ impl Checker<'_> {
                 .find(|receiver| receiver.ty.obj_internal() == Some(owner))
                 .map(|receiver| receiver.identity),
             class_storage: None,
-            enum_entry_property: None,
             source_visible: true,
             source_member: Some(source_member),
             stable_declaration,
@@ -631,9 +972,6 @@ impl Checker<'_> {
         if local.context_params.is_empty() {
             return Ok(None);
         }
-        let context_args = self
-            .select_context_arguments(scope, &local.context_params)
-            .ok_or(PropertyReadAmbiguity::MissingContext)?;
         let mut property = self
             .resolver()
             .select_member_property_applicable_where(receiver.non_null(), name, |property| {
@@ -642,6 +980,14 @@ impl Checker<'_> {
             })
             .and_then(|selected| selected.property)
             .ok_or(PropertyReadAmbiguity::UnpublishedLocalProperty)?;
+        let context_args = self
+            .select_context_arguments_with_types(scope, &local.context_params)
+            .map_err(|missing| {
+                PropertyReadAmbiguity::MissingContext(missing, property.context_param_names.clone())
+            })?
+            .into_iter()
+            .map(|(argument, _)| argument)
+            .collect::<Vec<_>>();
         property.ty = local.ty;
         property.context_count = local.context_params.len();
         apply_checked_accessor_shape(
@@ -730,9 +1076,9 @@ fn apply_checked_accessor_shape(
 ) {
     let checked_contexts = |accessor: &mut crate::libraries::LibraryCallable| {
         let published = accessor.context_count.min(accessor.params.len());
-        accessor
-            .params
-            .splice(..published, context_params.iter().copied());
+        accessor.params.edit(|params| {
+            params.splice(..published, context_params.iter().copied());
+        });
         accessor.context_count = context_params.len();
     };
     checked_contexts(getter);

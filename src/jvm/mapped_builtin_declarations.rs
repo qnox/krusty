@@ -172,6 +172,14 @@ pub fn collection_bridge_policy_for_declaration(
         })
 }
 
+/// Whether a type-safe collection declaration with a checked argument is named `name`: a cheap
+/// filter before walking a class's hierarchy for the declaration one of its methods overrides.
+pub fn names_a_collection_bridge(name: &str) -> bool {
+    collection_bridge_policies()
+        .iter()
+        .any(|row| row.source_name == name)
+}
+
 /// The complete declared signature of one overridden declaration, before any substitution.
 #[derive(Clone, Copy)]
 pub struct OverriddenSignature<'a> {
@@ -555,6 +563,25 @@ pub(super) fn is_property_realization(
     })
 }
 
+/// The Kotlin declaration of the property that the classfile method `physical_name` of the mapped
+/// Java classifier `physical_owner` realizes: `java/lang/CharSequence.length()` is
+/// `kotlin/CharSequence.length`.
+pub(super) fn property_realization_declaration(
+    physical_owner: TypeName,
+    physical_name: &str,
+    descriptor: &str,
+) -> Option<TypeName> {
+    special_realizations()
+        .iter()
+        .find(|realization| {
+            realization.kind == MappedBuiltinMemberKind::Property
+                && realization.physical_owner == physical_owner
+                && realization.physical_name == physical_name
+                && realization.descriptor == descriptor
+        })
+        .map(|realization| realization.declaration_owner)
+}
+
 /// Overlay source-semantic constructor facts onto the matching physical constructors.
 ///
 /// Constructors that exist only on the JVM remain available when the JVM class is also a face of
@@ -565,9 +592,16 @@ pub(super) fn is_property_realization(
 /// realization.
 pub(super) fn overlay_constructor_semantics(
     physical: &mut Vec<LibraryMember>,
+    (kotlin_face, jvm_owner): (TypeName, TypeName),
     semantic: Vec<LibraryMember>,
-    declared_only: bool,
 ) {
+    // kotlinc's JVM-builtins policy hides some JDK constructors from the Kotlin face.
+    super::jvm_libraries::mapped_builtin_member_status::retain_visible_mapped_constructors(
+        kotlin_face,
+        jvm_owner,
+        physical,
+    );
+    let declared_only = super::jvm_class_map::mapped_builtin_is_one_way(kotlin_face);
     let mut realized = vec![false; physical.len()];
     for declaration in semantic {
         let Some(index) = physical
@@ -657,7 +691,11 @@ mod tests {
         semantic.call_sig =
             CallSig::metadata_member(1, vec!["message".to_string()], vec![false], None);
 
-        overlay_constructor_semantics(&mut physical, vec![semantic], false);
+        let throwable = (
+            type_name("kotlin/Throwable"),
+            type_name("java/lang/Throwable"),
+        );
+        overlay_constructor_semantics(&mut physical, throwable, vec![semantic]);
 
         assert_eq!(physical[0].params, [Ty::nullable(Ty::String)]);
         assert_eq!(

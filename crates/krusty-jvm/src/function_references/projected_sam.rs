@@ -94,22 +94,7 @@ pub(super) fn realize(
         (target.declared_parameters.clone(), target.declared_result),
     );
 
-    let name = match &reference.target {
-        IrCallableReferenceTarget::Module(callable) => ir
-            .referenced_module_callables
-            .get(callable)
-            .map(|declaration| declaration.name.clone()),
-        IrCallableReferenceTarget::External { declaration, .. } => callables
-            .callable(*declaration)
-            .map(|callable| callable.name.as_str().into()),
-        IrCallableReferenceTarget::Local { name, .. } => Some(name.clone()),
-        IrCallableReferenceTarget::FunctionInvoke => Some("invoke".into()),
-        IrCallableReferenceTarget::Classifier {
-            operation: krusty::ir::IrClassifierCallable::EnumValueOf,
-            ..
-        } => Some("valueOf".into()),
-        _ => None,
-    };
+    let name = super::referenced_declaration_name(ir, callables, reference);
     // A named reference consumes the adapter's source position, but uses the referenced
     // declaration name in the shared lifting sequence.
     if let Some((sequence, mut site)) = ir.lifted_functions.remove(&forwarding) {
@@ -205,7 +190,7 @@ fn publish_parameters(ir: &mut IrFile, implementation: FunId, reference: &IrCall
             .unwrap_or(parameter_type);
         parameters.push(identity);
         checks.push(
-            (declared && crate::parameter_assertions::requires_reference_guard(ty))
+            (declared && crate::parameter_assertions::requires_reference_guard(ir, ty))
                 .then_some(IrParameterCheck::NonNull),
         );
     }

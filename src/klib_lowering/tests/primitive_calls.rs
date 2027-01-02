@@ -490,7 +490,7 @@ fn checked_klib_property_facts_use_the_exact_property_name() {
     let realization = libraries.external_callable(identity).unwrap();
     let selected = realization.klib_body_callable().unwrap();
     let checked = super::checked_backend_klib_facts(
-        crate::resolve::for_checked_klib_bodies(
+        crate::compiler::checked_klib_bodies::for_checked_klib_bodies(
             &libraries,
             libraries.declaration_bodies(),
             [selected],
@@ -516,7 +516,7 @@ fn checked_klib_property_facts_use_the_exact_property_name() {
     let mut unit = DependencyBodyUnit::default();
     unit.record_builtin_implementation_facts(&facts).unwrap();
     assert_eq!(
-        unit.ir().external_builtin_implementations[&identity],
+        unit.ir().external_member_facts.builtin_implementations[&identity],
         expected
     );
 }
@@ -594,7 +594,7 @@ fn klib_member_primitives_survive_both_frozen_views() {
                 delegated_forwarder: None,
                 target,
                 default_provider: None,
-                params: provider.callable.params.clone(),
+                params: provider.callable.params.to_vec(),
                 ret: provider.callable.ret,
                 substitutions: Vec::new(),
                 defaults: Vec::new(),

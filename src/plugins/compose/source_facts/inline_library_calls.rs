@@ -257,6 +257,9 @@ impl BodyScope<'_> {
             caller_parameters,
             ..
         } = identity;
+        let LambdaSite::Argument(call) = argument.site else {
+            unreachable!("an inline library composable places the lambda it is passed");
+        };
         let IrExpr::Lambda {
             captures,
             inline_body: Some(template),
@@ -304,7 +307,7 @@ impl BodyScope<'_> {
             .filter(|statement| self.calls.contains_key(statement))
             .collect::<Vec<_>>();
         if let Some(what) =
-            unsupported_body_expression(ir, *template, &[], &[], &Default::default())
+            unsupported_body_expression(ir, *template, (&[], &[], &Default::default()))
         {
             reject(what);
             return None;
@@ -381,7 +384,7 @@ impl BodyScope<'_> {
         );
         Some(ComposableLambda {
             lambda: argument.lambda,
-            call: argument.call,
+            site: argument.site,
             memoization,
             captures: captures.len() as u32,
             parameters,
@@ -398,7 +401,7 @@ impl BodyScope<'_> {
             calls,
             inline_template: Some(*template),
             emitted: self
-                .stores_default_into(ir, argument.call, argument.lambda)
+                .stores_default_into(ir, call, argument.lambda)
                 .then(|| EmittedLambda {
                     key: lambda_key,
                     offsets: (

@@ -143,11 +143,15 @@ pub(super) fn published_constructor(
         &constructor.declaration,
         &constructor.parameters,
     );
+    member.set_deprecated_hidden(constructor.declaration.deprecated_hidden);
     member.default_values = annotation_construction_defaults::published_defaults(
         inventory,
         identities,
         &constructor.defaults,
     );
+    // KLIB has no default-argument symbol: a constructor's defaults belong to its body, which the
+    // declaring module's compilation realizes.
+    member.defaults_from_declaration = member.call_sig.param_defaults.as_slice().contains(&true);
     builtin_realizations::realize_constructor(
         identity,
         classifier.compiler_builtin_owner,

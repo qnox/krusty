@@ -21,6 +21,7 @@ pub(crate) enum AnnotationSite {
     Getter,
     Setter,
     BackingField,
+    TypeAlias,
 }
 
 impl AnnotationSite {
@@ -31,6 +32,8 @@ impl AnnotationSite {
             (true, Self::Getter) => 177,
             (true, Self::Setter) => 178,
             (true, Self::BackingField) => 181,
+            // `TypeAlias.annotation` is a core field of every metadata flavour.
+            (_, Self::TypeAlias) => 8,
             (true, _) => 170,
             (false, Self::Class) => 25,
             (false, Self::Constructor) => 3,

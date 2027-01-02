@@ -14,11 +14,13 @@
 //! after typing, so they never take part in selection or inference;
 //! [`super::platform_value_narrowing`] consumes them to decide kotlinc's implicit not-null casts.
 
+mod lambda_inputs;
+
 use super::scope::{NarrowPath, PathRoot};
 use super::{
     Checker, CheckerScope, Local, ReceiverFnValueOrigin, ResolvedCall, ResolvedConstructor,
 };
-use crate::ast::ExprId;
+use crate::ast::{Expr, ExprId, StmtId};
 use crate::fx_hash::HashMap;
 use crate::libraries::{GenericSig, TypeEnhancement};
 use crate::types::{Ty, TyKind, TypeName};
@@ -31,10 +33,18 @@ pub(super) struct EnhancedLocals {
     declarations: HashMap<u32, EnhancedLocalDeclaration>,
     /// The marks of each read of such a local.
     reads: HashMap<ExprId, TypeEnhancement>,
+    /// Reads of a local declared from a lambda's `this` or parameter, each with the source of its
+    /// marks. Those marks are known only once the lambda's call is committed.
+    copies: HashMap<ExprId, MarkSource>,
     /// The marks of a checked lambda's terminal result, before the function value is passed to a
     /// generic call. The lambda expression owns this handoff; call substitution consumes it from
     /// the function type's result position without reopening the body.
     lambda_results: HashMap<ExprId, TypeEnhancement>,
+    lambda_inputs: lambda_inputs::EnhancedLambdaInputs,
+    /// The lambdas handed to a Java functional interface whose method result is a type variable
+    /// the call binds to a non-null type. The result is that variable's flexible occurrence, so
+    /// the value the body produces is not asserted.
+    java_variable_result_lambdas: crate::fx_hash::HashSet<ExprId>,
 }
 
 #[derive(Clone)]
@@ -42,7 +52,28 @@ struct EnhancedLocalDeclaration {
     /// The semantic storage type this publication fact describes. Mutable-local assignments may
     /// change the value's marks, but they cannot change this inferred declaration type.
     declared: Ty,
-    value: TypeEnhancement,
+    value: LocalMarks,
+}
+
+/// Where an inferred local's marks come from.
+#[derive(Clone)]
+enum LocalMarks {
+    /// Read from the initializer when the local was declared.
+    Known(TypeEnhancement),
+    /// Those of a source that reads a lambda input, asked for when the local is read.
+    Deferred(MarkSource),
+}
+
+/// What an inferred local takes its value, and so its marks, from.
+#[derive(Clone, Copy)]
+enum MarkSource {
+    Initializer(ExprId),
+    /// The entry `index` of the destructuring `statement` over `initializer`.
+    Component {
+        initializer: ExprId,
+        statement: StmtId,
+        index: usize,
+    },
 }
 
 impl Checker<'_> {
@@ -54,18 +85,79 @@ impl Checker<'_> {
         initializer: ExprId,
         declared: Ty,
     ) {
-        let marks = self.value_enhancement(initializer).declared();
-        if marks.is_none() {
-            self.enhanced_locals.declarations.remove(&flow_identity);
-            return;
-        }
-        self.enhanced_locals.declarations.insert(
+        self.record_local_marks(
             flow_identity,
-            EnhancedLocalDeclaration {
-                declared,
-                value: marks,
-            },
+            MarkSource::Initializer(initializer),
+            declared,
         );
+    }
+
+    /// Record the marks the destructured local at `index` of `statement`, declared without a type,
+    /// takes from its component of `initializer`.
+    pub(super) fn record_enhanced_component(
+        &mut self,
+        flow_identity: u32,
+        initializer: ExprId,
+        statement: StmtId,
+        index: usize,
+        declared: Ty,
+    ) {
+        let source = MarkSource::Component {
+            initializer,
+            statement,
+            index,
+        };
+        self.record_local_marks(flow_identity, source, declared);
+    }
+
+    fn record_local_marks(&mut self, flow_identity: u32, source: MarkSource, declared: Ty) {
+        let initializer = match source {
+            MarkSource::Initializer(initializer) | MarkSource::Component { initializer, .. } => {
+                initializer
+            }
+        };
+        let value = if self.reads_lambda_input(initializer) {
+            LocalMarks::Deferred(source)
+        } else {
+            let marks = self.source_enhancement(source);
+            if marks.is_none() {
+                self.enhanced_locals.declarations.remove(&flow_identity);
+                return;
+            }
+            LocalMarks::Known(marks)
+        };
+        self.enhanced_locals
+            .declarations
+            .insert(flow_identity, EnhancedLocalDeclaration { declared, value });
+    }
+
+    /// The marks a local declared from `source` takes.
+    fn source_enhancement(&self, source: MarkSource) -> TypeEnhancement {
+        match source {
+            MarkSource::Initializer(initializer) => self.value_enhancement(initializer),
+            MarkSource::Component {
+                initializer,
+                statement,
+                index,
+            } => {
+                let Some(target) = self
+                    .resolved_destructure_components
+                    .get(&(statement, index))
+                else {
+                    return TypeEnhancement::NONE;
+                };
+                let receiver = (
+                    self.expr_types[initializer.0 as usize],
+                    self.value_enhancement(initializer),
+                );
+                // A component takes no arguments, so its type parameters are inferred from the
+                // receiver alone, an extension's (`Map.Entry<K, V>.component1()`) included.
+                let none = super::SelectedArgumentCommitment::default();
+                let arguments = target.operator.arguments.as_deref().unwrap_or(&none);
+                self.call_result_enhancement(&target.operator.call, Some(receiver), Some(arguments))
+            }
+        }
+        .declared()
     }
 
     /// Record the marks the loop variable takes from the elements of `iterable`.
@@ -88,7 +180,7 @@ impl Checker<'_> {
             flow_identity,
             EnhancedLocalDeclaration {
                 declared,
-                value: marks,
+                value: LocalMarks::Known(marks),
             },
         );
     }
@@ -121,25 +213,98 @@ impl Checker<'_> {
         read: ExprId,
         local: &Local,
     ) {
+        self.enhanced_locals.copies.remove(&read);
         if !matches!(local.origin, ReceiverFnValueOrigin::Local) || local.ty != local.declared_ty {
             self.enhanced_locals.reads.remove(&read);
             return;
         }
-        if let Some(fact) = self
+        let path = NarrowPath::root_only(PathRoot::Value(local.flow_identity));
+        let proven = self.lookup_path_narrowing(scope, &path).is_some();
+        let Some(fact) = self
             .enhanced_locals
             .declarations
             .get(&local.flow_identity)
             .filter(|fact| fact.declared == local.declared_ty)
-        {
-            let mut marks = fact.value.clone();
-            let path = NarrowPath::root_only(PathRoot::Value(local.flow_identity));
-            if self.lookup_path_narrowing(scope, &path).is_some() {
-                marks = marks.proven_present();
+        else {
+            self.enhanced_locals.reads.remove(&read);
+            self.record_lambda_input_read(read, local.lexical_declaration, local, proven);
+            return;
+        };
+        match &fact.value {
+            LocalMarks::Known(marks) => {
+                let mut marks = marks.clone();
+                if proven {
+                    marks = marks.proven_present();
+                }
+                self.enhanced_locals.reads.insert(read, marks);
             }
-            self.enhanced_locals.reads.insert(read, marks);
+            &LocalMarks::Deferred(source) => {
+                self.enhanced_locals.reads.remove(&read);
+                if !proven {
+                    self.enhanced_locals.copies.insert(read, source);
+                }
+            }
+        }
+    }
+
+    /// A read of a property typed by its class's type parameter may be `null` according to Java
+    /// when the receiver's type argument may (`Box(javaValue()).item`). A getter the provider
+    /// already marks carries its own marks.
+    pub(super) fn record_property_use_warning(&mut self, read: ExprId, property: &ResolvedCall) {
+        let receiver = self.checked_call_receiver(read);
+        if self.defer_lambda_input_property(read, receiver, property) {
+            self.enhanced_locals.reads.remove(&read);
+            return;
+        }
+        let receiver = receiver.map(|receiver| {
+            (
+                self.expr_types[receiver.0 as usize],
+                self.value_enhancement(receiver),
+            )
+        });
+        if self
+            .call_result_enhancement(property, receiver, None)
+            .warns_on_use()
+        {
+            self.enhanced_locals
+                .reads
+                .insert(read, TypeEnhancement::NONE.with_use_warning(true));
         } else {
             self.enhanced_locals.reads.remove(&read);
         }
+    }
+
+    /// Note that `lambda` is converted to a Java functional interface whose result is a type
+    /// variable bound to a non-null type.
+    pub(super) fn record_java_variable_result_lambda(
+        &mut self,
+        lambda: ExprId,
+        java_result_variable_enhanced: bool,
+    ) {
+        // An anonymous function's declared result is its own Kotlin type: the check against it
+        // is not the interface's.
+        if !java_result_variable_enhanced
+            || !matches!(self.file.expr(lambda), Expr::Lambda { .. })
+            || self.file.anon_fun_ret.contains_key(&lambda.0)
+        {
+            return;
+        }
+        self.enhanced_locals
+            .java_variable_result_lambdas
+            .insert(lambda);
+        // The body may have been checked against the interface's non-null result before the
+        // selection reached this argument: that commitment is not kotlinc's.
+        if let Expr::Lambda { body, .. } = self.file.expr(lambda) {
+            self.platform_narrowings.remove(body);
+        }
+    }
+
+    /// Whether the value `lambda` produces leaves through a flexible Java variable result, which
+    /// kotlinc asserts no value against.
+    pub(super) fn lambda_result_is_java_variable(&self, lambda: ExprId) -> bool {
+        self.enhanced_locals
+            .java_variable_result_lambdas
+            .contains(&lambda)
     }
 
     /// Publish the checked terminal value's marks onto the lambda expression. A `Unit`-coerced
@@ -170,6 +335,7 @@ impl Checker<'_> {
     pub(super) fn enhanced_value_heads(&self) -> crate::fx_hash::HashSet<ExprId> {
         self.resolved_calls
             .keys()
+            .chain(self.resolved_super_calls.keys())
             .copied()
             .filter(|&call| self.value_enhancement(call).head())
             .collect()
@@ -180,39 +346,147 @@ impl Checker<'_> {
         if let Some(marks) = self.enhanced_locals.reads.get(&e) {
             return marks.clone();
         }
+        if let Some(&source) = self.enhanced_locals.copies.get(&e) {
+            return self.source_enhancement(source);
+        }
+        if let Some(marks) = self
+            .lambda_input_enhancement(e)
+            .or_else(|| self.lambda_input_property_enhancement(e))
+        {
+            return marks;
+        }
         if let Some(result) = self.enhanced_locals.lambda_results.get(&e) {
             return function_result_enhancement(self.expr_types[e.0 as usize], result);
         }
+        // A result read from the lambda's own inputs is marked only once its call is committed.
+        if let Expr::Lambda { body, .. } = self.file.expr(e) {
+            let result = super::conditional_branch::branch_value_expression(self.file, *body);
+            return function_result_enhancement(
+                self.expr_types[e.0 as usize],
+                &self.value_enhancement(result),
+            );
+        }
+        if let Some(marks) = self.branch_value_enhancement(e) {
+            return marks;
+        }
+        if let Expr::Index { array, .. } = self.file.expr(e) {
+            return self.indexed_value_enhancement(e, *array);
+        }
         if let Some(constructor) = self.resolved_constructors.get(&e) {
             return self.constructor_result_enhancement(e, constructor);
+        }
+        if let Some(call) = self.resolved_super_calls.get(&e) {
+            return if call.enhanced_result {
+                TypeEnhancement::NONE.with_head(true)
+            } else {
+                TypeEnhancement::NONE
+            };
+        }
+        if let Some(super::ExprLowering::ExtensionPropertyGet { access }) = self.expr_lowers.get(&e)
+        {
+            return self.extension_property_enhancement(e, &access.property.getter);
         }
         let Some(call) = self.resolved_calls.get(&e) else {
             // A Java getter read as a property produces the getter's result, marked where the
             // declaration is enhanced not-null, as for the call it stands for. A result over the
             // receiver's type parameters takes its marks from the receiver, which this read does
-            // not bind.
-            if let Some(super::ExprLowering::MemberPropertyRead {
-                accessor: Some(accessor),
-                ..
-            }) = self.expr_lowers.get(&e)
-            {
-                if accessor.enhanced_result.declared.is_none() {
-                    return accessor.enhanced_result.marks.clone();
+            // not bind. A receiver-less read, as of a Java static field, takes its getter's marks.
+            let getter = match self.expr_lowers.get(&e) {
+                Some(super::ExprLowering::MemberPropertyRead {
+                    accessor: Some(accessor),
+                    ..
+                }) => Some(accessor.as_ref()),
+                Some(super::ExprLowering::TopLevelPropertyGet(access)) => {
+                    Some(&access.property.getter)
                 }
-            }
-            return TypeEnhancement::NONE;
+                _ => None,
+            };
+            return getter
+                .filter(|getter| getter.enhanced_result.declared.is_none())
+                .map_or(TypeEnhancement::NONE, |getter| {
+                    getter.enhanced_result.marks.clone()
+                });
         };
-        let receiver = self.checked_call_receiver(e).map(|receiver| {
-            (
-                self.expr_types[receiver.0 as usize],
-                self.value_enhancement(receiver),
-            )
-        });
+        let receiver = self.receiver_marks(e);
         let explicit_type_arguments = self.has_checked_explicit_type_arguments(e);
         let arguments = (!explicit_type_arguments)
             .then(|| self.resolved_call_arg_slots.get(&e))
             .flatten();
-        self.call_result_enhancement(call, receiver, arguments)
+        let marks = self.call_result_enhancement(call, receiver, arguments);
+        if self.expr_types[e.0 as usize].is_nullable() {
+            marks.declared()
+        } else {
+            marks
+        }
+    }
+
+    /// The marks of the value the extension property read `e` produces through `getter`: the
+    /// property's own type parameters take theirs from the receiver.
+    fn extension_property_enhancement(
+        &self,
+        e: ExprId,
+        getter: &crate::libraries::LibraryCallable,
+    ) -> TypeEnhancement {
+        let marks = getter.enhanced_result.marks.clone();
+        let Some(signature) = getter.generic_sig.as_deref() else {
+            return marks;
+        };
+        let (Some(declared), Some((receiver, receiver_marks))) =
+            (signature.receiver, self.receiver_marks(e))
+        else {
+            return marks;
+        };
+        // A safe read takes its receiver only where that is not `null`.
+        let receiver_marks = match self.file.expr(e) {
+            Expr::SafeCall { .. } => receiver_marks.proven_present(),
+            _ => receiver_marks,
+        };
+        let bindings = self.operand_parameter_marks(
+            &signature.formals,
+            Some((declared, receiver, receiver_marks)),
+            &[],
+        );
+        marks.substitute(signature.ret, &|name| bindings.get(name).cloned())
+    }
+
+    /// The marks of `array[...]`: those of the selected `get` on `array`, or of the element where
+    /// the array itself is indexed.
+    fn indexed_value_enhancement(&self, e: ExprId, array: ExprId) -> TypeEnhancement {
+        let receiver = (
+            self.expr_types[array.0 as usize],
+            self.value_enhancement(array),
+        );
+        match self.resolved_calls.get(&e) {
+            Some(call) => self.call_result_enhancement(call, Some(receiver), None),
+            None if receiver.0.non_null().array_elem().is_some() => receiver.1.argument(0).clone(),
+            None => TypeEnhancement::NONE,
+        }
+    }
+
+    /// The marks of a block, `if`, `when` or `try`, `None` for any other expression. Its type is
+    /// the common supertype of what its branches produce, so it may be `null` according to Java
+    /// only where every branch may, a branch that only jumps included. It carries no enhancement
+    /// to guard: each branch value is committed to the expected type on its own. An elvis keeps no
+    /// mark, as in kotlinc.
+    fn branch_value_enhancement(&self, e: ExprId) -> Option<TypeEnhancement> {
+        let branches = match self.file.expr(e) {
+            Expr::Block { trailing, .. } => trailing.iter().copied().collect(),
+            Expr::If {
+                then_branch,
+                else_branch: Some(else_branch),
+                ..
+            } => vec![*then_branch, *else_branch],
+            Expr::When { arms, .. } => arms.iter().map(|arm| arm.body).collect(),
+            Expr::Try { body, catches, .. } => std::iter::once(*body)
+                .chain(catches.iter().map(|catch| catch.body))
+                .collect::<Vec<_>>(),
+            _ => return None,
+        };
+        let warns = !branches.is_empty()
+            && branches
+                .into_iter()
+                .all(|branch| self.value_enhancement(branch).warns_on_use());
+        Some(TypeEnhancement::NONE.with_use_warning(warns))
     }
 
     /// Whether the value passed to `parameter` of the member call `call` is expected at a type
@@ -346,7 +620,7 @@ impl Checker<'_> {
 
     /// Bind the type parameters of `owner` to the marks of the matching type arguments of a
     /// receiver of type `receiver` with `marks`, seen as `owner`.
-    fn bind_class_parameters(
+    pub(super) fn bind_class_parameters(
         &self,
         owner: TypeName,
         receiver: Ty,
@@ -555,12 +829,41 @@ impl Checker<'_> {
         receiver: Option<(Ty, ExprId)>,
         arguments: &[(Ty, ExprId)],
     ) -> Vec<crate::types::TyParamName> {
+        let receiver = receiver.map(|(declared, value)| {
+            let actual = self.expr_types[value.0 as usize];
+            (declared, actual, self.value_enhancement(value))
+        });
+        let marks = self.operand_parameter_marks(formals, receiver, arguments);
+        formals
+            .iter()
+            .filter(|formal| {
+                marks
+                    .get(formal.as_str())
+                    .is_some_and(TypeEnhancement::head)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The marks the values of a call that are not lambdas give the callee's `formals`, before
+    /// its lambdas' own types are known. The receiver is its declared type, its own type and its
+    /// marks, as it need not be written.
+    pub(super) fn operand_parameter_marks(
+        &self,
+        formals: &[crate::types::TyParamName],
+        receiver: Option<(Ty, Ty, TypeEnhancement)>,
+        arguments: &[(Ty, ExprId)],
+    ) -> HashMap<String, TypeEnhancement> {
         if formals.is_empty() {
-            return Vec::new();
+            return HashMap::default();
         }
         let mut constraints: HashMap<String, Vec<TypeEnhancement>> = HashMap::default();
-        let values = receiver.into_iter().chain(arguments.iter().copied());
-        for (declared, value) in values {
+        if let Some((declared, actual, marks)) = receiver {
+            if actual != Ty::Error && !actual.mentions_pending() {
+                constrain(self, formals, declared, actual, &marks, &mut constraints);
+            }
+        }
+        for &(declared, value) in arguments {
             if matches!(self.file.expr(value), crate::ast::Expr::Lambda { .. }) {
                 continue;
             }
@@ -571,18 +874,15 @@ impl Checker<'_> {
             let marks = self.value_enhancement(value);
             constrain(self, formals, declared, actual, &marks, &mut constraints);
         }
-        formals
-            .iter()
-            .filter(|formal| {
-                constraints.get(formal.as_str()).is_some_and(|marks| {
-                    marks
-                        .iter()
-                        .skip(1)
-                        .fold(marks[0].clone(), |met, next| met.meet(next))
-                        .head()
-                })
+        constraints
+            .into_iter()
+            .map(|(name, marks)| {
+                let met = marks
+                    .iter()
+                    .skip(1)
+                    .fold(marks[0].clone(), |met, next| met.meet(next));
+                (name, met)
             })
-            .cloned()
             .collect()
     }
 }
@@ -635,7 +935,19 @@ fn bind_type_parameters(
         };
         let actual = checker.expr_types[binding.argument.0 as usize];
         let marks = checker.value_enhancement(binding.argument);
-        constrain(checker, formals, declared, actual, &marks, &mut constraints);
+        // What a lambda literal takes comes from the call, so only its result constrains it.
+        let lambda = matches!(
+            checker.file.expr(binding.argument),
+            crate::ast::Expr::Lambda { .. }
+        );
+        match function_enhancement_positions(declared, actual, &marks) {
+            Some(mut positions) if lambda => {
+                if let Some((declared, actual, marks)) = positions.pop() {
+                    constrain(checker, formals, declared, actual, &marks, &mut constraints);
+                }
+            }
+            _ => constrain(checker, formals, declared, actual, &marks, &mut constraints),
+        }
     }
     for (name, marks) in constraints {
         let met = marks

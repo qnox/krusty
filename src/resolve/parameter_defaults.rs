@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use krusty_core::maven_version::ComparableVersion;
 
-use super::{Checker, CheckerScope, PlatformNarrowing, ScopeKind};
+use super::{Checker, CheckerScope, ConstructorHeader, PlatformNarrowing, ScopeKind};
 use crate::ast::{AnnotationRef, ExprId};
 use crate::diag::{names::INVALID_DEFAULT_VALUE_DEPENDENCY, Span};
 use crate::fir::{DeclarationId, DeclarationKind};
@@ -165,8 +165,15 @@ impl Checker<'_> {
         let actual = self
             .annotation_array_declaration_context(scope, expression, expected)
             .unwrap_or_else(|| {
-                self.check_expected_operand(scope, expression, expected, has_receiver, None)
+                // A default is checked against its parameter's declared type.
+                self.expected_provenance.declared = true;
+                let checked =
+                    self.check_expected_operand(scope, expression, expected, has_receiver, None);
+                self.expected_provenance.declared = false;
+                checked
             });
+        let actual =
+            self.recorded_expression_type_for_expected(scope, expression, actual, expected);
         // A default fills its parameter. A platform result committed to a parameter that rejects
         // null is guarded in the `$default` method, the same transition a call argument guards.
         if !expected.upper_bound_admits_null() {
@@ -345,7 +352,10 @@ impl Checker<'_> {
                             position,
                         });
                     }
-                    checker.expect_default_argument(scope, default, ty);
+                    // A default runs only for an omitted argument, so nothing it proves
+                    // reaches the parameters after it.
+                    let default_scope = scope.child(ScopeKind::Block);
+                    checker.expect_default_argument(&default_scope, default, ty);
                     if matches!(
                         flow,
                         ParameterDefaultFlow::Constructor {
@@ -401,7 +411,7 @@ impl Checker<'_> {
         let defaults_scope = scope.child(ScopeKind::Block);
         let scope = &defaults_scope;
         self.with_scoped_capture_identities(|checker| {
-            checker.with_this_unavailable(|checker| {
+            checker.with_this_unavailable(ConstructorHeader::Primary, |checker| {
                 checker.check_parameter_defaults(
                     scope,
                     class.props.iter().map(DeclaredParameter::from),
@@ -425,7 +435,7 @@ impl Checker<'_> {
     ) {
         let constructor = &class.secondary_ctors[index];
         // Defaults have no dispatch receiver and see preceding parameters in declaration order.
-        self.with_this_unavailable(|checker| {
+        self.with_this_unavailable(ConstructorHeader::Secondary, |checker| {
             let context_count = parameter_types
                 .len()
                 .saturating_sub(constructor.params.len());

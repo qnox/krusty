@@ -154,10 +154,13 @@ fn dependency_holder_default(
             crate::fir::ResolvedFunctionOverrideTarget::External(identity),
         )),
         declaring_interface,
+        first_superinterface: Some(dispatch_interface),
         dispatch_interface,
         parameters: Box::new([]),
         parameter_identities: Box::new([]),
         result: crate::types::Ty::Int,
+        overridden_results: Box::default(),
+        collection_barrier: None,
         applied_parameters: Box::new([]),
         applied_result: crate::types::Ty::Int,
         type_parameters: Box::default(),
@@ -224,6 +227,7 @@ fn external_holder_realization(
         composable_parameters: Default::default(),
         synthetic_parameters: Default::default(),
         target_scheme: None,
+        companion_extension: false,
     }
 }
 

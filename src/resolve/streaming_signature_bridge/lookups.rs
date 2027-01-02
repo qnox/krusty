@@ -4,7 +4,7 @@ use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 use crate::fir::SignatureScope;
-use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
+use crate::symbol_resolver::qualified_classifiers::{ClassifierRootMode, UnresolvedSegment};
 
 impl ProductionSignatureSemantics<'_> {
     pub(super) fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
@@ -38,7 +38,10 @@ impl ProductionSignatureSemantics<'_> {
                 self.bound_classifier_identity(declaration),
                 None,
             )),
-            None => self.qualified_scoped_classifier_binding(scope, spelling).0,
+            None => {
+                self.qualified_scoped_classifier_binding(scope, spelling, ClassifierRootMode::Type)
+                    .0
+            }
         }
     }
 
@@ -160,7 +163,7 @@ impl ProductionSignatureSemantics<'_> {
         if lexical.tparam_contains(&reference.name) {
             let bound = lexical.tparam_bound(&reference.name);
             let resolved = if reference.definitely_non_null() {
-                super::super::definitely_non_null_ty(bound)
+                bound.marked_definitely_not_null()
             } else if reference.nullable() {
                 Ty::nullable(bound)
             } else {
@@ -697,7 +700,8 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         spelling: &str,
     ) -> (Option<crate::types::TypeName>, Option<UnresolvedSegment>) {
-        let (selected, failed_segment) = self.qualified_scoped_classifier_binding(scope, spelling);
+        let (selected, failed_segment) =
+            self.qualified_scoped_classifier_binding(scope, spelling, ClassifierRootMode::Type);
         (selected.map(|selected| selected.classifier), failed_segment)
     }
 
@@ -735,6 +739,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
+        mode: ClassifierRootMode,
     ) -> (
         Option<crate::symbol_resolver::ScopedClassifier>,
         Option<UnresolvedSegment>,
@@ -800,7 +805,7 @@ impl ProductionSignatureSemantics<'_> {
             }
             if current.is_none() {
                 let (selection, failed_segment) =
-                    resolver.qualified_scoped_classifier_binding_in_scope(spelling);
+                    resolver.qualified_scoped_classifier_binding_in_scope(spelling, mode);
                 match selection {
                     crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
                         return Some((Some(classifier), None));
@@ -1004,15 +1009,22 @@ impl ProductionSignatureSemantics<'_> {
         self.qualified_type_scoped_classifier_binding(scope, spelling, true)
     }
 
+    /// The classifier a spelling roots at, or the class an applied source alias expands to. An
+    /// expression qualifier `qualifier.member` roots at a classifier even when several star
+    /// imports supply it, provided exactly one of them has a companion object.
     pub(super) fn qualified_classifier_or_source_alias(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
+        mode: ClassifierRootMode,
     ) -> Option<crate::types::TypeName> {
-        self.qualified_classifier(scope, spelling).or_else(|| {
-            self.applied_source_alias_expansion(scope, spelling, &[])
-                .and_then(|alias| alias.expansion.non_null().obj_internal())
-        })
+        self.qualified_scoped_classifier_binding(scope, spelling, mode)
+            .0
+            .map(|selected| selected.classifier)
+            .or_else(|| {
+                self.applied_source_alias_expansion(scope, spelling, &[])
+                    .and_then(|alias| alias.expansion.non_null().obj_internal())
+            })
     }
 
     pub(super) fn qualified_receiver_ty(
@@ -1202,10 +1214,12 @@ impl ProductionSignatureSemantics<'_> {
                                 })
                                 .collect()
                         })
-                        .ok_or(super::super::MissingContextParameter {
-                            index: 0,
-                            ty: Ty::Error,
-                        })
+                        .ok_or(super::super::MissingContextParameters(vec![
+                            super::super::MissingContextParameter {
+                                index: 0,
+                                ty: Ty::Error,
+                            },
+                        ]))
                 },
                 is_spread_arg: &|argument| argument_kinds[argument].is_spread(),
                 unit_coerced_lambda: &|_, _, _| None,
@@ -1314,6 +1328,8 @@ impl ProductionSignatureSemantics<'_> {
         );
         match selected {
             super::super::MemberExtensionFunctionSelection::Selected(selected) => {
+                let declared = Some(selected.extension_receiver);
+                self.commit_postponed_assignability(scope, declared, extension_receiver);
                 SignatureMemberExtensionCallSelection::Selected {
                     result: selected.ret,
                     declaration: selected.stable_declaration,
@@ -1597,6 +1613,51 @@ impl ProductionSignatureSemantics<'_> {
         receivers
     }
 
+    /// The member extension `spelling` selected on the first implicit dispatch receiver that
+    /// declares one, with its result demanded when the declaration still has to infer it.
+    pub(super) fn dispatched_member_extension_call(
+        &self,
+        scope: crate::fir::SignatureScope,
+        call: super::super::DispatchedMemberExtension<'_, SignatureMemberExtensionArguments<'_>>,
+        demand: &mut crate::fir::SignatureDemand<'_>,
+    ) -> Result<
+        Option<(crate::fir::ResolvedTy, Option<crate::fir::DeclarationId>)>,
+        crate::fir::DiagnosticId,
+    > {
+        let spelling = call.spelling;
+        for dispatch_receiver in self.signature_dispatch_receivers(scope) {
+            let (result, declaration) = match self.signature_member_extension_call(
+                scope,
+                call.extension_receiver,
+                dispatch_receiver,
+                spelling,
+                call.arguments,
+                call.constraint,
+                call.selection,
+            ) {
+                SignatureMemberExtensionCallSelection::Selected {
+                    result,
+                    declaration,
+                } => (result, declaration),
+                SignatureMemberExtensionCallSelection::None(_) => continue,
+                SignatureMemberExtensionCallSelection::Ambiguous(_) => {
+                    return Err(self.record_ambiguous_member(scope.owner, call.origin, spelling));
+                }
+            };
+            let inferred = declaration.filter(|&declaration| {
+                self.headers
+                    .stub(declaration)
+                    .is_some_and(|stub| stub.signature_inference.is_some())
+            });
+            let result = match inferred {
+                Some(declaration) => demand(declaration)?.result,
+                None => Self::resolved(result)?,
+            };
+            return Ok(Some((result, declaration)));
+        }
+        Ok(None)
+    }
+
     /// Dispatch receivers visible to member-extension selection at this signature site. Runtime
     /// implicit receivers keep their scope-tower priority; lexically enclosing companions follow
     /// because their members are in scope without an enclosing instance.
@@ -1872,6 +1933,7 @@ impl ProductionSignatureSemantics<'_> {
         )];
         let selected = super::super::member_extension_properties::select(
             super::super::member_extension_properties::MemberExtensionPropertySources {
+                open_variables: &self.active_postponed_type_variables(scope),
                 source: &source,
                 oracle: &oracle,
                 implicit_receivers: &receivers,
@@ -1899,7 +1961,11 @@ impl ProductionSignatureSemantics<'_> {
             name,
             crate::symbol_resolver::PropertyAccess::Read,
         )?;
-        Ok(selected.map(|selected| (selected.ty, selected.stable_declaration)))
+        Ok(selected.map(|selected| {
+            let declared = Some(selected.declared_receiver);
+            self.commit_postponed_assignability(scope, declared, extension_receiver);
+            (selected.ty, selected.stable_declaration)
+        }))
     }
 }
 

@@ -190,6 +190,9 @@ pub enum IrClassifierCallable {
 /// carrier, storage, calling convention, and reflection descriptor.
 #[derive(Clone, Debug)]
 pub struct IrCallableReference {
+    /// The place a source `::` reference holds in its lifting sequence. It takes a number there
+    /// only where a target inlines the reference. `None` for a reference no source writes.
+    pub lifting: Option<Box<super::IrLiftingRoot>>,
     pub target: IrCallableReferenceTarget,
     pub adapter: FunId,
     pub captures: Vec<ExprId>,
@@ -456,11 +459,36 @@ impl IrFile {
     ) -> Option<(FunId, Vec<ExprId>, ExprId, usize)> {
         // The selected declaration's call is then a suspension point of the template, which the
         // coroutine pass places only in a literal's own inline body.
-        if matches!(self.expr(expression), IrExpr::CallableReference(reference) if reference.declaration_suspend)
+        if matches!(self.expr(expression), IrExpr::CallableReference(reference) if self.invokes_suspend_declaration(reference))
         {
             return None;
         }
         self.callable_reference_body_template(expression)
+    }
+
+    /// Whether the reference's adapter calls a suspend declaration. A function-value conversion's
+    /// declaration is the converted value's `invoke`, which suspends only when the value's own type
+    /// does: a suspend conversion makes the adapter suspend without giving it a suspension point.
+    fn invokes_suspend_declaration(&self, reference: &IrCallableReference) -> bool {
+        if !matches!(
+            reference.target,
+            IrCallableReferenceTarget::FunctionValueConversion { .. }
+        ) {
+            return reference.declaration_suspend;
+        }
+        // The adapter takes the converted value ahead of the function type's own parameters.
+        let declared = self
+            .suspend_declared_sigs
+            .get(&reference.adapter)
+            .map(|(params, _)| params)
+            .or_else(|| {
+                self.functions
+                    .get(reference.adapter as usize)
+                    .map(|function| &function.params)
+            });
+        declared.and_then(|params| params.first()).is_some_and(
+            |value| matches!(value.non_null().kind(), TyKind::Fun(signature) if signature.suspend),
+        )
     }
 
     /// The template of a callable reference whose adapter becomes the body of a class that
@@ -668,6 +696,8 @@ pub struct FuncRef {
     pub field_capture_count: u32,
     /// The JVM names of those capture fields, in order.
     pub capture_fields: Vec<String>,
+    /// The names of the constructor parameters that fill those fields, in order.
+    pub capture_parameters: Vec<String>,
     /// Kotlin source-level function arity. Backends add any representation parameters, such as a
     /// suspend continuation, when selecting their callable carrier.
     pub arity: u8,
@@ -677,9 +707,9 @@ pub struct FuncRef {
     /// The selected declaration itself is suspend, as recorded when it was selected. It differs
     /// from `is_suspend` when an ordinary function is converted to a suspend function type.
     pub declaration_suspend: bool,
-    /// Exact current-module declaration selected by the frontend when this carrier invokes a
-    /// source callable directly. A backend uses the stable identity only to realize physical
-    /// naming/layout; reflection continues to expose `fn_name`, the Kotlin declaration name.
+    /// Exact current-module declaration the frontend selected for this reference. A backend uses
+    /// the stable identity only to realize physical naming/layout; reflection continues to expose
+    /// `fn_name`, the Kotlin declaration name.
     pub module_target: Option<crate::fir::CallableId>,
     /// Exact common-IR helper invoked by this carrier when callable-reference adaptation generated
     /// a local wrapper. This is a stable IR identity, so backend liveness and access-bridge planning
@@ -889,6 +919,7 @@ mod reflective_classifier_tests {
 
     fn reference(function_type: Ty) -> IrCallableReference {
         IrCallableReference {
+            lifting: None,
             target: IrCallableReferenceTarget::FunctionInvoke,
             adapter: 0,
             captures: Vec::new(),
