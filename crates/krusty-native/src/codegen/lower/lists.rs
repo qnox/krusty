@@ -708,12 +708,43 @@ impl BodyLowering<'_, '_, '_> {
         Some(property.name.to_string())
     }
 
+    /// `Iterable<T>.toList()`: the runtime's read-only list of the receiver's elements, which is
+    /// the receiver itself when the runtime made it read-only.
+    pub(super) fn iterable_to_list(&mut self, iterable: u32) -> Result<Option<Value>, Unsupported> {
+        let iterable = self.reference(iterable)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.runtime_call("kt_iterable_read_only_list", &[any()], any(), &[iterable])
+    }
+
+    /// `listOf(vararg elements)`: the read-only list over the array it is handed. A call packs an
+    /// array nothing else holds. A callable reference hands over the program's own array whole
+    /// (Kotlin before 2.5), whose later writes the list shows.
     fn list_of(&mut self, elements: u32) -> Result<Option<Value>, Unsupported> {
         let array = self.reference(elements)?;
         if self.terminated {
             return Ok(None);
         }
-        self.runtime_call("kt_list_of", &[any()], any(), &[array])
+        let symbol = if self.packs_a_new_array(elements) {
+            "kt_list_of"
+        } else {
+            "kt_list_viewing"
+        };
+        self.runtime_call(symbol, &[any()], any(), &[array])
+    }
+
+    /// Whether `array` is packed where it is evaluated, so nothing else holds it.
+    fn packs_a_new_array(&self, array: u32) -> bool {
+        match self.file.ir.expr(array) {
+            IrExpr::Vararg { .. } => true,
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.packs_a_new_array(*arg),
+            _ => false,
+        }
     }
 
     /// `listOf(x)`: the one-element array the list needs, since this overload hands over no array.
@@ -905,11 +936,15 @@ impl BodyLowering<'_, '_, '_> {
         receiver: u32,
         args: &[u32],
         ret: Ty,
+        stub: Option<(Vec<u8>, &[Ty])>,
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let ty = self.checked_type(receiver)?;
-        if self.file.implements_unwalkable_collection_of(ty) {
-            return None;
-        }
+        // With a class of this file the runtime cannot walk behind the type, the object says who
+        // answers: the runtime for one it made, the member's interface stub for any other.
+        let stub = match self.file.implements_unwalkable_collection_of(ty) {
+            true => Some(stub.filter(|_| args.is_empty())?),
+            false => None,
+        };
         // A receiver typed by a runtime-known collection type, or by a CLASS OF THIS FILE whose
         // own members answer for one — the runtime walks either. The two are the same walk, and a
         // program that wrote `xs.withIndex()` over a collection of its own is entitled to the same
@@ -936,6 +971,17 @@ impl BodyLowering<'_, '_, '_> {
         )?;
         if carried.len() != args.len() + 1 {
             return None;
+        }
+        if let Some((identity, params)) = stub {
+            let runtime = RuntimeEntry {
+                symbol,
+                carried: &carried,
+                answer,
+            };
+            self.frame.iterator_site = self.keeps_loop_iterator_in_frame(site);
+            let produced = self.member_by_stub(identity, params, signature, runtime, receiver, ret);
+            self.frame.iterator_site = false;
+            return Some(produced);
         }
         if symbol == "kt_iterable_iterator"
             && args.is_empty()

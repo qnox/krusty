@@ -305,6 +305,9 @@ fn run_kotlinc_native(arguments: &[String]) {
 fn run_cinterop(arguments: &[String]) {
     match krusty_cli::cinterop::parse(arguments) {
         Ok(krusty_cli::cinterop::Invocation::Help) => println!("{}", krusty_cli::cinterop::HELP),
+        Ok(krusty_cli::cinterop::Invocation::GeneratorIdentity) => {
+            println!("{}", krusty_native::GENERATOR)
+        }
         Ok(krusty_cli::cinterop::Invocation::Build(options)) => {
             if let Err(error) = krusty_native::cinterop::build_interop_library(&options) {
                 eprintln!("error: {error}");
@@ -1121,12 +1124,7 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
         // `-Xreport-all-warnings` keeps its warnings too. `-Werror` adds no summary then: the
         // compilation has already failed on its errors.
         if !opts.report_all_warnings {
-            diags
-                .diags
-                .retain(|diagnostic| diagnostic.severity == krusty::diag::Severity::Error);
-            diags
-                .module_diagnostics
-                .retain(|diagnostic| diagnostic.severity == krusty::diag::Severity::Error);
+            diags.retain_errors();
         }
         return Err(CompileError {
             report: diags.render_all(&rendered, opts.diagnostic_names),

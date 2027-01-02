@@ -6,12 +6,21 @@
 
 use super::{IrFile, IrStaticAccessor, TypeName};
 
+/// Facade synthetic annotation markers for package properties and typealiases. Populated only
+/// by JVM realization; common lowering carries only semantic annotation facts.
+#[derive(Default)]
+pub(super) struct JvmPackageAnnotationMarkers {
+    pub(super) properties: crate::fx_hash::HashMap<crate::fir::PropertyId, u32>,
+    pub(super) type_aliases: crate::fx_hash::HashMap<u32, u32>,
+}
+
 impl IrFile {
     /// Every exact property annotation carrier recorded by the JVM, on classes and package parts.
     pub fn jvm_property_annotation_markers(&self) -> impl Iterator<Item = u32> + '_ {
         self.property_annotation_markers
             .values()
-            .chain(self.jvm_package_property_annotation_markers.values())
+            .chain(self.jvm_package_annotation_markers.properties.values())
+            .chain(self.jvm_package_annotation_markers.type_aliases.values())
             .copied()
     }
 
@@ -33,15 +42,33 @@ impl IrFile {
         property: crate::fir::PropertyId,
         function: u32,
     ) {
-        self.jvm_package_property_annotation_markers
+        self.jvm_package_annotation_markers
+            .properties
             .insert(property, function);
+    }
+
+    /// Record the facade method that carries the annotations of the package alias declared at
+    /// `source_order`.
+    pub fn mark_jvm_type_alias_annotation_marker(&mut self, source_order: u32, function: u32) {
+        self.jvm_package_annotation_markers
+            .type_aliases
+            .insert(source_order, function);
+    }
+
+    /// Whether `function` is the annotation marker of a package typealias.
+    pub fn is_jvm_type_alias_annotation_marker(&self, function: u32) -> bool {
+        self.jvm_package_annotation_markers
+            .type_aliases
+            .values()
+            .any(|&marker| marker == function)
     }
 
     pub fn jvm_package_property_annotation_marker(
         &self,
         property: crate::fir::PropertyId,
     ) -> Option<u32> {
-        self.jvm_package_property_annotation_markers
+        self.jvm_package_annotation_markers
+            .properties
             .get(&property)
             .copied()
     }

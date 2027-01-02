@@ -80,6 +80,15 @@ pub enum ResultFailureIntrinsic {
     CheckOfClass,
 }
 
+/// The unit of Native's monotonic clock reads (`kotlin.system.getTimeMillis`, `getTimeMicros` and
+/// `getTimeNanos`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteadyTimeUnit {
+    Millis,
+    Micros,
+    Nanos,
+}
+
 /// Which name of a class token an authenticated `kotlin.reflect.KClass` getter reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClassNameKind {
@@ -250,6 +259,11 @@ pub enum CompilerIntrinsic {
     /// A target may supply its collection storage instead of calling the declaration's body.
     /// This is not common lowering of a library algorithm; other targets keep the ordinary call.
     ListStorageConstruction(ListStorageConstruction),
+    /// `fun <T> Iterable<T>.toList(): List<T>` of `kotlin.collections`. Kotlin promises a list of
+    /// the receiver's elements and nothing about its class, so a target may answer with its own
+    /// read-only list instead of calling the declaration's body; other targets keep the ordinary
+    /// call.
+    IterableToList,
     /// An array classifier's own `operator fun get(index: Int)` (`IntArray.get`, `Array<T>.get`).
     /// The array classifiers have no platform class, so a target reads the element directly.
     ArrayGet,
@@ -425,6 +439,12 @@ pub enum CompilerIntrinsic {
     RadixToString {
         operand: crate::types::Ty,
     },
+    /// Native's runtime read of its monotonic clock in `unit`, the `@GCUnsafeCall` externals of
+    /// `kotlin.system` (`getTimeMillis`, `getTimeMicros`, `getTimeNanos`).
+    SteadyTime(SteadyTimeUnit),
+    /// Native's runtime read of the wall clock in nanoseconds since 1970-01-01T00:00:00Z, the
+    /// `@GCUnsafeCall` external `kotlin.time.getSystemTimeNanos` behind `Clock.System.now()`.
+    WallClockNanos,
     /// Native's runtime comparison of two `String` ranges' UTF-16 units, whose bounds the stdlib
     /// already checked (`kotlin.text.unsafeRangeEquals`, a private `@GCUnsafeCall` external).
     StringRangeEquals,
