@@ -1383,6 +1383,9 @@ where
         for error in spacing {
             diags.error_named(error.span, error.name, error.message);
         }
+        for &(span, message) in &file.recovered_syntax_errors {
+            diags.syntax_error(span, message);
+        }
         diags.sort_source_order_from(diagnostics_before);
         let extracted = pass1_builder.add_source(
             index,
@@ -2064,7 +2067,7 @@ where
                     .map(|streamed| streamed.module.index())
             })
             .expect("retained analysis must publish a stable declaration index");
-        let types = check_source_set_skipping_with_index(
+        let mut types = check_source_set_skipping_with_index(
             &files,
             &mut symbols,
             index,
@@ -2079,7 +2082,7 @@ where
                 bodies,
                 default_arguments,
                 &files,
-                &types,
+                &mut types,
                 &mut symbols,
             )
         });
@@ -2244,7 +2247,7 @@ fn record_local_class_name_provenance_with_counters(
     counters: &mut LocalNameCounters,
 ) {
     let lifted = local_function_names::record(file, &mut counters.lifted);
-    file.lambda_lifting_sites.extend(lifted.lambdas);
+    file.expression_lifting_sites.extend(lifted.expressions);
     file.local_function_lifting_sites
         .extend(lifted.local_functions);
     file.local_delegates.extend(lifted.local_delegates);

@@ -521,12 +521,9 @@ fn member_extension_delegate_preserves_enum_entry_instance_owner() {
         Some(crate::fir::FirLocalDelegateDispatchParameter::ImplicitReceiver(
             crate::fir::FirCapturedReceiver::Enclosing {
                 classifier,
-                owner: Some(crate::fir::EnclosingInstanceOwner {
-                    kind: crate::fir::EnclosingInstanceKind::EnumEntry,
-                    ..
-                }),
+                owner: Some(_),
             }
-        )) if *classifier == crate::types::type_name("Scope")
+        )) if *classifier == crate::types::type_name("Scope$ENTRY")
     ));
 }
 
@@ -538,8 +535,8 @@ fn lambda_expression_annotations_are_the_annotations_of_its_lifted_function() {
          annotation class RT(val value: String)\n\
          fun hold(block: () -> Unit) {}\n\
          fun outer() {\n\
-             hold(@RT(\"first\") { })\n\
-             val stored = @RT(\"second\") { }\n\
+             hold @RT(\"trailing\") { }\n\
+             hold(@RT(\"parenthesized\") { })\n\
              hold { }\n\
          }\n",
         "outer",

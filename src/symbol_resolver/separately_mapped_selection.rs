@@ -7,7 +7,8 @@
 //! and a receiver family (the members and extensions at one tower rank) are both selected here.
 
 use super::declaration_specificity::{
-    discriminate_generics, fixed_arity_then_fewer_omitted_defaults, open_type_parameters,
+    declaration_dominance_maxima, discriminate_generics, fixed_arity_then_fewer_omitted_defaults,
+    mapped_call_shape, open_type_parameters,
 };
 use super::overload_selection::select_by_priority_tier;
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
@@ -217,6 +218,24 @@ fn most_specific_separately_mapped(
             + args.iter().filter(|arg| arg.is_omitted_default()).count();
         shaped.push((projected, index, omitted));
     }
+    // Declarations compare by their own declared receiver and the parameters this call maps to,
+    // the one rule every selection shares, before a default or a type parameter separates them.
+    let declaration_shapes = shaped
+        .iter()
+        .map(|(projected, index, _)| {
+            Some(mapped_call_shape(
+                &entries[*index].function.semantic_signature(),
+                projected.clone(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    let maximal = declaration_dominance_maxima(src, &declaration_shapes);
+    let mut position = 0;
+    shaped.retain(|_| {
+        let keep = maximal.contains(&position);
+        position += 1;
+        keep
+    });
     let preferred = shaped
         .iter()
         .filter(|(shape, index, omitted)| {

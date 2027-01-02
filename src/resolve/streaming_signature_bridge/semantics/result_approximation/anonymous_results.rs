@@ -38,6 +38,7 @@ pub(super) fn declaration_result(
         owner.kind != DeclarationKind::Classifier
             || owner.flags.has(DeclarationFlags::LOCAL_CLASS)
             || owner.flags.has(DeclarationFlags::ANONYMOUS_OBJECT)
+            || owner.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS)
     });
     // Local members retain their exact result even when written public. A private inline function
     // exposes its result because each call site materializes a distinct anonymous implementation.
@@ -604,10 +605,8 @@ mod tests {
             assert!(!header.flags.has(DeclarationFlags::LOCAL_CLASS), "{name}");
             assert_eq!(header.visibility, crate::types::Visibility::Public);
             let owner = index.declaration_anchor(id).unwrap().owner.unwrap();
-            assert_eq!(
-                index.declaration_anchor(owner).unwrap().kind,
-                DeclarationKind::EnumEntry
-            );
+            let owner = index.declaration_header(owner).unwrap();
+            assert!(owner.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS));
             let signature = index
                 .signature(id)
                 .expect("published entry-member signature");

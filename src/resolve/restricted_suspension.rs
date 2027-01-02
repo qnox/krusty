@@ -206,15 +206,20 @@ impl Checker<'_> {
         let mut receivers = Vec::new();
         match explicit {
             Some(Operand::Written(receiver, ty)) => {
-                // Only `this` reads a receiver. A bare property name also records the receiver
+                // Only a bound receiver reference (`this` / `this@label`) reads a receiver directly.
+                // A bare property name (including backticked `` `this` ``) also records the receiver
                 // it is read on, which is not the value the call is made on.
-                let written_this = matches!(
-                    self.file.expr(receiver),
-                    Expr::Name(name) if name == "this" || name.starts_with("this@")
-                );
-                let value = match self.implicit_receiver_selections.get(&receiver) {
-                    Some(selection) if written_this => value(selection),
-                    _ => self.named_context_value(scope, receiver),
+                let value = match self.read_flow_roots.get(&receiver) {
+                    Some(scope::PathRoot::Receiver(identity)) => tower
+                        .iter()
+                        .find(|candidate| candidate.identity == *identity)
+                        .map_or(ReceiverValue::Other, |candidate| {
+                            self.receiver_value(candidate)
+                        }),
+                    Some(scope::PathRoot::Value(identity)) => {
+                        self.bound_context_value(scope, receiver, *identity)
+                    }
+                    _ => ReceiverValue::Other,
                 };
                 receivers.push(CallReceiver {
                     value,
@@ -311,14 +316,20 @@ impl Checker<'_> {
             })
     }
 
-    /// The value a written receiver reads.
-    fn named_context_value(&self, scope: &CheckerScope<'_>, receiver: ExprId) -> ReceiverValue {
-        match self.file.expr(receiver) {
-            Expr::Name(name) => self
-                .lookup(scope, name)
-                .map_or(ReceiverValue::Other, |binding| self.bound_value(&binding)),
-            _ => ReceiverValue::Other,
-        }
+    /// The value a written binding reads.
+    fn bound_context_value(
+        &self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        flow_identity: u32,
+    ) -> ReceiverValue {
+        let Expr::Name(name) = self.file.expr(receiver) else {
+            return ReceiverValue::Other;
+        };
+        selected_context_binding(scope, name, flow_identity)
+            .map_or(ReceiverValue::Other, |(binding, _)| {
+                self.bound_value(&binding)
+            })
     }
 
     /// The receivers the selected callee declares, when `expression` suspends.

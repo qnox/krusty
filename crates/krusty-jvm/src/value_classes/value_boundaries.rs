@@ -77,6 +77,8 @@ pub(super) fn record_value_boundary(
     parameter: Ty,
     under: &Under,
 ) {
+    // A type parameter bounded by a value class is passed as that class's own occurrence.
+    let parameter = super::member_names::value_class_bound_occurrence(parameter, under);
     let target = target(&parameter, under);
     let representation = repr_ctx.repr(value);
     krusty::trace_compiler!(
@@ -210,7 +212,14 @@ fn box_branch(
             Repr::Unboxed(value_class) | Repr::Boxed(value_class) => Some(value_class),
             Repr::NotVc => None,
         });
-    if one_class && (nested || matches!(exprs[node as usize], IrExpr::Try { .. })) {
+    // A `try` its checker typed as the box (`X?` declared over branches of `X`) already holds the
+    // box, so each of its branches is boxed instead of the merge of their carriers.
+    let holds_box = matches!(
+        &exprs[node as usize],
+        IrExpr::Try { result, .. }
+            if result.non_null().obj_internal().is_some_and(|name| repr_ctx.under.contains_key(&name))
+    );
+    if one_class && !holds_box && (nested || matches!(exprs[node as usize], IrExpr::Try { .. })) {
         let Some(value_class) = class else {
             return false;
         };
@@ -233,7 +242,22 @@ fn box_branch(
     for branch in selected_values(&exprs[node as usize]) {
         boxed |= box_branch(ops, exprs, repr_ctx, branch, true);
     }
-    if nested && boxed {
+    // A conditional whose values are boxed here merges boxes. One that already joins on a
+    // supertype's reference keeps that join.
+    let merge = repr_ctx
+        .physical
+        .physical(node)
+        .or_else(|| repr_ctx.types.join_result(node))
+        .or_else(|| repr_ctx.physical.logical(node));
+    let joins_a_supertype = !nested
+        && merge.is_some_and(|join| {
+            is_ref(&join)
+                && join
+                    .non_null()
+                    .obj_internal()
+                    .is_some_and(|name| !repr_ctx.under.contains_key(&name))
+        });
+    if boxed && !joins_a_supertype {
         ops.push((node, BoxOp::Rejoin(class.filter(|_| one_class))));
     }
     boxed
@@ -306,7 +330,7 @@ fn one_value_class(repr_ctx: &ReprCtx<'_>, tails: &[ExprId]) -> bool {
 /// A branch that never completes brings no value to the merge.
 /// A join realized on the box itself (`X?` over a primitive carrier), or one with any other branch,
 /// returns `None`: its branches are boxed individually.
-fn carrier_join_box(
+pub(super) fn carrier_join_box(
     exprs: &[IrExpr],
     repr_ctx: &ReprCtx<'_>,
     value: ExprId,
@@ -363,6 +387,34 @@ fn carrier_join_box(
     })
 }
 
+/// An inlined lambda's value goes to `invoke`'s `Object` with no `return` to carry it there. The
+/// splice adapts one value class's carrier by its type, so only a value that merges anything else
+/// is a boundary into `Any` here.
+pub(super) fn record_inlined_result(
+    ops: &mut Vec<(ExprId, BoxOp)>,
+    exprs: &[IrExpr],
+    repr_ctx: &ReprCtx<'_>,
+    body: ExprId,
+    under: &Under,
+) {
+    let mut values = Vec::new();
+    let mut pending = vec![body];
+    while let Some(value) = pending.pop() {
+        value_tails(exprs, value, &mut values);
+        // A `try` still selects among its own values.
+        if let Some(last) = values.pop() {
+            match exprs[last as usize] {
+                IrExpr::Try { .. } => pending.extend(selected_values(&exprs[last as usize])),
+                _ => values.push(last),
+            }
+        }
+    }
+    if !one_value_class(repr_ctx, &values) {
+        let slot = Ty::obj("kotlin/Any");
+        record_value_boundary(ops, exprs, repr_ctx, body, slot, under);
+    }
+}
+
 /// A Kotlin `Array<T>` is a JVM reference array even when `T` is a non-null value class. Its semantic
 /// element type stays `T`; only this platform boundary requires the boxed `T` object for `aastore`.
 pub(super) fn record_reference_array_element_boundary(
@@ -371,23 +423,40 @@ pub(super) fn record_reference_array_element_boundary(
     repr_ctx: &ReprCtx<'_>,
     value: ExprId,
     element: Ty,
+    under: &Under,
 ) {
-    let Some(value_class) = element
+    if element
         .non_null()
         .obj_internal()
-        .filter(|name| repr_ctx.under.contains_key(name))
-    else {
-        return;
-    };
-    if !matches!(repr_ctx.repr(value), Repr::Unboxed(actual) if actual == value_class) {
-        return;
+        .is_some_and(|name| repr_ctx.under.contains_key(&name))
+    {
+        // The slot holds the box: to the value it is a supertype.
+        let slot = Ty::obj("kotlin/Any");
+        record_value_boundary(ops, exprs, repr_ctx, value, slot, under);
     }
-    let mut tails = Vec::new();
-    value_tails(exprs, value, &mut tails);
-    for tail in tails {
-        if matches!(repr_ctx.repr(tail), Repr::Unboxed(actual) if actual == value_class) {
-            ops.push((tail, repr_ctx.box_op(tail, value_class)));
-        }
+}
+
+/// The values `id` stores under a type of their own, each with that type: a `when`'s merged
+/// branches, or the value of a property write.
+pub(super) fn stored_value_pairs(
+    ir: &IrFile,
+    id: ExprId,
+    under: &Under,
+) -> Option<Vec<(ExprId, Ty)>> {
+    match ir.expr(id) {
+        // The write already carries its erased type. A property typed by a value class takes the
+        // carrier, and its realized accessor or field is recorded with it; any other type is a
+        // supertype or type-parameter slot, which takes a value class's box.
+        IrExpr::PropertyWrite {
+            value,
+            ty,
+            operation,
+            ..
+        } => (!ir
+            .property_accessor_jvm_realizations
+            .contains_key(&operation.unwrap_or(id)))
+        .then(|| vec![(*value, *ty)]),
+        _ => when_merge_pairs(ir, id, under),
     }
 }
 
@@ -395,11 +464,7 @@ pub(super) fn record_reference_array_element_boundary(
 /// `when` is discarded. Where that result is a reference supertype of a value class (a sealed
 /// interface over value-class cases), each branch is a boundary into it, so a value-class branch
 /// is boxed rather than merged as its carrier.
-pub(super) fn when_merge_pairs(
-    ir: &IrFile,
-    id: ExprId,
-    under: &Under,
-) -> Option<Vec<(ExprId, Ty)>> {
+fn when_merge_pairs(ir: &IrFile, id: ExprId, under: &Under) -> Option<Vec<(ExprId, Ty)>> {
     let IrExpr::When { branches, .. } = ir.expr(id) else {
         return None;
     };

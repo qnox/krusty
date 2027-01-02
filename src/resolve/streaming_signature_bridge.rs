@@ -35,6 +35,7 @@ mod diagnostics;
 use diagnostics::ProductionSignatureDiagnostic;
 mod file_import_scopes;
 mod generated_member_header;
+use super::signature_collection::suppressed_generated_callables;
 mod header_projection;
 mod header_star_bounds;
 mod header_type_resolution;
@@ -75,7 +76,6 @@ use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
 
 use super::declined_header_receiver::decline_header;
-use super::enum_entries;
 pub(super) use declaration_aliases::{publish_compact_nested_aliases, CompactAliasFile};
 pub(crate) use declaration_conflicts::finalize_streamed_top_level_conflicts;
 use declaration_spellings::finalized_compact_declared_spellings;
@@ -236,26 +236,6 @@ impl ProductionSignatureSemantics<'_> {
             }
         }
         Ok(signature.ctor_params.get(index).copied())
-    }
-
-    /// Source receiver denoted by an enclosing enum-entry label (`this@X`). The entry itself has no
-    /// classifier type in headers; its parent enum is the semantic receiver retained by signatures.
-    fn enclosing_enum_entry_receiver(
-        &self,
-        scope: crate::fir::SignatureScope,
-        label: &str,
-    ) -> Option<Ty> {
-        let entry = enum_entries::enclosing_entry(self.headers, scope.owner)?;
-        let stub = self.headers.stub(entry)?;
-        if stub
-            .lookup_name
-            .and_then(|name| self.headers.lookup_names.get(name))
-            != Some(label)
-        {
-            return None;
-        }
-        let owner = self.headers.declarations.anchor(entry)?.owner?;
-        self.classifier_types.get(&owner).copied().map(Ty::obj_name)
     }
 
     pub(super) fn declaration_extension_receiver(
@@ -732,34 +712,6 @@ impl ProductionSignatureSemantics<'_> {
                 .libraries
                 .classifier(classifier)
                 .is_some_and(|declaration| declaration.is_enum())
-    }
-
-    /// An enum-entry body is an anonymous subclass scope whose source receiver remains the enum
-    /// type. If the declaration ownership chain reaches an entry before another classifier, bare
-    /// `super` therefore selects that enum declaration itself. Keeping this decision on stable
-    /// header ownership lets compact signature evaluation agree with checked-body resolution
-    /// without inventing or retaining an anonymous entry classifier.
-    fn enum_entry_direct_super(
-        &self,
-        scope: crate::fir::SignatureScope,
-        current: Ty,
-    ) -> Option<Ty> {
-        let mut owner = self.headers.declarations.anchor(scope.owner)?.owner;
-        let mut inside_entry = false;
-        while let Some(declaration) = owner {
-            let anchor = self.headers.declarations.anchor(declaration)?;
-            match anchor.kind {
-                crate::fir::DeclarationKind::EnumEntry => inside_entry = true,
-                crate::fir::DeclarationKind::Classifier => {
-                    let classifier = self.classifier_types.get(&declaration).copied()?;
-                    return (inside_entry && current.obj_internal() == Some(classifier))
-                        .then_some(current);
-                }
-                _ => {}
-            }
-            owner = anchor.owner;
-        }
-        None
     }
 
     fn classifier_has_enum_entry(
@@ -1510,13 +1462,6 @@ impl ProductionSignatureSemantics<'_> {
             }
         };
 
-        // An enum-entry body has the enum declaration itself as its anonymous subclass's sole
-        // direct superclass. Its source receiver is nevertheless spelled as the enum type.
-        if qualifier.is_none() {
-            if let Some(receiver) = self.enum_entry_direct_super(scope, current) {
-                return Ok((Some(receiver), Vec::new()));
-            }
-        }
         let class_super = class
             .super_internal
             .filter(|owner| matches_qualifier(*owner))
@@ -1887,16 +1832,6 @@ impl ProductionSignatureSemantics<'_> {
                         }
                         if let Some(root) = self.headers.local_classifier_lexical_root(owner) {
                             owner = root;
-                            direct_classifier = false;
-                            continue;
-                        }
-                        // An inner class of an enum entry body captures the entry, whose
-                        // members beyond its own are the enum's.
-                        let captured = self.declaration_semantic_parent(owner);
-                        if let Some(entry) = captured
-                            .filter(|&parent| enum_entries::is_enum_entry(self.headers, parent))
-                        {
-                            owner = entry;
                             direct_classifier = false;
                             continue;
                         }
@@ -2277,113 +2212,6 @@ pub(crate) fn finalized_streamed_signature_index(
         }
     }
 
-    fn generated_data_object_method_is_suppressed(
-        headers: &crate::fir::StreamedHeaderModule,
-        table: &SymbolTable,
-        classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
-        stub: &crate::fir::DeclarationStub,
-    ) -> bool {
-        if stub.kind != crate::fir::DeclarationKind::Function
-            || !stub
-                .flags
-                .has(crate::fir::DeclarationFlags::GENERATED_STRUCTURAL_MEMBER)
-        {
-            return false;
-        }
-        let Some(name) = stub
-            .lookup_name
-            .and_then(|name| headers.lookup_names.get(name))
-        else {
-            return false;
-        };
-        let Some(owner) = headers
-            .declarations
-            .anchor(stub.id)
-            .and_then(|anchor| anchor.owner)
-        else {
-            return false;
-        };
-        let Some(class) = classifier_types
-            .get(&owner)
-            .and_then(|classifier| table.class_with_declaration(*classifier, owner))
-        else {
-            return false;
-        };
-        let Some((generated, _)) =
-            stable_function_signature(table, headers, classifier_types, stub.id)
-        else {
-            return false;
-        };
-        let mut current = class.super_internal;
-        let mut visited = HashSet::default();
-        while let Some(classifier) = current {
-            if !visited.insert(classifier) {
-                return false;
-            }
-            let Some(class) = table.class_in_source(classifier, Some(stub.source.raw())) else {
-                return false;
-            };
-            if let Some(inherited) = class
-                .methods_named(name)
-                .iter()
-                .find(|candidate| candidate.params == generated.params)
-            {
-                return inherited.is_final();
-            }
-            current = class.super_internal;
-        }
-        false
-    }
-
-    /// `equals`/`hashCode`/`toString` stubs are recorded for every final `value`/`inline` class. A
-    /// boxed or an unboxed value class generates them; a rejected one (`FullValueClasses` off, a
-    /// bad constructor shape) is an ordinary class and keeps `Any`'s members.
-    fn generated_value_keyword_method_is_suppressed(
-        headers: &crate::fir::StreamedHeaderModule,
-        table: &SymbolTable,
-        classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
-        stub: &crate::fir::DeclarationStub,
-    ) -> bool {
-        if stub.kind != crate::fir::DeclarationKind::Function
-            || !stub
-                .flags
-                .has(crate::fir::DeclarationFlags::GENERATED_STRUCTURAL_MEMBER)
-        {
-            return false;
-        }
-        let Some(owner) = headers
-            .declarations
-            .anchor(stub.id)
-            .and_then(|anchor| anchor.owner)
-        else {
-            return false;
-        };
-        let Some(owner_stub) = headers.stubs.iter().find(|candidate| candidate.id == owner) else {
-            return false;
-        };
-        let owner_flags = owner_stub.flags;
-        if !(owner_flags.has(crate::fir::DeclarationFlags::VALUE_KEYWORD)
-            || owner_flags.has(crate::fir::DeclarationFlags::VALUE))
-            || owner_flags.has(crate::fir::DeclarationFlags::DATA)
-        {
-            return false;
-        }
-        let classifier = classifier_types.get(&owner).unwrap_or_else(|| {
-            panic!(
-                "value-keyword owner {owner:?} must have a compact classifier identity before generated method finalization"
-            )
-        });
-        let class = table
-            .class_with_declaration(*classifier, owner)
-            .unwrap_or_else(|| {
-                panic!(
-                "value-keyword owner {owner:?} ({}) must have one collected classifier declaration",
-                classifier.render(),
-            )
-            });
-        !class.full_value && class.value_field.is_none()
-    }
-
     // A body inferred below may pass a value of a type variable with several bounds; the module
     // provider answers those bounds from this index.
     table.index_callable_type_parameter_bounds();
@@ -2408,20 +2236,8 @@ pub(crate) fn finalized_streamed_signature_index(
         })
         .collect::<Vec<_>>();
     let classifier_types = classifier_identities::compact_classifier_identities(headers);
-    let suppressed_generated_callables = headers
-        .stubs
-        .iter()
-        .filter(|stub| {
-            generated_data_object_method_is_suppressed(headers, table, &classifier_types, stub)
-                || generated_value_keyword_method_is_suppressed(
-                    headers,
-                    table,
-                    &classifier_types,
-                    stub,
-                )
-        })
-        .map(|stub| stub.id)
-        .collect::<HashSet<_>>();
+    let suppressed_generated_callables =
+        suppressed_generated_callables(headers, table, &classifier_types);
     for class in table.classes.values_mut() {
         class.methods.retain(|_, overloads| {
             overloads.retain(|signature| {
@@ -3024,10 +2840,9 @@ pub(crate) fn finalized_streamed_signature_index(
             deferred_local_headers.insert(stub.id);
             continue;
         }
-        // Enum-entry methods are published in Pass 1; other local results wait for Pass 2.
+        // Local results wait for Pass 2.
         let deferred_local_signature = stub.signature_inference.is_some()
-            && stub.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
-            && !super::enum_entry_method_owner::is_entry_method(headers, stub.id);
+            && stub.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS);
         if !deferred_local_signature {
             required.push(stub.id);
         }

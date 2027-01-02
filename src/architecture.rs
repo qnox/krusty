@@ -1303,6 +1303,11 @@ mod tests {
             if path.ends_with("class_activation.rs") {
                 allowed.push("kotlin_version");
             }
+            // Which `when` conditions codegen still knows as constants also differs between
+            // reference releases; branch lowering reads only that quirk.
+            if path.ends_with("when_expressions.rs") {
+                allowed.push("kotlin_version");
+            }
             assert_allowed_crate_modules_in_file(&path, &allowed);
         }
     }
@@ -1697,14 +1702,15 @@ mod tests {
         let text = fs::read_to_string(path)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
         // `fx_hash` is the standard hash map and set with a fixed hasher, `archive` opens a zip
-        // file, and `worker_cells` is interior mutability threads can share: using any of them is
-        // no more a dependency on another compiler layer than using `std::collections`, the `zip`
-        // crate or `std::cell` is. `trace` is the diagnostics facility every layer reports
-        // through, so a phase stopwatch from it is no layer dependency either.
+        // file, `worker_cells` is interior mutability threads can share, and `shared` is a
+        // copy-on-write handle: using any of them is no more a dependency on another compiler layer
+        // than using `std::collections`, the `zip` crate, `std::cell` or `std::sync` is. `trace` is
+        // the diagnostics facility every layer reports through, so a phase stopwatch from it is no
+        // layer dependency either.
         let allowed: BTreeSet<_> = allowed
             .iter()
             .copied()
-            .chain(["fx_hash", "archive", "worker_cells", "trace"])
+            .chain(["fx_hash", "archive", "worker_cells", "shared", "trace"])
             .collect();
         let actual = crate_modules(&text);
         let offenders: Vec<_> = actual

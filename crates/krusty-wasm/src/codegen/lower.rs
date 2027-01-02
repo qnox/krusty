@@ -100,7 +100,9 @@ use krusty::backend::class_tables::module_interfaces::ModuleInterfaces;
 use krusty::backend::class_tables::module_slots::ModuleSlotPlan;
 use krusty::backend::class_tables::AnyMember;
 use krusty::backend::{CheckedBackendCallables, DependencyExportSignatures};
-use krusty::ir::{Callee, ClassId, FunId, IrBinOp, IrConst, IrExpr, IrFile, IrIntrinsic, IrTypeOp};
+use krusty::ir::{
+    Callee, ClassId, FunId, IrBinOp, IrConst, IrExpr, IrFile, IrIndexCheck, IrIntrinsic, IrTypeOp,
+};
 use krusty::types::{EqualityMode, Ty, TyKind, TypeName};
 
 use super::super::encode::{BlockType, Code, Function, HeapType, Module, ValType};
@@ -585,6 +587,11 @@ pub(super) fn lower_file(
             laid_out_classes.insert(name, record);
         }
     }
+    laid_out_classes.insert_interface_defaults(super::classes::interface_defaults(
+        ir,
+        &indices,
+        &signatures,
+    ));
     let mut reach = reach.into_inner();
     if let Some(classes) = &classes {
         for class in 0..ir.classes.len() {
@@ -903,10 +910,13 @@ fn expression_type(
         }
         // Common lowering leaves the inner call at its declaration's result, and records the
         // selected result on a separate coercion. Consume that exact provenance, not a type
-        // reconstructed from the callee, operands or an enclosing use.
-        IrExpr::Call { .. }
-            if ir.checked_type(id).is_none()
-                && let Some(&result) = ir.call_declared_ret.get(&id) =>
+        // reconstructed from the callee, operands or an enclosing use. A `Unit` recorded on a
+        // call of this module's own function names what the use selected: the call still leaves
+        // the declaration's result. A dependency call leaves the result its callee edge records.
+        IrExpr::Call { callee, .. }
+            if ir.checked_type(id).is_none_or(|selected| {
+                selected == Ty::Unit && !matches!(**callee, Callee::External { .. })
+            }) && let Some(&result) = ir.call_declared_ret.get(&id) =>
         {
             result
         }
@@ -1946,7 +1956,7 @@ impl<'a> Body<'a> {
                 };
                 let array = self.type_of(receiver)?.ok_or("an array read without its type")?;
                 let checked = self.ir.array_read_null_check(array).wasm;
-                self.array_get(receiver, *index, checked)?;
+                self.array_get(receiver, *index, checked, IrIndexCheck::Required)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
@@ -1967,7 +1977,7 @@ impl<'a> Body<'a> {
                 let (Some(receiver), [index, value]) = (dispatch_receiver, args.as_slice()) else {
                     return Err("an authenticated array store with malformed operands".into());
                 };
-                self.array_set(receiver, *index, *value)?;
+                self.array_set(receiver, *index, *value, IrIndexCheck::Required)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
