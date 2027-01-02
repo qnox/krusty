@@ -2836,7 +2836,7 @@ fn provider_postponed_shape(
             declared
                 .non_null()
                 .is_fun()
-                .then(|| crate::symbol_resolver::ty_subst_keep_unbound(declared, bindings))
+                .then(|| apply_inference_bindings(declared, bindings))
         })
         .collect::<Vec<_>>();
     let param_types = expected_types
