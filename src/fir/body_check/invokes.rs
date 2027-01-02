@@ -796,6 +796,7 @@ impl BodyFirChecker<'_> {
             vararg_index,
         )?;
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target,
             dispatch_receiver,
             extension_receiver,

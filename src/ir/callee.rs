@@ -16,6 +16,13 @@ pub enum IrCallOperator {
     /// The `contains` call `x in r` or `x !in r` selected (`IN`, `NOT_IN`). The negation of `!in`
     /// is a node of its own.
     In,
+    /// The `plus`, `minus`, `times`, `div` or `rem` call an arithmetic operator selected (`PLUS`,
+    /// `MINUS`, `MUL`, `DIV`, `PERC`).
+    Plus,
+    Minus,
+    Times,
+    Div,
+    Rem,
 }
 
 /// The forwarder of a delegating class a member call is bound to, by its applied signature. The

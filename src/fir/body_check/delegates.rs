@@ -596,6 +596,7 @@ impl BodyFirChecker<'_> {
             None => None,
         };
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target: convention.target.clone(),
             dispatch_receiver,
             extension_receiver: convention.extension.then_some(delegate_receiver),

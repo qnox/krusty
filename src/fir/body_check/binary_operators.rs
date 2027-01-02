@@ -108,7 +108,19 @@ impl BodyFirChecker<'_> {
                 };
                 return Ok(FirExprKind::ComparisonCall { operation, call });
             }
-            return self.source_member_operator_call(expression, convention, lhs, &[rhs]);
+            let mut selected =
+                self.source_member_operator_call(expression, convention, lhs, &[rhs])?;
+            if let FirExprKind::Call(call) = &mut selected {
+                call.operator = match source_operation {
+                    BinOp::Add => Some(FirArithmeticOperator::Plus),
+                    BinOp::Sub => Some(FirArithmeticOperator::Minus),
+                    BinOp::Mul => Some(FirArithmeticOperator::Times),
+                    BinOp::Div => Some(FirArithmeticOperator::Div),
+                    BinOp::Rem => Some(FirArithmeticOperator::Rem),
+                    _ => None,
+                };
+            }
+            return Ok(selected);
         }
         if matches!(source_operation, BinOp::Eq | BinOp::Ne) {
             return self.checked_equality_expression(expression, source_operation, lhs, rhs);

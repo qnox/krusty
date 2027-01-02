@@ -694,6 +694,7 @@ fn super_declarations(
         .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
         .filter_map(|expression| match &expression.kind {
             FirExprKind::Call(FirCall {
+                operator: None,
                 target:
                     FirCallTarget::Super {
                         name, declaration, ..
