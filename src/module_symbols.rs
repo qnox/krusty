@@ -493,6 +493,7 @@ impl<'a> ModuleSymbols<'a> {
             supertype_templates,
             constructors,
             hidden_member_properties: Default::default(),
+            hidden_constructors: Vec::new(),
             hidden_deprecated_callables: Default::default(),
             declared_callables: Default::default(),
             declared_callable_order: Vec::new(),
@@ -764,7 +765,8 @@ impl<'a> ModuleSymbols<'a> {
                     function.callable.ret,
                 );
                 if let Some(generic) = function.generic_sig.as_mut() {
-                    function.callable.generic_sig = Some(Box::new(generic.clone()));
+                    function.callable.generic_sig =
+                        Some(crate::shared::Shared::from(generic.clone()));
                 }
                 function
             })
@@ -792,7 +794,7 @@ impl<'a> ModuleSymbols<'a> {
                     signature.ret,
                 );
             }
-            function.callable.generic_sig = function.generic_sig.clone().map(Box::new);
+            function.callable.generic_sig = function.generic_sig.clone().map(Into::into);
             function.source_key = None;
             function
         }));
@@ -910,12 +912,12 @@ impl<'a> ModuleSymbols<'a> {
                     declaration.ret(),
                 )
             });
-            getter.generic_sig = getter_generic.clone().map(Box::new);
+            getter.generic_sig = getter_generic.clone().map(Into::into);
             if let Some(setter) = &mut setter {
                 if let Some(mut setter_generic) = getter_generic {
                     setter_generic.params.push(declaration.ret());
                     setter_generic.ret = Ty::Unit;
-                    setter.generic_sig = Some(Box::new(setter_generic));
+                    setter.generic_sig = Some(crate::shared::Shared::from(setter_generic));
                 }
             }
             PropertyInfo {
@@ -1060,17 +1062,18 @@ fn fn_info(
     let callable = LibraryCallable {
         return_value_status: None,
         deprecation: None,
-        annotations: sig.annotations.clone(),
-        annotation_applications: Vec::new(),
+        annotations: sig.annotations.clone().into(),
+        annotation_applications: Vec::new().into(),
         signature_polymorphic: false,
         external_identity: None,
         external_default_provider: None,
         external_property_identity: None,
         declaration_owner: None,
         owner,
-        name: name.to_string(),
+        name: name.to_string().into(),
         physical_name: None,
-        reflection_name: Some(name.to_string()),
+        reflection_name: Some(name.to_string().into()),
+        multifile_facade: None,
         compiler_intrinsic: None,
         semantic_role: None,
         property_accessor_role: None,
@@ -1078,13 +1081,13 @@ fn fn_info(
         collection_barrier: None,
         inline_body_plan: None,
         plugin_expression: sig.plugin_expression,
-        descriptor: String::new(),
+        descriptor: String::new().into(),
         visibility: crate::types::Visibility::Public,
-        physical_params: params.clone(),
+        physical_params: params.clone().into(),
         physical_parameter_plan: Some(
             crate::libraries::physical_parameter_plan::source_parameter_plan(params.len()),
         ),
-        params,
+        params: params.into(),
         ret: sig.ret,
         physical_ret: sig.ret,
         suspend: sig.is_suspend(),
@@ -1114,7 +1117,7 @@ fn fn_info(
         context_count: sig.context_count,
         contract: sig.contract.clone(),
         equality_bound: sig.equality_bound,
-        generic_sig: sig.generic_sig.clone().map(Box::new),
+        generic_sig: sig.generic_sig.clone().map(Into::into),
         singleton_dispatch: None,
         default_realization: None,
         nonvirtual_realization: None,
@@ -1155,6 +1158,7 @@ fn fn_info(
             inherited_by_delegation: false,
             signature_polymorphic: false,
             return_value_status: None,
+            hidden_renamed: false,
             realizes_kotlin_property: false,
         },
         visibility: sig.visibility,
@@ -1203,15 +1207,16 @@ fn source_callable(
         return_value_status: None,
         deprecation: None,
         external_identity: None,
-        annotations: Vec::new(),
-        annotation_applications: Vec::new(),
+        annotations: Vec::new().into(),
+        annotation_applications: Vec::new().into(),
         signature_polymorphic: false,
         external_default_provider: None,
         external_property_identity: None,
         declaration_owner: None,
         owner,
-        reflection_name: Some(name.clone()),
-        name,
+        reflection_name: Some(name.clone().into()),
+        multifile_facade: None,
+        name: name.into(),
         physical_name: None,
         compiler_intrinsic: None,
         semantic_role: None,
@@ -1220,12 +1225,12 @@ fn source_callable(
         collection_barrier: None,
         inline_body_plan: None,
         plugin_expression: None,
-        descriptor: String::new(),
-        physical_params: params.clone(),
+        descriptor: String::new().into(),
+        physical_params: params.clone().into(),
         physical_parameter_plan: Some(
             crate::libraries::physical_parameter_plan::source_parameter_plan(params.len()),
         ),
-        params,
+        params: params.into(),
         ret,
         physical_ret: ret,
         suspend: false,
@@ -1731,6 +1736,7 @@ mod tests {
             generated_nested_classifiers: vec![],
             props: vec![],
             declared_props: HashMap::default(),
+            redeclared_props: vec![],
             contextual_props: HashMap::default(),
             constants: HashMap::default(),
             member_ext_props: HashMap::default(),

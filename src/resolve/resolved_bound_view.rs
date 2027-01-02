@@ -6,6 +6,74 @@ use crate::types::{Ty, TyKind};
 
 use super::TParams;
 
+/// Declared bounds resolved while every parameter of their declaration was still unbounded, with
+/// each parameter reference then carrying that parameter's own first bound. A recursive bound such
+/// as `T : Comparable<T>` is so unfolded exactly once, the same wherever the declaration is bound.
+pub(super) fn unfold_declared_bounds(identities: &[&str], bounds: &[Vec<Ty>]) -> Vec<Vec<Ty>> {
+    let implicit = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+    let primary = identities
+        .iter()
+        .zip(bounds)
+        .map(|(&identity, bounds)| {
+            (
+                crate::types::TyParamName::from(identity),
+                bounds.first().copied().unwrap_or(implicit),
+            )
+        })
+        .collect::<crate::types::TyParamBindings>();
+    bounds
+        .iter()
+        .map(|bounds| {
+            bounds
+                .iter()
+                .map(|&bound| crate::types::ty_with_transitive_param_bounds(bound, &primary))
+                .collect()
+        })
+        .collect()
+}
+
+/// `provisional`'s parameters with no bound of their own, the view written bounds resolve in.
+pub(super) fn unbounded_parameters(declared_names: &[String], provisional: &TParams) -> TParams {
+    let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+    let mut unbounded = provisional.clone();
+    for name in declared_names {
+        if let Some(identity) = provisional.bound(name).ty_param_name() {
+            unbounded.insert_binding(name, Ty::ty_param(identity, any), Vec::new());
+        }
+    }
+    unbounded
+}
+
+/// `resolved_bounds`, each written for the parameter it names, unfolded once. A `cyclic` bound
+/// stands for no bound.
+pub(super) fn unfold_resolved_bounds(
+    declared_names: &[String],
+    identities: &[&str],
+    resolved_bounds: Vec<(String, Ty)>,
+    cyclic: impl IntoIterator<Item = bool>,
+) -> Vec<(String, Ty)> {
+    let implicit = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+    let mut declared = vec![Vec::new(); identities.len()];
+    let mut ordinals = Vec::with_capacity(resolved_bounds.len());
+    let mut kept = Vec::with_capacity(resolved_bounds.len());
+    for ((owner, bound), cyclic) in resolved_bounds.into_iter().zip(cyclic) {
+        let bound = if cyclic { implicit } else { bound };
+        let parameter = declared_names.iter().position(|name| *name == owner);
+        ordinals.push(parameter.map(|parameter| (parameter, declared[parameter].len())));
+        if let Some(parameter) = parameter {
+            declared[parameter].push(bound);
+        }
+        kept.push((owner, bound));
+    }
+    let unfolded = unfold_declared_bounds(identities, &declared);
+    for ((_, bound), ordinal) in kept.iter_mut().zip(ordinals) {
+        if let Some((parameter, ordinal)) = ordinal {
+            *bound = unfolded[parameter][ordinal];
+        }
+    }
+    kept
+}
+
 pub(super) fn symbolic_from_resolved_bounds(
     declared_names: &[String],
     provisional: &TParams,
@@ -61,6 +129,11 @@ pub(super) fn symbolic_from_resolved_bounds(
                 _ => bound,
             })
             .unwrap_or(resolved_upper_bound);
+        let bound = if !resolved_upper_bound.upper_bound_admits_null() {
+            bound.definitely_non_null()
+        } else {
+            bound
+        };
         visiting.remove(semantic);
         Ty::ty_param(semantic, bound)
     }
@@ -70,20 +143,34 @@ pub(super) fn symbolic_from_resolved_bounds(
         direct: &crate::fx_hash::HashMap<&str, Vec<Ty>>,
         source_by_semantic: &crate::fx_hash::HashMap<&'static str, &str>,
         visiting: &mut crate::fx_hash::HashSet<String>,
+        tighten_non_null: bool,
         inherited: &mut Vec<Ty>,
     ) {
         if !visiting.insert(source.to_owned()) {
             return;
         }
         for bound in direct.get(source).into_iter().flatten() {
+            let bound_non_null = tighten_non_null || !bound.upper_bound_admits_null();
             if let TyKind::TyParam(semantic, _) | TyKind::Var(semantic, _) = bound.kind() {
                 if let Some(source) = source_by_semantic.get(semantic.as_str()) {
-                    inherited_bounds(source, direct, source_by_semantic, visiting, inherited);
+                    inherited_bounds(
+                        source,
+                        direct,
+                        source_by_semantic,
+                        visiting,
+                        bound_non_null,
+                        inherited,
+                    );
                     continue;
                 }
             }
-            if !inherited.contains(bound) {
-                inherited.push(*bound);
+            let bound = if bound_non_null {
+                bound.definitely_non_null()
+            } else {
+                *bound
+            };
+            if !inherited.contains(&bound) {
+                inherited.push(bound);
             }
         }
         visiting.remove(source);
@@ -124,6 +211,7 @@ pub(super) fn symbolic_from_resolved_bounds(
                 &direct,
                 &source_by_semantic,
                 &mut crate::fx_hash::HashSet::default(),
+                !bound.upper_bound_admits_null(),
                 &mut inherited,
             );
             for bound in inherited {
@@ -188,5 +276,52 @@ mod tests {
             Ty::ty_param(own, Ty::ty_param(outer, outer_bound))
         );
         assert!(symbolic.extra_bounds_of("S").is_empty());
+    }
+
+    #[test]
+    fn resolved_dnn_and_chained_parameter_bounds_stay_non_null() {
+        let implicit = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+        let t = crate::types::intern("test.T");
+        let u = crate::types::intern("test.U");
+        let v = crate::types::intern("test.V");
+        let char_seq = Ty::nullable(Ty::obj("kotlin/CharSequence"));
+        let runnable = Ty::nullable(Ty::obj("java/lang/Runnable"));
+        let mut provisional = super::super::TParams::default();
+        provisional.insert_binding("T", Ty::ty_param(t, implicit), Vec::new());
+        provisional.insert_binding("U", Ty::ty_param(u, implicit), Vec::new());
+        provisional.insert_binding("V", Ty::ty_param(v, implicit), Vec::new());
+        let resolved = vec![
+            ("T".to_string(), char_seq),
+            ("T".to_string(), runnable),
+            (
+                "U".to_string(),
+                Ty::ty_param(t, char_seq).definitely_non_null(),
+            ),
+            ("V".to_string(), Ty::ty_param(u, implicit)),
+        ];
+
+        let symbolic = symbolic_from_resolved_bounds(
+            &["T".to_string(), "U".to_string(), "V".to_string()],
+            &provisional,
+            &resolved,
+        );
+
+        assert!(symbolic.bound("T").upper_bound_admits_null());
+        assert!(!symbolic.bound("U").upper_bound_admits_null());
+        assert!(!symbolic.bound("V").upper_bound_admits_null());
+        assert_eq!(
+            symbolic.extra_bounds_of("U"),
+            vec![
+                char_seq.definitely_non_null(),
+                runnable.definitely_non_null()
+            ]
+        );
+        assert_eq!(
+            symbolic.extra_bounds_of("V"),
+            vec![
+                char_seq.definitely_non_null(),
+                runnable.definitely_non_null()
+            ]
+        );
     }
 }

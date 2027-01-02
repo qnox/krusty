@@ -565,6 +565,7 @@ impl Checker<'_> {
                 )
             };
             candidates.push(CtorDelegationCandidate {
+                visible: true,
                 target: if primary {
                     ResolvedCtorDelegationTarget::ThisPrimary {
                         params: params.clone(),
@@ -747,7 +748,7 @@ impl Checker<'_> {
         let parameter_count = constructor.params.len();
         let mut call_sig = constructor.call_sig.clone();
         if call_sig.param_names.len() != parameter_count {
-            call_sig.param_names = vec![String::new(); parameter_count];
+            call_sig.param_names = vec![String::new(); parameter_count].into();
         }
         if call_sig.parameter_identities.len() != parameter_count {
             call_sig.parameter_identities = (0..parameter_count)
@@ -832,6 +833,7 @@ impl Checker<'_> {
                 .as_deref()
                 .unwrap_or(class.ctor_param_shapes.as_slice());
             candidates.push(CtorDelegationCandidate {
+                visible: true,
                 target: ResolvedCtorDelegationTarget::ThisPrimary {
                     params: primary_params.clone(),
                 },
@@ -907,6 +909,7 @@ impl Checker<'_> {
             let stable_facts =
                 self.stable_constructor_parameter_facts(stable_declaration, params.len());
             candidates.push(CtorDelegationCandidate {
+                visible: true,
                 target: ResolvedCtorDelegationTarget::ThisSecondary {
                     index,
                     params: params.clone(),

@@ -154,3 +154,100 @@ fn an_applicable_extension_beats_a_member_with_an_empty_inferred_intersection() 
     );
     common::expect_box_same_as_kotlinc(source, "RankedIntersection");
 }
+
+#[test]
+fn super_member_access_from_public_inline_function_matches_kotlinc_exactly() {
+    let cases = [
+        "open class Base { fun member(): String = \"B\" }\nclass C : Base() {\n    inline fun f(): String = super.member()\n}",
+        "interface I { fun member(): String = \"I\" }\nclass C : I {\n    @PublishedApi internal inline fun f(): String = super<I>.member()\n}",
+        "open class Base { fun member(): String = \"B\" }\nclass C : Base() {\n    inline fun f(): String = { super.member() }()\n}",
+        "open class Base { fun member(): String = \"B\" }\nclass C : Base() {\n    inline fun f(): Any = object { fun run() = super@C.member() }.run()\n}",
+        "open class Base { fun member(): String = \"B\" }\nenum class E { A, B { inline fun inside(): String = super.name }; }\nclass C : Base() {\n    inline fun f(): Any = object : Base() { inline fun own(): String = super.member() }\n    inline fun g(): String = super.member()\n}",
+        "open class Base { fun member(): String = \"B\" }\nclass Outer : Base() {\n    inner class Inner : Base() {\n        inline fun f(): String = super@Outer.member() + super.member()\n    }\n}",
+    ];
+    assert_error_parity(&cases);
+}
+
+#[test]
+fn contravariant_receiver_empty_intersection_loses_to_more_general_overload() {
+    use super::common;
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    // Empty-intersection candidate deprioritization (`FixApplicabilityOfEmptyIntersection`) is a 2.5.0 feature.
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+
+    let source = "\
+interface A<T>\n\
+interface B<T> : A<T>\n\
+fun <T : Comparable<T>, S : T?> B<in S>.foo(t: T) = 1\n\
+fun <T : Comparable<T>, S : T?> A<in S>.foo(other: A<in S>) = 2\n\
+interface C<T> : B<T>, Comparable<C<*>>\n\
+fun test(x: C<Long?>): Int = x.foo(x)\n\
+fun box(): String {\n\
+    val value = object : C<Long?> {\n\
+        override fun compareTo(other: C<*>): Int = 0\n\
+    }\n\
+    return if (test(value) == 2) \"OK\" else \"FAIL\"\n\
+}\n";
+    let diagnostics = common::compiler_diagnostics_with_shared_args(
+        &[("Kt51016.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+    assert_eq!(
+        diagnostics.reference_code, 0,
+        "{}",
+        diagnostics.reference_stderr
+    );
+    assert_eq!(diagnostics.krusty_code, 0, "{}", diagnostics.krusty_stderr);
+    assert!(
+        diagnostics.reference_stderr.is_empty(),
+        "{}",
+        diagnostics.reference_stderr
+    );
+    diagnostics.assert_identical_stderr("Kt51016.kt");
+    common::expect_box_same_as_kotlinc(source, "Kt51016");
+}
+
+#[test]
+fn single_contravariant_receiver_empty_intersection_matches_kotlinc_diagnostics() {
+    use super::common;
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() < KotlinVersion::V2_5_0 {
+        return;
+    }
+
+    let source = "\
+interface A<T>\n\
+interface B<T> : A<T>\n\
+fun <T : Comparable<T>, S : T?> B<in S>.foo(t: T) = 1\n\
+interface C<T> : B<T>, Comparable<C<*>>\n\
+fun test(x: C<Long?>): Int = x.foo(x)\n";
+    let diagnostics = common::compiler_diagnostics_with_shared_args(
+        &[("Kt51016Single.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+    assert_eq!(
+        diagnostics.reference_code, 0,
+        "{}",
+        diagnostics.reference_stderr
+    );
+    assert_eq!(diagnostics.krusty_code, 0, "{}", diagnostics.krusty_stderr);
+    assert_eq!(common::compiler_errors(&diagnostics.reference_stderr), []);
+    assert_eq!(common::compiler_errors(&diagnostics.krusty_stderr), []);
+
+    assert_eq!(
+        common::compiler_warnings(&diagnostics.reference_stderr),
+        [common::CompilerError {
+            file: "Kt51016Single.kt".into(),
+            line: 5,
+            column: 32,
+            message: "[INFERRED_TYPE_VARIABLE_INTO_POSSIBLE_EMPTY_INTERSECTION] Type argument for type parameter 'S' has possible incompatible upper bounds: Long?, C<Long?>? (final class and interface: kotlin/Long, C<kotlin/Long?>).".into(),
+        }]
+    );
+    diagnostics.assert_identical_stderr("Kt51016Single.kt");
+}

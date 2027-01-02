@@ -1,11 +1,17 @@
-//! Builtin implementations selected for external members used by a checked source unit.
+//! Builtin implementations selected for external members used by a checked source unit, and the
+//! overrides of the dependency classes it names ([`class_member_overrides`]).
 
-use crate::fir::{BuiltinImplementation, ExternalCallableId};
+use crate::fir::{BuiltinImplementation, ExternalCallableId, ExternalMemberFacts};
 use crate::symbol_resolver::{builtin_implementation_facts, represented_implementation_facts};
 use crate::types::{SemanticCallableOwner, TypeName};
 
-use super::selected_external_members::SelectedExternal;
+use super::selected_external_members::{
+    SelectedExternal, SelectedExternalMembers, SelectsExternalMembers,
+};
 use super::Checker;
+
+mod class_member_overrides;
+pub(crate) use class_member_overrides::record_class_overrides;
 
 pub(super) type Facts = crate::fx_hash::HashMap<ExternalCallableId, Box<[BuiltinImplementation]>>;
 
@@ -15,49 +21,58 @@ pub(super) type Facts = crate::fx_hash::HashMap<ExternalCallableId, Box<[Builtin
 ///
 /// The selected declarations are the unit's ledger, which every committed selection records
 /// into as the checker makes it (see [`super::selected_external_members`]).
-pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalCallableId> {
+pub(super) fn for_checked_unit(
+    checker: &Checker<'_>,
+) -> Result<ExternalMemberFacts, ExternalCallableId> {
     let source = checker.libraries;
     let mut facts = Facts::default();
-    for selected in checker.selected_external_members.snapshot(source) {
+    record_ledger(&mut facts, source, &checker.selected_external_members)?;
+
+    if let Some(index) = checker.resolved_index {
+        record_override_edges(&mut facts, index, source, checker.file_index)?;
+    }
+    let mut facts = ExternalMemberFacts {
+        builtin_implementations: facts,
+        ..ExternalMemberFacts::default()
+    };
+    class_member_overrides::record_checked_unit(&mut facts, checker)?;
+    Ok(facts)
+}
+
+/// Record the facts of a selection committed after its unit was checked.
+pub(super) fn record_selection(
+    facts: &mut Facts,
+    source: &dyn crate::symbol_source::SymbolSource,
+    selection: &impl SelectsExternalMembers,
+) -> Result<(), ExternalCallableId> {
+    let ledger = SelectedExternalMembers::default();
+    ledger.record(selection);
+    record_ledger(facts, source, &ledger)
+}
+
+fn record_ledger(
+    facts: &mut Facts,
+    source: &dyn crate::symbol_source::SymbolSource,
+    ledger: &SelectedExternalMembers,
+) -> Result<(), ExternalCallableId> {
+    for selected in ledger.snapshot(source) {
         match selected {
-            SelectedExternal::Callable(identity) => record_member(&mut facts, source, identity)?,
+            SelectedExternal::Callable(identity) => record_member(facts, source, identity)?,
             SelectedExternal::DefaultProvider(identity) => {
-                record_default_provider(&mut facts, source, identity);
+                record_default_provider(facts, source, identity);
             }
             SelectedExternal::Property(identity) => {
                 let Some(property) = source.external_property(identity) else {
                     continue;
                 };
-                record_member(&mut facts, source, property.getter)?;
+                record_member(facts, source, property.getter)?;
                 if let Some(setter) = property.setter {
-                    record_member(&mut facts, source, setter)?;
+                    record_member(facts, source, setter)?;
                 }
             }
         }
     }
-
-    // Range realization calls `Comparable.compareTo` on its own for a membership in a range the
-    // `Comparable` `rangeTo` builds (`IrRangeRuntime`); no source call need select it.
-    if let Some(compare_to) = super::range_runtime::comparable_compare_to(source) {
-        record_member(&mut facts, source, compare_to.function)?;
-    }
-
-    // Range realization also widens a narrower unsigned operand with the member `toUInt()` or
-    // `toULong()` of its class.
-    for widening in super::range_runtime::unsigned_widenings(source) {
-        record_member(&mut facts, source, widening.function.function)?;
-    }
-
-    // A target reads an asserted erased generic number through the selected `Number` member
-    // conversions (`IrNumberRuntime`); no source call need select them.
-    for conversion in super::number_runtime::conversions(source) {
-        record_member(&mut facts, source, conversion.function.function)?;
-    }
-
-    if let Some(index) = checker.resolved_index {
-        record_override_edges(&mut facts, index, source, checker.file_index)?;
-    }
-    Ok(facts)
+    Ok(())
 }
 
 /// Record checker-computed builtin implementation facts for a default provider (e.g. a `$default`
@@ -205,7 +220,7 @@ pub(crate) fn published_override_facts(
 /// The builtin implementations of the selected external member `identity`, from its own
 /// declaration: its declaring classifier and its property-or-function name. A declaration that is
 /// not a member dispatches to nothing.
-pub(super) fn for_external_member(
+pub(crate) fn for_external_member(
     source: &dyn crate::symbol_source::SymbolSource,
     identity: ExternalCallableId,
 ) -> Result<Box<[BuiltinImplementation]>, ExternalCallableId> {
@@ -254,7 +269,7 @@ fn realized_member(
             }
             property.name
         }
-        None => realization.callable.name,
+        None => realization.callable.name.to_string(),
     };
     Ok(Some((owner, name)))
 }
@@ -277,6 +292,15 @@ impl<'a> RepresentedOverrides<'a> {
             source,
             represented,
         }
+    }
+
+    /// The complete facts of a member that realization calls on its own, which no source selection
+    /// names and the checker therefore recorded nothing for.
+    pub(crate) fn of_runtime_member(
+        &self,
+        identity: ExternalCallableId,
+    ) -> Result<Box<[BuiltinImplementation]>, ExternalCallableId> {
+        self.complete(identity, &for_external_member(self.source, identity)?)
     }
 
     /// `facts`, the builtin implementations selected for `identity`, with the overrides of the
@@ -306,3 +330,6 @@ impl<'a> RepresentedOverrides<'a> {
         Ok(implementations.into_boxed_slice())
     }
 }
+
+#[cfg(test)]
+mod tests;

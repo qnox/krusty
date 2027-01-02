@@ -36,6 +36,7 @@ fn dependency_super_call(ir: &mut IrFile, target: ExternalCallableId) -> krusty:
             realization: MemberRealization::Dispatch,
             descriptor: "()I".to_string(),
             declaration: Some(ResolvedFunctionOverrideTarget::External(target)),
+            delegated_results: None,
             defaults: Vec::new(),
             source_member: None,
         }),
@@ -104,6 +105,7 @@ fn a_dependency_super_call_uses_its_frozen_nonvirtual_target() {
         synthetic_parameters: Default::default(),
         klib_compiled_function_parameters: None,
         target_scheme: None,
+        companion_extension: false,
     };
     let mut facts = CheckedBackendCallables::default();
     facts
@@ -225,6 +227,7 @@ fn enclosing_super_accessor_publishes_dispatch_line_and_parameter_locals() {
             realization: MemberRealization::Dispatch,
             descriptor: "(I)V".to_string(),
             declaration: None,
+            delegated_results: None,
             defaults: Vec::new(),
             source_member: None,
         }),
@@ -350,6 +353,7 @@ fn enclosing_super_accessor_rejects_target_parameter_identity_arity_mismatch() {
             realization: MemberRealization::Dispatch,
             descriptor: "(ILjava/lang/String;)V".to_string(),
             declaration: Some(ResolvedFunctionOverrideTarget::Module(target)),
+            delegated_results: None,
             defaults: Vec::new(),
             source_member: None,
         }),

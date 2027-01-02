@@ -126,7 +126,7 @@ impl Parser<'_> {
             let name = self.ident_or_error("variable name");
             let name_span = self.declaration_name_span;
             self.expect(TokenKind::Colon, "':'");
-            let ty = self.parse_type();
+            let ty = self.parse_declared_type();
             return self.finish_stmt(
                 Stmt::LocalLateinit {
                     name,
@@ -475,13 +475,7 @@ impl Parser<'_> {
                             self.bump();
                             self.skip_semicolons();
                             let rhs = self.parse_unlabelled_expr();
-                            let lhs = self.file.add_expr(
-                                Expr::Index {
-                                    array,
-                                    indices: indices.clone(),
-                                },
-                                op_span,
-                            );
+                            let lhs = self.file.add_compound_assignment_read(e, op_span);
                             let value = self.file.add_expr(
                                 Expr::Binary {
                                     op,
@@ -546,13 +540,19 @@ impl Parser<'_> {
                 break;
             }
             stmts.push(self.parse_stmt());
+            self.require_statement_separator();
         }
         self.block_trailing_is_value = saved_block_value;
         self.lexical_type_parameters
             .truncate_shadows(classifier_shadow_count);
         let end = self.tok().span;
         self.expect(TokenKind::RBrace, "'}'");
-        self.block_with_trailing_value(stmts, Span::new(start.lo, end.hi))
+        let block = self.block_with_trailing_value(stmts, Span::new(start.lo, end.hi));
+        if !trailing_is_value {
+            // A function, accessor, constructor, initializer or `finally` body.
+            self.mark_value_unused(block);
+        }
+        block
     }
 
     /// The block of `stmts`, a block body or a lambda body. A trailing bare expression is the
@@ -570,6 +570,14 @@ impl Parser<'_> {
                 trailing = Some(e);
                 stmts.pop();
                 self.move_statement_annotations_to_value(last, e);
+            }
+        }
+        // Only the tail of a block can pass a value on; every earlier statement is evaluated for
+        // effect.
+        for &statement in &stmts {
+            if let Stmt::Expr(e) = self.file.stmt(statement) {
+                let e = *e;
+                self.mark_value_unused(e);
             }
         }
         self.file.add_expr(Expr::Block { stmts, trailing }, span)

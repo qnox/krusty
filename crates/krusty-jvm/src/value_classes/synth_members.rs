@@ -35,6 +35,12 @@ pub(super) struct SynthesizedValueMembers {
 }
 
 impl SynthesizedValueMembers {
+    /// The source parameters of `function` among those `captured` for its declared signature. A
+    /// computed accessor gained its carrier here, before the signature pass captured them.
+    pub(super) fn source_parameters(&self, function: u32, captured: &[Ty]) -> Vec<Ty> {
+        captured[usize::from(self.accessors.contains_key(&function))..].to_vec()
+    }
+
     /// Every user value-class declaration realized as a static over the carrier: the `lowered`
     /// member functions and the computed property accessors. Their bodies, returns, interface
     /// entries and bridge targets follow that one realized ABI alike.
@@ -720,19 +726,18 @@ pub(super) fn synth_value_members(
             });
             let v = ir.add_expr(IrExpr::GetValue(0));
             let tmp = ir.add_expr(IrExpr::GetValue(TMP));
-            // A non-null nested value class compares through its own `equals-impl0`, as a data
-            // class compares such a property; an unsigned one compares its carrier natively.
-            let nested_value_class = !u_ir.is_nullable()
-                && u_ir
-                    .obj_internal()
-                    .is_some_and(|nested| under.contains_key(&nested));
             let not_eq = if generic_nested {
                 let eq = boxed_are_equal(ir, v, tmp, u_ir);
                 let zero = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
                 ir.add_expr(IrExpr::primitive_bin_op(krusty::ir::IrBinOp::Eq, eq, zero))
-            } else if is_ref_under || nested_value_class {
-                // The declared type's own equality, as a data class compares a property: a nested
-                // value class's `equals-impl0`, otherwise `Intrinsics.areEqual`.
+            } else if let Some(eq) =
+                super::equality::unboxed_property_comparison(ir, under, u_ir, (v, tmp), TMP + 1)
+            {
+                let zero = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
+                ir.add_expr(IrExpr::primitive_bin_op(krusty::ir::IrBinOp::Eq, eq, zero))
+            } else if is_ref_under {
+                // The declared type's own equality, as a data class compares a property:
+                // `Intrinsics.areEqual`.
                 let eq = ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::Intrinsic {
                         operation: krusty::ir::IrIntrinsic::GeneratedPropertyEquals { ty: u_ir },

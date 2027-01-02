@@ -469,7 +469,10 @@ pub(super) fn finalize_constructors(
             continue;
         };
         let primary = primary_constructor_declaration(index, classifier);
-        ir.classes[class as usize].has_primary_ctor = primary.is_some();
+        // An enum entry's body declares no constructor; the one forwarding its arguments is its
+        // primary.
+        ir.classes[class as usize].has_primary_ctor =
+            primary.is_some() || ir.classes[class as usize].is_enum_entry;
         let primary_status = index.constructor_return_value_status(primary.unwrap_or(classifier));
         if primary_status != crate::types::ReturnValueStatus::Unspecified {
             ir.ctor_return_value_statuses
@@ -642,6 +645,11 @@ pub(super) fn finalize_constructors(
         let prefix_shift = outer_shift
             .checked_add(capture_shift)
             .ok_or(FirFileLoweringFailure::ValueIdentityOverflow)?;
+        let external_target =
+            external_target.map(|target| crate::ir::IrExternalConstructorTarget {
+                prefix: prefix_shift,
+                ..target
+            });
         if constructor.ordinal == 0 {
             let class = &mut ir.classes[constructor.class as usize];
             if owner == class.fq_name {

@@ -61,7 +61,7 @@ impl JvmLibraries {
         if let Some(cn) = receiver.kotlin_class_internal() {
             if let Some(t) = self.classifier_record(cn) {
                 // Compute the provider-owned rename shapes once per hierarchy rung. A raw Java
-                // method is renamed only when its physical name AND full erased descriptor match a
+                // method is renamed only when its physical name AND erased parameters match a
                 // mapped interface obligation carried by this receiver's actual class hierarchy.
                 // This keeps overload identity precise without a classpath-only reverse-name table.
                 for m in &t.members {
@@ -89,7 +89,10 @@ impl JvmLibraries {
                         .then(|| {
                             function_renames.iter().find(|mapping| {
                                 mapping.physical_name == m.name
-                                    && mapping.descriptor == m.descriptor
+                                    && crate::jvm::mapped_builtin_declarations::same_descriptor_parameters(
+                                        &mapping.descriptor,
+                                        &m.descriptor,
+                                    )
                             })
                         })
                         .flatten();
@@ -249,7 +252,7 @@ impl JvmLibraries {
                         if let Some(mapping) = rename.filter(|mapping| {
                             mapping.parameter_names.len() == call_sig.parameter_identities.len()
                         }) {
-                            call_sig.param_names = mapping.parameter_names.to_vec();
+                            call_sig.param_names = mapping.parameter_names.to_vec().into();
                             call_sig.parameter_identities = mapping
                                 .parameter_names
                                 .iter()
@@ -293,20 +296,16 @@ impl JvmLibraries {
                         .then_some(crate::types::SemanticCallRole::KotlinAnyHashCode);
                         let semantic_role = m.semantic_role.or(inherited_wrapper_role);
                         let physical_owner = erased_top_member_owner(cn, m.owner.as_ref().copied());
-                        let collection_barrier = collection_barrier_role(
-                            &self.cp,
-                            builtin_cn,
-                            scope_name,
-                            &m.descriptor,
-                        );
+                        let collection_barrier =
+                            self.collection_barrier_role(cn, builtin_cn, scope_name, &m.descriptor);
                         let callable = LibraryCallable {
                             return_value_status: m.return_value_status,
-                            annotations: m.annotations.clone(),
-                            annotation_applications: m.annotation_applications.clone(),
+                            annotations: m.annotations.clone().into(),
+                            annotation_applications: m.annotation_applications.clone().into(),
                             signature_polymorphic: m.is_signature_polymorphic(),
                             deprecation: m.deprecation.clone(),
-                            reflection_name: Some(m.name.clone()),
-                            physical_name: m.physical_name.clone(),
+                            reflection_name: Some(m.name.clone().into()),
+                            physical_name: m.physical_name.clone().map(Into::into),
                             inline: m.inline,
                             suspend,
                             context_count: m.context_count,
@@ -319,7 +318,7 @@ impl JvmLibraries {
                                 .into_boxed_slice(),
                             semantic_role,
                             collection_barrier,
-                            signature: m.signature.clone(),
+                            signature: m.signature.clone().map(Into::into),
                             // Preserve the declaration-level return recovered when the class member
                             // was aligned with metadata. This overload view is the common input to
                             // instance-member selection (named calls and operator `invoke` alike);
@@ -383,7 +382,7 @@ impl JvmLibraries {
                         // object-erased value-class parameter (`Result<T>` -> `Object`) must not be
                         // rebuilt as a physically boxed `Result<T>` merely because both facts were
                         // normalized through this member-overload view.
-                        callable.physical_params = m.physical_params.clone();
+                        callable.physical_params = m.physical_params.clone().into();
                         callable.physical_parameter_plan = m.physical_parameter_plan.clone();
                         callable.inline_body_plan = self.inline_body_plan(&callable).map(Box::new);
                         let inline_body_plan = callable.inline_body_plan.clone();
@@ -405,7 +404,8 @@ impl JvmLibraries {
                                 callable
                                     .physical_name
                                     .clone()
-                                    .unwrap_or_else(|| callable.name.clone()),
+                                    .unwrap_or_else(|| callable.name.clone())
+                                    .to_string(),
                                 callable.physical_params.iter().copied(),
                             )
                         });
@@ -442,6 +442,7 @@ impl JvmLibraries {
                                 is_abstract: m.is_abstract(),
                                 is_final: m.is_final(),
                                 deprecated_hidden: m.deprecated_hidden() || hidden_rename,
+                                hidden_renamed: hidden_rename,
                                 inherited_by_delegation: m.inherited_by_delegation(),
                                 signature_polymorphic: m.is_signature_polymorphic(),
                                 return_value_status: m.return_value_status,

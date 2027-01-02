@@ -80,6 +80,15 @@ pub enum ResultFailureIntrinsic {
     CheckOfClass,
 }
 
+/// The unit of Native's monotonic clock reads (`kotlin.system.getTimeMillis`, `getTimeMicros` and
+/// `getTimeNanos`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteadyTimeUnit {
+    Millis,
+    Micros,
+    Nanos,
+}
+
 /// Which name of a class token an authenticated `kotlin.reflect.KClass` getter reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClassNameKind {
@@ -246,6 +255,11 @@ pub enum CompilerIntrinsic {
     /// A target may supply its collection storage instead of calling the declaration's body.
     /// This is not common lowering of a library algorithm; other targets keep the ordinary call.
     ListStorageConstruction(ListStorageConstruction),
+    /// `fun <T> Iterable<T>.toList(): List<T>` of `kotlin.collections`. Kotlin promises a list of
+    /// the receiver's elements and nothing about its class, so a target may answer with its own
+    /// read-only list instead of calling the declaration's body; other targets keep the ordinary
+    /// call.
+    IterableToList,
     /// An array classifier's own `operator fun get(index: Int)` (`IntArray.get`, `Array<T>.get`).
     /// The array classifiers have no platform class, so a target reads the element directly.
     ArrayGet,
@@ -266,6 +280,11 @@ pub enum CompilerIntrinsic {
     /// units. A target that lays out strings itself orders them itself, as it reads their length
     /// and code units.
     StringCompare,
+    /// `fun <T : Comparable<*>> compareValues(a: T?, b: T?): Int` of `kotlin.comparisons`: the
+    /// order of two values, `null` before any other. Its call stays an ordinary call; a target
+    /// may order two operands of one builtin scalar type by that type's own `compareTo`, which
+    /// is what the declaration's body reaches for them, without boxing either.
+    CompareValues,
     /// `String.subSequence(Int, Int): CharSequence`, the characters between two indices of a
     /// string, which is itself a string. A target that lays out strings itself copies them.
     StringSubSequence,
@@ -416,6 +435,12 @@ pub enum CompilerIntrinsic {
     RadixToString {
         operand: crate::types::Ty,
     },
+    /// Native's runtime read of its monotonic clock in `unit`, the `@GCUnsafeCall` externals of
+    /// `kotlin.system` (`getTimeMillis`, `getTimeMicros`, `getTimeNanos`).
+    SteadyTime(SteadyTimeUnit),
+    /// Native's runtime read of the wall clock in nanoseconds since 1970-01-01T00:00:00Z, the
+    /// `@GCUnsafeCall` external `kotlin.time.getSystemTimeNanos` behind `Clock.System.now()`.
+    WallClockNanos,
     /// Native's runtime comparison of two `String` ranges' UTF-16 units, whose bounds the stdlib
     /// already checked (`kotlin.text.unsafeRangeEquals`, a private `@GCUnsafeCall` external).
     StringRangeEquals,
@@ -426,6 +451,10 @@ pub enum CompilerIntrinsic {
         sought: crate::types::Ty,
         last: bool,
     },
+    /// Native's runtime replacement of every UTF-16 unit of a `String` equal to one `Char` by
+    /// another (`kotlin.text.replace`, a private `@GCUnsafeCall` external): the receiver, the old
+    /// and the new `Char`.
+    StringReplaceChar,
     /// Native's runtime copy of `count` elements of one array into another of its kind, a
     /// specialized primitive array or `Array<Any?>` (`kotlin.collections.arrayCopy`, a
     /// `@GCUnsafeCall` external without a body). It checks both ranges itself and copies as if

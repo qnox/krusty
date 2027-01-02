@@ -104,6 +104,21 @@ pub(super) fn companion_of_extended_superclass(
     })
 }
 
+/// Whether `function` is a member `site` cannot see: named on an implicit receiver, it does not
+/// shadow a farther declaration of the same name.
+pub(super) fn site_hides_member(
+    site: &impl SourceMemberSite,
+    function: &crate::libraries::FunctionInfo,
+) -> bool {
+    function.kind == crate::libraries::FnKind::Member
+        && !site_callable_accessible(
+            site,
+            function.visibility,
+            function.callable.owner,
+            function.callable.external_identity,
+        )
+}
+
 /// [`site_callable_accessible`], plus the protected-receiver constraint.
 pub(super) fn site_receiver_callable_accessible(
     site: &impl SourceMemberSite,
@@ -353,6 +368,17 @@ impl<'a> Checker<'a> {
             || self.suppresses_diagnostic("INVISIBLE_REFERENCE")
     }
 
+    /// Whether the call site sees a constructor of `owner`, for ranking it among overloads: as
+    /// [`Self::candidate_visible`], with a `@Suppress` of the visibility errors ignored.
+    pub(super) fn constructor_visible(
+        &self,
+        owner: TypeName,
+        visibility: Visibility,
+        identity: Option<crate::fir::ExternalCallableId>,
+    ) -> bool {
+        site_callable_accessible(&UnsuppressedVisibility(self), visibility, owner, identity)
+    }
+
     /// Report a selected constructor that no later tower level displaced.
     pub(super) fn report_invisible_constructor(
         &mut self,
@@ -366,6 +392,15 @@ impl<'a> Checker<'a> {
                 &invisible.classifier,
                 bindings,
             );
+        }
+        // A constructor the site could otherwise call is hidden only by its classifier, which is
+        // then what the report names.
+        if self.constructor_accessible(invisible.owner, &invisible.member) {
+            if let Expr::Call { callee, .. } = *self.file.expr(call) {
+                if self.reject_inaccessible_classifier_expression(callee, invisible.owner) {
+                    return;
+                }
+            }
         }
         self.diags.error_named(
             self.call_callee_name_span(call),
@@ -418,6 +453,13 @@ impl<'a> Checker<'a> {
     ) -> bool {
         self.member_candidate_accessible(candidate, receiver)
             && self.source_callable_declared_visible(candidate)
+            && candidate.constructor.is_none_or(|constructor| {
+                self.constructor_visible(
+                    constructor.classifier,
+                    candidate.visibility,
+                    candidate.callable.external_identity,
+                )
+            })
     }
 
     /// [`Self::selected_member_accessible`] with a `@Suppress` of the visibility errors ignored.

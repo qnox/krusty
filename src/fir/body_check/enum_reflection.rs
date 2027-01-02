@@ -8,7 +8,7 @@ use crate::fir::{FirClassifierCallable, FirIntrinsic, ResolvedTy};
 use crate::libraries::CompilerIntrinsic;
 use crate::types::{Ty, TypeName};
 
-/// `enumValues` or the zero-argument `enumEntries` of a reified type parameter, which only an
+/// `enumValues`, `enumValueOf` or the zero-argument `enumEntries` of a reified type parameter, which only an
 /// inline template holds. It stays a compiler operation on that parameter: the builtin declaration
 /// has no body to expand, and inline specialization substitutes the enum the call site names.
 pub(super) fn reified_parameter_operation<E>(
@@ -17,6 +17,9 @@ pub(super) fn reified_parameter_operation<E>(
     resolve: impl FnOnce(Ty) -> Result<ResolvedTy, E>,
 ) -> Result<Option<FirIntrinsic>, E> {
     let (classifier, operation): (_, fn(ResolvedTy) -> FirIntrinsic) = match intrinsic {
+        Some(CompilerIntrinsic::EnumValueOf) => (Some(ret), |classifier| {
+            FirIntrinsic::EnumValueOf { classifier }
+        }),
         Some(CompilerIntrinsic::EnumValues) => (ret.array_elem(), |classifier| {
             FirIntrinsic::EnumValues { classifier }
         }),
@@ -145,6 +148,25 @@ mod tests {
             Ok(Some(FirIntrinsic::EnumValues {
                 classifier: ResolvedTy::new(parameter).unwrap()
             }))
+        );
+    }
+
+    #[test]
+    fn enum_value_of_a_reified_parameter_is_a_template_operation() {
+        let parameter = Ty::ty_param("T", Ty::obj("kotlin/Enum"));
+        assert_eq!(
+            reified_parameter_operation(Some(CompilerIntrinsic::EnumValueOf), parameter, resolved),
+            Ok(Some(FirIntrinsic::EnumValueOf {
+                classifier: ResolvedTy::new(parameter).unwrap()
+            }))
+        );
+        assert_eq!(
+            reified_parameter_operation(
+                Some(CompilerIntrinsic::EnumValueOf),
+                Ty::obj("Color"),
+                resolved
+            ),
+            Ok(None)
         );
     }
 

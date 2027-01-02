@@ -41,6 +41,9 @@ pub(in crate::codegen) fn target_owns_call(
         || super::js_references::call_of(fact).is_some()
         || fact
             .declared_signature()
+            .is_some_and(super::associated_objects::recognize)
+        || fact
+            .declared_signature()
             .and_then(krusty::backend::throwable_storage::SuppressionAccessor::from_declaration)
             .is_some()
         || fact
@@ -124,11 +127,14 @@ pub(in crate::codegen) fn dispatches_through_library_member(
     expression: u32,
     fact: &BackendCallableFact,
     published: bool,
+    host_realized: bool,
 ) -> bool {
     // A published body is the one a call reaches directly, except an interface's default: the
     // receiver's class may override it, and a class that inherits it reaches the body from its
     // own record.
-    (!published || fact.owner_is_interface)
+    // A member the host realizes as JavaScript has no implementing class: its import is the call.
+    !host_realized
+        && (!published || fact.owner_is_interface)
         && fact.kind == ExternalCallableKind::Member
         && fact.member_realization == MemberRealization::Dispatch
         && fact.compiler_operation().is_none()
@@ -150,12 +156,10 @@ pub(in crate::codegen) fn has_library_member_receiver(
         && fact.matches_dependency_body_call(&fact.params, extension_receiver_parameter, true)
 }
 
-/// The library member a call goes through: its KLIB identity, how the call reaches it, and the
-/// Kotlin name of the declaration its overrides share.
+/// The library member a call goes through: its KLIB identity, and how the call reaches it.
 struct LibraryMember {
     identity: Vec<u8>,
     role: MemberRole,
-    name: String,
     /// Whether the member is `KCallable.name`, which every callable-reference object answers.
     reference_name: bool,
     /// The published body an interface declares for the member: the implementation of every
@@ -196,7 +200,6 @@ impl Body<'_> {
         id: u32,
         node: &IrExpr,
     ) -> Option<Result<(), Unsupported>> {
-        // A function's overrides are named by the function, an accessor's by its property.
         let (target, receiver, args, (property, role), generic_accessor, member_extension) =
             match node {
                 IrExpr::Call {
@@ -308,17 +311,19 @@ impl Body<'_> {
             );
         }
         let published = self.calls.external(target).is_some();
-        let dispatches =
-            dispatches_through_library_member(self.ir, self.callables, id, fact, published);
+        let dispatches = dispatches_through_library_member(
+            self.ir,
+            self.callables,
+            id,
+            fact,
+            published,
+            self.calls.is_host_realized(target),
+        );
         if !dispatches {
             return None;
         }
         // A function's identity names a function, and an accessor's a property.
         let identity = library_member_identity(fact, role)?;
-        let name = match property {
-            Some(property) => property.name.to_string(),
-            None => fact.name.clone(),
-        };
         let frame = match node {
             IrExpr::Call { callee, .. } if is_suspend_member(fact) => {
                 match published_dependency_member_frame(self.ir, id, fact, callee) {
@@ -334,7 +339,6 @@ impl Body<'_> {
             LibraryMember {
                 identity,
                 role,
-                name,
                 reference_name: property.is_some_and(is_reference_name),
                 interface_default: self.calls.interface_default(target),
             },
@@ -408,7 +412,6 @@ impl Body<'_> {
         let LibraryMember {
             identity,
             role,
-            name,
             reference_name,
             interface_default,
         } = member;
@@ -429,7 +432,7 @@ impl Body<'_> {
         }) {
             self.record_char_sequence_reads(false)?;
         }
-        let member = self.library_member_of(&fact, identity, role, &name)?;
+        let member = self.library_member_of(&fact, identity, role)?;
         if let Some(function) = interface_default {
             self.runtime
                 .objects
@@ -501,7 +504,6 @@ impl Body<'_> {
         fact: &BackendCallableFact,
         identity: Vec<u8>,
         role: MemberRole,
-        name: &str,
     ) -> Result<crate::interface_dispatch::MemberRef, Unsupported> {
         let signature = library_member_signature(fact, role)?;
         let owner = library_member_owner(fact).ok_or("a library member without its classifier")?;
@@ -516,7 +518,7 @@ impl Body<'_> {
             self.classifiers,
             member,
             crate::builtin_members::LibraryMemberDeclaration {
-                name,
+                name: &fact.name,
                 implementations: &fact.builtin_implementations,
             },
             &signature,

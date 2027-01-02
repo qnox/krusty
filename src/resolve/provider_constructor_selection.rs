@@ -113,6 +113,46 @@ impl Checker<'_> {
         kind.ty()
     }
 
+    /// The type arguments that the enclosing declarations fix for `classifier`'s captured formals:
+    /// the enclosing instance of an `inner` classifier, whether written or implicit, and the type
+    /// parameters still visible around a classifier declared inside a generic declaration.
+    fn enclosing_constructor_bindings(
+        &self,
+        scope: &CheckerScope<'_>,
+        classifier: &crate::libraries::LibraryType,
+        bound: Option<&crate::symbol_resolver::BoundInnerConstructorContext>,
+    ) -> crate::symbol_resolver::GSigBinds {
+        let captured = &classifier.type_params()[classifier.own_type_parameter_count..];
+        if captured.is_empty() {
+            return Default::default();
+        }
+        if let Some(context) = bound {
+            return context.bindings().clone();
+        }
+        let source = self.fed_source();
+        if let Some(context) =
+            self.implicit_receiver_types(scope)
+                .into_iter()
+                .find_map(|receiver| {
+                    crate::symbol_resolver::BoundInnerConstructorContext::new(
+                        &source, receiver, classifier,
+                    )
+                })
+        {
+            return context.bindings().clone();
+        }
+        let visible = scope.visible_tparams();
+        captured
+            .iter()
+            .filter_map(|captured| {
+                visible
+                    .binding_types()
+                    .find(|binding| binding.ty_param_name() == Some(captured.as_str()))
+                    .map(|binding| (crate::types::TyParamName::from(captured), binding))
+            })
+            .collect()
+    }
+
     /// Select one provider constructor tier through the same argument mapper and specificity
     /// operation used by source primary/secondary constructors. Every provider declaration already
     /// owns its source call shape in `LibraryMember::call_sig`; no detached parameter inventory or
@@ -458,13 +498,25 @@ impl Checker<'_> {
                     if is_callable_ref && kind.ty() == Ty::Error {
                         continue;
                     }
-                    let postponed = self.call_result_has_postponed_input_formal(argument)
-                        || self.unbound_contextual_result_signature(argument).is_some();
-                    if postponed {
+                    let has_postponed_input = self.call_result_has_postponed_input_formal(argument);
+                    let unbound_result = self.unbound_contextual_result_signature(argument);
+                    if has_postponed_input || unbound_result.is_some() {
                         let mut carries_enclosing_context = false;
                         for formal in &signature.formals {
                             if ty_mentions_param(declared, std::slice::from_ref(formal)) {
-                                enclosing_context_formals.insert(*formal);
+                                if has_postponed_input
+                                    || unbound_result.as_ref().is_some_and(|nested| {
+                                        Self::producer_result_incorporates_formal_bound(
+                                            nested,
+                                            nested.ret,
+                                            declared,
+                                            *formal,
+                                            &signature.formals,
+                                        )
+                                    })
+                                {
+                                    enclosing_context_formals.insert(*formal);
+                                }
                                 carries_enclosing_context = true;
                             }
                         }
@@ -545,18 +597,24 @@ impl Checker<'_> {
                     continue;
                 }
                 let tightest_upper = constraints.tightest_upper_bindings(&source);
+                // Captured formals are evidence before the expected result seeds the
+                // constructor's own formals: a supertype need not name them, and the seed commits
+                // only a complete application.
+                let mut fixed = constraints.bindings.clone();
+                fixed.extend(self.enclosing_constructor_bindings(
+                    scope,
+                    classifier,
+                    bound_context.as_ref(),
+                ));
                 let mut bindings = constructor_commitment::initial_provider_bindings(
                     &source,
                     internal,
                     classifier,
                     expected_classifier,
-                    &constraints.bindings,
+                    &fixed,
                     &constraints.upper_only,
                     &tightest_upper,
                 );
-                if let Some(context) = &bound_context {
-                    bindings.extend(context.bindings().clone());
-                }
                 if let Some(expected) = expected_classifier {
                     if let Some(expected_bindings) =
                         crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
@@ -664,9 +722,12 @@ impl Checker<'_> {
                             &source,
                             signature,
                             explicit_type_arguments.as_slice(),
+                            &crate::symbol_resolver::GSigBinds::default(),
                             &mut bindings,
-                            &expected_bindings,
-                            expected,
+                            crate::symbol_resolver::ExpectedResult::new(
+                                &expected_bindings,
+                                expected,
+                            ),
                             |actual, bound| self.receiver_is_assignable(actual, bound),
                         );
                     }
@@ -815,6 +876,11 @@ impl Checker<'_> {
             }
             member.call_sig = call_sig;
             candidates.push(CtorDelegationCandidate {
+                visible: self.constructor_visible(
+                    internal,
+                    member.visibility,
+                    member.external_identity,
+                ),
                 target: ResolvedCtorDelegationTarget::Super {
                     owner: internal,
                     params: member.params.clone(),
@@ -824,7 +890,7 @@ impl Checker<'_> {
                     external_identity: member.external_identity,
                 },
                 context_count: member.context_count,
-                param_names: member.call_sig.param_names.clone(),
+                param_names: member.call_sig.param_names.to_vec(),
                 defaults: member.call_sig.param_defaults.to_vec(),
                 vararg: member.call_sig.vararg_index,
                 supports_default_abi: member.default_realization.is_some(),
@@ -960,7 +1026,9 @@ impl Checker<'_> {
             None
         };
         let bindings = &member_bindings[candidate_index];
-        if !self.constructor_accessible(internal, &member) {
+        // A constructor is as invisible as its classifier: the candidate yields to every later
+        // tower level either way, as kotlinc's does.
+        if !self.constructor_accessible(internal, &member) || self.classifier_hidden(internal) {
             return Ok(LibraryConstructorSelection::Invisible(Box::new(
                 InvisibleConstructor {
                     owner: internal,
@@ -1027,7 +1095,14 @@ impl Checker<'_> {
             args,
             &selected.argument_types,
         );
-        if !self.expect_selected_constructor_args(scope, call, args, arg_names, &target) {
+        if !self.expect_selected_constructor_args(
+            scope,
+            call,
+            args,
+            arg_names,
+            &target,
+            bindings.as_ref(),
+        ) {
             return Ok(LibraryConstructorSelection::NoMatch(None));
         }
         if let Expr::Call { callee, .. } = self.file.expr(call) {
@@ -1041,6 +1116,186 @@ impl Checker<'_> {
             self.record_library_constructor_type_arguments(call, internal, classifier, bindings);
         }
         Ok(LibraryConstructorSelection::Selected)
+    }
+
+    /// Check the arguments of a selected constructor against its specialized parameters, passing
+    /// open call-site variables so uninferred nested generic calls wait instead of capturing an
+    /// unsolved constructor formal.
+    fn expect_selected_constructor_args(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        args: &[ExprId],
+        arg_names: Option<&[Option<String>]>,
+        target: &ResolvedConstructor,
+        bindings: Option<&crate::symbol_resolver::GSigBinds>,
+    ) -> bool {
+        let member = match target {
+            ResolvedConstructor::Plain { member, .. }
+            | ResolvedConstructor::PlainSlots { member, .. } => member,
+            ResolvedConstructor::Synthetic { ctor, .. } => &ctor.declaration,
+            ResolvedConstructor::Source { .. } => return true,
+        };
+        let arg_tys = args
+            .iter()
+            .map(|argument| self.expr_types[argument.0 as usize])
+            .collect::<Vec<_>>();
+        let Some(contextual) = self.contextual_call_shape(
+            scope,
+            &member.params,
+            &member.call_sig,
+            member.context_count,
+            arg_names,
+        ) else {
+            return false;
+        };
+        let declared = member
+            .generic_sig
+            .as_ref()
+            .map(|signature| &signature.params[..]);
+        let declared = declared.filter(|declared| declared.len() == member.params.len());
+        let call_site_params =
+            bindings
+                .zip(member.generic_sig.as_ref())
+                .map(|(bindings, signature)| {
+                    let open_formals: Vec<crate::types::TyParamName> = signature
+                        .formals
+                        .iter()
+                        .copied()
+                        .filter(|formal| {
+                            !bindings
+                                .get(formal.as_str())
+                                .is_some_and(|binding| *binding != Ty::Error)
+                        })
+                        .collect();
+                    let variables = crate::symbol_resolver::CallSiteVariableMap::for_call(
+                        &open_formals,
+                        self.call_site(call),
+                    );
+                    member
+                        .params
+                        .iter()
+                        .map(|&parameter| variables.instantiate_type(parameter))
+                        .collect::<Vec<_>>()
+                });
+        let site_params = call_site_params
+            .as_deref()
+            .and_then(|params| contextual.call_site_params(params));
+        self.expect_selected_call_args(
+            scope,
+            CallArgs {
+                call,
+                args,
+                arg_tys: &arg_tys,
+            },
+            SelectedParameters::new(
+                CalleeDeclaration::Constructor(member),
+                &contextual.params,
+                &contextual.declared_params(declared.unwrap_or(&member.params)),
+                site_params.as_deref(),
+            ),
+            &contextual.call_sig,
+            None,
+        )
+    }
+
+    /// Whether `nested_shape` (a postponed call's return type) pairs one of `nested`'s formals
+    /// directly inside a matching type-constructor argument with `formal`, so `formal`'s concrete
+    /// upper bound can complete `nested`'s omitted type argument without conflating bare nested
+    /// formals with enclosing parameter bounds.
+    fn producer_result_incorporates_formal_bound(
+        nested: &crate::libraries::GenericSig,
+        nested_shape: Ty,
+        parameter: Ty,
+        formal: crate::types::TyParamName,
+        outer_formals: &[crate::types::TyParamName],
+    ) -> bool {
+        fn walk(
+            nested: &crate::libraries::GenericSig,
+            nested_shape: Ty,
+            parameter: Ty,
+            formal: crate::types::TyParamName,
+            outer_formals: &[crate::types::TyParamName],
+            inside_type_arg: bool,
+        ) -> bool {
+            let peel_nested = match nested_shape.kind() {
+                TyKind::PlatformNullable(inner)
+                | TyKind::MutabilityFlexible(inner)
+                | TyKind::OutProjection(inner) => inner,
+                TyKind::InProjection(_) => return false,
+                _ => nested_shape,
+            };
+            let peel_param = match parameter.kind() {
+                TyKind::PlatformNullable(inner)
+                | TyKind::MutabilityFlexible(inner)
+                | TyKind::OutProjection(inner) => inner,
+                TyKind::Nullable(inner)
+                    if !inside_type_arg && !matches!(peel_nested.kind(), TyKind::Nullable(_)) =>
+                {
+                    inner
+                }
+                TyKind::InProjection(_) => return false,
+                _ => parameter,
+            };
+            if peel_nested != nested_shape || peel_param != parameter {
+                return walk(
+                    nested,
+                    peel_nested,
+                    peel_param,
+                    formal,
+                    outer_formals,
+                    inside_type_arg,
+                );
+            }
+            if let (TyKind::Nullable(nested_inner), TyKind::Nullable(param_inner)) =
+                (nested_shape.kind(), parameter.kind())
+            {
+                return walk(
+                    nested,
+                    nested_inner,
+                    param_inner,
+                    formal,
+                    outer_formals,
+                    inside_type_arg,
+                );
+            }
+            if inside_type_arg {
+                if let (
+                    TyKind::TyParam(inner, _) | TyKind::Var(inner, _),
+                    TyKind::TyParam(outer, bound) | TyKind::Var(outer, bound),
+                ) = (nested_shape.kind(), parameter.kind())
+                {
+                    return outer == formal
+                        && nested.formals.contains(&inner)
+                        && bound != Ty::nullable(Ty::obj("kotlin/Any"))
+                        && !matches!(bound.kind(), TyKind::StarProjection(_) | TyKind::Error)
+                        && !ty_mentions_param(bound, &nested.formals)
+                        && !ty_mentions_param(bound, outer_formals);
+                }
+            }
+            if let (TyKind::Obj(nested_owner, nested_args), TyKind::Obj(param_owner, param_args)) =
+                (nested_shape.kind(), parameter.kind())
+            {
+                if nested_owner == param_owner && nested_args.len() == param_args.len() {
+                    return nested_args
+                        .iter()
+                        .zip(param_args.iter())
+                        .any(|(&n_arg, &p_arg)| {
+                            walk(nested, n_arg, p_arg, formal, outer_formals, true)
+                        });
+                }
+            }
+            false
+        }
+
+        walk(
+            nested,
+            nested_shape,
+            parameter,
+            formal,
+            outer_formals,
+            false,
+        )
     }
 }
 

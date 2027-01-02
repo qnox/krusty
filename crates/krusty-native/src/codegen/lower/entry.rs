@@ -32,6 +32,11 @@ impl<'a> FileLowering<'a> {
             .map_err(|error| format!("declaring `{PROGRAM_ENTRY}` ({error})"))?;
         let init = self.import("kt_runtime_init", &[Ty::obj("kotlin/Any")], Ty::Unit)?;
         let quirks = self.import("kt_runtime_library_quirks", &[Ty::Int], Ty::Unit)?;
+        let parallel = if self.parallel {
+            Some(self.import("kt_runtime_parallel", &[], Ty::Unit)?)
+        } else {
+            None
+        };
         let library_quirks = library_quirks(self.ir.reference);
         let exit = self.import("kt_exit", &[Ty::Int], Ty::Unit)?;
         let uncaught = self.import("kt_check_uncaught", &[], Ty::Unit)?;
@@ -92,6 +97,10 @@ impl<'a> FileLowering<'a> {
             let quirks_ref = self.module.declare_func_in_func(quirks, builder.func);
             let bits = builder.ins().iconst(types::I32, library_quirks);
             builder.ins().call(quirks_ref, &[bits]);
+            if let Some(parallel) = parallel {
+                let parallel_ref = self.module.declare_func_in_func(parallel, builder.func);
+                builder.ins().call(parallel_ref, &[]);
+            }
             // This file's top-level properties initialize before the entry, through the same
             // once-only function a cross-file call uses. A second call, from another file, is a
             // return.
@@ -152,6 +161,7 @@ impl<'a> FileLowering<'a> {
             builder.ins().return_(&[]);
             builder.finalize(frontend_config);
         }
+        super::image_symbols::mark_in_image(&mut context.func);
         self.module
             .define_function(entry_id, &mut context)
             .map_err(|error| format!("compiling `{PROGRAM_ENTRY}` ({error})"))?;
@@ -168,7 +178,7 @@ mod tests {
     fn a_program_reproduces_kotlinc_natives_library_unless_it_fixes_its_defects() {
         use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
         let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
-        assert_eq!(library_quirks(reproduced), 7);
+        assert_eq!(library_quirks(reproduced), 23);
         let jvm = reproduced.with_fixes(QuirkFixes::all(QuirkKind::PlatformBehavior));
         assert_eq!(library_quirks(jvm), 0);
         let fixes = QuirkFixes::from_argument(
@@ -177,15 +187,25 @@ mod tests {
         )
         .expect("a fix argument")
         .expect("platform behaviors");
-        assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 2);
+        assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 18);
     }
 
     #[test]
     fn kotlin_2_5_range_members_follow_the_release_with_or_without_platform_fixes() {
         use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
         let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
-        assert_eq!(library_quirks(reproduced), 15);
+        assert_eq!(library_quirks(reproduced), 31);
         let fixes = QuirkFixes::all(QuirkKind::PlatformBehavior);
         assert_eq!(library_quirks(reproduced.with_fixes(fixes)), 8);
+    }
+
+    /// A detail of kotlinc-native's runtime reaches the runtime only where the program asks.
+    #[test]
+    fn a_native_runtime_detail_is_passed_to_the_runtime_only_when_asked_for() {
+        use krusty::kotlin_version::{KotlinVersion, QuirkFixes, QuirkKind, ReferenceProfile};
+        let reproduced = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert_eq!(library_quirks(reproduced) & (32 | 64), 0);
+        let asked = reproduced.with_fixes(QuirkFixes::all(QuirkKind::NativeRuntime));
+        assert_eq!(library_quirks(asked), 31 | 32 | 64);
     }
 }

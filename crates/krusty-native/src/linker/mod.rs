@@ -23,7 +23,7 @@ mod libraries;
 mod reachability;
 mod relocate;
 
-pub use elf::{runtime_symbols, runtime_weak_symbols};
+pub use elf::{runtime_symbols, runtime_weak_symbols, symbol_names, undefined_symbols};
 pub use libraries::{Export, ExportKind, ImportLibrary};
 
 use super::prebuilt;
@@ -349,7 +349,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
-    use object::SectionKind;
+    use object::{Object, ObjectSymbol, SectionKind};
 
     use super::fixture::{linux, Image, Obj};
     use super::*;
@@ -366,6 +366,39 @@ mod tests {
             "CI must build the native runtime for {target}, but krusty was built without it"
         );
         false
+    }
+
+    /// A dynamic image takes a `pthread_*` function from the C library only where the runtime's
+    /// definition is weak. One strong definition among them would read a handle or attribute the
+    /// library wrote, so the runtime defines the whole family weakly.
+    #[test]
+    fn every_pthread_definition_of_the_runtime_is_weak() {
+        for arch in [Arch::X86_64, Arch::Aarch64, Arch::Riscv64] {
+            let target = linux(arch);
+            if !runtime_for(target) {
+                continue;
+            }
+            let mut definitions = Vec::new();
+            let mut strong = Vec::new();
+            for (_, bytes) in prebuilt::runtime_objects(target).expect("the runtime was built") {
+                let file = object::File::parse(*bytes).expect("a runtime object");
+                for symbol in file.symbols() {
+                    let name = symbol.name().expect("a symbol name");
+                    if symbol.is_local() || symbol.is_undefined() || !name.starts_with("pthread_") {
+                        continue;
+                    }
+                    definitions.push(name.to_string());
+                    if !symbol.is_weak() {
+                        strong.push(name.to_string());
+                    }
+                }
+            }
+            assert!(
+                definitions.iter().any(|name| name == "pthread_detach"),
+                "the {arch:?} runtime defines the thread layer: {definitions:?}"
+            );
+            assert_eq!(strong, Vec::<String>::new(), "{arch:?}");
+        }
     }
 
     /// A `kt_program_entry` that returns at once, in `arch`'s instructions.
@@ -662,8 +695,8 @@ mod tests {
     }
 
     /// Against the real runtime, which always contains the thread start: a program that imports
-    /// a function and starts no thread links, and one that also starts a thread is refused until
-    /// threads start through `pthread_create`.
+    /// a function and starts no thread links, and one that also starts a thread is refused unless a
+    /// library exports `pthread_create`, which the runtime then starts its threads with.
     #[test]
     fn importing_is_refused_only_when_the_program_can_start_a_runtime_thread() {
         let target = linux(Arch::X86_64);
@@ -692,11 +725,33 @@ mod tests {
                 .expect_err("refused"),
             ProgramLinkError::Unsupported(
                 "the program imports from libz.so.1 and can start threads with the runtime's \
-                 `clone`, which gives the C library no state for them; starting threads through \
-                 `pthread_create` for such a program is not implemented yet"
+                 `clone`, which gives the C library no state for them; none of its libraries \
+                 exports `pthread_create`, which starts them safely"
                     .to_string()
             )
         );
+        let libpthread = ImportLibrary::new(
+            "libpthread.so.0".to_string(),
+            [
+                (
+                    "pthread_create".to_string(),
+                    Export {
+                        kind: ExportKind::Function,
+                        version: None,
+                    },
+                ),
+                (
+                    "pthread_join".to_string(),
+                    Export {
+                        kind: ExportKind::Function,
+                        version: None,
+                    },
+                ),
+            ],
+        )
+        .expect("a valid library");
+        link_program_with_libraries(&[&starts_a_thread.bytes()], &[libz(), libpthread], target)
+            .expect("threads start through the C library's pthread_create");
     }
 
     /// A program that calls into two shared libraries of the host — zlib, and the C library — is

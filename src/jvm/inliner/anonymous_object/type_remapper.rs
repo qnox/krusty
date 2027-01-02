@@ -176,7 +176,7 @@ impl TypeRemapper {
         }
         for block in &mut node.try_catch_blocks {
             if let Some(class) = &mut block.catch_type {
-                *class = self.map_type(class)?;
+                *class = self.map_type(class)?.into();
             }
         }
         for local in &mut node.local_variables {
@@ -187,10 +187,10 @@ impl TypeRemapper {
 
     pub(crate) fn remap_insn(&self, insn: &mut Insn) -> Result<(), MalformedType> {
         match insn {
-            Insn::Type { class, .. } => *class = self.map_type(class)?,
+            Insn::Type { class, .. } => *class = self.map_type(class)?.into(),
             Insn::Field { owner, desc, .. } | Insn::Method { owner, desc, .. } => {
-                *owner = self.map_type(owner)?;
-                *desc = self.map_desc(desc)?;
+                *owner = self.map_type(owner)?.into();
+                *desc = self.map_desc(desc)?.into();
             }
             Insn::InvokeDynamic {
                 desc,
@@ -198,14 +198,14 @@ impl TypeRemapper {
                 arguments,
                 ..
             } => {
-                *desc = self.map_desc(desc)?;
+                *desc = self.map_desc(desc)?.into();
                 self.remap_handle(bootstrap)?;
                 for argument in arguments {
                     self.remap_constant(argument)?;
                 }
             }
             Insn::Ldc(constant) => self.remap_constant(constant)?,
-            Insn::MultiANewArray { desc, .. } => *desc = self.map_desc(desc)?,
+            Insn::MultiANewArray { desc, .. } => *desc = self.map_desc(desc)?.into(),
             Insn::Op(_)
             | Insn::Int { .. }
             | Insn::Var { .. }
@@ -219,8 +219,8 @@ impl TypeRemapper {
 
     fn remap_constant(&self, constant: &mut Constant) -> Result<(), MalformedType> {
         match constant {
-            Constant::Class(class) => *class = self.map_type(class)?,
-            Constant::MethodType(desc) => *desc = self.map_desc(desc)?,
+            Constant::Class(class) => *class = self.map_type(class)?.into(),
+            Constant::MethodType(desc) => *desc = self.map_desc(desc)?.into(),
             Constant::Handle(handle) => self.remap_handle(handle)?,
             Constant::Int(_)
             | Constant::Float(_)
@@ -232,8 +232,8 @@ impl TypeRemapper {
     }
 
     fn remap_handle(&self, handle: &mut Handle) -> Result<(), MalformedType> {
-        handle.owner = self.map_type(&handle.owner)?;
-        handle.desc = self.map_desc(&handle.desc)?;
+        handle.owner = self.map_type(&handle.owner)?.into();
+        handle.desc = self.map_desc(&handle.desc)?.into();
         Ok(())
     }
 

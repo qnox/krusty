@@ -2,7 +2,23 @@
 
 use super::*;
 
+/// How deep the type-argument lookahead descends before it gives up and leaves the nesting to
+/// the type parser's own guard.
+const TYPE_LOOKAHEAD_DEPTH_LIMIT: u32 = 64;
+
+mod value_use;
+
 impl Parser<'_> {
+    /// The source range of a `super` reference through its `<Type>` and `@label` qualifiers, as
+    /// kotlinc's `KtSuperExpression` covers them. Every other name keeps its own token.
+    fn super_reference_span(&self, name: &str, token: Span) -> Span {
+        if !name.starts_with("super") {
+            return token;
+        }
+        let last = self.t[self.i.saturating_sub(1)].span;
+        Span::new(token.lo, last.hi.max(token.hi))
+    }
+
     fn parse_call_type_args(&mut self) -> Option<(Vec<TypeRef>, Span)> {
         (self.at(TokenKind::Lt) && self.lookahead_is_type_args_call())
             .then(|| self.parse_type_argument_list())
@@ -22,17 +38,15 @@ impl Parser<'_> {
     /// followed by a call-like token (`(`, `{`, `.`)? Used to distinguish `a<B>(c)` (generic call)
     /// from `a < b > c` (two comparisons). Returns true without advancing `self.i`.
     fn lookahead_is_type_args_call(&self) -> bool {
-        // After `>`, must be followed by `(`, `{`, `.`, or `::` to be a generic call / a callable
-        // reference on a generic type (`A<String>::foo` — the type arguments erase, so it references
-        // `A::foo`). Anything else means the `<` was a less-than operator.
+        // After `>`, must be followed by `(`, a trailing lambda (`{` or `label@{`), `.`, or `::` to
+        // be a generic call or a callable reference on a generic type (`A<String>::foo` — the type
+        // arguments erase, so it references `A::foo`). Anything else means the `<` was a less-than
+        // operator.
         self.lookahead_type_argument_list_end().is_some_and(|j| {
             matches!(
                 self.t.get(j).map(|t| t.kind),
-                Some(TokenKind::LParen)
-                    | Some(TokenKind::LBrace)
-                    | Some(TokenKind::Dot)
-                    | Some(TokenKind::ColonColon)
-            )
+                Some(TokenKind::LParen) | Some(TokenKind::Dot) | Some(TokenKind::ColonColon)
+            ) || self.at_lambda_or_labelled_lambda_at(j)
         })
     }
 
@@ -40,13 +54,21 @@ impl Parser<'_> {
     /// qualifier that ends its expression (`val u = Unit<Any>`), where `>` is followed by a token no
     /// comparison operand can start with.
     fn lookahead_is_postfix_type_arguments(&self) -> bool {
+        // kotlinc takes a `<…>` after an operand as type arguments whenever it parses as a type
+        // list, whatever follows: `f(a < b, c > d)` passes one `a<b, c>` qualifier and an infix
+        // `d`, not two comparisons.
+        self.lookahead_type_list_after(self.i + 1, 0).is_some()
+            || self.lookahead_is_postfix_type_arguments_by_follow()
+    }
+
+    fn lookahead_is_postfix_type_arguments_by_follow(&self) -> bool {
         self.lookahead_type_argument_list_end().is_some_and(|j| {
             let continuation = self.t.get(j).map(|token| token.kind);
             self.newline_before_at(j)
+                || self.at_lambda_or_labelled_lambda_at(j)
                 || matches!(
                     continuation,
                     None | Some(TokenKind::LParen)
-                        | Some(TokenKind::LBrace)
                         | Some(TokenKind::Dot)
                         | Some(TokenKind::ColonColon)
                         | Some(TokenKind::Semicolon)
@@ -68,6 +90,126 @@ impl Parser<'_> {
                         .get(j + 1)
                         .is_some_and(|token| token.kind == TokenKind::Colon)
         })
+    }
+
+    /// Token index just after the `>` closing a type-argument list whose first token is at `j`,
+    /// when the tokens form one under the type grammar.
+    fn lookahead_type_list_after(&self, mut j: usize, depth: u32) -> Option<usize> {
+        loop {
+            j = self.lookahead_type_projection_end(j, depth)?;
+            match self.t.get(j)?.kind {
+                TokenKind::Comma => {
+                    j += 1;
+                    if self.t.get(j)?.kind == TokenKind::Gt {
+                        return Some(j + 1);
+                    }
+                }
+                TokenKind::Gt => return Some(j + 1),
+                _ => return None,
+            }
+        }
+    }
+
+    fn token_spells_at(&self, index: usize, spelling: &str) -> bool {
+        self.t.get(index).is_some_and(|token| {
+            token.kind == TokenKind::Ident
+                && token.text(self.src) == spelling
+                && !self.token_is_escaped_ident(*token)
+        })
+    }
+
+    fn lookahead_type_projection_end(&self, mut j: usize, depth: u32) -> Option<usize> {
+        match self.t.get(j)?.kind {
+            TokenKind::Star => return Some(j + 1),
+            TokenKind::KwIn => j += 1,
+            TokenKind::Ident
+                if self.token_spells_at(j, "out")
+                    && matches!(
+                        self.t.get(j + 1).map(|token| token.kind),
+                        Some(TokenKind::Ident | TokenKind::LParen | TokenKind::At)
+                    ) =>
+            {
+                j += 1;
+            }
+            _ => {}
+        }
+        self.lookahead_type_end(j, depth)
+    }
+
+    fn lookahead_type_end(&self, mut j: usize, depth: u32) -> Option<usize> {
+        if depth > TYPE_LOOKAHEAD_DEPTH_LIMIT {
+            return None;
+        }
+        while self.t.get(j)?.kind == TokenKind::At {
+            j = self.lookahead_after_type_annotation(j)?;
+        }
+        if self.t.get(j)?.kind == TokenKind::Ident
+            && self.token_spells_at(j, "suspend")
+            && self.t.get(j + 1).map(|token| token.kind) == Some(TokenKind::LParen)
+        {
+            j += 1;
+        }
+        match self.t.get(j)?.kind {
+            TokenKind::LParen => {
+                j = self.lookahead_parenthesized_types_end(j, depth + 1)?;
+                if self.t.get(j).map(|token| token.kind) == Some(TokenKind::Arrow) {
+                    j = self.lookahead_type_end(j + 1, depth + 1)?;
+                }
+            }
+            TokenKind::Ident => {
+                j += 1;
+                loop {
+                    if self.t.get(j)?.kind == TokenKind::Lt {
+                        j = self.lookahead_type_list_after(j + 1, depth + 1)?;
+                    }
+                    if self.t.get(j).map(|token| token.kind) != Some(TokenKind::Dot) {
+                        break;
+                    }
+                    match self.t.get(j + 1)?.kind {
+                        TokenKind::Ident => j += 2,
+                        TokenKind::LParen => {
+                            j = self.lookahead_parenthesized_types_end(j + 1, depth + 1)?;
+                            if self.t.get(j)?.kind != TokenKind::Arrow {
+                                return None;
+                            }
+                            j = self.lookahead_type_end(j + 1, depth + 1)?;
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+        while self.t.get(j).map(|token| token.kind) == Some(TokenKind::Question) {
+            j += 1;
+        }
+        if self.t.get(j).map(|token| token.kind) == Some(TokenKind::Amp) {
+            j = self.lookahead_type_end(j + 1, depth + 1)?;
+        }
+        Some(j)
+    }
+
+    /// Token index after the `)` closing the parenthesized type list that opens at `j`.
+    fn lookahead_parenthesized_types_end(&self, mut j: usize, depth: u32) -> Option<usize> {
+        j += 1;
+        loop {
+            match self.t.get(j)?.kind {
+                TokenKind::RParen => return Some(j + 1),
+                TokenKind::Ident
+                    if self.t.get(j + 1).map(|token| token.kind) == Some(TokenKind::Colon) =>
+                {
+                    j += 2;
+                }
+                _ => {}
+            }
+            j = self.lookahead_type_end(j, depth)?;
+            match self.t.get(j)?.kind {
+                TokenKind::Comma => j += 1,
+                TokenKind::RParen => return Some(j + 1),
+                _ => return None,
+            }
+        }
     }
 
     /// Token index just after the balanced `>` closing the `<` at the cursor, when everything
@@ -209,6 +351,31 @@ impl Parser<'_> {
         )
     }
 
+    /// Continue `lo` with the range operators that follow it: `lo..hi` and `lo..<hi`, whose bounds
+    /// are additive expressions.
+    fn parse_range_tail(&mut self, mut lo: ExprId) -> ExprId {
+        loop {
+            let kind = if self.at(TokenKind::DotDot) {
+                RangeKind::Through
+            } else if self.at(TokenKind::DotDotLt) {
+                RangeKind::OpenEnd
+            } else {
+                return lo;
+            };
+            let lspan = self.file.expr_spans[lo.0 as usize];
+            let operator = self.tok().span;
+            self.bump(); // '..' / '..<'
+            self.skip_semicolons();
+            let hi = self.with_lambda_label(None, |parser| parser.parse_bp(9));
+            let rspan = self.file.expr_spans[hi.0 as usize];
+            lo = self.file.add_expr(
+                Expr::RangeTo { lo, hi, kind },
+                Span::new(lspan.lo, rspan.hi),
+            );
+            self.file.operator_token_spans.insert(lo.0, operator);
+        }
+    }
+
     fn parse_bp_inner(&mut self, min_bp: u8) -> ExprId {
         let label_mark = self.lambda_label_mark();
         let mut lhs = self.parse_prefix();
@@ -228,7 +395,7 @@ impl Parser<'_> {
                     .get(self.i + 1)
                     .is_some_and(|token| token.kind == TokenKind::Colon)
             {
-                let lspan = self.file.expr_spans[lhs.0 as usize];
+                let lspan = self.written_operand_span(lhs);
                 self.bump(); // '?'
                 self.bump(); // ':'
                 self.skip_semicolons();
@@ -251,7 +418,7 @@ impl Parser<'_> {
                     .is_some_and(|token| self.token_keyword_text(*token, "as"))
             {
                 self.i = cast_at;
-                let lspan = self.file.expr_spans[lhs.0 as usize];
+                let lspan = self.written_operand_span(lhs);
                 self.bump(); // 'as'
                 let nullable = self.eat_type_nullable();
                 let ty = self.parse_type();
@@ -281,7 +448,7 @@ impl Parser<'_> {
                     None
                 };
                 if let Some(negated) = negated {
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     if negated {
                         self.bump(); // '!'
                     }
@@ -316,7 +483,7 @@ impl Parser<'_> {
                     None
                 };
                 if let Some(negated) = in_negated {
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     let membership_start = self.tok().span.lo;
                     if negated {
                         self.bump(); // '!'
@@ -356,6 +523,7 @@ impl Parser<'_> {
                                 Span::new(lspan.lo, end.hi),
                             );
                             self.file.operator_token_spans.insert(lhs.0, range_token);
+                            self.file.membership_token_spans.insert(lhs.0, membership);
                         }
                         None => {
                             // `value in container` → `container.contains(value)`.
@@ -409,7 +577,7 @@ impl Parser<'_> {
                     None
                 };
                 if let Some(kind) = rkind {
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     let operator = self.tok().span;
                     self.bump(); // '..' / '..<'
                     self.skip_semicolons();
@@ -436,7 +604,7 @@ impl Parser<'_> {
                 let next_starts_expr = self.infix_operand_follows();
                 if !is_soft_kw && next_starts_expr {
                     let name = name.to_string();
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     let name_span = self.tok().span;
                     self.bump(); // infix function name
                     self.skip_semicolons();
@@ -444,6 +612,9 @@ impl Parser<'_> {
                     // operand binds at additive precedence or tighter
                     let label = Some(name.clone());
                     let rhs = self.with_lambda_label(label, |parser| parser.parse_bp(9));
+                    // The operand of an infix call is a range expression: `a to b..c` is
+                    // `a to (b..c)`, as the range operator binds tighter than an infix call.
+                    let rhs = self.parse_range_tail(rhs);
                     let rspan = self.file.expr_spans[rhs.0 as usize];
                     let callee = self.file.add_expr(
                         Expr::Member {
@@ -463,6 +634,11 @@ impl Parser<'_> {
                         Span::new(lspan.lo, rspan.hi),
                     );
                     self.file.infix_calls.insert(lhs.0);
+                    if matches!(self.file.expr(rhs), Expr::Lambda { .. })
+                        && !self.parenthesized_expressions.contains(&rhs.0)
+                    {
+                        self.file.lambda_only_calls.insert(lhs.0);
+                    }
                     continue;
                 }
             }
@@ -479,7 +655,7 @@ impl Parser<'_> {
             self.skip_semicolons();
             self.relabel_left_operand(label_mark, None);
             let rhs = self.with_lambda_label(None, |parser| parser.parse_bp(rbp));
-            let lspan = self.file.expr_spans[lhs.0 as usize];
+            let lspan = self.written_operand_span(lhs);
             let rspan = self.file.expr_spans[rhs.0 as usize];
             lhs = self.file.add_expr(
                 Expr::Binary {
@@ -642,10 +818,14 @@ impl Parser<'_> {
                 );
             }
             let operand = self.parse_bp(BP_PREFIX);
-            let end = self.file.expr_spans[operand.0 as usize];
+            // The operation ends where its operand is written to end: a parenthesized operand
+            // keeps no node, so its closing parenthesis is the last token consumed.
+            let end = self.file.expr_spans[operand.0 as usize]
+                .hi
+                .max(self.t[self.i.saturating_sub(1)].span.hi);
             return self
                 .file
-                .add_expr(Expr::Unary { op, operand }, Span::new(start.lo, end.hi));
+                .add_expr(Expr::Unary { op, operand }, Span::new(start.lo, end));
         }
         // Prefix `++target` / `--target` as a value (the new value). Statement position is intercepted
         // in `parse_stmt` before reaching here, so this fires only when used as a value.
@@ -726,7 +906,7 @@ impl Parser<'_> {
                 // `parse_stmt` re-routes the resulting `IncDec` to the statement path.
                 TokenKind::PlusPlus | TokenKind::MinusMinus => {
                     let dec = self.at(TokenKind::MinusMinus);
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     let end = self.tok().span;
                     self.bump();
                     let target = lhs;
@@ -753,7 +933,7 @@ impl Parser<'_> {
                         .get(self.i + 1)
                         .is_some_and(|t| t.kind == TokenKind::Not) =>
                 {
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     self.bump();
                     let end = self.tok().span;
                     self.bump();
@@ -773,7 +953,7 @@ impl Parser<'_> {
                     let name_token = self.tok();
                     let name_span = self.syntactic_ident_span(name_token);
                     let name = self.ident_or_error("member name");
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     // kotlinc's `parseSelectorCallExpression`: a call suffix belongs to the selector
                     // only on its line; `(…)` on the next line starts a new statement.
                     let call_suffix = !self.newline_before();
@@ -825,7 +1005,7 @@ impl Parser<'_> {
                         .get(self.i + 1)
                         .is_some_and(|t| t.kind == TokenKind::ColonColon) =>
                 {
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     self.bump(); // '?'
                     self.bump(); // '::'
                     let class_literal = self.at(TokenKind::KwClass);
@@ -865,7 +1045,7 @@ impl Parser<'_> {
                         let callable = self.with_newlines_insignificant(Self::parse_expr);
                         let end = self.tok().span;
                         self.expect(TokenKind::RParen, "')'");
-                        let lspan = self.file.expr_spans[lhs.0 as usize];
+                        let lspan = self.written_operand_span(lhs);
                         lhs = self.file.add_expr(
                             Expr::ExtensionAccess {
                                 receiver: lhs,
@@ -878,7 +1058,7 @@ impl Parser<'_> {
                     let name_token = self.tok();
                     let name_span = self.syntactic_ident_span(name_token);
                     let name = self.ident_or_error("member name");
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     let end = self.t[self.i.saturating_sub(1)].span;
                     // In a classifier/callable-reference LHS, type arguments belong to the
                     // classifier segment immediately to their LEFT:
@@ -906,7 +1086,7 @@ impl Parser<'_> {
                 }
                 // `expr::name` or `Expr::class` — bound callable reference / class literal.
                 TokenKind::ColonColon => {
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     self.bump(); // '::'
                     let class_literal = self.at(TokenKind::KwClass);
                     let name = if self.at(TokenKind::Ident) {
@@ -942,7 +1122,7 @@ impl Parser<'_> {
                     let label = self.lambda_label_of_callee(lhs);
                     let (args, names, name_spans) =
                         self.with_lambda_label(Some(label), Self::parse_call_argument_list);
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     let end = self.tok().span;
                     self.expect(TokenKind::RParen, "')'");
                     let is_empty = args.is_empty();
@@ -982,7 +1162,7 @@ impl Parser<'_> {
                     let label = self.trailing_lambda_label(lhs);
                     let lambda = self.with_lambda_label(Some(label), Self::parse_lambda);
                     self.record_lambda_labels(lambda, std::mem::take(&mut pending_lambda_labels));
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     let end = self.t[self.i.saturating_sub(1)].span;
                     let old = lhs;
                     // Parentheses terminate the inner call's trailing-argument eligibility. The
@@ -994,6 +1174,11 @@ impl Parser<'_> {
                             self.file.expr(old),
                             Expr::Call { .. } | Expr::SafeCall { .. }
                         );
+                    // The lambda is the whole argument list: the callee is no call yet, or a safe
+                    // call `recv?.name` written without a `(…)` list.
+                    let bare_trailing_lambda = !self.parenthesized_expressions.contains(&old.0)
+                        && (!append_to_existing_call
+                            || matches!(self.file.expr(old), Expr::SafeCall { args: None, .. }));
                     let has_named_parenthesized_args =
                         append_to_existing_call && self.file.call_arg_names.contains_key(&old.0);
                     let close_paren_end = match (self.file.expr(old), has_named_parenthesized_args)
@@ -1086,6 +1271,9 @@ impl Parser<'_> {
                     // Mark this call as having a SYNTACTIC trailing lambda so default-omission lowering
                     // binds it to the callee's LAST parameter (preceding gaps take defaults).
                     self.file.call_has_trailing_lambda.insert(lhs.0);
+                    if bare_trailing_lambda {
+                        self.file.lambda_only_calls.insert(lhs.0);
+                    }
                     if let Some(close_paren_end) = close_paren_end {
                         self.file
                             .trailing_call_close_paren_ends
@@ -1109,7 +1297,7 @@ impl Parser<'_> {
                         }
                         indices
                     });
-                    let lspan = self.file.expr_spans[lhs.0 as usize];
+                    let lspan = self.written_operand_span(lhs);
                     let end = self.tok().span;
                     self.expect(TokenKind::RBracket, "']'");
                     let span = Span::new(lspan.lo, end.hi);
@@ -1224,14 +1412,18 @@ impl Parser<'_> {
                 self.file.add_expr(Expr::ULongLit(v), span)
             }
             TokenKind::DoubleLit => {
-                let v = self.text().parse::<f64>().unwrap_or(0.0);
+                let v = crate::lexer::without_digit_separators(self.text())
+                    .parse::<f64>()
+                    .unwrap_or(0.0);
                 self.bump();
                 self.file.add_expr(Expr::DoubleLit(v), span)
             }
             TokenKind::FloatLit => {
                 // strip the trailing `f`/`F` suffix
                 let t = self.text();
-                let v = t[..t.len() - 1].parse::<f32>().unwrap_or(0.0);
+                let v = crate::lexer::without_digit_separators(&t[..t.len() - 1])
+                    .parse::<f32>()
+                    .unwrap_or(0.0);
                 self.bump();
                 self.file.add_expr(Expr::FloatLit(v), span)
             }
@@ -1320,8 +1512,10 @@ impl Parser<'_> {
                     self.bump(); // '@'
                     let label = self.text().to_string();
                     self.bump(); // label
+                    let span = self.super_reference_span(&n, span);
                     return self.file.add_expr(Expr::Name(format!("{n}@{label}")), span);
                 }
+                let span = self.super_reference_span(&n, span);
                 let name = self.file.add_expr(Expr::Name(n), span);
                 if reserved_underscores {
                     self.file.unescaped_underscore_names.record_reference(name);
@@ -1392,6 +1586,18 @@ impl Parser<'_> {
         }
     }
 
+    /// The span of an operand as written: a parenthesized operand starts at its opening
+    /// parenthesis, where kotlinc's PSI for the enclosing operation begins.
+    fn written_operand_span(&self, operand: ExprId) -> Span {
+        let inner = self.file.expr_spans[operand.0 as usize];
+        match self.file.parenthesized_expression_spans.get(&operand.0) {
+            Some(parenthesized) if parenthesized.lo < inner.lo => {
+                Span::new(parenthesized.lo, inner.hi)
+            }
+            _ => inner,
+        }
+    }
+
     /// The parenthesized condition of an `if`, `while` or `do`-`while`. Inside the parentheses a
     /// newline is insignificant, so the condition may start and end on a line of its own:
     /// `while (\n    true\n)`.
@@ -1406,8 +1612,14 @@ impl Parser<'_> {
         let start = self.tok().span;
         self.bump(); // 'if'
         let cond = self.parse_parenthesized_condition();
-        self.skip_semicolons();
-        let then_branch = self.parse_branch(true);
+        // kotlinc's `parseIf`: the then-branch is missing at `else` or an explicit `;`
+        // (`if (c) else x`, `if (c);`).
+        let then_is_missing = self.at(TokenKind::KwElse) || self.at(TokenKind::Semicolon);
+        let then_branch = if then_is_missing {
+            self.empty_branch()
+        } else {
+            self.parse_branch(true)
+        };
         // optional else (may be on the next line)
         let save = self.i;
         self.skip_semicolons();
@@ -1426,8 +1638,12 @@ impl Parser<'_> {
             self.t.get(j).is_some_and(|t| t.kind == TokenKind::Arrow)
         };
         let else_branch = if !else_is_when_entry && self.eat(TokenKind::KwElse) {
-            self.skip_semicolons();
-            Some(self.parse_branch(true))
+            // A `;` right after `else` leaves the else-branch missing, as no `else` at all.
+            if self.at(TokenKind::Semicolon) {
+                None
+            } else {
+                Some(self.parse_branch(true))
+            }
         } else {
             self.i = save;
             None
@@ -1438,6 +1654,8 @@ impl Parser<'_> {
                 cond,
                 then_branch,
                 else_branch,
+                then_is_missing,
+                used_as_expression: true,
             },
             Span::new(start.lo, end.hi),
         )
@@ -1535,7 +1753,7 @@ impl Parser<'_> {
                 self.skip_semicolons();
                 self.expect(TokenKind::Colon, "':'");
                 self.skip_semicolons();
-                let ty = self.parse_type();
+                let ty = self.parse_declared_type();
                 self.skip_semicolons();
                 // A trailing comma is allowed (`catch (e: E,)`), matching Kotlin's parameter lists.
                 if self.eat(TokenKind::Comma) {
@@ -1596,7 +1814,7 @@ impl Parser<'_> {
                 let name = self.ident_or_error("variable name");
                 let name_span = self.declaration_name_span;
                 let ty = if self.eat(TokenKind::Colon) {
-                    Some(self.parse_type())
+                    Some(self.parse_declared_type())
                 } else {
                     None
                 };
@@ -1641,6 +1859,7 @@ impl Parser<'_> {
                 subject,
                 arms,
                 keyword_span: start,
+                used_as_expression: true,
             },
             span,
         );
@@ -1768,6 +1987,7 @@ impl Parser<'_> {
                 self.bump(); // '!'
             }
             let membership = Span::new(start.lo, self.tok().span.hi);
+            let token = membership;
             self.bump(); // 'in'
             self.skip_semicolons();
             let rstart = self.parse_bp(9);
@@ -1802,6 +2022,7 @@ impl Parser<'_> {
                     self.file
                         .operator_token_spans
                         .insert(membership.0, range_token);
+                    self.file.membership_token_spans.insert(membership.0, token);
                     membership
                 }
                 None => {
@@ -1865,6 +2086,26 @@ impl Parser<'_> {
     pub(super) fn at_function_type_supertype(&self) -> bool {
         let mut j = self.i;
         let mut depth = 0i32;
+        // Parentheses opening the entry may wrap the whole function type (`((A) -> R)`), so its
+        // arrow sits as deep as they do; a type argument's arrow is below a `<` as well.
+        let suspends = usize::from(self.at(TokenKind::Ident) && self.keyword_text("suspend"));
+        // Annotations may stand before each of those parentheses (`(@A () -> R)`).
+        let mut wrappers = 0i32;
+        let mut head = self.i + suspends;
+        loop {
+            match self.t.get(head).map(|token| token.kind) {
+                Some(TokenKind::LParen) => {
+                    wrappers += 1;
+                    head += 1;
+                }
+                Some(TokenKind::At) => match self.lookahead_after_type_annotation(head) {
+                    Some(after) => head = after,
+                    None => break,
+                },
+                _ => break,
+            }
+        }
+        let mut brackets = 0i32;
         loop {
             // A bodyless declaration is complete at a line break that starts another declaration.
             // Do not scan into it, where its own function type or lambda may contain `->`.
@@ -1877,7 +2118,7 @@ impl Parser<'_> {
             }
             match self.t.get(j).map(|t| t.kind) {
                 None => return false,
-                Some(TokenKind::Arrow) if depth == 0 => return true,
+                Some(TokenKind::Arrow) if depth <= wrappers && brackets == 0 => return true,
                 Some(TokenKind::LBrace) if depth == 0 => return false, // class body
                 // A closing `}` at depth 0 is the END of the enclosing class body — the supertype
                 // clause is over. Stop here rather than decrementing into negative depth and scanning
@@ -1889,12 +2130,16 @@ impl Parser<'_> {
                 // Track generic-argument brackets too (`<` is a single `Lt`, `>` a single `Gt`), so a
                 // function type used as a type ARGUMENT — `Base<() -> R>` — keeps its `->` at depth > 0
                 // and is NOT mistaken for a function-type supertype.
-                Some(
-                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace | TokenKind::Lt,
-                ) => depth += 1,
-                Some(
-                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace | TokenKind::Gt,
-                ) => depth -= 1,
+                Some(TokenKind::LParen) => depth += 1,
+                Some(TokenKind::RParen) => depth -= 1,
+                Some(TokenKind::LBracket | TokenKind::LBrace | TokenKind::Lt) => {
+                    depth += 1;
+                    brackets += 1;
+                }
+                Some(TokenKind::RBracket | TokenKind::RBrace | TokenKind::Gt) => {
+                    depth -= 1;
+                    brackets -= 1;
+                }
                 // `by` (delegation) / `where` (constraints) terminate a plain-name supertype entry.
                 Some(TokenKind::Ident)
                     if depth == 0 && matches!(self.t[j].text(self.src), "by" | "where") =>
@@ -1937,49 +2182,28 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether a top-level `->` (a lambda's parameter arrow) precedes the matching `}`, scanning from
-    /// token index `from`. Distinguishes a lambda `{ p -> … }` from a statement block. A lambda's
-    /// parameter list (everything before its arrow) is only names, `:`, commas, destructuring parens,
-    /// and parameter TYPES — never a `val`/`var`/`=`/statement keyword. Hitting one at depth 0 before
-    /// any arrow means the arrow belongs to a nested function TYPE inside a statement
-    /// (`{ val u: (Int) -> Unit = … }`), so this is a BLOCK, not a lambda.
-    pub(super) fn lambda_arrow_before_close(&self, from: usize) -> bool {
-        let mut j = from;
-        let mut depth = 0i32;
-        loop {
-            match self.t.get(j).map(|t| t.kind) {
-                None => return false,
-                Some(
-                    TokenKind::KwVal
-                    | TokenKind::KwVar
-                    | TokenKind::KwReturn
-                    | TokenKind::KwWhile
-                    | TokenKind::KwFor
-                    | TokenKind::KwDo
-                    | TokenKind::KwIf
-                    | TokenKind::KwWhen
-                    | TokenKind::KwClass
-                    | TokenKind::KwFun
-                    | TokenKind::KwPackage
-                    | TokenKind::Eq,
-                ) if depth == 0 => return false,
-                // An `object` expression (`{ object : () -> Unit { … } }`): `object` is a hard keyword,
-                // never a lambda parameter name, so a `->` reached inside its supertype/body belongs to a
-                // function-type supertype — the brace is a BLOCK, not a lambda.
-                Some(TokenKind::Ident) if depth == 0 && self.t[j].text(self.src) == "object" => {
-                    return false;
-                }
-                Some(TokenKind::Arrow) if depth == 0 => return true,
-                Some(TokenKind::RBrace) if depth == 0 => return false,
-                Some(TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace) => depth += 1,
-                Some(TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace) => depth -= 1,
-                _ => {}
-            }
-            j += 1;
-        }
+    /// The empty block standing for a control-structure branch kotlinc's parser leaves missing.
+    fn empty_branch(&mut self) -> ExprId {
+        let at = self.tok().span.lo;
+        self.file.add_expr(
+            Expr::Block {
+                stmts: Vec::new(),
+                trailing: None,
+            },
+            Span::new(at, at),
+        )
     }
 
     pub(super) fn parse_branch(&mut self, trailing_is_value: bool) -> ExprId {
+        let branch = self.parse_branch_value(trailing_is_value);
+        if !trailing_is_value {
+            // A loop body evaluates for effect.
+            self.mark_value_unused(branch);
+        }
+        branch
+    }
+
+    fn parse_branch_value(&mut self, trailing_is_value: bool) -> ExprId {
         if self.at(TokenKind::LBrace) {
             // A branch body `{ … }` is a BLOCK — unless it is a LAMBDA (`when (x) { … -> { _ -> body } }`
             // returning a function type), detected by a top-level `->` before the closing `}`.

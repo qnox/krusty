@@ -22,6 +22,8 @@ pub struct ClassNames {
     /// Source aliases also have a template during Pass 1. The separate identity edge survives after
     /// the temporary name universe is released so metadata can record `Type.abbreviated_type`.
     pub(super) source_alias_identities: HashMap<String, TypeName>,
+    /// Every source `typealias` declared, however its spellings are bound.
+    pub(super) source_alias_declarations: crate::fx_hash::HashSet<TypeName>,
     /// First segment that failed while binding a source spelling in this file.
     pub(super) unresolved_segments: HashMap<String, UnresolvedSegment>,
     /// Zero-based written segment where this file's completed binding first entered a classifier
@@ -30,6 +32,8 @@ pub struct ClassNames {
     /// Resolved type-use annotation classifiers by the start offset of the annotated type
     /// occurrence in this file, in source order.
     type_use_annotations: HashMap<u32, Vec<TypeName>>,
+    /// The span of each segment of this file's qualified type names, by the type's anchor span.
+    type_segment_spans: crate::ast::TypeSegmentSpans,
 }
 
 pub(super) enum ClassifierBindingError<'a> {
@@ -49,6 +53,37 @@ impl ClassNames {
             .collect();
     }
 
+    /// Record the segment spans of this file's qualified type names.
+    pub(super) fn record_type_segment_spans(&mut self, spans: crate::ast::TypeSegmentSpans) {
+        self.type_segment_spans = spans;
+    }
+
+    /// The span of segment `index` of the type name written at `anchor`; the anchor itself for a
+    /// single-segment type.
+    pub(super) fn type_segment_span(
+        &self,
+        anchor: crate::diag::Span,
+        index: u32,
+    ) -> crate::diag::Span {
+        self.type_segment_spans
+            .segment(anchor, index)
+            .unwrap_or(anchor)
+    }
+
+    /// Report an unresolved supertype at the failing segment of the type written at `written`.
+    pub(super) fn report_unresolved_supertype(
+        &self,
+        diags: &mut DiagSink,
+        written: crate::diag::Span,
+        spelling: &str,
+    ) {
+        let segment = self.unresolved_segment(spelling);
+        diags.report_error(
+            self.type_segment_span(written, segment.index),
+            crate::diagnostic_wording::unresolved_type_reference(&segment.name),
+        );
+    }
+
     /// The type-use annotations written on the type occurrence starting at `occurrence`.
     pub(super) fn type_use_annotations(&self, occurrence: u32) -> &[TypeName] {
         self.type_use_annotations
@@ -64,9 +99,11 @@ impl ClassNames {
             alias_bindings: HashMap::default(),
             alias_expansions: HashMap::default(),
             source_alias_identities: HashMap::default(),
+            source_alias_declarations: Default::default(),
             unresolved_segments: HashMap::default(),
             classifier_segments: HashMap::default(),
             type_use_annotations: HashMap::default(),
+            type_segment_spans: Default::default(),
         }
     }
 
@@ -193,9 +230,11 @@ impl ClassNames {
             alias_bindings,
             alias_expansions,
             source_alias_identities,
+            source_alias_declarations,
             unresolved_segments,
             classifier_segments,
             type_use_annotations,
+            type_segment_spans,
         } = self;
         let merged = if base.is_empty() {
             user
@@ -211,9 +250,11 @@ impl ClassNames {
             alias_bindings,
             alias_expansions,
             source_alias_identities,
+            source_alias_declarations,
             unresolved_segments,
             classifier_segments,
             type_use_annotations,
+            type_segment_spans,
         }
     }
 

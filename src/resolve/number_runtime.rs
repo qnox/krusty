@@ -14,7 +14,7 @@ pub(super) fn selected(source: &dyn SymbolSource) -> IrNumberRuntime {
 
 /// The member conversion of each numeric type: the one member function of `kotlin.Number` with
 /// that conversion's name, no parameters and the numeric type as its result.
-pub(super) fn conversions(source: &dyn SymbolSource) -> Vec<NumberConversion> {
+pub(crate) fn conversions(source: &dyn SymbolSource) -> Vec<NumberConversion> {
     [
         (Ty::Byte, "toByte"),
         (Ty::Short, "toShort"),

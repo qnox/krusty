@@ -277,6 +277,84 @@ fn hexadecimal_floating_point_text_parses_on_wasm_from_2_5() {
 }
 
 #[test]
+fn a_value_class_construction_runs_its_companion_from_2_5() {
+    use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
+
+    let has = ReferenceProfile::of_release(environment_release())
+        .has(Quirk::WasmValueClassConstructionSkipsItsCompanion);
+    let defect = WasmDefect {
+        stem: "wasmValueClassConstructionCompanion",
+        source: include_str!("kotlinc_defects/wasmValueClassConstructionCompanion.kt"),
+        observed: Observed::Answer(if has { "order ab" } else { "OK" }),
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+}
+
+/// Several constructions of one value class, a secondary constructor, a companion factory and an
+/// ordinary class: from 2.5 each construction initializes the companion, and 2.4 starts it at its
+/// first use.
+#[test]
+fn value_class_constructions_initialize_their_companions_from_2_5() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    let observed = *ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, Observed::Answer("abcde4f5g6h")),
+        (KotlinVersion::V2_5_0, Observed::Answer("a1b2c3d4ef5g6h")),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a recorded value class companion outcome");
+    let defect = WasmDefect {
+        stem: "wasmValueClassCompanion",
+        source: Box::leak(
+            include_str!("kotlinc_defects/wasmValueClassCompanion.kt")
+                .replace("OPTIONAL_JVM_INLINE_ANNOTATION\n", "")
+                .into_boxed_str(),
+        ),
+        observed,
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+}
+
+/// Kotlin/Wasm follows the language by default, where a construction initializes the class's
+/// companion; kotlinc-wasm 2.4 reproduced by the pin above does not.
+#[test]
+fn a_value_class_construction_runs_its_companion_when_the_defect_is_fixed() {
+    let stem = "wasmValueClassConstructionCompanionFixed";
+    let fix = format!(
+        "// FIX_KOTLINC_DEFECTS: {}\n",
+        krusty::kotlin_version::Quirk::WasmValueClassConstructionSkipsItsCompanion.name()
+    );
+    let program = include_str!("kotlinc_defects/wasmValueClassConstructionCompanion.kt");
+    for target in BOTH {
+        let lane = WasmLane { target: *target };
+        assert!(
+            focused_wasm_lane_available(&lane, stem),
+            "{stem} requires its {} lane",
+            target.name()
+        );
+        let work = std::env::temp_dir().join(format!("{stem}-{}", target.name()));
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).unwrap();
+        let source = format!("{fix}// FILE: {stem}.kt\n{program}");
+        let (units, _) =
+            krusty::conformance::split_files(&source).expect("the defect program splits");
+        assert_eq!(
+            lane.compile_and_run(&work, stem, &units, &source),
+            Outcome::Pass,
+            "{stem} on {}",
+            target.name()
+        );
+        std::fs::remove_dir_all(work).unwrap();
+    }
+}
+
+#[test]
 fn legacy_contextual_extension_receiver_runs_on_wasm() {
     use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
 

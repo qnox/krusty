@@ -6,7 +6,8 @@
 //! array or function decayed to a pointer. A macro that is exactly a dereferenced call of a
 //! declared function of no parameters (`errno`) is the exception: its getter calls the function.
 //! A `_Bool`, enum-class or pointer constant, and an expression of a struct, `void` or
-//! unsupported type, are not bound. The constants come first,
+//! unsupported type, are not bound. An integer cast to a pointer type is a property whose getter
+//! is the address. The constants come first,
 //! then the other expressions, each in the order the macros were defined.
 
 use super::super::model::{FloatKind, MacroConstant, MacroValue, Type};
@@ -29,6 +30,12 @@ pub(super) fn macro_properties(mapper: &Mapper<'_>, macros: &[MacroConstant]) ->
             MacroValue::Dereference { function, ty } => {
                 if let Some(property) =
                     dereference_property(mapper, &constant_macro.name, function, *ty)
+                {
+                    expressions.push(property);
+                }
+            }
+            MacroValue::Address { value, ty } => {
+                if let Some(property) = address_property(mapper, &constant_macro.name, *value, *ty)
                 {
                     expressions.push(property);
                 }
@@ -79,9 +86,11 @@ fn constant_value(mapper: &Mapper<'_>, name: &str, value: &MacroValue) -> Option
             };
             (mirror.argument(), constant)
         }
-        MacroValue::Expression(_) | MacroValue::Dereference { .. } => return None,
+        MacroValue::Expression(_) | MacroValue::Dereference { .. } | MacroValue::Address { .. } => {
+            return None
+        }
     };
-    Some(constant_property(name, ty, value))
+    Some(constant_property(mapper, name, ty, value))
 }
 
 /// A macro that is `*f()` for a declared function `f`: a property whose getter calls `f` and
@@ -95,6 +104,20 @@ fn dereference_property(
 ) -> Option<Property> {
     let mut property = expression_property(mapper, name, ty)?;
     property.getter_annotations = vec![Annotation::direct(&format!("*{function}"))];
+    Some(property)
+}
+
+/// A macro that is an integer cast to a pointer type: a property whose getter is that address.
+/// The getter's `@CCall.Direct` names it behind a `#`, which marks the value as the address
+/// itself rather than a C function or variable.
+fn address_property(
+    mapper: &Mapper<'_>,
+    name: &str,
+    value: i128,
+    ty: super::super::model::TypeId,
+) -> Option<Property> {
+    let mut property = expression_property(mapper, name, ty)?;
+    property.getter_annotations = vec![Annotation::direct(&format!("#{}", value as i64))];
     Some(property)
 }
 
@@ -119,7 +142,7 @@ fn expression_property(
         ty: mirror.argument(),
         getter_flags: flags::ANNOTATED_ACCESSOR,
         setter_flags: None,
-        annotations: vec![Annotation::experimental()],
+        annotations: mapper.experimental(),
         getter_annotations: vec![Annotation::direct(&format!(
             "{name} unsupported: https://youtrack.jetbrains.com/issue/KT-82031"
         ))],

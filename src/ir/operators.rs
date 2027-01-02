@@ -168,6 +168,7 @@ impl super::IrExpr {
             klib_operand_coercion: false,
             same_erased_upper_bound: false,
             upcast: false,
+            flow_proven: false,
             leaves_number_read: false,
             narrowed_operand: None,
             parameter_names: None,
@@ -197,11 +198,30 @@ impl super::IrExpr {
         self
     }
 
+    /// The implicit coercion of `value`, of checked type `actual`, to `target`. Reading a value
+    /// of a scalar-bounded type parameter at its bound is an upcast: it converts nothing.
+    pub fn implicit_coercion(
+        value: super::ExprId,
+        actual: Option<crate::types::Ty>,
+        target: crate::types::Ty,
+    ) -> Self {
+        let upcast = actual.is_some_and(|ty| ty != target && ty.through_scalar_bound() == target);
+        Self::type_op(IrTypeOp::ImplicitCoercion, value, target).with_upcast(upcast)
+    }
+
     /// This coercion, or written cast, recording that its operand type (a cast's class, nullability
     /// aside) is already a subtype of its target.
     pub fn with_upcast(mut self, is_upcast: bool) -> Self {
         if let Self::TypeOp { upcast, .. } = &mut self {
             *upcast = is_upcast;
+        }
+        self
+    }
+
+    /// This cast recording that the type flow proved it: see [`IrExpr::TypeOp::flow_proven`].
+    pub fn with_flow_proven(mut self, proven: bool) -> Self {
+        if let Self::TypeOp { flow_proven, .. } = &mut self {
+            *flow_proven = proven;
         }
         self
     }

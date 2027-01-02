@@ -75,6 +75,11 @@ impl BoxForm {
         self.adapter().emit_box(code, scratch);
     }
 
+    /// The struct type of this box.
+    pub(super) fn structure(&self) -> u32 {
+        self.structure
+    }
+
     /// Replace the reference on the stack with its value.
     pub(super) fn emit_unbox(&self, code: &mut Code) {
         self.adapter().emit_unbox(code);

@@ -105,7 +105,13 @@ can use `--include-build`; releases include a portable local Maven repository wi
 and plugin-marker publications. The Kotlin JVM plugin still owns source sets, `project()` edges,
 compiler options, classpaths, friend paths,
 and compile outputs. The public Kotlin task is disabled and depends on a typed, cacheable replacement
-task whose `ExecOperations` and `FileSystemOperations` are injected by Gradle. The replacement execs
+task whose `FileSystemOperations` is injected by Gradle. Every krusty task of a build, the support
+check and the classpath fingerprint included, sends its command line to one `krusty command-server`
+process that a shared build service holds, so what one task reads of the classpath the next does not
+read again; the process ends with the build. It runs in the Gradle daemon's directory, where the
+Kotlin Gradle plugin and kotlinc resolve a relative path in a compile's arguments. A command line
+that ends that process, or panics in it, is run again in a process of its own, whose report is the
+task's. The replacement runs
 the krusty binary (`-Pkrusty.binary`, `KRUSTY_BIN`, or else the plugin release's own compiler,
 downloaded once into the Gradle user home and checked against the release's `SHA256SUMS`, whose
 OpenPGP signature must chain to the root key bundled in the plugin) with the task's complete `.kt` and same-module
@@ -140,7 +146,10 @@ cd tools/krusty-gradle
 ```
 
 The `lint` job checks every committed `gradle-wrapper.jar` against the checksum Gradle publishes
-for its wrapper's version (`scripts/check-gradle-wrappers.sh`).
+for its wrapper's version (`scripts/check-gradle-wrappers.sh`). Those checksums are pinned in
+`scripts/gradle-wrapper.sha256`; a wrapper upgrade adds the new version's `-wrapper.jar` and
+distribution rows, copied from `https://services.gradle.org/distributions/<file>.sha256`. CI
+downloads a published checksum only for a row the change adds or alters.
 
 Two kinds of `KotlinJvmCompile` stay with kotlinc, and the plugin logs each one at configuration
 (`krusty: task '…' is left to kotlinc: …`). A task with no `sourceSetName` belongs to no source-set

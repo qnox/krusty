@@ -13,6 +13,8 @@ pub(crate) mod kotlin_metadata;
 pub(crate) mod kotlin_native_server;
 pub(crate) mod kotlinc_lib;
 pub(crate) mod kotlinc_server;
+mod krusty_binary;
+pub use krusty_binary::krusty_binary;
 pub mod language_directives;
 pub(crate) mod reference_diagnostics;
 pub use reference_diagnostics::*;
@@ -74,9 +76,6 @@ use std::time::{Duration, Instant};
 
 use krusty::jvm::classpath::Classpath;
 
-/// Locate the batch CLI built from the separate `krusty-cli` workspace package.
-///
-/// The canonical test runner builds it before starting the suite. A direct `cargo test -p krusty`
 /// Spawn a just-written executable, waiting out the window in which the kernel still sees an open
 /// write handle to it.
 ///
@@ -106,47 +105,6 @@ pub fn spawn_freshly_written(command: &mut Command) -> std::io::Result<Child> {
 #[allow(dead_code)]
 pub fn run_freshly_written(command: &mut Command) -> std::io::Result<std::process::Output> {
     spawn_freshly_written(command.stdout(Stdio::piped()).stderr(Stdio::piped()))?.wait_with_output()
-}
-
-/// may not, so build it once on demand in the test profile rather than coupling the compiler crate
-/// back to the executable package.
-#[allow(dead_code)]
-pub fn krusty_binary() -> PathBuf {
-    static BINARY: OnceLock<PathBuf> = OnceLock::new();
-    BINARY
-        .get_or_init(|| {
-            if let Some(path) = std::env::var_os("KRUSTY_BIN") {
-                return PathBuf::from(path);
-            }
-
-            let current = std::env::current_exe().expect("locate current test executable");
-            let profile_dir = current
-                .parent()
-                .and_then(Path::parent)
-                .expect("test executable must be under target/<profile>/deps");
-            let binary = profile_dir.join(format!("krusty{}", std::env::consts::EXE_SUFFIX));
-            let profile = profile_dir
-                .file_name()
-                .and_then(|name| name.to_str())
-                .expect("target profile directory must be UTF-8");
-            let mut build = Command::new(env!("CARGO"));
-            build.args(["build", "-p", "krusty-cli"]);
-            if profile != "debug" {
-                build.args(["--profile", profile]);
-            }
-            let status = build
-                .current_dir(krusty::toolchain::checkout_root())
-                .status()
-                .expect("build krusty-cli");
-            assert!(status.success(), "failed to build krusty-cli");
-            assert!(
-                binary.is_file(),
-                "krusty-cli did not produce {}",
-                binary.display()
-            );
-            binary
-        })
-        .clone()
 }
 
 /// Make a spawned child receive `SIGKILL` when THIS test process dies, so a persistent JVM runner is
@@ -1026,7 +984,7 @@ import java.util.concurrent.*;
 // threads keeps N calls in flight). Responses are written back tagged with their id — possibly out of
 // order — under a lock on the output stream. The Rust client demuxes replies by id.
 public class BoxRunner {
-    static final long TIMEOUT_MS = Long.getLong("krusty.box.timeout.ms", 10000L);
+    static final long TIMEOUT_MS = Long.getLong("krusty.box.timeout.ms", 300000L);
     static final ExecutorService EXEC = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r);
         t.setDaemon(true);
@@ -1119,24 +1077,23 @@ class TestClassLoader extends ClassLoader {
 /// Unset or blank keeps `default_ms`. An explicit value must be an integer from 1 through
 /// `u32::MAX`, so the Java long and the client's added margin stay representable.
 pub fn timeout_ms_from(name: &str, raw: Option<&str>, default_ms: u64) -> u64 {
-    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
-        return default_ms;
-    };
-    match raw.parse::<u32>() {
-        Ok(value) if value > 0 => u64::from(value),
-        _ => panic!("{name} must be an integer from 1 through 4294967295, got {raw}"),
-    }
+    krusty_test_support::live_reference::timeout_ms_from(name, raw, default_ms)
 }
 
-/// Milliseconds the shared `BoxRunner` waits for one `box()` call: `KRUSTY_BOX_TIMEOUT_MS`, 10s by
-/// default. Slower or busier hosts raise it; the runner JVM reads it at startup.
+/// How long one box program or `box()` call may run before it counts as hung. A CI machine can stop
+/// making progress for two minutes, and charges part of that to the processes it was running as CPU
+/// time, so neither clock separates a hung program from a stalled one below this.
+pub const BOX_HANG_LIMIT_MS: u64 = 300_000;
+
+/// Milliseconds the shared `BoxRunner` waits for one `box()` call: `KRUSTY_BOX_TIMEOUT_MS`,
+/// [`BOX_HANG_LIMIT_MS`] by default. The runner JVM reads it at startup.
 pub fn box_timeout_ms() -> u64 {
     static TIMEOUT: OnceLock<u64> = OnceLock::new();
     *TIMEOUT.get_or_init(|| {
         timeout_ms_from(
             "KRUSTY_BOX_TIMEOUT_MS",
             std::env::var("KRUSTY_BOX_TIMEOUT_MS").ok().as_deref(),
-            10_000,
+            BOX_HANG_LIMIT_MS,
         )
     })
 }

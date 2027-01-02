@@ -57,9 +57,7 @@ pub(super) enum FunctionValueLevel {
 impl FunctionValueLevel {
     pub(super) fn of(origin: ReceiverFnValueOrigin) -> Self {
         match origin {
-            ReceiverFnValueOrigin::Local
-            | ReceiverFnValueOrigin::ClassStorage(_)
-            | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. } => Self::Lexical,
+            ReceiverFnValueOrigin::Local | ReceiverFnValueOrigin::ClassStorage(_) => Self::Lexical,
             ReceiverFnValueOrigin::DispatchProperty { .. } => Self::ImplicitReceiver,
             ReceiverFnValueOrigin::TopLevelProperty => Self::TopLevel,
         }
@@ -328,8 +326,9 @@ impl Checker<'_> {
         );
         let ret = signature.ret;
         self.mark_local_function_call(
+            scope,
             call,
-            super::ResolvedLocalFunctionCall {
+            ResolvedLocalFunctionCall {
                 stmt_id: statement,
                 sig: signature,
                 provided_arg_count: args.len(),
