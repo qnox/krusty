@@ -2213,6 +2213,7 @@ mod tests {
             source_order: 0,
             signature_span: Span::new(4, 9),
             external: None,
+            parameter_spans: Box::default(),
         });
         let mut diags = DiagSink::new();
         let result = validate(

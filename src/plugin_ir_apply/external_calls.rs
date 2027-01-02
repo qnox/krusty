@@ -910,7 +910,7 @@ impl BodyDecoder<'_, '_> {
         let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
         let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
         record_builtin_member(
-            &mut self.ir.external_builtin_implementations,
+            &mut self.ir.external_member_facts.builtin_implementations,
             &composite,
             identity,
         )
@@ -921,7 +921,7 @@ impl BodyDecoder<'_, '_> {
         let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
         let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
         record_builtin_default_provider(
-            &mut self.ir.external_builtin_implementations,
+            &mut self.ir.external_member_facts.builtin_implementations,
             &composite,
             identity,
         );

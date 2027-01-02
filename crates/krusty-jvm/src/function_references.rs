@@ -527,6 +527,10 @@ fn realize_adapter_reference(
     // The name a module callable is signed under when `@JvmName` renames it; `fn_name` stays the
     // Kotlin name `getName` reports.
     let mut physical_name = None;
+    let module_target = match reference.target {
+        krusty::ir::IrCallableReferenceTarget::Module(target) => Some(target),
+        _ => None,
+    };
     let (owner_class, name, top_level, reflection_signature) = match reference.target {
         krusty::ir::IrCallableReferenceTarget::Module(target) => {
             let declaration = ir
@@ -690,7 +694,7 @@ fn realize_adapter_reference(
             arity,
             is_suspend: function_type.suspend,
             declaration_suspend: reference.declaration_suspend,
-            module_target: None,
+            module_target,
             local_target: Some(reference.adapter),
             owner_class,
             fn_name: name,
