@@ -240,6 +240,20 @@ impl BodyLowering<'_> {
             }))))
     }
 
+    /// Whether every wrapper parameter is the declared parameter type or a subtype of it: a
+    /// reference to an extension of a supertype (`StringBuilder::isNotEmpty`, declared on
+    /// `CharSequence`) invokes with the wider receiver's subtype. The forwarding call upcasts, as
+    /// any call does.
+    fn parameters_widen_to(&self, wrapper: &[Ty], declared: &[Ty]) -> bool {
+        wrapper.len() == declared.len()
+            && wrapper.iter().zip(declared).all(|(&actual, &expected)| {
+                actual == expected
+                    || self
+                        .linker
+                        .is_subtype(self.header.type_parameters(), actual, expected)
+            })
+    }
+
     fn function_reference_invocation(
         &mut self,
         reference: &DeclarationReference<'_>,
@@ -339,7 +353,8 @@ impl BodyLowering<'_> {
                 )
             };
         if !kind_matches
-            || (!generic && declared_params != header.params()[receiver_slot..])
+            || (!generic
+                && !self.parameters_widen_to(&header.params()[receiver_slot..], &declared_params))
             || (!generic && declared_ret != header.result())
             || declared_receiver_type != declared_receiver
             || declared.context_count != 0
@@ -357,9 +372,10 @@ impl BodyLowering<'_> {
             (declared_params.clone().into_boxed_slice(), declared_ret)
         } else {
             (
-                header.params()[receiver_slot
+                declared_params[receiver_slot
                     .max(bound_count)
-                    .max(usize::from(extension_receiver.is_some()))..]
+                    .max(usize::from(extension_receiver.is_some()))
+                    - receiver_slot..]
                     .to_vec()
                     .into_boxed_slice(),
                 declared_ret,
