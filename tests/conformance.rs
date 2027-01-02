@@ -82,8 +82,6 @@ mod native_dependency_crossinline_storage;
 mod native_dependency_default_lambda_twice;
 #[path = "native_dependency_delegated_property_setter.rs"]
 mod native_dependency_delegated_property_setter;
-#[path = "native_dependency_extension_reference_widening.rs"]
-mod native_dependency_extension_reference_widening;
 #[path = "native_dependency_file_private_class_properties.rs"]
 mod native_dependency_file_private_class_properties;
 #[path = "native_dependency_generic_member_reference.rs"]
@@ -100,8 +98,6 @@ mod native_dependency_range_loop_mixed_bounds;
 mod native_dependency_super_secondary_constructor;
 #[path = "native_dependency_suspend_value_when_in_try.rs"]
 mod native_dependency_suspend_value_when_in_try;
-#[path = "native_official_klib_platform_bodies.rs"]
-mod native_official_klib_platform_bodies;
 #[path = "plugin_box_corpus.rs"]
 mod plugin_box_corpus;
 #[path = "common/reference_targets/recorded_library.rs"]

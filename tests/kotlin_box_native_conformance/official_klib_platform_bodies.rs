@@ -1,6 +1,9 @@
 //! Library bodies that reach Kotlin/Native-only declarations, run against the official producer.
 
-use super::kotlin_box_native_conformance::compile_native_against_official_producer;
+use super::super::kotlin_native_multimodule_support::{
+    kotlin_native_multimodule_outcome, NativeModulesOutcome,
+};
+use super::compile_native_against_official_producer;
 
 // PLATFORM-SPECIFIC: kotlinx.cinterop.convert is provided by Kotlin/Native.
 #[test]
@@ -23,9 +26,6 @@ fun box(): String {
 }
 "#;
     let source = format!("// MODULE: lib\n{producer}// MODULE: main(lib)\n{consumer}");
-    use super::kotlin_native_multimodule_support::{
-        kotlin_native_multimodule_outcome, NativeModulesOutcome,
-    };
     assert_eq!(
         kotlin_native_multimodule_outcome(&source),
         Some(NativeModulesOutcome::Answer("OK".into())),
@@ -59,9 +59,6 @@ fun box(): String {
 }
 "#;
     let source = format!("// MODULE: lib\n{producer}// MODULE: main(lib)\n{consumer}");
-    use super::kotlin_native_multimodule_support::{
-        kotlin_native_multimodule_outcome, NativeModulesOutcome,
-    };
     assert_eq!(
         kotlin_native_multimodule_outcome(&source),
         Some(NativeModulesOutcome::Answer("OK".into())),
@@ -92,9 +89,6 @@ fun box(): String {
 }
 "#;
     let source = format!("// MODULE: lib\n{producer}// MODULE: main(lib)\n{consumer}");
-    use super::kotlin_native_multimodule_support::{
-        kotlin_native_multimodule_outcome, NativeModulesOutcome,
-    };
     assert_eq!(
         kotlin_native_multimodule_outcome(&source),
         Some(NativeModulesOutcome::Answer("OK".into())),
