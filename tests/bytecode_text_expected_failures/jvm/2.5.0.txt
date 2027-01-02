@@ -39,7 +39,6 @@ kt82651_before.kt
 properties/lateinit/companionObject.kt
 properties/lateinit/companionObjectFromLambda.kt
 properties/openDataClass.kt
-stringOperations/concatDynamic.kt
 stringOperations/concatDynamicSpecialSymbols.kt
 stringOperations/concatDynamicUnit.kt
 suspendCoroutineUninterceptedOrReturn.kt
