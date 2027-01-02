@@ -458,7 +458,7 @@ impl Checker<'_> {
                         arg_tys: &arg_tys,
                     },
                     type_args,
-                    Some(receiver),
+                    receiver,
                     result_constraint,
                     mapped
                         .iter()
@@ -2597,7 +2597,7 @@ impl Checker<'_> {
         }
         ProviderMemberFamily {
             result_constraint: CallResultConstraint::None,
-            receiver,
+            receiver: Some(receiver),
             members,
         }
     }

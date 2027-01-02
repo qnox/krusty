@@ -147,6 +147,45 @@ pub(super) fn check_byte_splice_body(
 }
 
 impl Emitter<'_> {
+    /// kotlinc's inliner maps each checked type argument of an inline call with its own arguments,
+    /// `@InlineOnly` callees included, so a nested class that is only an argument (`takeIf` at
+    /// `List<Outer.Nested>`) earns its `InnerClasses` row. `key` is the call, or the frame marker
+    /// of a call the compiler expanded. Each class is read off the checked type, in the order a
+    /// generic signature names them; the signature formatter is not asked, because its internal
+    /// checks decline the whole file.
+    pub(super) fn map_inline_type_arguments(&mut self, key: ExprId) {
+        let Some(arguments) = self.ir.inline_call_type_arguments.get(&key) else {
+            return;
+        };
+        let mut pending = arguments
+            .iter()
+            .rev()
+            .map(|(_, argument)| *argument)
+            .collect::<Vec<_>>();
+        while let Some(ty) = pending.pop() {
+            match ty.kind() {
+                krusty::types::TyKind::Obj(_, nested) => {
+                    let descriptor = krusty::jvm::names::type_descriptor(ty);
+                    self.cw.map_inline_callee_signature(&descriptor);
+                    pending.extend(nested.as_slice().iter().rev().copied());
+                }
+                // A wrapper names no class itself: its bound is what a signature spells.
+                krusty::types::TyKind::Nullable(inner)
+                | krusty::types::TyKind::PlatformNullable(inner)
+                | krusty::types::TyKind::MutabilityFlexible(inner)
+                | krusty::types::TyKind::InProjection(inner)
+                | krusty::types::TyKind::OutProjection(inner)
+                | krusty::types::TyKind::RawProjection(inner) => pending.push(inner),
+                // A function type is spelled by its parameters and result.
+                krusty::types::TyKind::Fun(function) => {
+                    pending.push(function.ret);
+                    pending.extend(function.params.iter().rev().copied());
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Splice a static inline call. Privacy for `@InlineOnly` is the defining class's bit, including
     /// a multifile part the facade extends.
     pub(super) fn try_splice_static_inline(
@@ -1009,6 +1048,7 @@ impl Emitter<'_> {
         if !target.inline_only {
             self.cw.map_inline_callee_signature(target.descriptor);
         }
+        self.map_inline_type_arguments(call_expression);
         // kotlinc's `InlineCodegen` maps the call's instantiated return type through the type
         // mapper even when the callee is `@InlineOnly` or returns erased `Object` that the caller
         // immediately widens to a supertype, so a nested class named only there still gets an

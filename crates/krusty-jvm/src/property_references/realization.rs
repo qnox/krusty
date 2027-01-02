@@ -78,6 +78,8 @@ pub(crate) struct PropertyReferenceRealization {
     /// This is the accessor's identity. The `access$…` bridge a private member is reached through
     /// exists for one exact method, and naming it by rebuilding a mangled spelling and looking for
     /// a method that answers to it makes a spelling the authority over a declaration.
+    /// The class and property the reference selected, when a class of this file declares it.
+    pub declared_member: Option<(krusty::ir::ClassId, u32)>,
     pub getter_function: Option<FunId>,
     pub setter_function: Option<FunId>,
     /// The selected module declaration requires the module suffix on this accessor. These facts
