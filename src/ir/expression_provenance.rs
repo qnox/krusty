@@ -67,6 +67,10 @@ pub enum IrWhenOrigin {
         chain_line: u32,
         selector_exit_line: u32,
     },
+    /// A safe call's guard that a primitive equality was folded into: the null branch answers
+    /// `false` where the safe call's own `null` (`null_arm`, which carries its source position)
+    /// stood.
+    SafeCallEquality { null_arm: u32 },
     /// A branch the compiler builds for another construct, which names no source form.
     Synthesized,
 }

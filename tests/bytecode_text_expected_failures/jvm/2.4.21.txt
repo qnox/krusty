@@ -29,7 +29,6 @@ intrinsics/javaObjectType.kt
 intrinsics/javaPrimitiveType.kt
 intrinsicsTrim/trimIndentPositive.kt
 intrinsicsTrim/trimMarginPositive.kt
-invokedynamic/streamApi.kt
 isArrayOf.kt
 javaFields.kt
 javaStatics.kt

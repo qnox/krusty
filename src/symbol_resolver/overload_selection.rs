@@ -1986,7 +1986,7 @@ pub(super) fn low_priority_in_overload_resolution(candidate: &FunctionInfo) -> b
 
 /// `@LowPriorityInOverloadResolution` declarations compete only when no other candidate is
 /// selected or ambiguous. `select` answers in the elements of the tier it is given.
-pub(super) fn select_by_priority_tier<'f, T: Copy>(
+pub(crate) fn select_by_priority_tier<'f, T: Copy>(
     candidates: &[T],
     function: impl Fn(T) -> &'f FunctionInfo,
     select: impl Fn(&[T]) -> CandidateSelectionWithTies<T>,

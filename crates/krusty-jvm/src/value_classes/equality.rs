@@ -125,7 +125,11 @@ pub(super) fn decide(ctx: &ReprCtx<'_>, with_unsigned: &Under, id: ExprId) -> Op
         // "Same value class, same representation" — both UNBOXED. If the other side is BOXED (a
         // nullable-`X` over a primitive, say), box this one too so both compare boxed
         // (`areEqual` → `equals`), not a raw `icmp` of `LX;` against the underlying.
-        let same_vc = !total_order && matches!(ctx.repr(other), Repr::Unboxed(o) if o == x);
+        let same_vc = !total_order
+            && matches!(ctx.repr(other), Repr::Unboxed(o) if o == x)
+            // A type-parameter operand is compared as its box.
+            && !ctx.is_ty_param_operand(a)
+            && !ctx.is_ty_param_operand(other);
         // A non-null operand boxes directly; a possibly-null one (`A?` over a reference) boxes
         // null-safely (`a == null ? null : box-impl(a)`) so the ctor null-check isn't hit. Either
         // way `areEqual` then runs the synthesized `equals`.
@@ -237,7 +241,11 @@ fn carrier_type(ctx: &ReprCtx<'_>, value_class: TypeName, nullable: bool) -> Opt
 }
 
 fn specialize(ctx: &ReprCtx<'_>, lhs: ExprId, rhs: ExprId, negate: bool) -> Option<Equality> {
-    if is_null(ctx, lhs) || is_null(ctx, rhs) {
+    if is_null(ctx, lhs)
+        || is_null(ctx, rhs)
+        || ctx.is_ty_param_operand(lhs)
+        || ctx.is_ty_param_operand(rhs)
+    {
         return None;
     }
     let left_nullable = !ctx.operand_nonnull(lhs);

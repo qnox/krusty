@@ -31,14 +31,12 @@ coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/inlineClasses/direct/covariantOverrideSuspendFunWithNullableInlineClass_NullableInt_null.kt
 coroutines/inlineClasses/resume/covariantOverrideSuspendFunWithNullableInlineClass_NullableInt_null.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/unit/functionReference.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/provideDelegate/genericProvideDelegateOnNumberLiteral.kt
 delegatedProperty/valByMapDelegatedProperty.kt
-enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
 enum/enumEntryMembers.kt
 fakeOverride/intersectionInLocal.kt
@@ -77,7 +75,6 @@ regressions/kt2246.kt
 regressions/objectCaptureOuterConstructorProperty.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
-secondaryConstructors/enums.kt
 secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
 specialBuiltins/enumAsOrdinaled.kt

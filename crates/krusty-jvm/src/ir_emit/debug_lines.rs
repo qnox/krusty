@@ -39,6 +39,14 @@ pub(super) struct OperandLines {
     /// Expression whose `evaluated_result_end_line` `nop` is omitted because a scratch inline
     /// lambda node marks that closing line on its own return instruction instead.
     pub(super) omitted_evaluated_result_end: Option<ExprId>,
+    /// The frame about to close ends in code that never falls off its end, so only the local
+    /// returns that jump to its join reach what follows.
+    pub(super) frame_joined_only_by_jumps: bool,
+    /// The block that leaves its trailing suspension's result on the stack for the discarding
+    /// caller of the copied function it ends, instead of popping it before the frame's return.
+    pub(super) retained_suspension_tail: Option<u32>,
+    /// The suspension point being closed whose erased result stays on the stack for that caller.
+    pub(super) retained_suspension_result: Option<u32>,
     /// The call line marked at a receiver's or lambda parameter's store: the declaration that
     /// takes it (an operand of the receiver that declares locals of its own does not), the block
     /// it belongs to and the line (see [`Emitter::loads_value_class_local_receiver`]).

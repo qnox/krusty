@@ -258,8 +258,11 @@ impl JvmLibraries {
                 // classifier member does (`LibraryCallable::classifier_member`).
                 reflection_name: Some(mf.kotlin_name.clone().into()),
                 physical_name: (jvm_name != mf.kotlin_name).then(|| jvm_name.clone().into()),
+                // The class that declares the method: the facade, or the part a facade forwards
+                // nothing to, whose body is spliced and whose calls still name the facade.
+                multifile_facade: cand.facade,
                 ..LibraryCallable::library(
-                    facade,
+                    cand.owner,
                     mf.kotlin_name.clone(),
                     params,
                     ret,

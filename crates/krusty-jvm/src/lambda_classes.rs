@@ -712,7 +712,7 @@ fn default_expression_lambda(ir: &IrFile, expression: ExprId) -> Option<FunId> {
 
 /// Whether `node` is an argument of a call to an inline declaration, whose splice consumes the
 /// lambda's body in place of its value.
-fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
+pub(crate) fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
     ir.compiled_inline_calls().any(|(call, _)| {
         let takes_body = |parameter| {
             crate::inline_parameters::is_inline_parameter(ir, call, parameter) == Some(true)
@@ -1477,7 +1477,6 @@ fn realize_class(
         .get(&fid)
         .is_some_and(|specialization| specialization.consumed_inline_capture);
     let sam = role.sam.clone();
-    super::shared_captures::realize_lambda_capture_parameters(ir, fid, captures.len());
     let class = declare_class(ir, fid, site, signature, captures, role);
     adopt_lifted_declarations(ir, fid, class);
     // `invoke` takes `this` and the lambda's own parameters; each captured value is read from its

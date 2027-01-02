@@ -39,7 +39,7 @@ mod generic_inference;
 pub(crate) use generic_inference::{reified_runtime_type, ReifiedDeclarations};
 mod builtin_overrides;
 pub(crate) use builtin_overrides::{
-    builtin_implementation_facts, represented_implementation_facts,
+    builtin_implementation_facts, class_member_overrides, represented_implementation_facts,
 };
 pub(crate) mod hierarchy_projection;
 mod indexed_convention_selection;
@@ -96,8 +96,8 @@ pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, reached_through_bounds, CallArgKind, ProvisionalResult,
 };
 pub(crate) use callable_shapes::{
-    classifier_callable_signature, classifier_callable_signatures, declared_function_type,
-    value_callable_signatures,
+    classifier_callable_signature, classifier_callable_signatures, classifier_callable_view,
+    declared_function_type, value_callable_signatures,
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
@@ -151,8 +151,8 @@ use member_specialization::{
 use overload_selection::fun_return_compatible;
 pub(crate) use overload_selection::{
     best_by_args, callable_tower_rank, extension_tower_rank, generic_call_admission, hides_members,
-    site_tower_rank, tower_receiver_rank, CallAdmission, CandidateSelectionWithTies,
-    ReceiverFunctionSelection, SelectedReceiverFunction,
+    select_by_priority_tier, site_tower_rank, tower_receiver_rank, CallAdmission,
+    CandidateSelectionWithTies, ReceiverFunctionSelection, SelectedReceiverFunction,
 };
 use overload_selection::{
     generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
@@ -3317,7 +3317,7 @@ mod tests {
             explicit_type_argument_count,
             &GSigBinds::default(),
             &mut bindings,
-            ExpectedResult::new(&expected_bindings, expected),
+            ExpectedResult::new(&expected_bindings, expected, &Default::default()),
             |actual, bound| bound == Ty::obj("kotlin/Any") || actual == bound,
         );
         bindings.get("T").copied()
