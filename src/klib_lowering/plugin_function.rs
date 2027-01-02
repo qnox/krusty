@@ -513,6 +513,7 @@ mod tests {
                 name: "a".to_string(),
                 ty: kotlin("Int"),
                 annotations: Vec::new(),
+                default: None,
             }],
             return_type: kotlin("Int"),
             annotations: Vec::new(),
