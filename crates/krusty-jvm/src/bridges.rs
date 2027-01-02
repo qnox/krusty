@@ -1021,7 +1021,7 @@ fn property_bridges(
                     .unwrap_or_else(|| source_getter.clone())
             }
             krusty::fir::ResolvedPropertyOverrideTarget::External(target) => {
-                external_method_name(callables, target)?
+                external_function_name(ir, callables, target)?
             }
         };
         let target_getter = if let Some(function) = edge.implementation_getter {
@@ -1038,6 +1038,14 @@ fn property_bridges(
                 }
                 None => return Err(SkipReason::Bridges),
             }
+        };
+        let target_logical_getter = match edge.implementation.checked() {
+            Some(krusty::fir::ResolvedPropertyOverrideTarget::External(target))
+                if edge.implementation_getter.is_none() =>
+            {
+                external_function_name(ir, callables, target)?
+            }
+            _ => target_getter.clone(),
         };
         let sees_internal = sees_internal_member(
             superclasses.classpath,
@@ -1117,7 +1125,7 @@ fn property_bridges(
                 krusty::jvm::names::same_type_descriptor(declared, implementation)
             }
             _ => false,
-        } && bridge_getter == target_getter
+        } && bridge_getter == target_logical_getter
             && !internal_getter_bridge
             && !internal_setter_bridge
         {
@@ -1130,7 +1138,7 @@ fn property_bridges(
             &declared_receiver.into_iter().collect::<Vec<_>>(),
             bridge_erasure(getter_results.declared),
         );
-        if bridge_getter != target_getter
+        if bridge_getter != target_logical_getter
             && inherited::inherits_final_special_bridge(
                 ir,
                 target.superclass_chain,
