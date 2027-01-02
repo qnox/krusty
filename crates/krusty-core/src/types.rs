@@ -45,6 +45,7 @@ pub use annotation_targets::{
 mod equality_mode;
 mod substitute;
 mod type_parameter_identity;
+mod visibility;
 pub use equality_mode::EqualityMode;
 
 pub use substitute::{
@@ -1062,7 +1063,7 @@ impl Ty {
 
     /// The containment walk all three questions share: the type itself, a nullability/projection wrapper's
     /// inner type, a reference type's arguments, and a function type's parameters and return.
-    fn mentions_marker(self, marker: &dyn Fn(Ty) -> bool) -> bool {
+    pub fn mentions_marker(self, marker: &dyn Fn(Ty) -> bool) -> bool {
         if marker(self) {
             return true;
         }
@@ -2154,18 +2155,6 @@ pub enum Visibility {
     Private,
     /// A Java class-file declaration with no access modifier.
     PackagePrivate,
-}
-
-impl Visibility {
-    /// The visibility of a constructor declared with `self` in a class that is or is not sealed:
-    /// a sealed class's constructors are protected unless declared private.
-    pub fn constructor_of(self, class_is_sealed: bool) -> Self {
-        match self {
-            Self::Private => Self::Private,
-            _ if class_is_sealed => Self::Protected,
-            declared => declared,
-        }
-    }
 }
 
 /// Kotlin annotation retention after frontend resolution. `Default` is runtime retention without

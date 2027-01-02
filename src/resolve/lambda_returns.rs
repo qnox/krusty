@@ -110,6 +110,10 @@ pub(super) struct LambdaReturnScopes {
     exits: HashMap<ExprId, LambdaExitForms>,
     /// Open lambda results fixed to `Unit` while their owning body was checked once.
     unit_from_exits: HashSet<ExprId>,
+    /// The callable reference being selected is the value of a lambda whose result type is still
+    /// being inferred. kotlinc converts a reference to a suspend function type only where the
+    /// type is known (a declared result, or the reference as the value or argument itself).
+    reference_is_inferred_result: bool,
     /// The argument whose nullable tail cannot satisfy an inferred Java SAM result constraint.
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
@@ -145,6 +149,7 @@ impl Default for LambdaReturnScopes {
             collected_returns: None,
             exits: HashMap::default(),
             unit_from_exits: HashSet::default(),
+            reference_is_inferred_result: false,
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
             declared_unit_values: HashSet::default(),
@@ -181,6 +186,20 @@ struct LambdaExitForms {
 }
 
 impl LambdaReturnScopes {
+    /// Mark whether the reference being selected is an inferred lambda result, returning the
+    /// previous mark for [`Self::restore_reference_position`].
+    pub(super) fn enter_reference_position(&mut self, is_inferred_result: bool) -> bool {
+        std::mem::replace(&mut self.reference_is_inferred_result, is_inferred_result)
+    }
+
+    pub(super) fn restore_reference_position(&mut self, previous: bool) {
+        self.reference_is_inferred_result = previous;
+    }
+
+    pub(super) fn reference_is_inferred_result(&self) -> bool {
+        self.reference_is_inferred_result
+    }
+
     /// Whether `expression` is a value some lambda produces: the body of the one being checked,
     /// or the operand of a labelled return to one.
     pub(super) fn is_result_value(&self, expression: ExprId) -> bool {
@@ -1108,6 +1127,29 @@ impl Checker<'_> {
         true
     }
 
+    /// Whether the lambda being checked is written where a call's argument goes.
+    fn lambda_is_call_argument(&self) -> bool {
+        // The lambda's own frame, when it has one, sits above the expression it is written in.
+        let mut frames = self
+            .conditional_flow
+            .expectation_frames
+            .iter()
+            .rev()
+            .peekable();
+        if frames
+            .peek()
+            .is_some_and(|frame| matches!(self.file.expr(frame.expression()), Expr::Lambda { .. }))
+        {
+            frames.next();
+        }
+        frames.next().is_some_and(|parent| {
+            matches!(
+                self.file.expr(parent.expression()),
+                Expr::Call { .. } | Expr::SafeCall { .. }
+            )
+        })
+    }
+
     fn check_lambda_body(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -1141,10 +1183,20 @@ impl Checker<'_> {
             };
         }
         match result_constraint {
-            LambdaResultConstraint::Fixed(expected) => self.expr_declared(scope, body, expected),
+            LambdaResultConstraint::Fixed(expected) => {
+                // A lambda handed to a call leaves its result to that call's inference, as
+                // kotlinc checks the body against a variable it has not closed: a literal arm
+                // still adapts to its sibling. Only a lambda checked against a declared function
+                // type closes it.
+                if self.lambda_is_call_argument() {
+                    self.expr_declared_open_bound(scope, body, expected)
+                } else {
+                    self.expr_declared(scope, body, expected)
+                }
+            }
             LambdaResultConstraint::Bounded(expected) => self
                 .with_bounded_literals(body, |checker| {
-                    checker.expr_declared(scope, body, expected)
+                    checker.expr_declared_open_bound(scope, body, expected)
                 }),
             // The hint is only the other function type's result, which a literal does not adopt:
             // the lambda returns `Int` and the two function types join.

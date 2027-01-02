@@ -406,6 +406,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Constant folding reaches through an operation over a constant `&&`, `||` or conditional
+    /// (`!(NO && true)`), so a `when` branch behind it is dead to codegen and writes no class.
+    /// From 2.5 kotlinc keeps such a branch.
+    OperationOverConstantBranchIsFolded {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// The JVM optimizer's constant-condition elimination leaves a `goto` that carries a known
     /// `int` to an `if<cond>` jumping there, instead of sending it straight to the branch that
     /// constant takes: a materialized Boolean is tested again (`iconst_1; goto L; …; L: ifne`).
@@ -456,6 +465,15 @@ quirks! {
     InlineReferenceTargetOpensItsOwnFrame {
         since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// A property reference an inline call takes always takes a number in the lambda sequence and
+    /// leaves its property's name free. From 2.5 it is named like a function reference: it claims
+    /// the property's name, and takes a number only when that name is already taken.
+    InlinedPropertyReferenceTakesNoName {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [Jvm],
     }
@@ -965,9 +983,9 @@ quirks! {
     /// back answers the same box (`===`). krusty's Native runtime keeps the numbers of an
     /// `ArrayList<Int>` in a primitive array and boxes the one element a read answers, so a box
     /// that was added is not the box that comes back. Kotlin promises nothing about the identity
-    /// of a boxed number.
+    /// of a boxed number. kotlinc-native 2.4.21 allocates a second box here.
     NativeListKeepsBoxedInts {
-        since: None,
+        since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: NativeRuntime,
         platforms: [Native],
@@ -1207,6 +1225,17 @@ quirks! {
         since: None,
         fixed_in: None,
         kind: PlatformBehavior,
+        platforms: [Native],
+    }
+    /// kotlinc-native 2.4 types a variable by the values stored in it, so `===` between two `Any`
+    /// variables that each hold an `Int` (`val one: Any = f(); val other: Any = f(); one === other`)
+    /// compares the numbers and answers true for two boxes. So it does for any other primitive and
+    /// for a value class. kotlinc on the JVM, kotlinc-wasm and kotlinc-native from 2.5.0 compare
+    /// the boxes.
+    NativeIdentityComparesHeldScalarsByValue {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
         platforms: [Native],
     }
     /// `val x: Int = f()!!` over `fun <T> f() = 1L as T` reads the erased result as the exact
