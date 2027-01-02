@@ -10,8 +10,11 @@
 
 use crate::fx_hash::HashMap;
 
-use crate::fir::{FirBody, FirDestructureEntry, FirExprKind, FirLoopHeader, FirStatementKind};
-use crate::ir::IrBindingStability;
+use crate::fir::{
+    FirBody, FirDestructureEntry, FirExprId, FirExprKind, FirLoopHeader, FirStatementKind,
+    LocalValueId,
+};
+use crate::ir::{ExprId, IrBindingStability, IrExpr};
 
 use super::BodyLowering;
 
@@ -115,5 +118,27 @@ impl BodyLowering<'_> {
     /// too. Mutable bindings, shared cells, conversions and unauthenticated reads need a snapshot.
     pub(super) fn stable_value_read(&self, lowered: crate::ir::ExprId) -> Option<u32> {
         self.ir.stable_value_read(lowered)
+    }
+
+    /// Lower a checked read of `value`, publishing its binding stability, crossinline origin,
+    /// and smart-cast narrowing onto the common-IR node.
+    pub(super) fn lower_value_read(
+        &mut self,
+        expression_id: FirExprId,
+        value: LocalValueId,
+    ) -> ExprId {
+        if let Some(element) = self.shared_local_type(value) {
+            self.shared_cell_read(self.value_slot(value), element)
+        } else {
+            let read = self.ir.add_expr(IrExpr::GetValue(self.value_slot(value)));
+            if let Some(stability) = self.binding_stability.get(&value).copied() {
+                self.ir.binding_read_stability.insert(read, stability);
+            }
+            self.record_crossinline_read(read, self.crossinline_parameter_slot(value));
+            if self.body.is_smart_cast_read(expression_id) {
+                self.ir.mark_smart_cast_read(read);
+            }
+            read
+        }
     }
 }

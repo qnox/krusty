@@ -226,18 +226,7 @@ impl BodyLowering<'_> {
                     self.ir.add_expr(IrExpr::EnumEntries { classifier: *owner })
                 }
             },
-            FirExprKind::ValueRead(value) => {
-                if let Some(element) = self.shared_local_type(*value) {
-                    self.shared_cell_read(self.value_slot(*value), element)
-                } else {
-                    let read = self.ir.add_expr(IrExpr::GetValue(self.value_slot(*value)));
-                    if let Some(stability) = self.binding_stability.get(value).copied() {
-                        self.ir.binding_read_stability.insert(read, stability);
-                    }
-                    self.record_crossinline_read(read, self.crossinline_parameter_slot(*value));
-                    read
-                }
-            }
+            FirExprKind::ValueRead(value) => self.lower_value_read(expression_id, *value),
             FirExprKind::LateinitRead { value, name } => {
                 let operand = self.expression(*value)?;
                 self.ir.add_expr(IrExpr::LateinitCheck {

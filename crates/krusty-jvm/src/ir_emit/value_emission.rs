@@ -66,6 +66,16 @@ impl super::Emitter<'_> {
         node: &IrExpr,
         code: &mut CodeBuilder,
     ) {
+        if self.ir.is_smart_cast_read(e) {
+            // kotlinc's smart cast is a type operator over the read; the implicit not-null lowering
+            // of an enclosing checked value repositions its builder at it.
+            let line = self
+                .ir
+                .source_line(e)
+                .filter(|&line| line != 0)
+                .map(|line| self.mapped_expression_line(e, line));
+            self.operand_lines.discarded_values.dropped(line);
+        }
         if self.emit_box_inside_inline_result(node, code) {
             return;
         }
