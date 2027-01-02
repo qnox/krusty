@@ -27,7 +27,6 @@ inlineClasses/equalsIsCalledByInlineClass.kt
 inlineClasses/noManglingForFunctionsWithJvmName.kt
 inlineClasses/resultApiDoesntCallSpecializedEquals.kt
 inlineClasses/toStringOfReferenceInlineClassValue.kt
-innerClasses/kt27936.kt
 interfaces/noPrivateMemberInJavaInterface.kt
 intrinsics/javaObjectType.kt
 intrinsics/javaPrimitiveType.kt
