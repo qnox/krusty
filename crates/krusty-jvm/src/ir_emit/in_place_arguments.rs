@@ -222,7 +222,7 @@ fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
             | IrIntrinsic::Ieee754Equals { .. }
     ) || matches!(
         operation,
-        IrIntrinsic::EnumValueOf { classifier }
+        IrIntrinsic::EnumValueOf { classifier, .. }
             if matches!(classifier.non_null().kind(), TyKind::Obj(..))
     )
 }
@@ -887,10 +887,12 @@ mod tests {
         let concrete = Ty::obj("test/E");
         let reified = Ty::ty_param("T", Ty::obj("kotlin/Enum"));
         assert!(straight_line_intrinsic(&IrIntrinsic::EnumValues {
-            classifier: concrete
+            classifier: concrete,
+            inline_dependency: None,
         }));
         assert!(straight_line_intrinsic(&IrIntrinsic::EnumValues {
-            classifier: reified
+            classifier: reified,
+            inline_dependency: None,
         }));
         assert!(straight_line_intrinsic(&IrIntrinsic::EnumEntries {
             classifier: concrete
@@ -899,10 +901,12 @@ mod tests {
             classifier: reified
         }));
         assert!(straight_line_intrinsic(&IrIntrinsic::EnumValueOf {
-            classifier: concrete
+            classifier: concrete,
+            inline_dependency: None,
         }));
         assert!(!straight_line_intrinsic(&IrIntrinsic::EnumValueOf {
-            classifier: reified
+            classifier: reified,
+            inline_dependency: None,
         }));
     }
 }

@@ -77,6 +77,7 @@ impl CallSig {
                 .get(start..)
                 .unwrap_or_default()
                 .into(),
+            erased_params: self.erased_params.get(start..).unwrap_or_default().into(),
             java_marked_type_variable_params: self
                 .java_marked_type_variable_params
                 .get(start..)
@@ -135,6 +136,7 @@ impl CallSig {
             enhanced_params: selected(&self.enhanced_params, parameters).into(),
             java_declared_nonnull_params: selected(&self.java_declared_nonnull_params, parameters)
                 .into(),
+            erased_params: selected(&self.erased_params, parameters).into(),
             java_marked_type_variable_params: selected(
                 &self.java_marked_type_variable_params,
                 parameters,

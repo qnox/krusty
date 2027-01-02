@@ -8266,10 +8266,7 @@ impl<'a> Checker<'a> {
                     .iter()
                     .map(|argument| self.type_ref_ty(scope, argument))
                     .collect::<Vec<_>>();
-                // One decision for the whole call — see `Checker::call_lambda_shaping`. What this
-                // replaced was this path's own copy of that decision: a selected member, then a
-                // classpath member's expectations, then the two extension carriers, each gating the
-                // next by hand.
+                // One decision for the whole call, see `Checker::call_lambda_shaping`.
                 let shaping = self.call_lambda_shaping(
                     scope,
                     call,
@@ -8296,6 +8293,7 @@ impl<'a> Checker<'a> {
                     module: module_lambda_shape,
                     extension: ext_lambda_shape,
                     provider: provider_member_lambda_pts,
+                    provider_postponed,
                     provider_parameters,
                 } = shaping;
                 // When call syntax reads a property and invokes its value, select that invoke
@@ -8353,7 +8351,8 @@ impl<'a> Checker<'a> {
                         module_lambda_shape
                             .as_ref()
                             .and_then(|module| module.postponed.as_ref())
-                            .or(argument_lambda_shape),
+                            .or(argument_lambda_shape)
+                            .or(provider_postponed.as_ref()),
                         member_reference_shape.as_ref(),
                         call_fn_name.as_deref(),
                     );
@@ -22554,6 +22553,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         symbolic_signature_inference: false,
         postponed_call_constraints: Vec::new(),
         postponed_argument_depth: 0,
+        unshaped_argument: None,
         omit_unshaped_any_receiver_type: 0,
         expected_provenance: Default::default(),
         conditional_flow: conditional_branch::ConditionalFlowState::default(),
@@ -24209,8 +24209,7 @@ struct Checker<'a> {
     /// finalized module provider is immutable during that check, so later expressions in the same
     /// unit consult this semantic overlay. It is dropped with the checker and never becomes a third
     /// pass, retained AST coordinate, or lowering fallback.
-    checked_local_properties:
-        HashMap<(TypeName, String), body_local_property_selection::CheckedLocalProperty>,
+    checked_local_properties: body_local_property_selection::BodyLocalProperties,
     /// Member-extension property headers declared by classifiers in the active bounded body. They
     /// join provider declarations before ordinary applicability/specificity and disappear with the
     /// checker; the immutable index is completed only after the body check succeeds.
@@ -24486,6 +24485,8 @@ struct Checker<'a> {
     /// constraints, but it cannot finalize an inference diagnostic; the selected argument check
     /// immediately following overload selection owns that decision.
     postponed_argument_depth: usize,
+    /// The argument being checked before its call's parameter is selected: no consumer reaches it yet.
+    unshaped_argument: Option<ExprId>,
     /// Diagnostic-recovery depth for a lambda whose selected generic call could not determine its
     /// input type. Such an input is checked as `Any` only to expose body errors; kotlinc does not
     /// print that recovery placeholder as an explicit receiver type.
@@ -33704,6 +33705,9 @@ impl<'a> Checker<'a> {
             self.expr_inner(scope, e, expected, value_required)
         });
         let t = self.completed_call_result(e, t, expected, provenance.declared);
+        if !provenance.declared {
+            self.narrow_inferred_conditional(e, t, expected);
+        }
         self.mark_own_entry_receiver_used(scope, e);
         if !self.postponed_context_sensitive_names.contains(&e) {
             expression_finalization::finalize(self, scope, e, t);
@@ -33766,49 +33770,6 @@ impl<'a> Checker<'a> {
 
     fn arg_tys(&mut self, scope: &CheckerScope<'_>, args: &[ExprId]) -> Vec<Ty> {
         args.iter().map(|&a| self.expr(scope, a)).collect()
-    }
-
-    /// Contextually type the arguments of the sole concrete callable on a lexical tower rung.
-    ///
-    /// This is still applicability checking, not selection by syntax: the caller uses it only when
-    /// the rung contains one candidate, and the ordinary scorer may reject the resulting types. An
-    /// open callee-owned formal cannot provide a concrete expectation, so such signatures decline
-    /// this path and retain the neutral argument probe.
-    fn concrete_lexical_candidate_arg_tys(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        args: &[ExprId],
-        arg_names: Option<&[Option<String>]>,
-        signature: &Signature,
-    ) -> Option<Vec<Ty>> {
-        let context_count = signature.context_count.min(signature.params.len());
-        let parameter_indices = (context_count..signature.params.len()).collect::<Vec<_>>();
-        let call_sig = signature.call_sig().select_parameters(&parameter_indices);
-        let argument_map = call_argument_parameter_indices(
-            args.len(),
-            parameter_indices.len(),
-            arg_names,
-            self.file.call_has_trailing_lambda.contains(&call.0),
-            &call_sig,
-        )?;
-        let mut types = Vec::with_capacity(args.len());
-        for (source, (&argument, &parameter)) in args.iter().zip(&argument_map).enumerate() {
-            let declared = *signature.params.get(context_count + parameter)?;
-            let packed = argument_parameter_mapping::is_packed_vararg_argument(
-                call_sig.vararg_index,
-                parameter,
-                arg_names,
-                source,
-                self.file.is_spread_arg(argument),
-            );
-            let expected = argument_parameter_mapping::packed_vararg_element(declared, packed);
-            if !Self::type_is_lexically_fixed(scope, expected) {
-                return None;
-            }
-            types.push(self.expr_result(scope, argument, Some(expected), true));
-        }
-        Some(types)
     }
 
     /// Exact function signature of a value expression. Callable references retain this separately
@@ -35293,19 +35254,11 @@ impl<'a> Checker<'a> {
                     Some(_) => IndexedGetThroughIntersection::selected(selected, at, ret),
                 };
                 let (selected, at, ret) = (through.selected, through.receiver, through.ret);
-                let vararg = selected
-                    .call_sig
-                    .vararg_index
-                    .and_then(|index| index.checked_sub(selected.context_count));
-                let signature = Some(selected.semantic_signature());
-                let parameters = IndexedOperatorParameters {
-                    params: &params,
-                    vararg,
-                    signature: signature.as_deref(),
-                };
-                if !self.expect_indexed_operator_params(scope, parameters, false, &indices, &its) {
+                let Some(vararg) = self.expect_selected_indexed_operator_params(
+                    scope, &selected, &params, false, &indices, &its,
+                ) else {
                     return self.set(e, Ty::Error);
-                }
+                };
                 if !self.commit_indexed_operator_arguments(
                     e, &selected, &bindings, &params, vararg, &indices,
                 ) {

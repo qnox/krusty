@@ -648,6 +648,7 @@ impl<'a> Checker<'a> {
                 params: &params,
                 vararg,
                 signature: Some(&*signature),
+                erased: Default::default(),
             };
             if !self.expect_indexed_operator_params(scope, parameters, true, arg_exprs, arg_tys) {
                 return None;

@@ -1206,6 +1206,7 @@ fn realize_expressions(
             Some(krusty::libraries::CompilerIntrinsic::EnumValueOf) => {
                 Some(krusty::ir::IrIntrinsic::EnumValueOf {
                     classifier: semantic_ret,
+                    inline_dependency: None,
                 })
             }
             Some(krusty::libraries::CompilerIntrinsic::EnumValues) => {
