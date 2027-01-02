@@ -548,8 +548,8 @@ mod streaming_signature_tests;
 mod super_calls;
 mod super_constructor_candidates;
 use lexical_receivers::{lexical_context_receiver, lexical_receiver_declaration};
-use super_calls::is_super_qualifier;
 pub use super_calls::ResolvedSuperCall;
+use super_calls::{is_super_qualifier, super_searched_supertypes};
 mod superclass_validation;
 mod suspend_call_forms;
 mod type_parameter_owners;
@@ -7654,8 +7654,6 @@ impl<'a> Checker<'a> {
                         );
                         return Ty::Error;
                     };
-                    let arg_tys = self.arg_tys(scope, args);
-                    let arg_kinds = self.call_arg_kinds(scope, args);
                     // A `super<T>` qualifier matches a supertype by its simple name.
                     let matches_qual = |internal: TypeName| {
                         super_ty
@@ -7667,6 +7665,12 @@ impl<'a> Checker<'a> {
                             self,
                             dispatch_receiver.ty,
                         );
+                    // The supertypes the qualifier accepts. The diagnostic must not match
+                    // `super<T>` by spelling a second time.
+                    let searched =
+                        super_searched_supertypes(&declared_supertypes, super_ty.as_deref());
+                    let (arg_kinds, arg_tys) =
+                        self.super_call_arguments(scope, call, &name, args, &searched, expected);
                     if let Some(internal) = dispatch_receiver.ty.obj_internal() {
                         let declared_is_interface = self.classifier_is_interface(internal);
                         let declared_super =
@@ -7851,13 +7855,6 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    // The supertypes `matches_qual` already accepted. The diagnostic must not match
-                    // `super<T>` by spelling a second time.
-                    let searched = declared_supertypes
-                        .iter()
-                        .copied()
-                        .filter(|ty| ty.obj_internal().is_none_or(matches_qual))
-                        .collect::<Vec<_>>();
                     self.report_failed_super_call(
                         scope,
                         CallArgs {

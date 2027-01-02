@@ -9,6 +9,21 @@ pub(super) fn is_super_qualifier(spelling: &str) -> bool {
     spelling == "super" || spelling.starts_with("super<") || spelling.starts_with("super@")
 }
 
+/// The declared supertypes a `super` or `super<T>` qualifier searches.
+pub(super) fn super_searched_supertypes(
+    declared_supertypes: &[Ty],
+    super_ty: Option<&str>,
+) -> Vec<Ty> {
+    declared_supertypes
+        .iter()
+        .copied()
+        .filter(|ty| {
+            ty.obj_internal()
+                .is_none_or(|internal| super_ty.is_none_or(|t| internal.qualifier_matches(t)))
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct ResolvedSuperCall {
     /// Exact dispatch receiver selected by `super` / `super@Label`. A labeled super may target an
@@ -541,6 +556,63 @@ impl Checker<'_> {
                 format!("unresolved super property '{name}'"),
             );
         }
+    }
+
+    /// The arguments of a `super` call as selection reads them, together with their types. A
+    /// lambda or callable reference has no type of its own: the inherited overloads shape it, as
+    /// they do for any member call.
+    pub(super) fn super_call_arguments(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        name: &str,
+        args: &[ExprId],
+        searched: &[Ty],
+        expected: Option<Ty>,
+    ) -> (Vec<CallArgKind>, Vec<Ty>) {
+        let arg_kinds = if !args.iter().any(|&arg| self.file.is_callable_syntax(arg)) {
+            self.call_arg_kinds(scope, args)
+        } else {
+            let mut members: Vec<FunctionInfo> = Vec::new();
+            let mut receiver = None;
+            for searched_ty in super_search_types(searched) {
+                for function in self.resolver().member_overloads(searched_ty, name) {
+                    if !members
+                        .iter()
+                        .any(|existing| same_overload(existing, &function))
+                    {
+                        receiver.get_or_insert(searched_ty);
+                        members.push(function);
+                    }
+                }
+            }
+            // `super` names an implementation, and only one the class may see.
+            let (_, mut members) = partition_super_visibility(self, members);
+            if members.iter().any(|function| !function.flags.is_abstract) {
+                members.retain(|function| !function.flags.is_abstract);
+            }
+            if members.is_empty() {
+                // Nothing shapes them: each is checked as written, so its own errors are reported.
+                self.arg_tys(scope, args);
+                self.call_arg_kinds(scope, args)
+            } else {
+                let type_args = self.resolved_explicit_type_args(scope, call);
+                self.provider_member_lambda_arg_kinds(
+                    scope,
+                    call,
+                    ProviderMemberFamily {
+                        result_constraint: CallResultConstraint::direct(expected),
+                        receiver,
+                        members,
+                    },
+                    name,
+                    args,
+                    &type_args,
+                )
+            }
+        };
+        let arg_tys = arg_kinds.iter().map(CallArgKind::ty).collect();
+        (arg_kinds, arg_tys)
     }
 
     /// The refusals every selected `super` member passes through before a target is recorded: a
