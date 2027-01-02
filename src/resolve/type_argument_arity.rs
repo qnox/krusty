@@ -118,13 +118,21 @@ impl Checker<'_> {
             }
             _ => None,
         };
+        let mut inner_chain_written = false;
         for (index, &(segment, ..)) in segments.iter().enumerate() {
             let Some((internal, declaration)) = classifier(self, index) else {
+                inner_chain_written = false;
                 continue;
             };
+            if declaration.outer_instance.is_none() {
+                inner_chain_written = false;
+            }
             let count = written(self, segment);
             let expected = declaration.own_type_parameter_count;
             if count == expected {
+                if count > 0 {
+                    inner_chain_written = true;
+                }
                 continue;
             }
             if count == 0 {
@@ -133,12 +141,19 @@ impl Checker<'_> {
                 let later_written = segments[index + 1..]
                     .iter()
                     .any(|&(later, ..)| written(self, later) > 0);
-                if !encloses_inner || !later_written {
+                let required_by_outer = declaration.outer_instance.is_some() && inner_chain_written;
+                if !(encloses_inner && later_written) && !required_by_outer {
                     continue;
                 }
             }
             let list = self.file.call_type_args.get(&segment.0);
-            let span = list.map_or(self.file.expr_spans[segment.0 as usize], |list| list.span);
+            let span = match (list, self.file.expr(segment)) {
+                (Some(list), _) => list.span,
+                (None, crate::ast::Expr::Member { name, .. }) => {
+                    self.file.member_name_span(segment, name)
+                }
+                (None, _) => self.file.expr_spans[segment.0 as usize],
+            };
             // The written name: a local class's identity does not carry it.
             let name = match self.file.expr(segment) {
                 crate::ast::Expr::Name(name) | crate::ast::Expr::Member { name, .. } => name,
