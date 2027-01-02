@@ -31,6 +31,16 @@ pub(super) struct CallTypes<'a> {
 }
 
 impl<'a> CallTypes<'a> {
+    /// Whether `id` is an expanded inline body whose result is declared as a type parameter: its
+    /// recorded representation stands, whatever its body computes.
+    pub(super) fn is_type_parameter_result(&self, id: u32) -> bool {
+        self.constructions.is_inline_result_boundary(id)
+            && self
+                .constructions
+                .inline_declared_type(id)
+                .is_some_and(|declared| declared.non_null().is_ty_param())
+    }
+
     /// Whether a value use of `id` always transfers control, so it never reaches the merge it is a
     /// branch of.
     pub(super) fn never_completes(&self, id: u32) -> bool {

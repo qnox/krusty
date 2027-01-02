@@ -1317,16 +1317,12 @@ pub(crate) fn lower_value_classes(
     let mut value_class_parameter_constructions = serialization_constructor_accessor_calls;
     let primary_constructor_selection =
         hidden_constructors::PrimaryConstructorSelection::record(ir);
-    let inline_boxed_vars = inline_body_slots::erased_type_parameter_boxes(ir, &under);
+    let inline_slots = inline_body_slots::prepare(ir, &under);
     let supertype_property_writes = value_boundaries::supertype_property_writes(ir, &under);
-    inline_body_slots::erase_side_table_slots(ir, &under);
     for (i, e) in ir.exprs.iter_mut().enumerate() {
         match e {
             IrExpr::Variable { ty, init, .. } => {
-                let erased = inline_boxed_vars
-                    .get(&(i as ExprId))
-                    .copied()
-                    .unwrap_or_else(|| erase(ty, &under));
+                let erased = inline_slots.erased_variable_ty(i as ExprId, ty, &under);
                 if is_ref(ty) && erased.is_jvm_scalar() {
                     if let Some(init) = init {
                         erased_variable_defaults.push((*init, erased));
@@ -2700,6 +2696,7 @@ pub(crate) fn lower_value_classes(
                 }
             }
             value_boundaries::record_receiver_boundary(&mut ops, &ir.exprs, &repr_ctx, id, &under);
+            inline_slots.record_frame_result_box(&mut ops, &repr_ctx, id);
             // A member call (`toString`/`equals`/`hashCode`/user method) on an UNBOXED value class
             // dispatches on the boxed object — box the receiver. (Getter calls were already rewritten to
             // identity property access in step 4, so only real instance-method calls remain here.)
@@ -3638,12 +3635,14 @@ fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
         // pre-realization result on that block. If the value-producing child already proves whether the
         // selected declaration returns a carrier or a box, that structural fact wins; the block's sparse
         // type stamp is only the fallback for an erased generic result whose child cannot identify `X`.
+        // An expanded inline body declared to return a type parameter is the exception: its stamp
+        // says the body's result is the box.
         if let IrExpr::Block {
             value: Some(value), ..
         } = &exprs[id as usize]
         {
             let structural = repr(context, *value);
-            if !matches!(structural, Repr::NotVc) {
+            if !matches!(structural, Repr::NotVc) && !types.is_type_parameter_result(id) {
                 return structural;
             }
         }
