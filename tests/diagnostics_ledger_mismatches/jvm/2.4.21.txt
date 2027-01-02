@@ -2560,7 +2560,6 @@ compiler/testData/diagnostics/tests/inference/pcla/issues/kt51148.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt51464.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt52838a.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt53422.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt53422b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt53740a.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt53740b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt54664.kt
@@ -3129,7 +3128,6 @@ compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/functionAndPropert
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/inlineClasses/declarationClash.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverload.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGet.kt
-compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGetAndProxy.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithAbstractGetOpenCharAt.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/charAtAndOverloadWithFinalGet.kt
 compiler/testData/diagnostics/tests/jvm/duplicateJvmSignature/javaInterop/inheritFromJavaCollectionSubclassWithContainsOverload.kt

@@ -31,6 +31,11 @@ impl Checker<'_> {
         self.check_data_class_copy_usage(self.call_callee_name_span(call), &selected.member);
         self.reject_spread_on_signature_polymorphic_call(args, &selected.member);
         self.check_member_call_inline_access(call, selected);
+        self.note_private_inline_call(
+            call,
+            selected.member.stable_declaration,
+            &selected.member.params,
+        );
         true
     }
 
