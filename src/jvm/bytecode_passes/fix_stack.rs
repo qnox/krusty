@@ -257,6 +257,16 @@ impl SavedStack {
 /// A change to the body, made once the analysis that decided it is no longer read.
 type DeferredAction = Box<dyn FnOnce(&mut EditableMethod)>;
 
+/// The nodes FixStack inserted around one inline call: the stores that save the operands before
+/// the call opens, and the loads (with the result's store and load) that restore them after it.
+#[derive(Default)]
+pub(super) struct InlineSpill {
+    pub(super) stores: Vec<NodeId>,
+    pub(super) restores: Vec<NodeId>,
+}
+
+type InlineSpills = std::rc::Rc<std::cell::RefCell<std::collections::HashMap<NodeId, InlineSpill>>>;
+
 /// `FixStackMethodTransformer.transform`, for the inline-call markers.
 pub(crate) fn fix_stack(method: &mut EditableMethod, owner: &str) -> Result<(), FixStackError> {
     let existing: std::collections::HashSet<NodeId> = method.insns.ids().into_iter().collect();
@@ -268,14 +278,15 @@ pub(crate) fn fix_stack(method: &mut EditableMethod, owner: &str) -> Result<(), 
         let mut trial = EditableMethod::new(method.snapshot());
         normalize_inline_stacks(&mut trial, owner, 0, &mut inner_high)?;
     }
-    normalize_inline_stacks(method, owner, inner_high, &mut 0)?;
+    let spills = normalize_inline_stacks(method, owner, inner_high, &mut 0)?;
+    let spills: Vec<InlineSpill> = spills.into_values().collect();
     let saved: std::collections::HashSet<NodeId> = method
         .insns
         .ids()
         .into_iter()
         .filter(|id| !existing.contains(id))
         .collect();
-    super::spliced_locals::sort_after_fix_stack(method, &saved);
+    super::spliced_locals::sort_after_fix_stack(method, &saved, &spills);
     Ok(())
 }
 
@@ -284,7 +295,8 @@ fn normalize_inline_stacks(
     owner: &str,
     top_floor: u16,
     inner_high: &mut u16,
-) -> Result<(), FixStackError> {
+) -> Result<std::collections::HashMap<NodeId, InlineSpill>, FixStackError> {
+    let spills = InlineSpills::default();
     let ids = method.insns.ids();
     // FixStackContext: pair each closing inline marker with its opening one, and check for try-stack
     // markers.
@@ -310,7 +322,7 @@ fn normalize_inline_stacks(
         }
     }
     if pairs.is_empty() && open.is_empty() && !has_try_markers {
-        return Ok(());
+        return Ok(Default::default());
     }
     if !open.is_empty() {
         // Inconsistent markers are dropped rather than acted on, as kotlinc does.
@@ -323,7 +335,7 @@ fn normalize_inline_stacks(
                 method.insns.remove(id);
             }
         }
-        return Ok(());
+        return Ok(Default::default());
     }
     let snapshot = method.snapshot();
     let mut opening = vec![None; snapshot.nodes.len()];
@@ -456,9 +468,11 @@ fn normalize_inline_stacks(
             }
             method.method.max_locals = method.method.max_locals.max(saved.first_unused_local());
             live.push((id, saved.clone()));
+            let spills = spills.clone();
             actions.push(Box::new(move |method| {
                 if live_marker {
-                    method.insns.insert_before(id, stores(&saved));
+                    let inserted = method.insns.insert_before(id, stores(&saved));
+                    spills.borrow_mut().entry(id).or_default().stores = inserted;
                 }
                 method.insns.remove(id);
             }));
@@ -493,6 +507,8 @@ fn normalize_inline_stacks(
                             .method
                             .max_locals
                             .max(result_local + result.size() as u16);
+                        let opening = *before;
+                        let spills = spills.clone();
                         actions.push(Box::new(move |method| {
                             let mut nodes = vec![Node::Insn(Insn::Var {
                                 op: result.store(),
@@ -503,14 +519,20 @@ fn normalize_inline_stacks(
                                 op: result.load(),
                                 slot: result_local,
                             }));
-                            method.insns.insert_before(id, nodes);
+                            let inserted = method.insns.insert_before(id, nodes);
+                            spills.borrow_mut().entry(opening).or_default().restores = inserted;
                             method.insns.remove(id);
                         }));
                     }
-                    [] => actions.push(Box::new(move |method| {
-                        method.insns.insert_before(id, loads(&saved));
-                        method.insns.remove(id);
-                    })),
+                    [] => {
+                        let opening = *before;
+                        let spills = spills.clone();
+                        actions.push(Box::new(move |method| {
+                            let inserted = method.insns.insert_before(id, loads(&saved));
+                            spills.borrow_mut().entry(opening).or_default().restores = inserted;
+                            method.insns.remove(id);
+                        }));
+                    }
                     _ => return Err(FixStackError::ResultShape(index)),
                 },
                 _ => actions.push(Box::new(move |method| method.insns.remove(id))),
@@ -588,7 +610,7 @@ fn normalize_inline_stacks(
     for action in actions {
         action(method);
     }
-    Ok(())
+    Ok(spills.take())
 }
 
 fn stores(saved: &SavedStack) -> Vec<Node> {
