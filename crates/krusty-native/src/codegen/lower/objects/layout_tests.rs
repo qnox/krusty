@@ -12,6 +12,7 @@ fn descriptor_offsets_match_the_c_declaration() {
         ("collection_size", ktype::COLLECTION_SIZE as usize),
         ("itable", ktype::ITABLE as usize),
         ("map_members", ktype::MAP_MEMBERS as usize),
+        ("entry_members", ktype::ENTRY_MEMBERS as usize),
         ("nominal", ktype::NOMINAL as usize),
     ];
     for (field, offset) in pinned {

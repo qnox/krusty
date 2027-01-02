@@ -474,6 +474,155 @@ class Holder {
         member()
     }
 }
+
+@RestrictsSuspension
+class Ops {
+    suspend operator fun invoke() {}
+    suspend operator fun plus(x: Int): Ops = this
+    suspend operator fun unaryMinus(): Ops = this
+    suspend operator fun not(): Ops = this
+    suspend operator fun get(x: Int): Int = x
+    suspend operator fun contains(x: Int): Boolean = true
+    suspend operator fun compareTo(x: Int): Int = 0
+    suspend operator fun rangeTo(x: Int): IntRange = 0..x
+    suspend operator fun inc(): Ops = this
+}
+
+suspend fun Ops.ownOperators() {
+    this()
+    val a = this + 1
+    val b = -this
+    val c = !this
+    val d = this[1]
+    val e = 1 in this
+    val f = this < 1
+    val g = this..2
+}
+
+suspend fun Ops.foreignOperators(o: Ops) {
+    o()
+    val a = o + 1
+    val b = -o
+    val c = !o
+    val d = o[1]
+    val e = 1 in o
+    val f = o < 1
+    val g = o..2
+    var h = o
+    val i = h++
+}
+
+// The statement forms of the operators, which have no expression of their own.
+@RestrictsSuspension
+class Steps {
+    suspend operator fun set(x: Int, v: Int) {}
+    suspend operator fun get(x: Int): Int = x
+    suspend operator fun timesAssign(x: Int) {}
+    suspend operator fun plus(x: Int): Steps = this
+    suspend operator fun inc(): Steps = this
+    suspend operator fun dec(): Steps = this
+    suspend operator fun iterator(): Walk = Walk()
+}
+
+class Walk {
+    operator fun hasNext(): Boolean = false
+    operator fun next(): Int = 0
+}
+
+@RestrictsSuspension
+class Quiet {
+    operator fun iterator(): Loud = Loud()
+}
+
+class Loud {
+    suspend operator fun hasNext(): Boolean = false
+    suspend operator fun next(): Int = 0
+}
+
+suspend fun Steps.ownStatements() {
+    this[1] = 2
+    this *= 2
+    this[1] += 3
+    this[1]++
+    val v = this[1]++
+    var h = this
+    h++
+    for (i in this) {}
+}
+
+suspend fun Steps.foreignStatements(o: Steps, q: Quiet) {
+    o[1] = 2
+    o *= 2
+    o[1] += 3
+    o[1]++
+    for (i in o) {}
+    var h = o
+    h++
+    ++h
+    h--
+    --h
+    h += 1
+    for (i in q) {}
+}
+
+// Membership and loops over a range make two calls or report at the range operator.
+@RestrictsSuspension
+class Spans {
+    suspend operator fun rangeTo(x: Int): Members = Members()
+    suspend operator fun rangeUntil(x: Int): Members = Members()
+}
+
+@RestrictsSuspension
+class Unsuspended {
+    operator fun rangeTo(x: Int): Members = Members()
+}
+
+class Members {
+    suspend operator fun contains(x: Int): Boolean = true
+}
+
+@RestrictsSuspension
+class Ranges {
+    suspend operator fun rangeTo(x: Int): IntRange = 0..x
+    operator fun rangeUntil(x: Int): Lazy = Lazy()
+}
+
+class Lazy {
+    suspend operator fun iterator(): Iterator<Int> = TODO()
+}
+
+suspend fun Spans.own() {
+    val a = 1 in this..2
+    val b = 1 !in this..<2
+}
+
+suspend fun Spans.foreign(o: Spans) {
+    val a = 1 in o..2
+    val b = 1 !in o..<2
+}
+
+suspend fun Unsuspended.ownQ() {
+    val a = 1 in this..2
+}
+
+suspend fun unrestrictedRange(q: Unsuspended) {
+    val a = 1 in q..2
+}
+
+suspend fun Ranges.loops(r: Ranges) {
+    for (i in r..2) {}
+    for (i in this..2) {}
+    for (i in r..<2) {}
+    for (i in this..<2) {}
+}
+
+suspend fun Ranges.tests(r: Ranges) {
+    val a = 1 in r..2
+    when (1) {
+        in r..2 -> {}
+        else -> {}
+    }
+}
 "#;
     let stdlib = common::stdlib_jar();
     let result =
@@ -482,5 +631,5 @@ class Holder {
     krusty_errors.extend(errors(&result.krusty_stdout));
     let kotlinc_errors = errors(&result.reference_stderr);
     assert_eq!(krusty_errors, kotlinc_errors);
-    assert_eq!(krusty_errors.len(), 17);
+    assert_eq!(krusty_errors.len(), 58);
 }

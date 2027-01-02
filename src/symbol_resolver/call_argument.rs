@@ -167,6 +167,31 @@ impl CallArgKind {
         }
     }
 
+    /// [`Self::function_type`], or a function type a plain value implements, the one taking
+    /// `arity` parameters when it implements several. A checked body states that type on the
+    /// argument ([`Self::FunctionValue`]); a signature being inferred passes the value as typed.
+    pub(super) fn implemented_function_type(
+        &self,
+        source: &dyn SymbolSource,
+        arity: usize,
+    ) -> Option<Ty> {
+        self.function_type().or_else(|| {
+            let Self::Typed(ty) = self else {
+                return None;
+            };
+            let functions = super::value_callable_signatures(
+                &|ty| super::classifier_callable_signatures(source, ty),
+                &|_| Vec::new(),
+                ty.non_null(),
+            );
+            functions
+                .iter()
+                .find(|function| function.fun_arity().map(usize::from) == Some(arity))
+                .or_else(|| functions.first())
+                .map(|&function| ty.rewrap_nullability(function))
+        })
+    }
+
     pub(super) fn allows_sam_unit_coercion(&self) -> bool {
         matches!(
             self,
@@ -263,7 +288,7 @@ impl CallArgKind {
             if already {
                 return (parameter, nominal);
             }
-            if let Some(function) = self.function_type() {
+            if let Some(function) = self.implemented_function_type(source, sam.params.len()) {
                 return (sam.function_shape(), function);
             }
             return (parameter, self.type_for(parameter));
@@ -306,6 +331,19 @@ impl CallArgKind {
 
     pub(crate) fn is_spread(&self) -> bool {
         matches!(self, Self::Spread(_))
+    }
+
+    /// Narrow a whole candidate family for a call with these arguments. `*array` can only be
+    /// applied in a vararg position, so beside a `vararg` declaration a spread call admits no
+    /// other. A family without one is kept whole, for the caller to report the spread.
+    pub(crate) fn retain_spread_candidates<T>(
+        args: &[Self],
+        candidates: &mut Vec<T>,
+        vararg: impl Fn(&T) -> bool,
+    ) {
+        if args.iter().any(Self::is_spread) && candidates.iter().any(&vararg) {
+            candidates.retain(vararg);
+        }
     }
 
     pub(crate) fn is_lambda_literal(&self) -> bool {
@@ -526,19 +564,50 @@ pub(crate) fn nested_result_is_input_constrained(
         .any(|formal| formal_is_input_constrained(generic_sig, formal))
 }
 
-/// Whether a nested call's own receiver or value parameters mention `formal`, so the call's
-/// arguments can bind it. A result formal they do not mention reads as its declared bound in the
-/// provisional result: that is a placeholder, not evidence.
 fn formal_is_input_constrained(
     generic_sig: &GenericSig,
     formal: &crate::types::TyParamName,
 ) -> bool {
-    generic_sig.receiver.is_some_and(|receiver| {
-        crate::types::ty_mentions_param(receiver, std::slice::from_ref(formal))
-    }) || generic_sig
-        .params
+    reached_through_bounds(generic_sig, formal, |reached| {
+        let mentions = |ty: Ty| crate::types::ty_mentions_param(ty, std::slice::from_ref(reached));
+        generic_sig.receiver.is_some_and(mentions)
+            || generic_sig.params.iter().copied().any(mentions)
+    })
+}
+
+/// Whether the inputs reach `formal`: one of them names it, which `directly` answers, or it is
+/// named by a declared bound of a formal they reach. `R` of `<T : (A) -> R, R, A> (T, A)` is read
+/// from the function `T` is bound to.
+pub(crate) fn reached_through_bounds(
+    generic_sig: &GenericSig,
+    formal: &crate::types::TyParamName,
+    directly: impl Fn(&crate::types::TyParamName) -> bool,
+) -> bool {
+    let mut reached = generic_sig
+        .formals
         .iter()
-        .any(|parameter| crate::types::ty_mentions_param(*parameter, std::slice::from_ref(formal)))
+        .map(&directly)
+        .collect::<Vec<_>>();
+    let mut pending = (0..reached.len())
+        .filter(|&index| reached[index])
+        .collect::<Vec<_>>();
+    while let Some(index) = pending.pop() {
+        for &bound in generic_sig.formal_bounds.get(index).into_iter().flatten() {
+            for (other, declared) in generic_sig.formals.iter().enumerate() {
+                if !reached[other]
+                    && crate::types::ty_mentions_param(bound, std::slice::from_ref(declared))
+                {
+                    reached[other] = true;
+                    pending.push(other);
+                }
+            }
+        }
+    }
+    generic_sig
+        .formals
+        .iter()
+        .zip(reached)
+        .any(|(declared, reached)| reached && declared == formal)
 }
 
 /// A nested call's expectation-free result type, and whether it still mentions an open formal.

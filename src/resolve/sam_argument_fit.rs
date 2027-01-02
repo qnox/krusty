@@ -137,7 +137,7 @@ impl Checker<'_> {
                     signature.ret,
                     allows_unit_coercion,
                 )
-                && self.written_lambda_parameters_fit(argument, signature, sam_function))
+                && self.written_lambda_parameters_fit(scope, argument, signature, sam_function))
     }
 
     /// Whether `argument` is a callable reference that fits the `Unit`-returning SAM method of
@@ -178,11 +178,12 @@ impl Checker<'_> {
     /// The comparison is `sam_parameters_admit`, which classpath candidate selection shares.
     fn written_lambda_parameters_fit(
         &self,
+        scope: &CheckerScope<'_>,
         argument: ExprId,
         lambda: &crate::types::FnSig,
         sam_function: Ty,
     ) -> bool {
-        self.written_lambda_parameter_mismatch(argument, lambda, sam_function)
+        self.written_lambda_parameter_mismatch(scope, argument, lambda, sam_function)
             .is_none()
     }
 
@@ -190,6 +191,7 @@ impl Checker<'_> {
     /// do not take the SAM method's parameters.
     pub(super) fn written_lambda_parameter_mismatch(
         &self,
+        scope: &CheckerScope<'_>,
         argument: ExprId,
         lambda: &crate::types::FnSig,
         sam_function: Ty,
@@ -203,10 +205,16 @@ impl Checker<'_> {
             return None;
         };
         if !written
-            || crate::symbol_resolver::sam_parameters_admit(
+            || crate::symbol_resolver::sam_parameters_admit_where_open(
                 &self.fed_source(),
                 &sam.params,
                 &lambda.params,
+                // A type parameter of the enclosing declaration is a rigid type, not a variable
+                // inference fixes later.
+                |parameter| {
+                    parameter.mentions_ty_param()
+                        && !Self::type_is_lexically_fixed(scope, parameter)
+                },
             )
         {
             return None;
@@ -222,6 +230,7 @@ impl Checker<'_> {
     /// without a second message and without comparing the lambda to the interface type.
     pub(super) fn report_written_lambda_parameter_mismatch(
         &mut self,
+        scope: &CheckerScope<'_>,
         argument: ExprId,
         sam_function: Ty,
     ) -> bool {
@@ -241,7 +250,8 @@ impl Checker<'_> {
         let TyKind::Fun(lambda) = self.expr_types[argument.0 as usize].non_null().kind() else {
             return false;
         };
-        let Some(actual) = self.written_lambda_parameter_mismatch(argument, lambda, sam_function)
+        let Some(actual) =
+            self.written_lambda_parameter_mismatch(scope, argument, lambda, sam_function)
         else {
             return false;
         };

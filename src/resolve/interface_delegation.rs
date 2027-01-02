@@ -460,7 +460,7 @@ pub(super) fn function_call(
         let target = ResolvedDelegatedCallTarget::Module {
             target: ResolvedDelegatedModuleTarget::Function(callable.id),
             owner: function.callable.owner,
-            name: function.callable.name.clone().into_boxed_str(),
+            name: function.callable.name.as_str().into(),
             parameters: declared_parameters.into_boxed_slice(),
             result: signature.result,
             interface: function.callable.owner_is_interface,
@@ -596,7 +596,10 @@ pub(super) fn delegated_function_declaration(
         target,
         owner: function.callable.owner,
         semantic_role: function.callable.semantic_role,
-        collection_barrier: function.callable.collection_barrier,
+        collection_barrier: function
+            .callable
+            .collection_barrier
+            .filter(|barrier| !barrier.inherited),
         parameter_identities,
         context_count: function.context_count,
         parameters: resolved_types(parameters.iter().copied())?,
@@ -1152,8 +1155,10 @@ fn delegation_members(
     let mut members = Vec::new();
     let mut error_signature_declarations = Vec::new();
     for name in hierarchy_names(source, interface)? {
-        let delegated = crate::symbol_resolver::members_in_hierarchy(source, interface, &name);
-        let own_callables = crate::symbol_resolver::members_in_hierarchy(source, own, &name);
+        let delegated =
+            crate::symbol_resolver::member_declarations_in_hierarchy(source, interface, &name);
+        let own_callables =
+            crate::symbol_resolver::member_declarations_in_hierarchy(source, own, &name);
         let own_functions = own_callables
             .functions()
             .iter()
@@ -1307,12 +1312,13 @@ fn delegation_members(
             }
             members.push(ResolvedDelegatedMember::Function(
                 ResolvedDelegatedFunction {
-                    name: function.callable.name.clone().into_boxed_str(),
+                    name: function.callable.name.as_str().into(),
                     parameter_identities,
                     type_parameters,
                     overridden: overridden.into_boxed_slice(),
                     parameter_enhancements: parameter_enhancements.into_boxed_slice(),
                     call,
+                    hidden: representative.flags.deprecated_hidden,
                 },
             ));
         }

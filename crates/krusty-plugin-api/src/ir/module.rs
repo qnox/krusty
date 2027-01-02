@@ -103,7 +103,28 @@ pub struct AnnotationIr {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnnotationArgumentIr {
     pub name: String,
-    pub value: ExpressionIr,
+    pub value: AnnotationValueIr,
+}
+
+/// An annotation argument, or an element of an array one, with the offsets of its expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationValueIr {
+    pub span: Span,
+    pub kind: AnnotationValueKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnnotationValueKind {
+    Constant(Constant),
+    /// A class literal, `T::class`, with the class type it names.
+    Class(TypeIdentity),
+    EnumEntry {
+        class: ClassName,
+        entry: String,
+    },
+    Annotation(AnnotationIr),
+    /// An array or vararg argument. The annotation's parameter says the element type.
+    Array(Vec<AnnotationValueIr>),
 }
 
 /// A primary constructor: it calls `Any`'s and runs the class's initializers.
@@ -148,11 +169,14 @@ pub struct FunctionIr {
     pub modality: Modality,
     pub is_operator: bool,
     pub is_infix: bool,
+    /// For a function a plugin's FIR generator declared: the token the host named its declaration
+    /// key by, which IR extensions find the function with. The host reads it back unchanged.
+    pub generated_by: Option<String>,
     pub parameters: Vec<ParameterIr>,
     pub return_type: TypeIdentity,
     /// In source order.
     pub annotations: Vec<AnnotationIr>,
-    /// `None` for an abstract function.
+    /// `None` for an abstract function, and for a generated one an IR extension has yet to fill.
     pub body: Option<BodyIr>,
 }
 
@@ -164,6 +188,9 @@ pub struct ParameterIr {
     pub ty: TypeIdentity,
     /// In source order.
     pub annotations: Vec<AnnotationIr>,
+    /// The expression a call that omits the argument evaluates. It reads the parameters before this
+    /// one by the [`ValueId`]s the body does.
+    pub default: Option<ExpressionIr>,
 }
 
 /// A block body: what kotlinc builds for an expression body too, its expression returned.
@@ -326,6 +353,10 @@ pub enum Constant {
     DoubleBits(u64),
     /// UTF-16 code unit, preserving lone surrogates.
     Char(u16),
+    UByte(u8),
+    UShort(u16),
+    UInt(u32),
+    ULong(u64),
     String(String),
     Null(TypeIdentity),
 }
@@ -351,6 +382,10 @@ pub enum CallOrigin {
     In,
     /// The `contains` call `x !in c` selected, and the `not` over it.
     NotIn,
+    /// The `rangeTo` call `a..b` selected.
+    Range,
+    /// The `rangeUntil` call `a..<b` selected.
+    RangeUntil,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
