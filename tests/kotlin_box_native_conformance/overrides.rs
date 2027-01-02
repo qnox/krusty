@@ -37,3 +37,12 @@ fn native_official_dependency_local_class_extends_a_library_class_runs() {
         "LocalClassExtendsDependencyClass",
     );
 }
+
+/// A program class calls the implementation of an open library class's method through `super`.
+#[test]
+fn native_official_dependency_super_call_enters_the_library_class_method() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/SuperCallToLibraryClassMethod.kt"),
+        "SuperCallToLibraryClassMethod",
+    );
+}

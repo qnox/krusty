@@ -1429,6 +1429,10 @@ impl JvmLibraries {
                             vararg: m.is_vararg(),
                             java_semantics: uses_java_type_semantics,
                             java_declaration: !has_kotlin_metadata && m.name != "<init>",
+                            jvm_default: !has_kotlin_metadata
+                                && ci.is_interface()
+                                && !m.is_abstract()
+                                && !m.is_static(),
                         },
                     );
                 }
@@ -2720,7 +2724,7 @@ impl JvmLibraries {
                     field.descriptor.clone(),
                 );
                 getter.physical_name = getter_physical_name.map(Into::into);
-                self.mark_instance_field_read(&mut getter, field, &ci);
+                self.mark_instance_field_read(&mut getter, field, field_ty, &ci);
                 getter.external_identity = Some(self.cp.intern_external_callable(
                     &getter,
                     super::classpath::ExternalCallableKind::InstanceFieldRead,

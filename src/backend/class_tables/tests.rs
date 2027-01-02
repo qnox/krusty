@@ -552,3 +552,82 @@ fn a_private_member_a_plugin_adds_to_a_planned_class_is_called_directly() {
         Err("a member its declaration does not plan (`Box.own`)".into())
     );
 }
+
+#[test]
+fn a_laid_out_override_carried_differently_preserves_the_inherited_slot_with_a_declared_bridge() {
+    use super::module_slots::PlanKey;
+    use crate::fir::{ExternalCallableId, ResolvedFunctionOverrideTarget};
+
+    let mut ir = IrFile::default();
+    let custom = class(&mut ir, "Custom", "Base", 1);
+    let owner = ir.classes[custom as usize].fq_name_id();
+    let next = add_method(
+        &mut ir,
+        custom,
+        function("next", "Custom", vec![], Ty::Nothing, false),
+    );
+    let base_next = ExternalCallableId::from_raw(77);
+    ir.function_overrides
+        .entry(owner)
+        .or_default()
+        .push(crate::ir::IrFunctionOverride {
+            implementation: ResolvedFunctionOverrideTarget::Module(
+                crate::fir::CallableId::from_raw(1077),
+            ),
+            implementation_function: Some(next),
+            implementation_owner: owner,
+            overridden: ResolvedFunctionOverrideTarget::External(base_next),
+            overridden_owner: crate::types::type_name("Base"),
+            overridden_semantic_role: None,
+            collection_barrier: None,
+            overridden_is_interface: false,
+            name: "next".to_string(),
+            declared_parameters: Vec::new(),
+            declared_result: Ty::Int,
+            applied_parameters: Vec::new(),
+            applied_result: Ty::Int,
+            implementation_parameters: Vec::new(),
+            implementation_parameter_identities: Vec::new(),
+            overridden_parameter_identities: Vec::new(),
+            implementation_result: Ty::Nothing,
+            suspend: false,
+            has_kotlin_superclass_override: false,
+            depth: 1,
+        });
+    let mut members = crate::fx_hash::HashMap::default();
+    members.insert(PlanKey::DependencyCallable(base_next), ANY_SLOTS);
+    let base = LaidOutSuperclass {
+        slots: ANY_SLOTS + 1,
+        members,
+        ..Default::default()
+    };
+    let tables = build_numbered(
+        &IntsAndReferences,
+        &ir,
+        &super::module_slots::ModuleSlotPlan::empty(),
+        None,
+        &mut Default::default(),
+        &|name| (name == crate::types::type_name("Base")).then(|| base.clone()),
+    )
+    .expect("laid-out override with different carrier builds a DeclaredBridge");
+    let table = tables.table(custom);
+    assert_eq!(
+        table.vtable,
+        vec![
+            Slot::Inherited { slot: 0 },
+            Slot::Inherited { slot: 1 },
+            Slot::Inherited { slot: 2 },
+            Slot::DeclaredBridge {
+                parameters: Box::new([]),
+                result: Ty::Int,
+                target_slot: Some(ANY_SLOTS + 1),
+                target: next,
+            },
+            Slot::Function(next),
+        ]
+    );
+    assert_eq!(
+        tables.slot(custom, &SlotKey::Function(next)),
+        Some(ANY_SLOTS + 1)
+    );
+}

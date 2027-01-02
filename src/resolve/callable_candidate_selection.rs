@@ -267,6 +267,12 @@ impl Checker<'_> {
                     actual,
                     &mut bindings,
                 );
+                crate::symbol_resolver::fix_receiver_identity_arguments(
+                    &source,
+                    declared,
+                    actual,
+                    &mut bindings,
+                );
             }
             let mut receiver_bindings = bindings.clone();
             bind_context_argument_types(
