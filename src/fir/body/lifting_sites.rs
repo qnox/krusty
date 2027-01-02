@@ -7,6 +7,8 @@
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FirLiftingSite {
     pub owner: Box<str>,
+    /// See [`crate::ast::LiftingSite::owner_is_local`].
+    pub owner_is_local: bool,
     pub container: Box<str>,
     pub path: Box<[FirLiftingStep]>,
     pub lifted: bool,
@@ -28,6 +30,7 @@ impl FirLiftingSite {
     pub fn from_source(site: &crate::ast::LiftingSite, lifted: bool) -> Self {
         Self {
             owner: site.owner.as_str().into(),
+            owner_is_local: site.owner_is_local,
             container: site.container.as_str().into(),
             path: site
                 .path
@@ -73,13 +76,32 @@ impl super::FirBody {
     }
 
     pub fn add_bodiless_lifting_site(&mut self, site: FirLiftingSite) {
-        self.bodiless_lifting_sites.push(site);
+        self.bodiless_lifting_sites.push((None, site));
+    }
+
+    /// Record the place the `::` reference `expression` holds, should a target inline it.
+    pub(crate) fn add_reference_lifting_site(
+        &mut self,
+        expression: super::FirExprId,
+        site: FirLiftingSite,
+    ) {
+        self.bodiless_lifting_sites.push((Some(expression), site));
+    }
+
+    pub(crate) fn reference_lifting_site(
+        &self,
+        expression: super::FirExprId,
+    ) -> Option<&FirLiftingSite> {
+        self.bodiless_lifting_sites
+            .iter()
+            .find(|(reference, _)| *reference == Some(expression))
+            .map(|(_, site)| site)
     }
 
     /// Every lifting site this body and the callables nested in it declare, its own included.
     pub fn collect_lifting_sites<'a>(&'a self, out: &mut Vec<&'a FirLiftingSite>) {
         out.extend(self.lifting_site.iter());
-        out.extend(self.bodiless_lifting_sites.iter());
+        out.extend(self.bodiless_lifting_sites.iter().map(|(_, site)| site));
         for statement in &self.statements {
             if let super::FirStatementKind::LocalFunction { body, .. } = &statement.kind {
                 body.collect_lifting_sites(out);

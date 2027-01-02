@@ -313,6 +313,7 @@ impl BodyLowering<'_> {
         let bound_receiver = captured_receiver.map(|slot| captures.remove(slot as usize));
         Ok(self.ir.add_expr(IrExpr::CallableReference(Box::new(
             crate::ir::IrCallableReference {
+                lifting: None,
                 target: crate::ir::IrCallableReferenceTarget::External {
                     declaration,
                     receiver: receiver.map(crate::fir::ResolvedTy::get),

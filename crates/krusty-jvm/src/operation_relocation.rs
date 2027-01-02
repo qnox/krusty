@@ -38,6 +38,23 @@ pub(super) fn clone_below_representation_wrapper(ir: &mut IrFile, source: ExprId
     if let Some(line) = ir.whens.source_lines.remove(&source) {
         ir.whens.source_lines.insert(target, line);
     }
+    // What lowering recorded about how this `when` was built (an elvis, a safe cast, a subject
+    // temporary) belongs to the relocated node as well.
+    if let Some(line) = ir.whens.elvises.remove(&source) {
+        ir.whens.elvises.insert(target, line);
+    }
+    if let Some(guard) = ir.whens.safe_casts.remove(&source) {
+        ir.whens.safe_casts.insert(target, guard);
+    }
+    for facts in [
+        &mut ir.whens.elvis_chain_links,
+        &mut ir.whens.temporary_subjects,
+        &mut ir.whens.unit_value_wrappers,
+    ] {
+        if facts.remove(&source) {
+            facts.insert(target);
+        }
+    }
     // The written cast is the relocated node; the wrapper only converts its result.
     if ir.written_casts.remove(&source) {
         ir.written_casts.insert(target);

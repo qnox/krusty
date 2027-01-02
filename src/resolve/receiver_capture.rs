@@ -41,27 +41,22 @@ struct Made {
     next: u32,
     declarations: HashMap<u32, super::lexical_bindings::LexicalValueDeclaration>,
     ids: HashMap<(CaptureSite, TypeName, usize, Ty), CaptureId>,
+    /// The argument calls whose results kept their captures.
+    kept_results: HashSet<ExprId>,
 }
 
 impl ReceiverCaptures {
-    /// Record the declaration the lexical value with flow identity `flow` was written by.
-    pub(super) fn note_declaration(
-        &self,
-        flow: u32,
-        declaration: super::lexical_bindings::LexicalValueDeclaration,
-    ) {
-        self.0.borrow_mut().declarations.insert(flow, declaration);
-    }
-
-    /// Whether `expression` is written as a value argument of a call in `file`.
-    pub(super) fn is_argument(&self, file: &File, expression: ExprId) -> bool {
+    /// Whether `expression` is written as a value argument of a call.
+    fn is_call_argument(&self, file: &File, expression: ExprId) -> bool {
         self.1
             .get_or_init(|| {
                 file.expr_arena
                     .iter()
-                    .filter_map(|expression| match expression {
-                        Expr::Call { args, .. } => Some(args),
-                        Expr::SafeCall { args, .. } => args.as_ref(),
+                    .filter_map(|node| match node {
+                        Expr::Call { args, .. }
+                        | Expr::SafeCall {
+                            args: Some(args), ..
+                        } => Some(args),
                         _ => None,
                     })
                     .flatten()
@@ -69,6 +64,39 @@ impl ReceiverCaptures {
                     .collect()
             })
             .contains(&expression)
+    }
+
+    /// Keep the capture of `call`'s result when it is written as an argument, and say whether
+    /// it was.
+    pub(super) fn keep_as_argument(&self, file: &File, call: ExprId) -> bool {
+        let argument = self.is_call_argument(file, call);
+        if argument {
+            self.0.borrow_mut().kept_results.insert(call);
+        }
+        argument
+    }
+
+    /// Whether an argument of `call` kept its captured result.
+    pub(super) fn kept_an_argument(&self, file: &File, call: ExprId) -> bool {
+        let (Expr::Call { args, .. }
+        | Expr::SafeCall {
+            args: Some(args), ..
+        }) = file.expr(call)
+        else {
+            return false;
+        };
+        let made = self.0.borrow();
+        args.iter()
+            .any(|argument| made.kept_results.contains(argument))
+    }
+
+    /// Record the declaration the lexical value with flow identity `flow` was written by.
+    pub(super) fn note_declaration(
+        &self,
+        flow: u32,
+        declaration: super::lexical_bindings::LexicalValueDeclaration,
+    ) {
+        self.0.borrow_mut().declarations.insert(flow, declaration);
     }
 
     fn declaration(&self, flow: u32) -> Option<super::lexical_bindings::LexicalValueDeclaration> {
@@ -121,6 +149,14 @@ impl Checker<'_> {
             _ => CaptureSite::Expression(receiver),
         };
         self.capture_projected_arguments(&site, ty)
+    }
+
+    /// Whether a value of `root` proven `earlier` is a `proof` already. Its projected arguments
+    /// are captured first, as for any subtype check of a value: a contravariant classifier's
+    /// `Sink<*>` is no `Sink<E>`.
+    pub(super) fn proof_covers(&self, root: PathRoot, earlier: Ty, proof: Ty) -> bool {
+        let earlier = self.capture_projected_arguments(&CaptureSite::Stable(root), earlier);
+        crate::assignable::is_assignable(&crate::assignable::TyCtx::new(), self, earlier, proof)
     }
 
     /// Capture every implicit receiver's projected arguments; see [`Self::capture_implicit_receiver`].

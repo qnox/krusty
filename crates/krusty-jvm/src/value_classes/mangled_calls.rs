@@ -4,6 +4,7 @@ use krusty::fx_hash::{HashMap, HashSet};
 
 use super::{erase_descriptor, ir_method_desc, Under};
 use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrLocalPropertyLayout};
+use krusty::jvm::physical_type::method_return_operand_ty;
 use krusty::types::Ty;
 
 /// The recorded JVM facts of one renamed declaration: its source name, and its exact descriptor
@@ -44,6 +45,7 @@ pub(super) fn rename(
     // parameters: a value class there is taken unboxed, and a reference supertype of one boxes it,
     // even where that supertype is also the value class's own underlying type.
     let mut declared_parameters = Vec::new();
+    let mut result_slots = Vec::new();
     for (index, e) in ir.exprs.iter_mut().enumerate() {
         if let IrExpr::Call { callee, .. } = e {
             let selected = match &**callee {
@@ -81,9 +83,20 @@ pub(super) fn rename(
                         } else {
                             *call_descriptor = erase_descriptor(call_descriptor, under);
                         }
+                        let slot = method_return_operand_ty(call_descriptor);
+                        result_slots.push((index as ExprId, slot));
                     }
                     _ => unreachable!("selected mangled calls are virtual or special"),
                 }
+            }
+        }
+    }
+    // A slot recorded for the call was read from the descriptor it had before the rename.
+    for (call, slot) in result_slots {
+        if ir.physical_type(call).is_some() {
+            match slot.filter(|slot| slot.is_reference()) {
+                Some(slot) => ir.set_physical_type(call, slot),
+                None => drop(ir.take_physical_type(call)),
             }
         }
     }
