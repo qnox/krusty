@@ -113,7 +113,6 @@ compiler/testData/diagnostics/tests/cast/isErasedUnrelatedAndStarred.kt
 compiler/testData/diagnostics/tests/cast/uselessVsImpossibleIsChecks.kt
 compiler/testData/diagnostics/tests/castToNullableParameter.kt
 compiler/testData/diagnostics/tests/cfg/initializationInAnonymousForbidden.kt
-compiler/testData/diagnostics/tests/cfg/innerClassInAnonymousObject.kt
 compiler/testData/diagnostics/tests/cfg/propertiesAndInitBlocks.kt
 compiler/testData/diagnostics/tests/checkers/delegationToItselfEnabled.kt
 compiler/testData/diagnostics/tests/checkers/dnnTypeWithAdditionalNullableBound.kt
@@ -121,7 +120,6 @@ compiler/testData/diagnostics/tests/classLiteral/expressionWithNullableType.kt
 compiler/testData/diagnostics/tests/classLiteral/reifiedWithoutUpperBound.kt
 compiler/testData/diagnostics/tests/classLiteral/reifiedWithoutUpperBoundAfter.kt
 compiler/testData/diagnostics/tests/classLiteral/smartCast.kt
-compiler/testData/diagnostics/tests/classObjects/InnerClassClassObject.kt
 compiler/testData/diagnostics/tests/classObjects/companionObjectOfPrivateClassVisibility.kt
 compiler/testData/diagnostics/tests/classObjects/nestedClassInPrivateClassObject.kt
 compiler/testData/diagnostics/tests/classObjects/selfCallsInCompanionSuperConstructor_error.kt
@@ -250,9 +248,6 @@ compiler/testData/diagnostics/tests/enum/classObjectInEnumPrivate.kt
 compiler/testData/diagnostics/tests/enum/entries/javaEnumEntriesAmbiguityPrioritized.kt
 compiler/testData/diagnostics/tests/enum/entries/redeclarationOfEnumEntriesNameWithIntrinsicPrioritized.kt
 compiler/testData/diagnostics/tests/enum/extendingEnumDirectly.kt
-compiler/testData/diagnostics/tests/enum/inner/insideEnumEntry.kt
-compiler/testData/diagnostics/tests/enum/inner/insideInnerClassNotAllowed.kt
-compiler/testData/diagnostics/tests/enum/inner/twoEnumsInClassObjectAndInnerClass.kt
 compiler/testData/diagnostics/tests/enum/kt8972_cloneNotAllowed.kt
 compiler/testData/diagnostics/tests/enum/overrideFinalEnumMethods.kt
 compiler/testData/diagnostics/tests/evaluate/customExtensionOverKotlinExtensionInConst.kt
@@ -403,11 +398,6 @@ compiler/testData/diagnostics/tests/inlineClasses/lateinitInlineClassesOff.kt
 compiler/testData/diagnostics/tests/inlineClasses/missingDependencyInSupertype.kt
 compiler/testData/diagnostics/tests/inlineClasses/reifiedGenericUnderlyingType.kt
 compiler/testData/diagnostics/tests/inlineClasses/synchronizedForbidden.kt
-compiler/testData/diagnostics/tests/inner/annotationInInnerClass.kt
-compiler/testData/diagnostics/tests/inner/enumInInnerClass.kt
-compiler/testData/diagnostics/tests/inner/interfaceInInnerClass.kt
-compiler/testData/diagnostics/tests/inner/nestedClassNotAllowed.kt
-compiler/testData/diagnostics/tests/inner/nestedObject.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Huge.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Small.kt
 compiler/testData/diagnostics/tests/intersectedVisibilitiesAccessorDifferences_Useful1.kt
@@ -601,7 +591,6 @@ compiler/testData/diagnostics/tests/namedArguments/disallowForFunctionTypes.kt
 compiler/testData/diagnostics/tests/nestedClassConstructorVsMemberFunctionConflict.kt
 compiler/testData/diagnostics/tests/nestedTypeAliases/localTypeAliasesDisabled.kt
 compiler/testData/diagnostics/tests/numbers/intValuesOutOfRange.kt
-compiler/testData/diagnostics/tests/objects/nestedClassInAnonymousObject.kt
 compiler/testData/diagnostics/tests/operatorRem/numberRemConversions.kt
 compiler/testData/diagnostics/tests/operatorRem/remAndRemAssignAmbiguity.kt
 compiler/testData/diagnostics/tests/operatorsOverloading/AssignOperatorAmbiguity.kt
