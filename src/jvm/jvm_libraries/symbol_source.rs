@@ -11,6 +11,13 @@ impl SymbolSource for JvmLibraries {
         Some(&self.memos.hierarchy_members)
     }
 
+    fn erases_collection_argument(
+        &self,
+        declaration: &crate::types::OverriddenDeclaration,
+    ) -> bool {
+        crate::jvm::mapped_builtin_declarations::declaration_erases_collection_argument(declaration)
+    }
+
     fn classifier_declaration_name(
         &self,
         declaration: crate::libraries::ClassifierDeclarationKey,

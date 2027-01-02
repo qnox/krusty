@@ -700,6 +700,7 @@ impl Checker<'_> {
                 params: &validation_params,
                 vararg,
                 signature: candidate.generic_sig.as_deref(),
+                erased: Default::default(),
             };
             if !self.expect_indexed_operator_params(scope, parameters, true, args, arg_tys) {
                 return Err(());

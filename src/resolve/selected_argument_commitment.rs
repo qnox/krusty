@@ -196,6 +196,7 @@ pub(super) struct IndexedOperatorParameters<'a> {
     pub(super) params: &'a [Ty],
     pub(super) vararg: Option<usize>,
     pub(super) signature: Option<&'a crate::libraries::GenericSig>,
+    pub(super) erased: crate::libraries::ParamFlags,
 }
 
 impl Checker<'_> {
@@ -763,6 +764,11 @@ impl Checker<'_> {
                             .copied()
                             .unwrap_or(false)
                         || call_sig
+                            .erased_params
+                            .get(parameter)
+                            .copied()
+                            .unwrap_or(false)
+                        || call_sig
                             .java_marked_type_variable_params
                             .get(parameter)
                             .copied()
@@ -879,6 +885,32 @@ impl Checker<'_> {
         true
     }
 
+    /// Check the operands of a selected indexed operator against its declared parameter shape and
+    /// return its value-parameter `vararg` index on success.
+    pub(super) fn expect_selected_indexed_operator_params(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        selected: &crate::libraries::FunctionInfo,
+        params: &[Ty],
+        set: bool,
+        args: &[ExprId],
+        arg_tys: &[Ty],
+    ) -> Option<Option<usize>> {
+        let vararg = selected
+            .call_sig
+            .vararg_index
+            .and_then(|index| index.checked_sub(selected.context_count));
+        let signature = selected.semantic_signature();
+        let parameters = IndexedOperatorParameters {
+            params,
+            vararg,
+            signature: Some(&*signature),
+            erased: selected.call_sig.erased_params,
+        };
+        self.expect_indexed_operator_params(scope, parameters, set, args, arg_tys)
+            .then_some(vararg)
+    }
+
     pub(super) fn expect_indexed_operator_params(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -891,6 +923,7 @@ impl Checker<'_> {
             params,
             vararg: vararg_index,
             signature,
+            erased,
         } = parameters;
         let Some(parameters) =
             indexed_operator_argument_parameters(params, vararg_index, arg_tys.len(), set)
@@ -909,7 +942,10 @@ impl Checker<'_> {
                 parameter,
             )
             .map_or(expected, element);
-            let expectation = ParameterTypeExpectation::new(expected, declared);
+            let expectation = ParameterTypeExpectation {
+                enhanced: erased.get(parameter).copied().unwrap_or(false),
+                ..ParameterTypeExpectation::new(expected, declared)
+            };
             let (argument, actual) = (args[source], arg_tys[source]);
             self.expect_call_arg_labeled(scope, expectation, argument, actual, false, None);
         }
