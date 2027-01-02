@@ -318,7 +318,7 @@ fn directive_plugins(
             .plugin_jar()
             .unwrap_or_else(|| panic!("cannot provision the {} compiler plugin", corpus.plugin));
         config.plugin_jars.push(jar.display().to_string());
-        for option in &corpus.options {
+        for option in corpus.case_plugin_options(directive_source) {
             let Some((key, value)) = option.option.split_once('=') else {
                 panic!(
                     "malformed plugin option `{}` for plugin {}",

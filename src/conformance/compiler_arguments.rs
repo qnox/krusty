@@ -301,7 +301,7 @@ fn return_value_checker_argument(src: &str) -> Result<Option<String>, String> {
 }
 
 /// The trimmed payload of every `// <name>:` directive line, in source order.
-fn values<'a>(src: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+pub(super) fn values<'a>(src: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     src.lines().enumerate().filter_map(move |(index, line)| {
         super::directive_line(index, line)
             .trim_start()

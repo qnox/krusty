@@ -1,4 +1,5 @@
 // WITH_POWER_ASSERT
+// FUNCTION: kotlin.require
 // WITH_STDLIB
 fun checkTotal(total: Int) {
     require(total == 3)

@@ -1,4 +1,6 @@
 // WITH_POWER_ASSERT
+// FUNCTION: powerAssertFixture.here
+// FUNCTION: powerAssertFixture.elsewhere
 // WITH_STDLIB
 // BUILT_IN_PLUGINS
 // FILE: checks.kt

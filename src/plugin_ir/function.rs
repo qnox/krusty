@@ -4,8 +4,8 @@
 use krusty_plugin_api::ir::{
     BlockIr, BlockOrigin, BodyIr, BranchIr, CallIr, CallOrigin, CallableIdentity, CallableKind,
     Callee, CatchIr, ClassKind as PluginClassKind, Classifier, Constant, ExpressionIr,
-    ExpressionKind, FunctionIr, Modality, ParameterIr, StatementIr, TryIr, ValueId, VariableIr,
-    Visibility, WhenIr, WhenOrigin,
+    ExpressionKind, FunctionExpressionIr, FunctionIr, Modality, ParameterIr, StatementIr, TryIr,
+    ValueId, VariableIr, Visibility, WhenIr, WhenOrigin,
 };
 
 use crate::ast::{AnnotationRef, File, FunBody, FunDecl, Param};
@@ -1105,6 +1105,16 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
                     finally,
                 }))
             }
+            FirExprKind::Lambda {
+                type_parameters,
+                body: lambda,
+                ..
+            } => ExpressionKind::FunctionExpression(Box::new(self.lambda(
+                expression.ty.get(),
+                type_parameters,
+                lambda,
+                span,
+            )?)),
             other => {
                 return Err(self.refuse(span, format!("the expression {}", expression_kind(other))))
             }
@@ -1113,6 +1123,140 @@ impl<'a, 'o> BodyEncoder<'a, 'o> {
             span: plugin_span(self.offsets, self.calls.expanded_span(span)),
             kind,
         })
+    }
+
+    /// A lambda literal that closes over nothing and takes no parameter, as kotlinc's
+    /// `FUN_EXPR` with the lambda origin. Its body is the lambda's own checked body, encoded under
+    /// an encoder of its own: the enclosing values stay in the numbering, so a body's own locals
+    /// follow them, but none can be read, because a lambda that reads one captures it.
+    fn lambda(
+        &self,
+        ty: Ty,
+        type_parameters: &[crate::fir::TypeParameterId],
+        lambda: &crate::fir::FirBody,
+        span: Span,
+    ) -> Result<FunctionExpressionIr, Refusal> {
+        let source = lambda
+            .source_lambda()
+            .ok_or_else(|| self.refuse(span, "a lambda that is not written in the source"))?;
+        if source.form() != crate::fir::FirLambdaForm::Literal
+            || source.suspend()
+            || source.explicit_suspend()
+            || source.restricted_receiver()
+        {
+            return Err(self.refuse(
+                span,
+                "an anonymous function, suspend lambda or receiver lambda",
+            ));
+        }
+        if !type_parameters.is_empty() {
+            return Err(self.refuse(span, "the type parameters of a lambda"));
+        }
+        if !lambda.parameters().is_empty() {
+            return Err(self.refuse(span, "the parameters of a lambda"));
+        }
+        if !lambda.captures().is_empty() || !lambda.implicit_receiver_captures().is_empty() {
+            return Err(self.refuse(span, "the captured values of a lambda"));
+        }
+        if lambda.receiver_type().is_some() || !lambda.context_receiver_types().is_empty() {
+            return Err(self.refuse(span, "the receivers of a lambda"));
+        }
+        let result = lambda
+            .result_type()
+            .ok_or_else(|| self.refuse(span, "a lambda with no checked result type"))?;
+        let return_type = self.ty(result.get(), span)?;
+        let unit_result = result.get() == Ty::Unit;
+        let observed = ObservedBody {
+            index: self.observed.index,
+            symbols: self.observed.symbols,
+            source_map: self.observed.source_map,
+            file: self.observed.file,
+            declarations: self.observed.declarations,
+            source: self.observed.source,
+            owner: self.observed.owner,
+            body: lambda,
+        };
+        let mut nested = BodyEncoder {
+            observed: &observed,
+            raw_text: self.raw_text,
+            offsets: self.offsets,
+            calls: self.calls,
+            positions: self.positions,
+            property_positions: self.property_positions,
+            constructors: self.constructors,
+            classes: self.classes,
+            has_dispatch_receiver: false,
+            values: vec![ValueSlot::Temporary; self.values.len()],
+            subject_reads: Vec::new(),
+            temporaries: 0,
+        };
+        let statements = nested.lambda_statements(unit_result, span)?;
+        Ok(FunctionExpressionIr {
+            ty: self.ty(ty, span)?,
+            function_span: plugin_span(self.offsets, span),
+            parameters: Vec::new(),
+            return_type,
+            body: BodyIr {
+                span: plugin_span(self.offsets, span),
+                statements,
+            },
+        })
+    }
+
+    /// The statements of a lambda's body: its one checked root, a block's own statements, and its
+    /// value returned unless the lambda returns `Unit`, as kotlinc builds one.
+    fn lambda_statements(
+        &mut self,
+        unit_result: bool,
+        span: Span,
+    ) -> Result<Vec<StatementIr>, Refusal> {
+        let body = self.observed.body;
+        let [root] = body.roots() else {
+            return Err(self.refuse(span, "a lambda body of several roots"));
+        };
+        let Some(FirStatementKind::Expression(root)) =
+            body.statement(*root).map(|statement| &statement.kind)
+        else {
+            return Err(self.refuse(span, "a lambda body that is not an expression"));
+        };
+        // A `Unit` lambda coerces its whole body to `Unit`; kotlinc's IR keeps the statements and
+        // leaves the coercion implicit.
+        let root = match body.expr(*root).map(|expression| &expression.kind) {
+            Some(FirExprKind::ImplicitConversion {
+                value,
+                conversion:
+                    FirConversion {
+                        kind: FirConversionKind::CoerceToUnit,
+                        ..
+                    },
+            }) if unit_result => value,
+            _ => root,
+        };
+        let mut statements = Vec::new();
+        let value = match body.expr(*root).map(|expression| &expression.kind) {
+            Some(FirExprKind::Block {
+                statements: block,
+                result,
+            }) => {
+                for &statement in block.iter() {
+                    statements.push(self.statement(statement)?);
+                }
+                *result
+            }
+            _ => Some(*root),
+        };
+        if let Some(value) = value {
+            let value = self.expression(value)?;
+            statements.push(StatementIr::Expression(if unit_result {
+                value
+            } else {
+                ExpressionIr {
+                    span: value.span,
+                    kind: ExpressionKind::Return(Box::new(value)),
+                }
+            }));
+        }
+        Ok(statements)
     }
 
     pub(super) fn actualized_scalar_ty(&self, ty: Ty) -> Ty {
@@ -2681,5 +2825,78 @@ fun inOrderTop(x: Int, y: Int): Int = f(a = nextA(x), b = nextB(y))
             "expected direct CallIr for inOrderTop, got {:?}",
             in_order_ret.kind
         );
+    }
+
+    #[test]
+    fn encodes_a_lambda_without_parameters_or_captures_with_its_own_locals() {
+        let (Some(stdlib), Some(jdk)) = (
+            crate::toolchain::stdlib_jar(),
+            crate::toolchain::jdk_modules(),
+        ) else {
+            return;
+        };
+        let classpath =
+            std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]));
+        let sources =
+            [
+                SourceInput::kotlin("fun box() {\n    val block = { val sum = 1 + 2 }\n}\n")
+                    .with_file_stem("Main"),
+            ];
+        let stems = ["Main".to_string()];
+        let mut diagnostics = DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+            &sources,
+            crate::frontend::PlatformProvider::jvm(Box::new(
+                crate::jvm::jvm_libraries::JvmLibraries::new(classpath).expect("the JVM provider"),
+            )),
+            &crate::features::Session::from(
+                crate::features::LangFeatures::from_source_in_environment(sources[0].text),
+            ),
+            |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diagnostics,
+        );
+        let texts = [sources[0].text];
+        let mut recorded = RecordedFunctions {
+            texts: &texts,
+            functions: Vec::new(),
+            refusal: None,
+        };
+        crate::compiler::lower_analyzed_observing(
+            analysis,
+            &stems,
+            &mut recorded,
+            &mut diagnostics,
+        );
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+        assert_eq!(recorded.refusal, None);
+        let (_, function) = recorded
+            .functions
+            .iter()
+            .find(|(name, _)| name == "box")
+            .expect("the encoded `box`");
+        let [StatementIr::Variable(VariableIr {
+            initializer:
+                Some(ExpressionIr {
+                    kind: ExpressionKind::FunctionExpression(lambda),
+                    ..
+                }),
+            ..
+        })] = function
+            .body
+            .as_ref()
+            .map(|body| body.statements.as_slice())
+            .unwrap_or_default()
+        else {
+            panic!("expected one lambda local, got {:?}", function.body);
+        };
+        assert_eq!(lambda.parameters, Vec::new());
+        assert_eq!(
+            lambda.return_type,
+            identity(Ty::Unit, TypeParameters::NONE).unwrap()
+        );
+        let [StatementIr::Variable(variable)] = lambda.body.statements.as_slice() else {
+            panic!("expected the lambda's one local, got {:?}", lambda.body);
+        };
+        assert_eq!(variable.name, "sum");
     }
 }

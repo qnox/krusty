@@ -17,13 +17,13 @@
 //! | `plugin-jar` | the reference compiler's plugin jar, an [artifact](Artifact) |
 //! | `native-plugin-jar` | the reference compiler's plugin jar on Kotlin/Native, an [artifact](Artifact), where `plugin-jar` does not load there: kotlinc-native runs on the relocated (`-embeddable`) compiler, so a plugin built against the unrelocated IntelliJ classes of the distribution fails to link. Defaults to `plugin-jar` |
 //! | `plugin-option` | `<plugin id>:<option>=<value>`, passed as `-P plugin:<id>:<option>`; repeatable |
-//! | `case-option` | `<DIRECTIVE> <plugin id>:<option>=<value>`: the option of a case that carries `// <DIRECTIVE>`, as the upstream test configurator turns its own directives into plugin options; repeatable |
+//! | `case-option` | an option a case's own directive passes, as the upstream test configurator turns its directives into plugin options. `<DIRECTIVE> <plugin id>:<option>=<value>` passes that value for a case that carries `// <DIRECTIVE>`; `<DIRECTIVE> <plugin id>:<option>` takes the value from the case, one `-P` for each `// <DIRECTIVE>: <value>` line; repeatable |
 //! | `runtime` | a jar the case compiles and runs against, an [artifact](Artifact); repeatable |
 //! | `klib-runtime` | `[<repository>:]<group>:<artifact>:<version>`: the Native and Wasm KLIB form of the runtime. A repository publishes it per target as `<artifact>-linuxx64`, `<artifact>-wasm-js` and `<artifact>-wasm-wasi`; JVM and JS have none, and a library no repository publishes for a target (the Compose runtime has no `wasm-wasi` KLIB) is a target its cases name through `// TARGET_BACKEND:`. The repository is `maven` (Maven Central, the default) or `google` (Google's Maven repository). Repeatable |
 //! | `upstream` | a `JetBrains/kotlin` directory holding the plugin's cases, read at the tag `v<Kotlin version>`; repeatable |
 //! | `support` | a `JetBrains/kotlin` source file every case compiles with, as another file of its module; repeatable |
 //! | `stubs` | a directory of Java sources, relative to the descriptor, compiled into a runtime the cases link against |
-//! | `check` | what a case must do: `box` (the default) compiles and runs `box()`; `classes` compiles to exactly the classes the reference compiler emits, for upstream cases that are code-generation dumps with no `box()` |
+//! | `check` | what a case must do: `box` (the default) compiles and runs `box()`; `classes` compiles to exactly the classes the reference compiler emits, for upstream cases that are code-generation dumps with no `box()`; `output` runs `box()` under krusty and under the reference compiler and requires the same returned text |
 //! | `kotlin` | the inclusive Kotlin release bracket `<min>..<max>`, either end optional |
 //!
 //! An artifact is one source or several joined by `|` (the first that provisions wins):
@@ -276,6 +276,10 @@ pub enum CaseCheck {
     Box,
     /// Compile to exactly the classes the reference compiler and plugin emit, byte for byte.
     Classes,
+    /// Compile with krusty and with the reference compiler and plugin, run `box()` in each, and
+    /// require the same returned text; like `Box`, a passing case also records whether its classes are byte-identical to the reference's. For upstream cases whose `box()` returns a diagnostic
+    /// message rather than `"OK"`.
+    Output,
 }
 
 /// The Maven repository that publishes a runtime's KLIB.
@@ -371,7 +375,8 @@ pub struct PluginCorpus {
     pub plugin_jar: Option<Artifact>,
     pub native_plugin_jar: Option<Artifact>,
     pub options: Vec<PluginOption>,
-    /// The options a case's own directive adds, as (directive, option).
+    /// The options a case's own directive adds, as (directive, option). An option without
+    /// `=<value>` takes its values from the directive's lines.
     pub case_options: Vec<(String, PluginOption)>,
     pub runtime: Vec<Artifact>,
     pub klib_runtime: Vec<KlibRuntime>,
@@ -454,7 +459,12 @@ impl PluginCorpus {
         let check = match check_text.as_deref() {
             None | Some("box") => CaseCheck::Box,
             Some("classes") => CaseCheck::Classes,
-            Some(other) => return Err(format!("`check = {other}` is neither `box` nor `classes`")),
+            Some("output") => CaseCheck::Output,
+            Some(other) => {
+                return Err(format!(
+                    "`check = {other}` is none of `box`, `classes` and `output`"
+                ))
+            }
         };
         let plugin = plugin.ok_or("a descriptor names no `plugin`")?;
         if plugin_jar.is_none() && native_plugin_jar.is_some() {
@@ -558,8 +568,28 @@ impl PluginCorpus {
             .or(self.plugin_jar.as_ref())
     }
 
-    /// The kotlinc arguments that load the plugin for the case `source`: `-Xplugin`, one `-P` per
-    /// option, and one per case option whose directive `source` carries.
+    /// The plugin options of the case `source`: every `plugin-option`, then what its directives
+    /// select through `case-option`. Every lane that passes options to a plugin passes these.
+    pub fn case_plugin_options(&self, source: &str) -> Vec<PluginOption> {
+        let selected = self.case_options.iter().flat_map(|(directive, option)| {
+            if option.option.contains('=') {
+                return super::directive(source, directive)
+                    .then(|| option.clone())
+                    .into_iter()
+                    .collect::<Vec<_>>();
+            }
+            super::compiler_arguments::values(source, directive)
+                .map(|value| PluginOption {
+                    plugin_id: option.plugin_id.clone(),
+                    option: format!("{}={value}", option.option),
+                })
+                .collect()
+        });
+        self.options.iter().cloned().chain(selected).collect()
+    }
+
+    /// The kotlinc arguments that load the plugin for the case `source`: `-Xplugin` and one `-P`
+    /// per option of the case.
     pub fn compiler_arguments(
         &self,
         source: &str,
@@ -583,12 +613,7 @@ impl PluginCorpus {
             format!("box directive `// {directive}` needs the {name} compiler plugin jar: {reason}")
         })?;
         let mut arguments = vec![format!("-Xplugin={}", jar.display())];
-        let case_options = self
-            .case_options
-            .iter()
-            .filter(|(directive, _)| super::directive(source, directive))
-            .map(|(_, option)| option);
-        for option in self.options.iter().chain(case_options) {
+        for option in self.case_plugin_options(source) {
             arguments.extend([
                 "-P".to_string(),
                 format!("plugin:{}:{}", option.plugin_id, option.option),
@@ -789,7 +814,7 @@ mod tests {
         );
         assert_eq!(
             refused("plugin = a\ncheck = bytes\n"),
-            "`check = bytes` is neither `box` nor `classes`"
+            "`check = bytes` is none of `box`, `classes` and `output`"
         );
         assert_eq!(
             refused("plugin = a\nkotlin = 2.4.0\n"),
@@ -949,6 +974,33 @@ mod tests {
         assert_eq!(
             PluginCorpus::parse("plugin = a\nnative-plugin-jar = dist:x.jar\n").unwrap_err(),
             "plugin `a` has a `native-plugin-jar` but no `plugin-jar`"
+        );
+    }
+
+    #[test]
+    fn a_case_option_without_a_value_takes_each_value_of_its_directive() {
+        let corpus = PluginCorpus::parse(
+            "plugin = demo\nplugin-jar = dist:demo.jar\ncase-option = FUNCTION demo.id:function\n",
+        )
+        .unwrap();
+        let option = |value: &str| PluginOption {
+            plugin_id: "demo.id".into(),
+            option: format!("function={value}"),
+        };
+        assert_eq!(
+            corpus.case_plugin_options("// FUNCTION: a.b\n// FUNCTION: c.d\nfun box() = \"OK\"\n"),
+            [option("a.b"), option("c.d")]
+        );
+        assert_eq!(corpus.case_plugin_options("fun box() = \"OK\"\n"), []);
+        assert_eq!(
+            named("powerassert").case_options,
+            [(
+                "FUNCTION".to_string(),
+                PluginOption {
+                    plugin_id: "org.jetbrains.kotlin.powerassert".into(),
+                    option: "function".into(),
+                }
+            )]
         );
     }
 
