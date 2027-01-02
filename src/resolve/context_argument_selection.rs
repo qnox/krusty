@@ -143,7 +143,7 @@ impl super::Checker<'_> {
             bindings.entry(formal).or_insert(actual);
         }
         for parameter in &mut params[..context_count] {
-            *parameter = crate::symbol_resolver::ty_subst_keep_unbound(*parameter, &bindings);
+            *parameter = crate::types::ty_subst_keep_unbound_closed(*parameter, &bindings);
         }
         params
     }
@@ -153,16 +153,6 @@ impl super::Checker<'_> {
         match self.file.stmt(declaration) {
             crate::ast::Stmt::LocalFun(function) => function.context_count,
             _ => 0,
-        }
-    }
-
-    /// The number of leading context parameters a lexical callable declares.
-    pub(super) fn lexical_context_count(&self, origin: super::LexicalCallableOrigin) -> usize {
-        match origin {
-            super::LexicalCallableOrigin::Local(declaration) => {
-                self.local_function_context_count(declaration)
-            }
-            super::LexicalCallableOrigin::Member { .. } => 0,
         }
     }
 

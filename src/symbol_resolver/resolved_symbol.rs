@@ -93,7 +93,7 @@ impl Symbol {
                 None => facets
                     .extension_call
                     .and_then(|call| call.generic_sig)
-                    .map(|generic| *generic),
+                    .map(|generic| generic.into_owned()),
             },
             Self::Instance(member) | Self::Companion(member) => member.generic_sig,
             Self::Constructor(_) => None,

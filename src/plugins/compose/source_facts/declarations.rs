@@ -27,7 +27,8 @@ pub(super) struct Declaration {
     pub(super) signature_span: crate::diag::Span,
     pub(super) source_order: u32,
     pub(super) context_count: usize,
-    pub(super) has_vararg: bool,
+    /// The vararg parameter's index among `params` and its whole source range.
+    pub(super) vararg: Option<(usize, crate::diag::Span)>,
     pub(super) inline: bool,
     pub(super) suspend: bool,
     pub(super) generic: bool,
@@ -52,7 +53,9 @@ impl Declaration {
             signature_span: declaration.signature_span,
             source_order: declaration.source_order,
             context_count: declaration.context_count,
-            has_vararg: declaration.vararg_index.is_some(),
+            vararg: declaration
+                .vararg_index
+                .and_then(|index| Some((index, *declaration.parameter_spans.get(index)?))),
             inline: declaration.inline,
             suspend: declaration.suspend,
             generic: !declaration.type_params.is_empty(),
@@ -109,7 +112,19 @@ impl Declaration {
             signature_span: ir.facts(function).signature_span?,
             source_order: ir.facts(function).source_order?,
             context_count: parameters.context_count,
-            has_vararg: parameters.vararg.is_some(),
+            vararg: parameters.vararg.map(|vararg| {
+                let spans = ir
+                    .facts(function)
+                    .parameter_spans
+                    .as_deref()
+                    .expect("a member function retains its parameters' source ranges");
+                (
+                    vararg.index,
+                    *spans
+                        .get(vararg.index)
+                        .expect("a vararg parameter retains its source range"),
+                )
+            }),
             inline: ir.inline_fns.contains(&function),
             suspend: false,
             member: Some(MemberOf {
@@ -129,8 +144,6 @@ impl Declaration {
     ) -> Option<&'static str> {
         if self.context_count != 0 {
             Some("a composable function with a context parameter")
-        } else if self.has_vararg {
-            Some("a composable function with a vararg parameter")
         } else if let Some(&Err(what)) = stabilities
             .iter()
             .filter(|_| !self.bodiless)
@@ -226,6 +239,7 @@ impl FunctionNames {
         declaration: &Declaration,
         package: &str,
         lambdas: &[Option<u32>],
+        returned: Option<u32>,
     ) -> Self {
         let name = ir
             .facts(declaration.function)
@@ -247,7 +261,7 @@ impl FunctionNames {
                 .iter()
                 .map(|&(_, ty)| ty)
                 .zip(lambdas.iter().copied()),
-            declaration.ret,
+            (declaration.ret, returned),
         );
         FunctionNames {
             name,
@@ -259,12 +273,12 @@ impl FunctionNames {
 
 /// kotlinc's `signatureString` of a function named `name`: its extension receiver ahead of the
 /// name, then each value parameter (a composable function type spelled `ComposableFunction<arity>`)
-/// and the return type.
+/// and the return type, which is one as well when `ret` has the arity of its composable function type.
 pub(super) fn signature_string(
     name: &str,
     receiver: Option<Ty>,
     values: impl Iterator<Item = (Ty, Option<u32>)>,
-    ret: Ty,
+    ret: (Ty, Option<u32>),
 ) -> String {
     format!(
         "{}{name}({}){}",
@@ -278,7 +292,10 @@ pub(super) fn signature_string(
             })
             .collect::<Vec<_>>()
             .join(","),
-        simple_type_name(ret)
+        match ret {
+            (_, Some(arity)) => format!("ComposableFunction{arity}"),
+            (ty, None) => simple_type_name(ty),
+        }
     )
 }
 

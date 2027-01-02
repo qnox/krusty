@@ -125,6 +125,9 @@ impl DeclarationFlags {
     /// Internal storage for a captured value in a retained body. Its stable signature supports
     /// checked field access; it is not a Kotlin property declaration.
     pub const CAPTURE_STORAGE: u64 = 1 << 48;
+    /// The classifier that is an enum entry's body. Source cannot name it as a type, and only the
+    /// enum constructs it.
+    pub const ENUM_ENTRY_CLASS: u64 = 1 << 49;
 
     pub const fn with(mut self, flag: u64, enabled: bool) -> Self {
         if enabled {
