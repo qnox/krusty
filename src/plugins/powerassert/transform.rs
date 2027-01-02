@@ -4,8 +4,8 @@
 //! A condition form this does not cover yet is rejected, never compiled without its diagram.
 
 use crate::ir::{
-    Callee, ExprId, IrBinOp, IrBuiltinCallKind, IrCheckedOperation, IrConst, IrExpr, IrFile,
-    IrTypeOp, IrWhenOrigin,
+    ExprId, IrBinOp, IrBuiltinCallKind, IrCheckedOperation, IrConst, IrExpr, IrFile, IrTypeOp,
+    IrWhenOrigin,
 };
 use crate::parser::comment_binding::skip_trivia;
 use crate::plugins::PluginSourceView;
@@ -431,9 +431,21 @@ impl<'a, 'b> Extraction<'a, 'b> {
                     };
                     Draw::At(self.operator(lhs, rhs, token)?)
                 } else {
-                    let (left, right) = self.comparison_operands(lhs)?;
+                    // A comparison through `compareTo` is against a zero the source does not
+                    // write; `Double` and `Float` operands are compared directly.
+                    let through_compare_to = self.is_added_operand(rhs, expression);
+                    let (left, right) = if through_compare_to {
+                        self.comparison_operands(lhs)?
+                    } else {
+                        (lhs, rhs)
+                    };
+                    // kotlinc compares numbers directly, and stores that zero for any other type.
+                    let calls_compare_to = through_compare_to && !self.type_of(left)?.is_numeric();
                     self.extract(left)?;
                     self.extract(right)?;
+                    if calls_compare_to {
+                        self.store(rhs, Draw::Nothing)?;
+                    }
                     let token = match op {
                         IrBinOp::Lt => "<",
                         IrBinOp::Le => "<=",
@@ -577,12 +589,14 @@ impl<'a, 'b> Extraction<'a, 'b> {
     fn comparison_operands(&self, lhs: ExprId) -> Result<(ExprId, ExprId), &'static str> {
         match &self.ir.exprs[lhs as usize] {
             IrExpr::Call {
-                callee,
                 dispatch_receiver: Some(left),
                 args,
-            } if matches!(**callee, Callee::Intrinsic { .. }) && args.len() == 1 => {
-                Ok((*left, args[0]))
-            }
+                ..
+            } if args.len() == 1 => Ok((*left, args[0])),
+            IrExpr::MethodCall { receiver, args, .. } => match args[..] {
+                [Some(right)] => Ok((*receiver, right)),
+                _ => Err("this comparison"),
+            },
             _ => Err("this comparison"),
         }
     }

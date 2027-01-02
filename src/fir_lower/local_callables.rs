@@ -2169,6 +2169,7 @@ pub(super) fn record_lifting_sites(
                 container,
                 order: step.position,
                 added_member: None,
+                owner_is_local: site.owner_is_local,
             },
         );
     }
