@@ -63,7 +63,6 @@ callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
 callableReference/kt49526a.kt
 callableReference/property/extensionPropertyWithExtensionType.kt
-callableReference/property/kt12044.kt
 callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
 casts/asSafeForConstants.kt
@@ -252,7 +251,6 @@ inference/kt38664.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
 inference/pcla/issues/kt48633.kt
-inference/pcla/issues/kt60291b.kt
 inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
 inference/pcla/specialCallsWithLambdas.kt
@@ -393,7 +391,6 @@ regressions/companionBlockFunctionValueClassResult.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/finallyOnEveryExit.kt
 regressions/functionClassInvokeProtocol.kt
-regressions/functionLiteralAsLastExpressionInBlock.kt
 regressions/genericExtensionPropertyLosesToConcrete.kt
 regressions/immediateFunctionLiteralOperands.kt
 regressions/immediateLambdaEscapingOperands.kt
@@ -443,7 +440,6 @@ safeCall/safeCallOnLong.kt
 sam/constructors/sameWrapperClass2.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
-sam/topLevelConversions.kt
 secondaryConstructors/localClasses.kt
 smartCasts/kt44932.kt
 smartCasts/multipleSmartCast.kt

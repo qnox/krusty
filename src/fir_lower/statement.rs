@@ -472,10 +472,15 @@ impl BodyLowering<'_> {
             self.settle_class_name(declaration, class);
         }
         self.local_class_captures.insert(classifier, values);
-        Ok(self.ir.add_expr(IrExpr::Block {
-            stmts: Vec::new(),
-            value: None,
-        }))
+        Ok(self
+            .ir
+            .add_expr(match self.ir.checked_classifier_classes.get(&declaration) {
+                Some(&class) => IrExpr::LocalClassDeclaration(class),
+                None => IrExpr::Block {
+                    stmts: Vec::new(),
+                    value: None,
+                },
+            }))
     }
 
     /// Record a local class's first-use capture order for the JVM backend. The class keeps its
