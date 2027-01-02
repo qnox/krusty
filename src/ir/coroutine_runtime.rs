@@ -37,6 +37,9 @@ pub struct IrCoroutineRuntime {
     pub context_ty: crate::types::Ty,
     /// The selected property's receiver type, retained for its checked read.
     pub context_receiver_ty: crate::types::Ty,
+    /// The continuation a target's stdlib declares for starting a `suspend fun main`, with its
+    /// declared type: `kotlin.wasm.internal.EmptyContinuation`.
+    pub launch_continuation: Option<(ExternalPropertyId, crate::types::Ty)>,
     /// The stdlib class a target's coroutine machine extends, when the target's runtime has one.
     pub base: Option<IrCoroutineBase>,
 }

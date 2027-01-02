@@ -117,6 +117,7 @@ fn handoff(
                         self.target,
                         CompilationTarget::WasmJs | CompilationTarget::WasmWasi
                     ),
+                    launches_suspend_entry: false,
                     number_reads: if matches!(
                         self.target,
                         CompilationTarget::WasmJs | CompilationTarget::WasmWasi
