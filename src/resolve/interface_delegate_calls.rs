@@ -82,6 +82,20 @@ pub(crate) fn complete_local_delegates(
     Ok(())
 }
 
+/// Whether the delegate expression `source` is resolved against the delegated interface, which is
+/// then its type, as in kotlinc: `if`, `when`, `try`, `?:` and `!!`. Any other delegate keeps its
+/// own type.
+pub(crate) fn takes_delegated_interface_type(source: &Expr) -> bool {
+    matches!(
+        source,
+        Expr::If { .. }
+            | Expr::When { .. }
+            | Expr::Try { .. }
+            | Expr::Elvis { .. }
+            | Expr::NotNull { .. }
+    )
+}
+
 /// The class whose interface delegations are checked, and the scopes around them.
 pub(super) struct DelegationCheck<'a, 'scope> {
     pub(super) declaration: DeclId,
@@ -280,6 +294,11 @@ impl Checker<'_> {
             .and_then(|delegations| delegations.get(ordinal))
         else {
             return;
+        };
+        let delegate = if takes_delegated_interface_type(self.file.expr(value)) {
+            delegation.interface.get()
+        } else {
+            delegate
         };
         if self.has_body_local_members(index, delegate) {
             self.interface_delegate_calls.insert(

@@ -78,6 +78,33 @@ impl Checker<'_> {
             )
     }
 
+    /// Whether the callable reference `argument` could be converted to the SAM parameter
+    /// `expected` of a candidate that is still being ranked. An input or result the candidate has
+    /// not fixed accepts any, so only the shape and the fixed types rule a reference out. A
+    /// parameter that is no SAM interface is left to ordinary assignability.
+    pub(super) fn sam_method_takes_reference(
+        &self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        expected: Ty,
+    ) -> bool {
+        let Some(sam) = self.semantic_sam_signature(expected) else {
+            return true;
+        };
+        let open = |ty: Ty, any: Ty| if ty.mentions_ty_param() { any } else { ty };
+        let shape = Ty::fun_with_shape(
+            sam.params
+                .iter()
+                .map(|&input| open(input, Ty::Nothing))
+                .collect(),
+            open(sam.ret, Ty::nullable(Ty::obj("kotlin/Any"))),
+            sam.context_count,
+            sam.has_receiver,
+            sam.suspend,
+        );
+        self.postponed_callable_reference_fits(scope, argument, Some(shape), None)
+    }
+
     /// Whether one expression can reach a semantic SAM parameter through Kotlin's function-value
     /// conversion. Candidate providers must share this predicate: a source constructor parameter is
     /// not a different kind of applicability boundary from an ordinary callable parameter.

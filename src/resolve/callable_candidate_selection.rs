@@ -461,6 +461,7 @@ impl Checker<'_> {
             }
             let inferred_lower_inputs = inferred.lower_inputs.clone();
             let nullable_flexible_roots = inferred.nullable_flexible_roots.clone();
+            let invariantly_fixed = inferred.invariantly_fixed.clone();
             let upper_argument_bindings = if candidate.projected_return_hazard {
                 crate::symbol_resolver::GSigBinds::default()
             } else {
@@ -591,7 +592,11 @@ impl Checker<'_> {
                         type_args,
                         &receiver_bindings,
                         &mut bindings,
-                        crate::symbol_resolver::ExpectedResult::new(&widening_bindings, expected),
+                        crate::symbol_resolver::ExpectedResult::new(
+                            &widening_bindings,
+                            expected,
+                            &invariantly_fixed,
+                        ),
                         |actual, bound| self.receiver_is_assignable(actual, bound),
                     );
                     // A nested generic call may already have a concrete probe type even though the
@@ -1597,6 +1602,16 @@ impl Checker<'_> {
                     crate::types::ty_subst(receiver, &crate::types::TyParamBindings::default())
                 })
         };
+        // Only a tie of lambda-return candidates can come back to them, so only such a family
+        // pays for the copy.
+        let before_specificity = if maximal
+            .iter()
+            .any(|t| call_applicability::refines_by_lambda_return(&t.5.info))
+        {
+            maximal.clone()
+        } else {
+            Vec::new()
+        };
         if maximal.len() > 1 {
             // The shared shape tie-break: fixed arity, then fewer omitted defaults, and only
             // between equally specific declarations.
@@ -1668,6 +1683,12 @@ impl Checker<'_> {
         call_applicability::refine_lambda_tie(self.file, (args, arg_tys), &mut maximal, |t| {
             (&t.5.info, &t.6, !misfits.contains(&t.2))
         });
+        call_applicability::restore_fitting_lambda_return_candidates(
+            self.file,
+            (args, arg_tys),
+            (&mut maximal, before_specificity),
+            |t| (&t.5.info, &t.6, !misfits.contains(&t.2)),
+        );
         if maximal.len() > 1 {
             // A generic declaration whose parameters another's accept, and not the reverse, is the
             // more general one: `reference(Column<T>)` over a free `T` accepts

@@ -57,6 +57,7 @@ pub(super) fn function(
             used: false,
             default: None,
             lambda: lambdas[index + receiver],
+            vararg_key: None,
             stability: stabilities[index + receiver].unwrap_or(ParameterStability::Undecided),
         })
         .chain(declaration.member.as_ref().map(|member| TrackedParameter {
@@ -65,6 +66,7 @@ pub(super) fn function(
             used: false,
             default: None,
             lambda: None,
+            vararg_key: None,
             stability: ParameterStability::Undecided,
         }))
         .collect();

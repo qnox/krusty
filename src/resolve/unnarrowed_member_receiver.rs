@@ -60,7 +60,7 @@ impl Checker<'_> {
         let mut proofs = self.lookup_intersection_narrowing(scope, &path);
         let declared = StablePathRead::new(self)
             .declared_ty(scope, &path)?
-            .non_null();
+            .definitely_non_null();
         // Two proofs are two types whether or not one of them is the declared one.
         if proofs.len() < 2 {
             return None;
@@ -132,9 +132,9 @@ impl Checker<'_> {
                 if parts
                     .parts()
                     .iter()
-                    .any(|&part| part == declared.non_null()) =>
+                    .any(|&part| part == declared.definitely_non_null()) =>
             {
-                declared.non_null()
+                declared.definitely_non_null()
             }
             _ => declared,
         };

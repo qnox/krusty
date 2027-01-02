@@ -64,6 +64,7 @@ pub(super) fn record(
         if rendered_value_class_text.contains(&element) {
             continue;
         }
+        let template_renders_value_class = !repr_ctx.is_ty_param_operand(element);
         // A conditional over a suspend call's box may still merge on the carrier.
         let representation = match representation {
             Repr::Boxed(class)
@@ -79,17 +80,21 @@ pub(super) fn record(
                 // the nested class as its logical type so concat selects kotlinc's Object boundary,
                 // but this exact provenance says the physical String must not be rendered again.
                 let op = match repr_ctx.box_op(element, value_class) {
-                    BoxOp::Box(value_class) => BoxOp::StringOf(value_class, id),
+                    BoxOp::Box(value_class) if template_renders_value_class => {
+                        BoxOp::StringOf(value_class, id)
+                    }
                     BoxOp::BoxNull(value_class)
-                        if !super::nullable_is_boxed(value_class, under) =>
+                        if template_renders_value_class
+                            && !super::nullable_is_boxed(value_class, under) =>
                     {
                         BoxOp::StringOfNull(value_class)
                     }
                     BoxOp::BoxNull(value_class)
-                        if !repr_ctx
-                            .physical
-                            .physical(element)
-                            .is_some_and(Ty::is_nullable) =>
+                        if template_renders_value_class
+                            && !repr_ctx
+                                .physical
+                                .physical(element)
+                                .is_some_and(Ty::is_nullable) =>
                     {
                         BoxOp::StringOf(value_class, id)
                     }
@@ -97,7 +102,7 @@ pub(super) fn record(
                 };
                 ops.push((element, op));
             }
-            Repr::Boxed(value_class) => {
+            Repr::Boxed(value_class) if template_renders_value_class => {
                 if repr_ctx.operand_nonnull(element) {
                     ops.push((element, BoxOp::Unbox(value_class)));
                     ops.push((element, BoxOp::StringOf(value_class, id)));
@@ -106,7 +111,7 @@ pub(super) fn record(
                     ops.push((element, BoxOp::StringOfNull(value_class)));
                 }
             }
-            Repr::NotVc => {}
+            Repr::Boxed(_) | Repr::NotVc => {}
         }
     }
 }

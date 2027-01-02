@@ -1395,6 +1395,7 @@ impl BodyFirChecker<'_> {
                 }
                 Expr::Name(name) => {
                     if name == "this"
+                        && !self.file.is_escaped_name_expr(expression)
                         && !matches!(
                             self.info.expr_lowers.get(&expression),
                             Some(ExprLowering::SingletonValue(_))
@@ -1816,7 +1817,7 @@ impl BodyFirChecker<'_> {
                 }
                 Expr::SafeIndex {
                     receiver, element, ..
-                } => self.safe_index_read(expression, *receiver, *element)?,
+                } => self.safe_index_read(*receiver, *element)?,
                 Expr::SafeIndexIncDec { .. } => self.safe_index_inc_dec_expr(expression)?,
                 Expr::Index { array, indices } => {
                     // The checker selected the `get` operator for every subscript read, an
