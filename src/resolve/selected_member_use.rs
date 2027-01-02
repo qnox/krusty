@@ -38,6 +38,11 @@ impl Checker<'_> {
             ),
             selected.member.inline,
         );
+        self.note_private_inline_call(
+            call,
+            selected.member.stable_declaration,
+            &selected.member.params,
+        );
         true
     }
 
