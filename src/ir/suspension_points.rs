@@ -72,6 +72,8 @@ impl IrFile {
             params: vec![continuation_ty],
             ret: body_result,
             owner: None,
+
+            stray_argument_end: false,
         }))
     }
 

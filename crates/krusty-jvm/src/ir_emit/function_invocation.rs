@@ -261,6 +261,7 @@ impl Emitter<'_> {
             params,
             ret,
             owner,
+            ..
         } = self.ir.expr(expression).clone()
         else {
             return None;

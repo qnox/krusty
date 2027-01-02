@@ -488,6 +488,15 @@ impl Emitter<'_> {
     /// A classpath `@InlineOnly` static call whose arguments are not placed in place but one of
     /// which (an extension receiver excepted) is a plain caller local.
     fn leaves_stray_argument_end(&self, call: u32) -> bool {
+        if matches!(
+            self.ir.expr(call),
+            IrExpr::InvokeFunction {
+                stray_argument_end: true,
+                ..
+            }
+        ) {
+            return true;
+        }
         let IrExpr::Call {
             callee,
             dispatch_receiver: None,
@@ -838,6 +847,7 @@ mod tests {
             params: vec![Ty::Int],
             ret: Ty::String,
             owner: None,
+            stray_argument_end: false,
         });
         assert!(arguments_movable(&ir, &[invoke], &Plain));
         assert!(!arguments_movable(&ir, &[invoke], &NonPlainInvoke));
@@ -878,6 +888,8 @@ mod tests {
             params: vec![Ty::Boolean],
             ret: Ty::Unit,
             owner: None,
+
+            stray_argument_end: false,
         });
         assert!(!arguments_movable(&unmovable, &[invoke_with_and], &Plain));
     }
