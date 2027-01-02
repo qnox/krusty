@@ -52,11 +52,14 @@ impl Checker<'_> {
             .map(|local| local.declared)
             .collect::<Vec<_>>();
         let entry_reads = self.local_edge_reads(scope, &locals, &declared);
+        // A `try`'s body and catches are its branches: the expectation reaches each result as it
+        // reaches the branches of an `if`.
         // Each edge is checked in its own frame: a fact it proves holds after the `try` only
         // when every edge that completes proves it, and never in a catch or the finalizer.
         let body_scope = scope.child(ScopeKind::Block);
         let (mut body_ty, mut written) = self.try_body_written_bindings(|checker| {
-            checker.joined_branch_result(&body_scope, body, wanted, joined)
+            let actual = checker.joined_branch_result(&body_scope, body, wanted, joined);
+            checker.branch_result_for_expected(&body_scope, body, actual, wanted.expected)
         });
         let mut body_exit = self.try_edge_exit(scope, &body_scope, &locals, &entry_reads, body);
         let mut body_flow = CompletedFlow::capture(self, &body_scope);
@@ -73,7 +76,10 @@ impl Checker<'_> {
                     entry_reads: &entry_reads,
                 },
                 caught,
-                |checker, scope| checker.joined_branch_result(scope, c.body, wanted, joined),
+                |checker, scope| {
+                    let actual = checker.joined_branch_result(scope, c.body, wanted, joined);
+                    checker.branch_result_for_expected(scope, c.body, actual, wanted.expected)
+                },
             );
             checked_catches.push(CheckedCatch {
                 body: c.body,
