@@ -20,7 +20,7 @@ use crate::ast::{BinOp, Expr, ExprId, Stmt, StmtId};
 use crate::diag::Span;
 use crate::fx_hash::HashMap;
 use crate::libraries::{FunctionInfo, GenericSig, LibraryCallable};
-use crate::types::{Ty, TyKind};
+use crate::types::{Ty, TyKind, TyParamName};
 
 /// The noted arguments by argument expression; a later commitment of one replaces the earlier.
 pub(super) type JavaNullableArguments = BTreeMap<u32, JavaNullableArgument>;
@@ -124,18 +124,22 @@ impl Checker<'_> {
         if !takes_function || lambda_literal {
             return;
         }
-        self.java_nullable_arguments.insert(
-            argument.0,
-            JavaNullableArgument {
-                call,
-                span: self.java_operand_span(call, argument),
-                actual,
-                expected,
-                formals: Vec::new(),
-                result: false,
-                function_value: true,
-            },
-        );
+        // The value may itself be `null` according to Java, which is noted as a result.
+        let span = self.java_operand_span(call, argument);
+        let noted =
+            self.java_nullable_arguments
+                .entry(argument.0)
+                .or_insert(JavaNullableArgument {
+                    call,
+                    span,
+                    actual,
+                    expected,
+                    formals: Vec::new(),
+                    result: false,
+                    function_value: false,
+                });
+        noted.call = call;
+        noted.function_value = true;
     }
 
     /// The type of the function value `argument` of function type `actual`: a callable reference
@@ -453,16 +457,20 @@ impl Checker<'_> {
         {
             return;
         }
+        let noted = self.java_nullable_arguments.get(&value.0);
+        let passed = noted.filter(|noted| noted.function_value);
+        let call = passed.map_or(value, |noted| noted.call);
+        let function_value = passed.is_some();
         self.java_nullable_arguments.insert(
             value.0,
             JavaNullableArgument {
-                call: value,
+                call,
                 span: self.file.expr_spans[value.0 as usize],
                 actual,
                 expected,
                 formals: Vec::new(),
                 result: true,
-                function_value: false,
+                function_value,
             },
         );
     }
@@ -543,14 +551,21 @@ impl Checker<'_> {
                 .filter(|binding| binding.vararg_element)
                 .map(|binding| binding.argument),
         );
+        let type_parameter_arguments = self.type_parameter_arguments();
         for (value, noted) in std::mem::take(&mut self.java_nullable_arguments) {
+            // A parameter that is the callee's own type parameter takes the value as a receiver
+            // does.
+            if noted.result && type_parameter_arguments.contains(&ExprId(value)) {
+                continue;
+            }
             // A declared type reaches into a conditional or a vararg, but kotlinc does not judge
             // their parts.
-            if noted.result
-                && (unreported.contains(&ExprId(value))
-                    || self.reads_lambda_input(ExprId(value))
-                        && !self.value_enhancement(ExprId(value)).warns_on_use())
-            {
+            let result = noted.result
+                && !unreported.contains(&ExprId(value))
+                && !(self.reads_lambda_input(ExprId(value))
+                    && !self.value_enhancement(ExprId(value)).warns_on_use());
+            // Where the value itself is not `null`, its inputs can still reject one.
+            if noted.result && !result && !noted.function_value {
                 continue;
             }
             let solutions: HashMap<String, Ty> = self
@@ -569,7 +584,8 @@ impl Checker<'_> {
             let solved = solutions.keys().cloned().collect::<Vec<_>>();
             let expected =
                 crate::types::ty_subst_formals(noted.expected, &solved, &solutions).non_null();
-            let expected = if noted.function_value {
+            let function_value = noted.function_value && !result;
+            let expected = if function_value {
                 let Some(expected) =
                     self.java_nullable_inputs(noted.call, ExprId(value), noted.actual, expected)
                 else {
@@ -584,7 +600,7 @@ impl Checker<'_> {
                 TyKind::Null => "Nothing?".to_string(),
                 TyKind::PlatformNullable(_) => self.java_nullable_name(noted.actual),
                 _ => {
-                    let actual = if noted.function_value {
+                    let actual = if function_value {
                         self.written_function_value_type(ExprId(value), noted.actual)
                     } else {
                         noted.actual
@@ -604,6 +620,44 @@ impl Checker<'_> {
                 ),
             );
         }
+    }
+
+    /// The arguments for a parameter that is one of the callee's own type parameters and takes a
+    /// flexible value as it is.
+    fn type_parameter_arguments(&self) -> crate::fx_hash::HashSet<ExprId> {
+        let mut taken = crate::fx_hash::HashSet::default();
+        for (&used, commitment) in &self.resolved_call_arg_slots {
+            let Some(signature) = self
+                .resolved_calls
+                .get(&used)
+                .and_then(|call| call.selected_result_target().signature)
+            else {
+                continue;
+            };
+            if self.has_checked_explicit_type_arguments(used) {
+                continue;
+            }
+            for binding in &commitment.argument_bindings {
+                let Some(TyKind::TyParam(name, bound)) = signature
+                    .params
+                    .get(binding.parameter)
+                    .map(|parameter| parameter.kind())
+                else {
+                    continue;
+                };
+                let takes = signature
+                    .formals
+                    .iter()
+                    .position(|formal| *formal == name)
+                    .is_some_and(|index| {
+                        self.type_parameter_takes_the_value(used, index, name, bound)
+                    });
+                if takes {
+                    taken.insert(binding.argument);
+                }
+            }
+        }
+        taken
     }
 
     /// The values not reported against an expected type: those a conditional produces through its
@@ -672,7 +726,12 @@ impl Checker<'_> {
     /// How kotlinc names a flexible type whose Java declaration states a possible `null`.
     fn java_nullable_name(&self, flexible: Ty) -> String {
         let name = self.diagnostic_type_name(flexible, &[flexible]);
-        format!("{}?", name.strip_suffix('!').unwrap_or(&name))
+        let name = name.strip_suffix('!').unwrap_or(&name);
+        if matches!(flexible.non_null().kind(), TyKind::Fun(_)) {
+            format!("({name})?")
+        } else {
+            format!("{name}?")
+        }
     }
 
     /// Report each receiver, written or implicit, that may be `null` by its Java declaration and is used by a
@@ -763,11 +822,7 @@ impl Checker<'_> {
     /// Warn at `at` that `used` selects on a receiver of type `ty`, unless what it selects accepts
     /// `null`.
     fn warn_unsafe_receiver(&mut self, at: ExprId, ty: Ty, used: ReceiverUse) {
-        // A receiver the source writes also stands for the result it takes part in; an implicit
-        // one and a bound reference stand only for themselves.
-        let written_receiver = matches!(used, ReceiverUse::Expression(used)
-            if used != at && !matches!(self.file.expr(used), Expr::CallableRef { .. }));
-        if self.receiver_use_admits_null(used, written_receiver) {
+        if self.receiver_use_admits_null(used) {
             return;
         }
         let Some(span) = self.file.expr_span(at) else {
@@ -784,16 +839,11 @@ impl Checker<'_> {
 
     /// Whether the selection `used` makes on its receiver is an extension declared on a receiver
     /// that accepts `null`.
-    fn receiver_use_admits_null(&self, used: ReceiverUse, written_receiver: bool) -> bool {
+    fn receiver_use_admits_null(&self, used: ReceiverUse) -> bool {
         // Written type arguments fix what the receiver accepts; an inferred one follows the value.
         let written = matches!(used, ReceiverUse::Expression(used)
             if self.has_checked_explicit_type_arguments(used));
         let selected_call = std::cell::Cell::new(None);
-        let property_result = std::cell::Cell::new(None);
-        let property_receiver = |getter: &LibraryCallable, selected: Option<Ty>| {
-            property_result.set(getter.generic_sig.as_ref().map(|signature| signature.ret));
-            declared_receiver(getter, selected)
-        };
         let call_receiver = |call: &ResolvedCall| {
             selected_call.set(Some(call.clone()));
             call.extension_receiver_types()
@@ -807,7 +857,7 @@ impl Checker<'_> {
                 Some(call) => call_receiver(call),
                 None => match self.expr_lowers.get(&used) {
                     Some(ExprLowering::ExtensionPropertyGet { access }) => {
-                        property_receiver(&access.property.getter, access.property.receiver)
+                        declared_receiver(&access.property.getter, access.property.receiver)
                     }
                     Some(
                         ExprLowering::CallableReference {
@@ -832,7 +882,7 @@ impl Checker<'_> {
                             target: CallableReferenceTarget::Property(property),
                             ..
                         },
-                    ) if property.extension_facade.is_some() => property_receiver(
+                    ) if property.extension_facade.is_some() => declared_receiver(
                         &property.getter,
                         property.getter.params.get(property.context_count).copied(),
                     ),
@@ -847,7 +897,7 @@ impl Checker<'_> {
             },
             ReceiverUse::Statement(used) => match self.stmt_lowers.get(&used) {
                 Some(StmtLowering::ExtensionPropertyWrite { access }) => {
-                    property_receiver(&access.property.getter, access.property.receiver)
+                    declared_receiver(&access.property.getter, access.property.receiver)
                 }
                 Some(StmtLowering::MemberExtensionPropertyWrite { receiver, .. }) => {
                     Some(*receiver)
@@ -863,18 +913,9 @@ impl Checker<'_> {
                 .and_then(|protocol| call_receiver(&protocol.iterator)),
         };
         let call = selected_call.take();
-        let result = match &call {
-            Some(call) => call
-                .selected_result_target()
-                .signature
-                .map(|signature| signature.ret),
-            None => property_result.get(),
-        };
         declared.is_some_and(|declared| {
             declared.upper_bound_admits_null()
-                || !written
-                    && !(written_receiver && mentions_receiver_parameter(result, declared))
-                    && self.receiver_takes_the_value(used, call.as_ref(), declared)
+                || !written && self.receiver_takes_the_value(used, call.as_ref(), declared)
         })
     }
 
@@ -908,6 +949,18 @@ impl Checker<'_> {
         let ReceiverUse::Expression(used) = used else {
             return true;
         };
+        self.type_parameter_takes_the_value(used, index, name, bound)
+    }
+
+    /// Whether the callee's type parameter `name`, at `index` of the call `used`, takes a flexible
+    /// value as it is: nothing else gives it a type of its own.
+    fn type_parameter_takes_the_value(
+        &self,
+        used: ExprId,
+        index: usize,
+        name: TyParamName,
+        bound: Ty,
+    ) -> bool {
         if bound.mentions_open_ty_param(&|other| other != name.as_str()) {
             return self
                 .resolved_call_arg_slots
@@ -943,15 +996,6 @@ fn taken_with(expected: Ty, params: Vec<Ty>) -> Ty {
         return expected;
     };
     expected.rewrap_nullability(signature.with_components(params, signature.ret))
-}
-
-/// Whether `result` names the type parameter `declared` is. Such a result of a written receiver is
-/// not yet marked itself, so the receiver stays reported for it.
-fn mentions_receiver_parameter(result: Option<Ty>, declared: Ty) -> bool {
-    let TyKind::TyParam(name, _) = declared.kind() else {
-        return false;
-    };
-    result.is_some_and(|result| crate::types::ty_mentions_param(result, &[name]))
 }
 
 /// The receiver an extension property declares: as its getter's generic signature spells it, or

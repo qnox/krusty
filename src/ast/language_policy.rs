@@ -68,14 +68,18 @@ pub struct FileLanguagePolicy {
     pub forbid_array_of_nothing_in_lhs_of_class_literal: bool,
     /// `+EnumEntries`: expose the synthetic classifier property `E.entries` on enum classes.
     pub enum_entries_enabled: bool,
+    /// `-AllowSuperCallToJavaInterface -JvmDefaultEnableByDefault`: a Kotlin interface cannot call
+    /// a JVM default member of a Java interface through `super`, which its compatibility
+    /// (`$DefaultImpls`) mode has no way to forward.
+    pub forbid_java_default_super_call: bool,
     /// The missing-feature diagnostic for collection literal declarations. Enabling the feature
     /// also accepts uses of `kotlin.ExperimentalCollectionLiteralsApi` without an opt-in.
     pub unsupported_collection_literals: Option<crate::diag::NamedMessage>,
     /// `+PrioritizedEnumEntries`: the synthetic enum property wins over a same-named companion
     /// declaration. With the legacy feature disabled, the companion rung is considered first.
     pub prioritized_enum_entries: bool,
-    /// `-ImprovedResolutionInSecondaryConstructors`: a constructor header resolves a name against
-    /// the class under construction first, so a member it cannot read yet is reported even when an
+    /// `-ImprovedResolutionInSecondaryConstructors`: a secondary constructor's header resolves a name
+    /// against the class under construction first, so a member it cannot read yet is reported even when an
     /// enclosing scope has an applicable candidate.
     pub legacy_constructor_header_resolution: bool,
     /// `+LateinitVals` permits a read-only lateinit property with a default accessor.
@@ -104,6 +108,10 @@ pub struct FileLanguagePolicy {
     /// `+EagerLambdaAnalysis`: a lambda that does not discriminate applicable candidates by its
     /// shape is analyzed before the most specific candidate is chosen.
     pub eager_lambda_analysis: bool,
+    /// `+ResolveTopLevelLambdasAsSyntheticCallArgument`: a lambda that is no call argument shares
+    /// its returns' constraint system as a call argument does; without it each return is checked
+    /// on its own.
+    pub resolve_top_level_lambdas_as_synthetic_call_argument: bool,
     /// `+PreciseSimplificationToFlexibleLowerConstraint`: `Foo? <: T!` contributes the flexible
     /// non-null face `(Foo .. Foo?)` rather than the rigid nullable `Foo?`.
     pub precise_simplification_to_flexible_lower_constraint: bool,
@@ -123,6 +131,9 @@ pub struct FileLanguagePolicy {
     /// separately from the caller-facing function result. The checked FIR boundary records that
     /// semantic choice so a backend never needs its own language-version switch.
     pub lambda_implementation_uses_inferred_result: bool,
+    /// Before Kotlin 2.5.0, a folded `KCallable.name` read still reads the bound value and discards
+    /// it, unless that value is a `this` kotlinc names `<this>`. From 2.5.0 no plain read survives.
+    pub name_read_keeps_bound_value_reads: bool,
     /// `+FullValueClasses` (boxed value classes with structural members) is enabled when this
     /// is `None`; otherwise it is the `UNSUPPORTED_FEATURE` such a declaration reports.
     pub unsupported_full_value_classes: Option<crate::diag::NamedMessage>,
@@ -144,6 +155,9 @@ pub struct FileLanguagePolicy {
     /// member of a generic superclass's companion. `None` on a release without the feature, which
     /// does not report it.
     pub subclass_companion_protected_with_generics: Option<FeatureDeprecation>,
+    /// `ForbidJvmSerializableLambdaOnInlinedFunctionLiterals`: `@JvmSerializableLambda` on an
+    /// inlined function literal. `None` on a release or target without the feature.
+    pub jvm_serializable_lambda_on_inlined_literals: Option<FeatureDeprecation>,
     /// Deprecation migrations selected at the language-feature boundary.
     pub deprecation_migrations: crate::features::DeprecationMigrations,
     /// `+ForbidOperatorEqualsInEnumEntriesAndAnonymousObjects`: a non-overriding `operator fun
@@ -243,6 +257,12 @@ pub struct FileLanguagePolicy {
     /// `+JvmSupportRecursiveTypeOf`: permit reflective descriptions of non-reified type
     /// parameters whose declared upper bounds contain a cycle.
     pub recursive_type_of: bool,
+    /// `+ForbidExposingLessVisibleTypesInInline`: a private class reaching a non-private inline
+    /// body through a private inline one is an error rather than a warning.
+    pub forbid_private_type_exposed_by_inline: bool,
+    /// The release's formatting for that warning.
+    pub private_type_exposed_by_inline_warning_format:
+        Option<crate::features::DeprecationWarningFormat>,
     /// `-api-version`: a declaration whose `@SinceKotlin` is newer is reported at each use.
     pub api_version: crate::language_version::LanguageVersion,
     /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.

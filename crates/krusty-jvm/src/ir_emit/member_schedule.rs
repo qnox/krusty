@@ -48,6 +48,11 @@ pub(super) fn facade_source_ordered_members(
             if let Some(&order) = annotation_markers.get(&function) {
                 return ((order, 2), FacadeMember::Function(function));
             }
+            // kotlinc appends the markers of the file's typealiases after every declared member,
+            // in the order it met the aliases.
+            if ir.is_jvm_type_alias_annotation_marker(function) {
+                return ((u32::MAX - 1, 0), FacadeMember::Function(function));
+            }
             let order = ir
                 .facts(function)
                 .source_order
@@ -872,3 +877,120 @@ pub(super) fn split_post_primary_members<'a>(
 
 #[cfg(test)]
 mod tests;
+
+/// Where the inherited interface default forwarders fall among the declared members: they are the
+/// fake overrides of their supertypes, which kotlinc writes in supertype order, so a delegated
+/// member of a later supertype ends the forwarders of the earlier ones. What no delegated member
+/// displaced precedes `@JvmOverloads` and lifted callables.
+pub(super) struct ForwarderSchedule {
+    supertypes: Vec<krusty::types::TypeName>,
+    positions: Vec<usize>,
+    written: Vec<bool>,
+    tail_position: Option<usize>,
+}
+
+pub(super) fn emit_declared<'a>(
+    context: (&'a IrFile, &'a IrClass, &EmitEnv<'_>),
+    members: Vec<SourceOrderedMember<'a>>,
+    cw: &mut super::ClassWriter,
+    emit_member: impl FnMut(SourceOrderedMember<'a>, &mut super::ClassWriter),
+) {
+    let (ir, class, env) = context;
+    ForwarderSchedule::new(ir, class, env).emit_members(context, members, cw, emit_member);
+}
+
+impl ForwarderSchedule {
+    pub(super) fn new(ir: &IrFile, class: &IrClass, env: &EmitEnv<'_>) -> Self {
+        let positions =
+            super::inherited_default_forwarders::forwarder_supertype_positions(ir, class, env);
+        Self {
+            supertypes: class.interfaces.iter().collect(),
+            written: vec![false; positions.len()],
+            positions,
+            tail_position: None,
+        }
+    }
+
+    fn delegated_position(&self, ir: &IrFile, member: &SourceOrderedMember<'_>) -> Option<usize> {
+        let function = match member {
+            SourceOrderedMember::Function(function) => Some(*function),
+            SourceOrderedMember::Property(property) => property.getter.or(property.setter),
+            _ => None,
+        }?;
+        let origin = ir.interface_delegation_origins.get(&function)?;
+        Some(
+            self.supertypes
+                .iter()
+                .position(|&interface| interface == origin.interface)
+                .map_or(usize::MAX, |index| index + 1),
+        )
+    }
+
+    /// Write `members` through `emit_member`, with the forwarders each one makes due before it and
+    /// the rest after the last.
+    pub(super) fn emit_members<'a>(
+        mut self,
+        context: (&IrFile, &IrClass, &EmitEnv<'_>),
+        members: impl IntoIterator<Item = SourceOrderedMember<'a>>,
+        cw: &mut super::ClassWriter,
+        mut emit_member: impl FnMut(SourceOrderedMember<'a>, &mut super::ClassWriter),
+    ) {
+        for member in members {
+            self.emit_due_before(context, &member, cw);
+            emit_member(member, cw);
+        }
+        self.emit_remaining(context, cw);
+    }
+
+    /// Write the forwarders due before `member`: those of supertypes listed before the one whose
+    /// delegated members `member` begins.
+    fn emit_due_before(
+        &mut self,
+        (ir, class, env): (&IrFile, &IrClass, &EmitEnv<'_>),
+        member: &SourceOrderedMember<'_>,
+        cw: &mut super::ClassWriter,
+    ) {
+        let ready = self.due_before(ir, member);
+        if !ready.is_empty() {
+            super::inherited_default_forwarders::emit_default_impls_forwarders_matching(
+                ir,
+                class,
+                cw,
+                env,
+                |index| ready.contains(&index),
+            );
+        }
+    }
+
+    /// Write the forwarders no delegated member displaced, after the last declared member.
+    fn emit_remaining(
+        &self,
+        (ir, class, env): (&IrFile, &IrClass, &EmitEnv<'_>),
+        cw: &mut super::ClassWriter,
+    ) {
+        super::inherited_default_forwarders::emit_default_impls_forwarders_matching(
+            ir,
+            class,
+            cw,
+            env,
+            |index| !self.written[index],
+        );
+    }
+
+    fn due_before(&mut self, ir: &IrFile, member: &SourceOrderedMember<'_>) -> Vec<usize> {
+        if let Some(position) = self.delegated_position(ir, member) {
+            self.tail_position = Some(position);
+        }
+        let Some(position) = self.tail_position else {
+            return Vec::new();
+        };
+        let mut ready = Vec::new();
+        for (index, &forwarder) in self.positions.iter().enumerate() {
+            if !self.written[index] && forwarder < position {
+                self.written[index] = true;
+                ready.push(index);
+            }
+        }
+        ready
+    }
+}
