@@ -1,4 +1,4 @@
-//! Projection shapes preserved by the official KLIB producer.
+//! Projection and omitted-default shapes preserved by the official KLIB producer.
 
 use super::run_native_against_official_producer;
 
@@ -77,6 +77,14 @@ fn native_official_dependency_constructor_literal_returns_early_runs() {
     );
 }
 
+#[test]
+fn native_official_dependency_suspend_interface_member_omits_its_default() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/OmittedDefaultOfSuspendInterfaceMember.kt"),
+        "OmittedDefaultOfSuspendInterfaceMember",
+    );
+}
+
 /// A library call of a type-parameter result through a star-projected receiver.
 #[test]
 fn native_official_dependency_type_parameter_result_through_a_star_runs() {
@@ -85,5 +93,35 @@ fn native_official_dependency_type_parameter_result_through_a_star_runs() {
             "../box_regressions/multimodule/DependencyCallsATypeParameterResultThroughAStar.kt"
         ),
         "DependencyCallsATypeParameterResultThroughAStar",
+    );
+}
+
+/// A program's suspend member of an inner class calls a library's inline member on a receiver
+/// typed with the parameter of the generic class around it.
+#[test]
+fn native_official_dependency_inline_member_is_called_from_an_inner_class_of_a_generic_class() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyInlineMemberCalledFromAnInnerClassOfAGenericClass.kt"
+        ),
+        "DependencyInlineMemberCalledFromAnInnerClassOfAGenericClass",
+    );
+}
+
+#[test]
+fn native_official_dependency_suspend_abstract_class_member_omits_its_default() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/OmittedDefaultOfSuspendAbstractClassMember.kt"
+        ),
+        "OmittedDefaultOfSuspendAbstractClassMember",
+    );
+}
+
+#[test]
+fn native_official_dependency_abstract_class_member_omits_its_default() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/OmittedDefaultOfAbstractClassMember.kt"),
+        "OmittedDefaultOfAbstractClassMember",
     );
 }

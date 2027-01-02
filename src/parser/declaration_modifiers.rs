@@ -37,6 +37,10 @@ pub(super) fn modality_from_modifiers(modifiers: &[String]) -> crate::ast::Modal
     )
 }
 
+/// The one modifier list every `@file:` annotation of a file belongs to. It ends with them: the
+/// first declaration's modifiers open their own list, whatever lies between.
+const FILE_ANNOTATION_LIST: u32 = u32::MAX;
+
 /// The modifier list of the declaration being parsed, accumulated across its `skip_decl_prefix`
 /// runs (a context clause or `companion` may separate them) until the declaration records it.
 #[derive(Default)]
@@ -59,6 +63,12 @@ impl PrefixInProgress {
 }
 
 impl Parser<'_> {
+    /// Whether a member of an `expect` interface is written `open`: it then stays open without a
+    /// body instead of being abstract.
+    pub(super) fn is_expect_member_written_open(&self, modifiers: &[String]) -> bool {
+        self.in_expect_classifier && modifiers.iter().any(|modifier| modifier == "open")
+    }
+
     /// Consume leading annotations (`@Foo`, `@file:Bar(...)`) and soft modifiers (`public`, `open`,
     /// `inline`, `operator`, `suspend`, …) that precede a declaration. Modifiers that change the
     /// declaration *kind* (`enum`, `annotation`, `data`, `object`, …) are left for their real
@@ -90,8 +100,36 @@ impl Parser<'_> {
         }
     }
 
+    /// The `@` that opened the modifier list holding the annotation at the current token.
+    pub(super) fn annotation_list_at_cursor(&self) -> u32 {
+        self.annotation_list_ends
+            .get(&self.i)
+            .copied()
+            .unwrap_or(self.tok().span.lo)
+    }
+
+    /// Note that the application written at `at` ends at the cursor within `list`.
+    pub(super) fn continue_annotation_list(&mut self, list: u32, at: u32, annotation: Span) {
+        self.annotation_list_ends.insert(self.i, list);
+        if list != at {
+            self.file
+                .annotation_list_continuations
+                .insert(annotation.lo, list);
+        }
+    }
+
+    /// Consume a modifier, which keeps a modifier list open.
+    fn bump_modifier(&mut self) {
+        let list = self.annotation_list_ends.get(&self.i).copied();
+        self.bump();
+        if let Some(list) = list {
+            self.annotation_list_ends.insert(self.i, list);
+        }
+    }
+
     pub(super) fn parse_annotation(&mut self) -> (Option<AnnotationRef>, Vec<ExprId>) {
         let at = self.tok().span.lo;
+        let list = self.annotation_list_at_cursor();
         self.bump(); // '@'
                      // optional use-site target: `file:`, `get:`, `param:`, ...
         let mut use_site = false;
@@ -122,6 +160,9 @@ impl Parser<'_> {
                 let args = self.parse_annotation_args();
                 let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
                 if !qname.is_empty() {
+                    self.file
+                        .annotation_list_continuations
+                        .insert(annotation_span.lo, FILE_ANNOTATION_LIST);
                     let annotation = AnnotationRef {
                         name: qname,
                         at,
@@ -142,6 +183,13 @@ impl Parser<'_> {
         let (qname, annotation_span, name_end) = self.parse_annotation_reference();
         let args = self.parse_annotation_args();
         let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
+        if target == "file" {
+            self.file
+                .annotation_list_continuations
+                .insert(annotation_span.lo, FILE_ANNOTATION_LIST);
+        } else {
+            self.continue_annotation_list(list, at, annotation_span);
+        }
         if target == "file" && !qname.is_empty() {
             let annotation = AnnotationRef {
                 name: qname.clone(),
@@ -251,7 +299,7 @@ impl Parser<'_> {
                     self.external_modifier_spans.push(self.tok().span);
                 }
                 mods.push(text);
-                self.bump();
+                self.bump_modifier();
             } else {
                 break;
             }
@@ -338,7 +386,7 @@ impl Parser<'_> {
                 }
             } else if self.at_external_entry_modifier() {
                 external.push(self.tok().span);
-                self.bump();
+                self.bump_modifier();
             } else {
                 break;
             }

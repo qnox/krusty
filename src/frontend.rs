@@ -905,14 +905,6 @@ fn has_signature_defaults(file: &File) -> bool {
                         .iter()
                         .any(|parameter| parameter.default.is_some())
                 })
-                || class.enum_entries.iter().any(|entry| {
-                    entry.methods.iter().any(|method| {
-                        method
-                            .params
-                            .iter()
-                            .any(|parameter| parameter.default.is_some())
-                    })
-                })
         }
     })
 }
@@ -2076,7 +2068,7 @@ where
                     .map(|streamed| streamed.module.index())
             })
             .expect("retained analysis must publish a stable declaration index");
-        let types = check_source_set_skipping_with_index(
+        let mut types = check_source_set_skipping_with_index(
             &files,
             &mut symbols,
             index,
@@ -2091,7 +2083,7 @@ where
                 bodies,
                 default_arguments,
                 &files,
-                &types,
+                &mut types,
                 &mut symbols,
             )
         });

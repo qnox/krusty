@@ -313,6 +313,7 @@ impl BodyFirChecker<'_> {
             }
             BinOp::And | BinOp::Or | BinOp::RefEq | BinOp::RefNe => false,
         };
+        let logical = matches!(operation, BinOp::And | BinOp::Or);
         let operation = match operation {
             BinOp::Add => FirBinaryOperation::Add,
             BinOp::Sub => FirBinaryOperation::Subtract,
@@ -330,9 +331,17 @@ impl BodyFirChecker<'_> {
             BinOp::RefEq => FirBinaryOperation::ReferentialEqual,
             BinOp::RefNe => FirBinaryOperation::ReferentialNotEqual,
         };
+        // A logical operand is read as the `Boolean` it is, which unboxes one typed by a parameter
+        // bounded by `Boolean`.
         let promoted = promotes_operands
-            .then(|| Ty::promote(lhs_type.get(), rhs_type.get()))
+            .then(|| {
+                Ty::promote(
+                    lhs_type.get().through_scalar_bound(),
+                    rhs_type.get().through_scalar_bound(),
+                )
+            })
             .flatten()
+            .or(logical.then_some(Ty::Boolean))
             .map(|ty| {
                 self.resolved_type(
                     self.file
@@ -342,17 +351,32 @@ impl BodyFirChecker<'_> {
                 )
             })
             .transpose()?;
+        // Without a common numeric type, an operand of a scalar-bounded type parameter is still
+        // consumed as that scalar. Unsigned values keep the reference they are compared as.
+        let target = |ty: ResolvedTy| -> Result<Option<ResolvedTy>, BodyCheckFailure> {
+            let scalar = ty.get().through_scalar_bound();
+            if promoted.is_some() || scalar == ty.get() || scalar.is_unsigned() {
+                return Ok(promoted);
+            }
+            let span = self.file.expr_span(expression);
+            self.resolved_type(
+                span.expect("a checked binary expression has a source span"),
+                scalar,
+            )
+            .map(Some)
+        };
+        let (lhs_target, rhs_target) = (target(lhs_type)?, target(rhs_type)?);
         self.checked_binary_expression_at_targets(
             operation,
             BinaryOperand {
                 source: lhs,
                 ty: lhs_type,
-                target: promoted,
+                target: lhs_target,
             },
             BinaryOperand {
                 source: rhs,
                 ty: rhs_type,
-                target: promoted,
+                target: rhs_target,
             },
             super::compiler_intrinsics::primitive_arithmetic(operation).and_then(|operation| {
                 crate::ir::ZeroDivisorCheck::for_primitive(
