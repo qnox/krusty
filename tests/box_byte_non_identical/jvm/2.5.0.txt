@@ -25,7 +25,6 @@ basics/k42000_crossmodule.kt
 basics/spread_operator_0.kt
 bce/bceCases.kt
 bce/forEachIndexedTest.kt
-boxingOptimization/kt5844.kt
 boxingOptimization/safeCallWithElvis.kt
 boxingOptimization/safeCallWithElvisMultipleFiles.kt
 boxingOptimization/unsignedArrayForEach.kt

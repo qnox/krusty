@@ -61,6 +61,18 @@ pub(super) struct TransformedSuspensions {
     owed_closing_nop: Option<usize>,
     /// Unnamed local value slots bound directly from an erased suspension point in this function.
     result_temporaries: HashSet<u32>,
+    /// Conditional closing lines owed inside their last branches to those branches' suspension calls:
+    /// kotlinc writes each reference closing line before the resumed value's cast, and closes
+    /// branch-block locals before the cast or unboxing the transformer inserts after.
+    pub(super) closing_line_before_cast: HashMap<ExprId, ClosingLineBeforeCast>,
+}
+
+/// A conditional's closing line owed inside its last branch to that branch's suspension call.
+#[derive(Clone, Copy)]
+pub(super) struct ClosingLineBeforeCast {
+    pub(super) owner: ExprId,
+    pub(super) line: u32,
+    pub(super) owner_depth: usize,
 }
 
 /// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
@@ -307,6 +319,36 @@ impl Emitter<'_> {
     /// Restore the initializer noted before [`Self::enter_declared_initializer`].
     pub(super) fn leave_declared_initializer(&mut self, previous: DeclaredInitializer) {
         self.transformed_suspensions.initializer = previous;
+    }
+
+    /// The suspension call a conditional's last branch ends in, through a `when` subject block,
+    /// branch blocks, and implicit coercions around its value.
+    pub(super) fn last_branch_suspension(&self, conditional: ExprId) -> Option<ExprId> {
+        let when_expr = match self.ir.expr(conditional) {
+            IrExpr::When { .. } => conditional,
+            IrExpr::Block {
+                value: Some(inner), ..
+            } if matches!(self.ir.expr(*inner), IrExpr::When { .. }) => *inner,
+            _ => return None,
+        };
+        let IrExpr::When { branches, .. } = self.ir.expr(when_expr) else {
+            return None;
+        };
+        let mut value = branches.last()?.1;
+        loop {
+            match self.ir.expr(value) {
+                IrExpr::Block {
+                    value: Some(inner), ..
+                } => value = *inner,
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => value = *arg,
+                _ => break,
+            }
+        }
+        self.transformed_result(value).map(|_| value)
     }
 
     /// Whether `e` is a `suspendCoroutineUninterceptedOrReturn` block the transformer takes, whose
@@ -683,6 +725,26 @@ impl Emitter<'_> {
             // The block was an inlined body: the line is written afresh after it.
             code.forget_line();
         }
+        if let Some(closing) = self
+            .transformed_suspensions
+            .closing_line_before_cast
+            .remove(&e)
+        {
+            if !code.is_dead() {
+                // Locals declared in the branch's own block end before the cast or unboxing the
+                // transformer inserts after the call; outer locals stay open past it.
+                if self.block_depth > closing.owner_depth {
+                    self.close_scope_locals(code, false);
+                }
+                // A primitive result unboxes through `Number.xxxValue()` on the call's line, so
+                // kotlinc writes the conditional's closing line on a `nop` after the unboxing
+                // rather than ahead of the `checkcast`.
+                if !jvm_declared_ty(&result).is_jvm_scalar() {
+                    self.mark_expression_line(closing.owner, closing.line, code);
+                    self.operand_lines.omitted_evaluated_result_end = Some(closing.owner);
+                }
+            }
+        }
         if leave == SuspensionResult::Erased {
             return;
         }
@@ -784,6 +846,7 @@ impl Emitter<'_> {
             inlined: HashSet::default(),
             spliced: HashSet::default(),
             initializer: DeclaredInitializer::default(),
+            closing_line_before_cast: HashMap::default(),
             placed_lambda: false,
             inline_lambda_frames: None,
             kept_for_inlining: false,
