@@ -331,6 +331,7 @@ impl BodyLowering<'_> {
     ) -> ExprId {
         self.ir.add_expr(IrExpr::CallableReference(Box::new(
             crate::ir::IrCallableReference {
+                lifting: None,
                 target: crate::ir::IrCallableReferenceTarget::Classifier {
                     classifier,
                     operation,
@@ -364,6 +365,7 @@ impl BodyLowering<'_> {
         let (declaration_parameters, declaration_result) = declaration;
         self.ir.add_expr(IrExpr::CallableReference(Box::new(
             crate::ir::IrCallableReference {
+                lifting: None,
                 target,
                 adapter,
                 captures: Vec::new(),

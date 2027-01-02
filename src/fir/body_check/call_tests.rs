@@ -60,9 +60,9 @@ fn dependency_default_source(
         crate::libraries::FunctionInfo::plain(crate::libraries::FnKind::TopLevel, None, callable);
     info.context_count = context_count;
     info.call_sig.param_names = if context_count == 0 {
-        vec!["value".to_string()]
+        vec!["value".to_string()].into()
     } else {
-        vec!["context".to_string(), "value".to_string()]
+        vec!["context".to_string(), "value".to_string()].into()
     };
     info.call_sig.param_defaults = if context_count == 0 {
         vec![true].into()
@@ -345,13 +345,13 @@ fn legacy_context_receiver_supplies_an_unqualified_extension_call() {
 
 #[test]
 fn explicit_integer_literal_unary_call_uses_nullable_expected_scalar_type() {
-    let (body, _) = checked_function_body("fun box(): Byte? = 1.unaryMinus()", "box");
+    let (body, _) = checked_function_body("fun box(): Long? = 1.unaryMinus()", "box");
     assert_eq!(
         body.expr(root_expression(&body))
             .expect("checked unary convention call")
             .ty
             .get(),
-        Ty::nullable(Ty::Byte),
+        Ty::nullable(Ty::Long),
     );
 }
 

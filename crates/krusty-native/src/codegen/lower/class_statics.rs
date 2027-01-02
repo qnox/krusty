@@ -143,6 +143,7 @@ impl<'a> FileLowering<'a> {
             };
             let signature = self.signature_of(&[], Ty::Unit)?;
             self.emit_function(function, signature, Ty::Unit, &name, &mut |body, _| {
+                let retry = body.retry_point();
                 body.check_failed_class_initialization(class)?;
                 let flag_address = body.data_address(flag);
                 let state = body
@@ -169,7 +170,11 @@ impl<'a> FileLowering<'a> {
                         STATICS_STARTED,
                     )
                 };
-                body.builder.ins().brif(skip, done, &[], run, &[]);
+                let settled = body.builder.create_block();
+                body.builder.ins().brif(skip, settled, &[], run, &[]);
+                body.continue_in(settled);
+                let key = body.data_address(flag);
+                body.settled_initializer(key, done, retry)?;
 
                 body.continue_in(run);
                 if phase == StaticsPhase::BeforeCompanion {
@@ -180,7 +185,7 @@ impl<'a> FileLowering<'a> {
                 body.builder
                     .ins()
                     .store(trusted(), started, flag_address, 0);
-                body.guard_class_initialization(class, &mut |body| {
+                body.guard_class_initialization(class, flag_address, &mut |body| {
                     for &(slot, ty, init) in &declarations {
                         let Some(init) = init else {
                             continue;
@@ -396,13 +401,18 @@ impl BodyLowering<'_, '_, '_> {
     fn guard_class_initialization(
         &mut self,
         class: ClassId,
+        key: Value,
         initialize: &mut dyn FnMut(&mut Self) -> Result<(), Unsupported>,
     ) -> Result<(), Unsupported> {
-        if self.class_initialization_failure_flag(class).is_none() {
-            return initialize(self);
-        }
-        self.undone_on_failure(initialize, &mut |body| {
-            body.record_class_initialization_failure(class)
+        // A class's statics are published as they are built, so a thread that reads them while
+        // another is away inside them waits for it.
+        self.initializing_under_the_lock(key, &mut |body| {
+            if body.class_initialization_failure_flag(class).is_none() {
+                return initialize(body);
+            }
+            body.undone_on_failure(initialize, &mut |body| {
+                body.record_class_initialization_failure(class)
+            })
         })
     }
 
@@ -423,6 +433,18 @@ impl BodyLowering<'_, '_, '_> {
             self.continue_in(record);
             let failed = self.builder.ins().iconst(types::I8, STATICS_FAILED);
             self.builder.ins().store(trusted(), failed, address, 0);
+            // A companion built before this failure stays published in its slot, and a read
+            // takes the slot as the instance: unpublish it, so the next read reaches the getter,
+            // which reports the failed owner.
+            let companion = self.file.ir.classes[class as usize]
+                .companion_class
+                .and_then(|name| self.file.ir.class_id_by_name(name))
+                .and_then(|companion| self.file.classes[companion as usize].singleton);
+            if let Some((slot, _)) = companion {
+                let slot = self.data_address(slot);
+                let none = self.builder.ins().iconst(types::I64, 0);
+                self.builder.ins().store(trusted(), none, slot, 0);
+            }
             self.wrap_pending_class_initialization_failure()?;
             self.builder.ins().jump(done, &[]);
             self.continue_in(done);
@@ -442,7 +464,7 @@ impl BodyLowering<'_, '_, '_> {
         steps: fn(&krusty::ir::IrActivationTriggers) -> &[IrClassActivationStep],
     ) -> Result<(), Unsupported> {
         if let Some(initializer) = self.file.ir.enum_initializers().get(&class) {
-            let function = self.file.functions[*initializer as usize]
+            let function = self.file.functions[initializer.function as usize]
                 .ok_or("an enum initializer without an emitted body")?;
             let function = self.func_ref(function);
             self.emit_call(function, &[])?;

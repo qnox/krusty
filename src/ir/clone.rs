@@ -175,10 +175,14 @@ impl MovedInitializer {
         self.member.as_deref()
     }
 
-    /// The declarations a copied class is nested in: the added function, then whatever lambdas of
-    /// the initializer it is written in. A constructor's copies keep the initializer's.
+    /// The declarations a copied class is nested in: the added member, then whatever lambdas of
+    /// the initializer it is written in. A copy in a constructor is the constructor's own, not a
+    /// member initializer's.
     fn retarget_parents(&self, parents: &mut Box<[EnclosingDeclaration]>) {
         let Some(name) = self.member_name() else {
+            if let Some(first @ EnclosingDeclaration::MemberInitializer) = parents.first_mut() {
+                *first = EnclosingDeclaration::InstanceInitializer;
+            }
             return;
         };
         let lambdas = parents
@@ -934,6 +938,7 @@ pub(crate) fn remap_direct_children(
         | IrExpr::EnumAllocation { .. }
         | IrExpr::RunClassActivation(_)
         | IrExpr::ReifiedClassMarker { .. }
+        | IrExpr::LocalClassDeclaration(_)
         | IrExpr::UnitInstance
         | IrExpr::NoResult
         | IrExpr::CurrentContinuation
@@ -947,13 +952,14 @@ pub(crate) fn remap_direct_children(
 /// This is not a general function clone. Declaration identity stays on `source`: the callable map,
 /// the facade slot, and the inline-declaration sets. Target realization tables stay empty so a
 /// later backend pass records the copy itself. `specialization` is the expansion that created the
-/// copy. Classes that already list `source` are read from [`IrFile::class_method_owners`].
+/// copy, or `None` for a dependency body's expansion, which has no source call site to record.
+/// Classes that already list `source` are read from [`IrFile::class_method_owners`].
 pub(crate) fn clone_function_implementation(
     ir: &mut IrFile,
     source: FunId,
     shape: IrFunction,
     bindings: &HashMap<String, Ty>,
-    specialization: super::IrSpecializedFunction,
+    specialization: Option<super::IrSpecializedFunction>,
 ) -> FunId {
     let owners = ir
         .class_method_owners
@@ -961,13 +967,15 @@ pub(crate) fn clone_function_implementation(
         .cloned()
         .unwrap_or_default();
     let target = ir.add_fun(shape);
-    ir.specialized_functions.insert(
-        target,
-        super::IrSpecializedFunction {
-            source,
-            ..specialization
-        },
-    );
+    if let Some(specialization) = specialization {
+        ir.specialized_functions.insert(
+            target,
+            super::IrSpecializedFunction {
+                source,
+                ..specialization
+            },
+        );
+    }
     copy_function_implementation_facts(ir, source, target, bindings);
     for class in owners {
         ir.classes[class as usize].methods.push(target);
@@ -1365,7 +1373,7 @@ mod tests {
             source,
             function("check", specialized),
             &bindings,
-            IrSpecializedFunction {
+            Some(IrSpecializedFunction {
                 source: caller,
                 caller_declaration: crate::fir::DeclarationId::from_raw(7),
                 caller: Some(IrEnclosure::Function(caller)),
@@ -1378,14 +1386,14 @@ mod tests {
                 inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
-            },
+            }),
         );
         let second = clone_function_implementation(
             &mut ir,
             source,
             function("check", specialized),
             &bindings,
-            IrSpecializedFunction {
+            Some(IrSpecializedFunction {
                 source,
                 caller_declaration: crate::fir::DeclarationId::from_raw(7),
                 caller: Some(IrEnclosure::Function(caller)),
@@ -1398,7 +1406,7 @@ mod tests {
                 inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
-            },
+            }),
         );
 
         assert_ne!(first, source);

@@ -32,6 +32,7 @@ mod local_function_names;
 mod modifier_containing_declarations;
 mod modifier_pairs;
 mod modifier_targets;
+mod nested_classifier_containers;
 mod no_expect_for_actual;
 pub(crate) mod pass_two;
 mod plugin_declarations;
@@ -76,6 +77,9 @@ pub struct SourceSetAnalysis {
     pub files: Vec<File>,
     pub symbols: FrontendSymbols,
     pub types: Vec<Option<FrontendTypeInfo>>,
+    /// Wall time spent parsing the sources the first time, before header collection and checking.
+    /// A later reparse of a file's bodies is checking work and is not included.
+    pub parse_time: std::time::Duration,
     parse_errors: Vec<bool>,
     pub(crate) reparse_sources: ReparseSources,
     pub(crate) streamed: Option<StreamedPassState>,
@@ -197,6 +201,7 @@ impl From<SourceSetAnalysis> for StreamingSourceSetAnalysis {
             files,
             symbols,
             types,
+            parse_time: _,
             parse_errors,
             reparse_sources,
             streamed,
@@ -904,14 +909,6 @@ fn has_signature_defaults(file: &File) -> bool {
                         .iter()
                         .any(|parameter| parameter.default.is_some())
                 })
-                || class.enum_entries.iter().any(|entry| {
-                    entry.methods.iter().any(|method| {
-                        method
-                            .params
-                            .iter()
-                            .any(|parameter| parameter.default.is_some())
-                    })
-                })
         }
     })
 }
@@ -1281,6 +1278,7 @@ where
     let diagnostics_start = diags.diags.len();
     let mut files = Vec::with_capacity(sources.len());
     let mut parse_errors = Vec::with_capacity(sources.len());
+    let mut parse_time = std::time::Duration::ZERO;
     // Syntax errors are the files header inventory refuses. Later checks already skip them;
     // capture discovery must see the same set, or it checks a class with no collected signature.
     let mut syntax_errors = Vec::with_capacity(sources.len());
@@ -1332,8 +1330,10 @@ where
             released_before_collection: false,
         });
         let diagnostics_before = diags.diags.len();
+        let parse_started = std::time::Instant::now();
         let (mut file, spacing) =
             parse_source_kind(source, script_definition.as_ref(), &features, diags);
+        parse_time += parse_started.elapsed();
         let parser_error = source.kind != SourceKind::Java
             && diags.diags[diagnostics_before..]
                 .iter()
@@ -1352,6 +1352,7 @@ where
             underscore_type_usage::check(&file, diags);
             modifier_containing_declarations::check(&file, &features, diags);
             context_parameter_modifiers::check(&file, diags);
+            nested_classifier_containers::check(&file, &features, diags);
             explicit_api::check(&file, &features, diags);
             // `expect`/`actual` outside a multiplatform project is an ERROR, not a no-op. Accepting
             // it emitted an artifact that could not link: a call to an unmatched `expect fun` was
@@ -1390,6 +1391,9 @@ where
         // source can also report its independent frontend diagnostics.
         for error in spacing {
             diags.error_named(error.span, error.name, error.message);
+        }
+        for &(span, message) in &file.recovered_syntax_errors {
+            diags.syntax_error(span, message);
         }
         diags.sort_source_order_from(diagnostics_before);
         let extracted = pass1_builder.add_source(
@@ -1516,6 +1520,7 @@ where
                 },
                 symbols: FrontendSymbols::default(),
                 types,
+                parse_time,
                 parse_errors,
                 reparse_sources,
                 streamed: None,
@@ -1536,6 +1541,7 @@ where
             },
             symbols: FrontendSymbols::default(),
             types,
+            parse_time,
             parse_errors,
             reparse_sources,
             streamed: None,
@@ -2072,7 +2078,7 @@ where
                     .map(|streamed| streamed.module.index())
             })
             .expect("retained analysis must publish a stable declaration index");
-        let types = check_source_set_skipping_with_index(
+        let mut types = check_source_set_skipping_with_index(
             &files,
             &mut symbols,
             index,
@@ -2087,7 +2093,7 @@ where
                 bodies,
                 default_arguments,
                 &files,
-                &types,
+                &mut types,
                 &mut symbols,
             )
         });
@@ -2129,6 +2135,7 @@ where
         },
         symbols,
         types,
+        parse_time,
         parse_errors,
         reparse_sources,
         streamed,
@@ -2252,7 +2259,7 @@ fn record_local_class_name_provenance_with_counters(
     counters: &mut LocalNameCounters,
 ) {
     let lifted = local_function_names::record(file, &mut counters.lifted);
-    file.lambda_lifting_sites.extend(lifted.lambdas);
+    file.expression_lifting_sites.extend(lifted.expressions);
     file.local_function_lifting_sites
         .extend(lifted.local_functions);
     file.local_delegates.extend(lifted.local_delegates);

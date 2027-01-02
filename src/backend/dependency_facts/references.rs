@@ -237,6 +237,7 @@ impl ReferencedDependencies {
             // Debug-frame provenance names no dependency declaration.
             | IrExpr::InlineFrameMarker
             | IrExpr::Lambda { .. }
+            | IrExpr::LocalClassDeclaration(_)
             | IrExpr::UnitInstance
             | IrExpr::NoResult
             | IrExpr::CurrentContinuation
@@ -276,13 +277,19 @@ impl ReferencedDependencies {
             } => {
                 self.callables.insert(*declaration);
             }
+            // A library body that holds an enum reflection operation is serialized as the call of
+            // this declaration.
+            Callee::Intrinsic { operation, .. } => {
+                if let Some((_, identity)) = operation.enum_reflection_call() {
+                    self.callables.insert(identity);
+                }
+            }
             Callee::Local { .. }
             | Callee::ClassStatic { .. }
             | Callee::ClassStaticWithDefaults { .. }
             | Callee::ClassStaticDefault { .. }
             | Callee::LocalDefault(_)
             | Callee::LocalWithDefaults { .. }
-            | Callee::Intrinsic { .. }
             | Callee::CrossFile { .. }
             | Callee::Module { .. }
             | Callee::ModuleDefaultEntry { .. }

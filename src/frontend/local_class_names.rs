@@ -30,8 +30,8 @@ use crate::ast::{
     File, FunBody, FunDecl, LocalClassNameProvenance, PropDecl, Stmt, StmtId,
 };
 use crate::enclosing_declarations::EnclosingDeclaration::{
-    self, EnumEntry, Function, Getter, InstanceInitializer, Lambda, MemberInitializer, Setter,
-    StaticInitializer,
+    self, EnumEntry, Function, Getter, InstanceInitializer, Lambda, MemberInitializer,
+    SecondaryConstructor, Setter, StaticInitializer,
 };
 
 /// The names one walk invents for a file's local nodes.
@@ -266,6 +266,7 @@ struct Inventor<'a> {
     names: InventedLocalNames,
     expression_depth: u32,
     visited_exprs: HashSet<ExprId>,
+    visited_nested_classifiers: HashSet<DeclId>,
     /// What resolution decided, once it has run.
     resolved: Option<&'a ResolvedNamingFacts>,
     /// Conversions numbered so far in each enclosing callable, innermost last.
@@ -289,6 +290,7 @@ fn walk<'a>(
         names: InventedLocalNames::default(),
         expression_depth: 0,
         visited_exprs: HashSet::default(),
+        visited_nested_classifiers: HashSet::default(),
         resolved,
         // A script's top-level statements convert in the file's own scope.
         conversion_scopes: vec![0],
@@ -547,9 +549,9 @@ impl Inventor<'_> {
         for entry in &class.enum_entries {
             // An entry with a body is an instance of its own class, whose constructor passes the
             // arguments on: they are numbered in that class's chain, not the enum's.
-            let has_body = !entry.methods.is_empty()
-                || !entry.props.is_empty()
-                || !entry.init_order.is_empty();
+            let has_body = !self.file.enum_entry_methods(entry).is_empty()
+                || !self.file.enum_entry_properties(entry).is_empty()
+                || !self.file.enum_entry_init_order(entry).is_empty();
             let entry_chain = if has_body {
                 chain.named(&entry.name)
             } else {
@@ -563,8 +565,12 @@ impl Inventor<'_> {
             }
             let entry_chain = entry_chain.inside(EnumEntry(entry.name.clone()));
             if has_body {
-                self.initializers(&entry.init_order, &entry.props, &entry_chain);
-                for method in &entry.methods {
+                self.initializers(
+                    self.file.enum_entry_init_order(entry),
+                    self.file.enum_entry_properties(entry),
+                    &entry_chain,
+                );
+                for method in self.file.enum_entry_methods(entry) {
                     self.function(method, &entry_chain, None);
                 }
             }
@@ -614,6 +620,33 @@ impl Inventor<'_> {
         }
     }
 
+    /// Name what the classifiers nested in the local class `statement` declares. They are hoisted
+    /// out of its body, and the file walk skips every declaration of a local class, so nothing
+    /// else reaches their bodies. A hoisted anonymous object is walked where it is constructed.
+    fn local_class_members(&mut self, statement: StmtId) {
+        let file = self.file;
+        let Some(nested) = file.local_class_nested.get(&statement) else {
+            return;
+        };
+        for &declaration in nested {
+            // A local class declared inside a member lists its own nested classifiers too, so
+            // the outer class's list repeats them. Each body is numbered once.
+            if file
+                .anonymous_object_classes
+                .values()
+                .any(|&object| object == declaration)
+                || !self.visited_nested_classifiers.insert(declaration)
+            {
+                continue;
+            }
+            let Decl::Class(class) = file.decl(declaration) else {
+                continue;
+            };
+            let own = Chain::classifier(Some(declaration), format!("local:{}", class.name_span.lo));
+            self.class_body(declaration, class, &own, false);
+        }
+    }
+
     fn initializers(&mut self, order: &[ClassInit], properties: &[PropDecl], chain: &Chain) {
         for step in order {
             match step {
@@ -656,7 +689,7 @@ impl Inventor<'_> {
         constructor: &crate::ast::SecondaryCtor,
         outer: &Chain,
     ) {
-        let chain = &outer.clone().inside(InstanceInitializer);
+        let chain = &outer.clone().inside(SecondaryConstructor);
         self.parameters(&constructor.params, chain);
         match &constructor.delegation {
             CtorDelegation::This(call) | CtorDelegation::Super(call) => {
@@ -871,6 +904,7 @@ impl Inventor<'_> {
                         self.class_body(declaration, hoisted, &own, false);
                     }
                 }
+                self.local_class_members(statement);
             }
             _ => {
                 let mut children = Vec::new();

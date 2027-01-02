@@ -18,8 +18,8 @@ use super::RewriteSource;
 use crate::jvm::bytecode::instruction_len;
 use crate::jvm::classreader::{ExcEntry, MethodLocal};
 use crate::jvm::method_node::{
-    place_dead_lines, split_dead_lines, CodeAttribute, InlineLocalRange, Insn, LabelId, MethodNode,
-    Node,
+    drop_repeated_first_line, has_optimizable_conditions, place_dead_lines, remove_dead_lines,
+    split_dead_lines, CodeAttribute, InlineLocalRange, Insn, LabelId, MethodNode, Node,
 };
 
 /// A finished method's body and the label of its implicit `return`, if it has one.
@@ -79,6 +79,7 @@ impl ClassWriter {
             lines: &lines,
             locals: &locals,
             jumps_after_line: &[],
+            inline_local_ranges: &[],
             dead_lines: &[],
         };
         let mut node =
@@ -207,11 +208,17 @@ impl ClassWriter {
                 }
             }
         }
-        place_dead_lines(&mut node, &dead_lines, &offsets);
+        let placed = place_dead_lines(&mut node, &dead_lines, &offsets);
         if bytes == source.builder.bytes && source.builder.has_copied_line_starts(&method.lnt) {
             source
                 .builder
                 .restore_copied_line_starts(&mut node, false)?;
+        }
+        // The table's own ordinals are settled: kotlinc's constant-condition pass removes the dead
+        // lines and the repeated first line only after them.
+        if has_optimizable_conditions(&node) {
+            remove_dead_lines(&mut node, &placed);
+            drop_repeated_first_line(&mut node);
         }
         Some(FinishedNode {
             node,

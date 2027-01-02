@@ -28,6 +28,7 @@
 use std::path::Path;
 
 use krusty::compilation_target::CompilationTarget;
+use krusty::conformance::{prepare_test_source, TestTarget};
 use krusty::kotlin_version::{
     environment_release, KotlinVersion, KotlincPlatform, Quirk, QuirkFixes, QuirkKind,
     ReferenceProfile,
@@ -42,12 +43,25 @@ enum Outcome {
     Rejected,
     /// `box()`'s answer.
     Answer(String),
+    /// `box()`'s answer on the JVM, and its answer on every other platform.
+    JvmOrElse(&'static str, &'static str),
     /// The program dies of a signal instead of answering.
     Signal(i32),
     /// The Kotlin/Wasm program traps instead of answering.
     Trap,
     /// The Kotlin/Wasm program ends with an uncaught Kotlin exception instead of answering.
     Uncaught,
+}
+
+impl Outcome {
+    /// The outcome on `platform`.
+    fn on(&self, platform: KotlincPlatform) -> Outcome {
+        match (self, platform) {
+            (Outcome::JvmOrElse(jvm, _), KotlincPlatform::Jvm) => Outcome::Answer((*jvm).into()),
+            (Outcome::JvmOrElse(_, other), _) => Outcome::Answer((*other).into()),
+            _ => self.clone(),
+        }
+    }
 }
 
 /// A program that a defect makes kotlinc compile wrongly, or that a platform behavior makes a
@@ -375,6 +389,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             separate_fragments: false,
             with_defect: Outcome::Answer("NPE".to_string()),
             fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::AliasSamConstructorSkipsInferredBound => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/aliasSamConstructorSkipsInferredBound.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::JvmOrElse("failed to link", "accepted"),
+            fixed: Outcome::Rejected,
             wasm: None,
             otherwise: &[],
         }),
@@ -721,6 +745,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::WasmPublishesObjectWhoseInitializerFailed => Some(Defect {
+            fixed_on: &[KotlincPlatform::Jvm, KotlincPlatform::Native],
+            source: include_str!("kotlinc_defects/objectWhoseInitializerFailed.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("failed, 0, 5, failed, 0".to_string()),
+            fixed: Outcome::Answer("failed, failed, failed, failed, failed".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::JavaRenamedBuiltinEntryOverridesJavaMember => Some(Defect {
             fixed_on: &[],
             source: RENAMED_BUILTIN_OVER_JAVA_MEMBER,
@@ -848,6 +882,20 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             java: &[],
             separate_fragments: false,
             with_defect: Outcome::Answer("unexpected identity: true".to_string()),
+            fixed: Outcome::Answer("OK".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
+        Quirk::NativeIdentityComparesHeldScalarsByValue => Some(Defect {
+            fixed_on: &[
+                KotlincPlatform::Jvm,
+                KotlincPlatform::WasmJs,
+                KotlincPlatform::WasmWasi,
+            ],
+            source: include_str!("kotlinc_defects/nativeIdentityComparesHeldScalarsByValue.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer(format!("numbers: {:?}", [true; 11])),
             fixed: Outcome::Answer("OK".to_string()),
             wasm: None,
             otherwise: &[],
@@ -1150,9 +1198,11 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant
+        | Quirk::OperationOverConstantBranchIsFolded
         | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
         | Quirk::InlineReferenceTargetOpensItsOwnFrame
+        | Quirk::InlinedPropertyReferenceTakesNoName
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
         | Quirk::IterableToListRunsTheStandardLibraryBody
@@ -1196,8 +1246,8 @@ fn runtime_detail(quirk: Quirk) -> Option<RuntimeDetail> {
         }),
         Quirk::NativeUnboxedScalarIsReboxed => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/unboxedScalarIsReboxed.kt"),
-            kotlinc_native: "new box; new box",
-            krusty: "same box; same box",
+            kotlinc_native: "new box; new box; same box; same box; new box",
+            krusty: "same box; same box; same box; same box; same box",
         }),
         Quirk::NativeLibraryLoopHandsOnTheBoxItRead => Some(RuntimeDetail {
             source: include_str!("kotlinc_native_runtime/libraryLoopHandsOnTheBoxItRead.kt"),
@@ -1392,7 +1442,7 @@ fn kotlinc_has_each_defect_in_the_releases_the_table_names() {
             if let Some(outcome) = kotlinc_outcome(platform, &defect) {
                 assert_eq!(
                     outcome,
-                    reference,
+                    reference.on(platform),
                     "{quirk:?} on {platform:?} kotlinc {}",
                     environment_release()
                 );
@@ -1406,7 +1456,7 @@ fn krusty_reproduces_each_defect_by_default() {
     for (quirk, defect, reference) in defects() {
         for &platform in quirk.platforms() {
             if let Some(outcome) = krusty_outcome(platform, &defect, &[]) {
-                assert_eq!(outcome, reference, "{quirk:?} on {platform:?}");
+                assert_eq!(outcome, reference.on(platform), "{quirk:?} on {platform:?}");
             }
         }
     }
@@ -1428,8 +1478,9 @@ fn krusty_native_fixes_each_defect_by_default() {
                     QuirkKind::Defect | QuirkKind::PlatformBehavior
                 )
         });
+        let source = platform_source(KotlincPlatform::Native, defect.source);
         if let Some((outcome, _)) =
-            native_outcome_and_diagnostics(defect.source, fragment_compilation(&defect), &[], false)
+            native_outcome_and_diagnostics(&source, fragment_compilation(&defect), &[], false)
         {
             assert_eq!(outcome, expected, "{quirk:?} on Native by default");
         }
@@ -1463,7 +1514,11 @@ fn the_flag_of_each_quirks_kind_fixes_it() {
                 }
             }
             if let Some(outcome) = krusty_outcome(platform, &defect, &[other]) {
-                assert_eq!(outcome, reference, "{quirk:?} on {platform:?} {other}");
+                assert_eq!(
+                    outcome,
+                    reference.on(platform),
+                    "{quirk:?} on {platform:?} {other}"
+                );
             }
         }
     }
@@ -1629,10 +1684,21 @@ fn a_null_unsigned_array_carrier_follows_the_platform_oracle() {
     }
 }
 
+/// `source` as `platform` compiles it, with the placeholders of a portable program expanded.
+fn platform_source(platform: KotlincPlatform, source: &str) -> String {
+    let target = match platform {
+        KotlincPlatform::Jvm => TestTarget::Jvm,
+        KotlincPlatform::Native => TestTarget::Native,
+        KotlincPlatform::WasmJs => TestTarget::WasmJs,
+        KotlincPlatform::WasmWasi => TestTarget::WasmWasi,
+    };
+    prepare_test_source(source, target)
+}
+
 /// kotlinc's outcome for `source` on `platform`; `None` where kotlinc-native is neither provisioned
 /// nor recorded, or the kotlinc distribution has no Kotlin/Wasm compiler.
 fn kotlinc_outcome(platform: KotlincPlatform, defect: &Defect) -> Option<Outcome> {
-    let source = defect.source;
+    let source = &platform_source(platform, defect.source);
     match platform {
         KotlincPlatform::Jvm => {
             let source = jvm_main_source(defect);
@@ -1890,7 +1956,8 @@ fn krusty_outcome(
     match platform {
         KotlincPlatform::Jvm => Some(krusty_jvm_outcome(defect, arguments)),
         KotlincPlatform::Native => {
-            krusty_native_outcome(defect.source, fragment_compilation(defect), arguments)
+            let source = platform_source(platform, defect.source);
+            krusty_native_outcome(&source, fragment_compilation(defect), arguments)
         }
         KotlincPlatform::WasmJs | KotlincPlatform::WasmWasi => None,
     }
@@ -1929,13 +1996,17 @@ fn jvm_module_graph(source: &str) -> Option<JvmModuleGraph> {
 
 /// The `Main.kt` a JVM compilation of `defect` compiles.
 fn jvm_main_source(defect: &Defect) -> String {
-    jvm_module_graph(defect.source).map_or_else(|| defect.source.to_owned(), |graph| graph.main)
+    let source = platform_source(KotlincPlatform::Jvm, defect.source);
+    match jvm_module_graph(&source) {
+        Some(graph) => graph.main,
+        None => source,
+    }
 }
 
 /// Dependencies the fixture requires for both JVM compilation and execution.
 fn jvm_dependencies(defect: &Defect) -> Vec<std::path::PathBuf> {
     let mut dependencies = Vec::new();
-    if let Some(graph) = jvm_module_graph(defect.source) {
+    if let Some(graph) = jvm_module_graph(&platform_source(KotlincPlatform::Jvm, defect.source)) {
         let library: Vec<(&str, &str)> = graph
             .library
             .iter()

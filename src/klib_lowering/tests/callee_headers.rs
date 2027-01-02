@@ -1848,7 +1848,7 @@ fn stdlib_records(
                     delegated_forwarder: None,
                     target,
                     default_provider: None,
-                    params: function.callable.params.clone(),
+                    params: function.callable.params.to_vec(),
                     ret: function.callable.ret,
                     substitutions: Vec::new(),
                     defaults: Vec::new(),

@@ -135,7 +135,7 @@ impl BoundInnerConstructorContext {
                 .collect();
             signature.ret = crate::types::ty_subst_applied_arguments(signature.ret, &formals);
             candidate.callable.ret = signature.ret;
-            candidate.callable.params = signature.params.clone();
+            candidate.callable.params = signature.params.clone().into();
             candidate.ret.class = Some(signature.ret);
         }
         candidate.receiver_rank = self.rank;

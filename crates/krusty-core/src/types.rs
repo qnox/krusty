@@ -45,6 +45,7 @@ pub use annotation_targets::{
 mod equality_mode;
 mod substitute;
 mod type_parameter_identity;
+mod visibility;
 pub use equality_mode::EqualityMode;
 
 pub use substitute::{
@@ -75,8 +76,8 @@ pub use crate::{
     existing_type_name_nested_child, insert_type_name_in, same, type_name, type_name_child,
     type_name_from, type_name_from_multifile_facade, type_name_nested_child, InternalName,
     TypeName, KOTLIN_ARRAY, KOTLIN_BOOLEAN, KOTLIN_BYTE, KOTLIN_CHAR, KOTLIN_DOUBLE, KOTLIN_FLOAT,
-    KOTLIN_INT, KOTLIN_LONG, KOTLIN_NOTHING, KOTLIN_SHORT, KOTLIN_STRING, KOTLIN_UBYTE,
-    KOTLIN_UINT, KOTLIN_ULONG, KOTLIN_UNIT, KOTLIN_USHORT,
+    KOTLIN_FUNCTION, KOTLIN_INT, KOTLIN_LONG, KOTLIN_NOTHING, KOTLIN_SHORT, KOTLIN_STRING,
+    KOTLIN_UBYTE, KOTLIN_UINT, KOTLIN_ULONG, KOTLIN_UNIT, KOTLIN_USHORT,
 };
 pub use primitive_arrays::{prim_array_element, prim_array_name, primitive_array_creator_element};
 use std::fmt;
@@ -1062,7 +1063,7 @@ impl Ty {
 
     /// The containment walk all three questions share: the type itself, a nullability/projection wrapper's
     /// inner type, a reference type's arguments, and a function type's parameters and return.
-    fn mentions_marker(self, marker: &dyn Fn(Ty) -> bool) -> bool {
+    pub fn mentions_marker(self, marker: &dyn Fn(Ty) -> bool) -> bool {
         if marker(self) {
             return true;
         }
@@ -2154,18 +2155,6 @@ pub enum Visibility {
     Private,
     /// A Java class-file declaration with no access modifier.
     PackagePrivate,
-}
-
-impl Visibility {
-    /// The visibility of a constructor declared with `self` in a class that is or is not sealed:
-    /// a sealed class's constructors are protected unless declared private.
-    pub fn constructor_of(self, class_is_sealed: bool) -> Self {
-        match self {
-            Self::Private => Self::Private,
-            _ if class_is_sealed => Self::Protected,
-            declared => declared,
-        }
-    }
 }
 
 /// Kotlin annotation retention after frontend resolution. `Default` is runtime retention without

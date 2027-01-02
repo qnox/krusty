@@ -109,3 +109,35 @@ class Container {
     assert_eq!(file.hoisted_classifier_owner(body), None);
     assert_eq!(file.hoisted_classifier_owner(header), None);
 }
+
+#[test]
+fn enum_entry_and_anonymous_object_descendants_are_local_classifiers() {
+    let source = "\
+enum class En {
+    A {
+        object DirectInEntry
+        class HolderInEntry {
+            enum class DeepEnumInEntry { X }
+        }
+    };
+    class MemberOfEnum
+}
+fun foo() {
+    val o = object {
+        object DirectInAnon
+        class HolderInAnon {
+            object DeepInAnon
+        }
+    }
+}
+";
+    let file = parse(source);
+    assert!(!file.is_local_classifier(named(&file, source, "En")));
+    assert!(!file.is_local_classifier(named(&file, source, "MemberOfEnum")));
+    assert!(file.is_local_classifier(named(&file, source, "DirectInEntry")));
+    assert!(file.is_local_classifier(named(&file, source, "HolderInEntry")));
+    assert!(file.is_local_classifier(named(&file, source, "DeepEnumInEntry")));
+    assert!(file.is_local_classifier(named(&file, source, "DirectInAnon")));
+    assert!(file.is_local_classifier(named(&file, source, "HolderInAnon")));
+    assert!(file.is_local_classifier(named(&file, source, "DeepInAnon")));
+}
