@@ -16,6 +16,9 @@ pub struct LineNumberMapper {
     no_line_scopes: u32,
     /// A line whose next mark is skipped once without changing `last_line`.
     skipped_mark: Option<u16>,
+    /// Where [`super::CodeBuilder::mark_line_keeping_nop`] marked: a line following with no
+    /// instruction between takes a `nop` first.
+    kept_nop: Option<usize>,
 }
 
 impl LineNumberMapper {
@@ -64,6 +67,17 @@ impl LineNumberMapper {
     /// Consume the pending one-shot skip mark, returning `true` when it matched `line`.
     pub(crate) fn take_skipped_mark(&mut self, line: u16) -> bool {
         self.skipped_mark.take() == Some(line)
+    }
+
+    /// Record that the current byte offset keeps a `nop` if another line mark arrives before any
+    /// instruction is emitted.
+    pub(crate) fn keep_nop_at(&mut self, offset: usize) {
+        self.kept_nop = Some(offset);
+    }
+
+    /// Consume any pending `nop` mark and return whether it matched `offset`.
+    pub(crate) fn take_kept_nop_at(&mut self, offset: usize) -> bool {
+        self.kept_nop.take() == Some(offset)
     }
 }
 
