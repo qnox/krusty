@@ -86,12 +86,34 @@ pub(super) fn child_cache_element_plan(
     ir: &IrFile,
     ctx: &PluginContext,
     ty: &Ty,
+    declared: Option<TypeName>,
     annotated: &Spelled,
 ) -> Result<Option<ElementSerializerPlan>, UnderivableChildCacheElement> {
     // A static cache cannot hold a serializer built from an instance's type-parameter serializers;
     // kotlinc builds such an element in `childSerializers` itself.
     if ty.mentions_ty_param() {
         return Ok(None);
+    }
+    // A serializer the property or its type names decides by its own construction, whatever the
+    // type is: kotlinc caches a serializer class and reads an object where it is used.
+    if let Some(serializer) = declared {
+        if has_star_projected_argument(*ty) {
+            return Ok(None);
+        }
+        let plan = declared_serializer_plan(
+            ir,
+            ctx,
+            serializer,
+            ty,
+            TypeParameterSerializers::NONE,
+            annotated,
+        )
+        .ok_or(UnderivableChildCacheElement)?;
+        let singleton = matches!(
+            plan,
+            ElementSerializerPlan::LocalSingleton(_) | ElementSerializerPlan::ExternalSingleton(_)
+        );
+        return Ok((!singleton).then_some(plan));
     }
     // A function type's serializer is a constructed instance, cached like any interface's.
     if matches!(ty.non_null().kind(), TyKind::Fun(_)) {
@@ -155,7 +177,7 @@ fn is_local_interface(ir: &IrFile, classifier: TypeName) -> bool {
         .any(|class| class.fq_name_id() == classifier && class.is_interface)
 }
 
-fn is_reference_array(classifier: TypeName) -> bool {
+pub(super) fn is_reference_array(classifier: TypeName) -> bool {
     classifier == type_name("kotlin/Array")
 }
 
@@ -1139,6 +1161,22 @@ pub(super) fn element_serializer_expr(
     ty: &Ty,
 ) -> Option<ExprId> {
     element_serializer_expr_in(ir, ctx, ty, TypeParameterSerializers::NONE, Spelled::NONE)
+}
+
+/// The serializer a type-use `@Serializable(with = …)` names for `served`, or the residual that
+/// declines the file when one of its operands has no serializer.
+pub(super) fn declared_element_serializer(
+    ir: &mut IrFile,
+    ctx: &PluginContext,
+    serializer: TypeName,
+    served: Ty,
+    scope: TypeParameterSerializers<'_>,
+    annotated: &Spelled,
+) -> ExprId {
+    match declared_serializer_plan(ir, ctx, serializer, &served, scope, annotated) {
+        Some(plan) => emit_element_serializer(ir, plan),
+        None => unsupported_element_serializer(ir, served),
+    }
 }
 
 /// [`element_serializer_expr`] inside a generic `$serializer`, whose type-parameter serializers

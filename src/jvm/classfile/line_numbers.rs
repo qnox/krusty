@@ -237,7 +237,7 @@ impl CodeBuilder {
         let line = line.min(u32::from(u16::MAX)) as u16;
         if self.lines.mark(line) {
             self.line_marks.push((jump, line));
-            self.line_binds.entry(jump).or_insert(self.next_bind);
+            self.line_binds.insert(jump, self.next_bind);
         }
         true
     }
@@ -308,7 +308,7 @@ impl CodeBuilder {
         let pc = self.bytes.len() as u16;
         self.settle_dead_line(pc);
         self.line_marks.push((pc, line));
-        self.line_binds.entry(pc).or_insert(self.next_bind);
+        self.line_binds.insert(pc, self.next_bind);
         true
     }
 
