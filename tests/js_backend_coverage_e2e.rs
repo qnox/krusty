@@ -243,7 +243,7 @@ fn mutual_recursion() {
 #[test]
 fn nested_function_noncapturing() {
     check(
-        "fun box(): Int { fun sq(x: Int): Int = x * x; return sq(5) + sq(3) }",
+        "fun box(): Int { fun sq(x: Int): Int = x * x\n return sq(5) + sq(3) }",
         "34",
     );
 }

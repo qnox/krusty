@@ -66,6 +66,7 @@ mod inlining;
 pub(crate) use inlining::owned_substituted_lambda_capture_edges;
 mod interface_delegation;
 mod local_callables;
+mod module_delegate_calls;
 pub(crate) use local_callables::{
     captured_value_parameter_identity, create_lambda_expression, finalize_lambda_bodies,
     record_lambda_origin, record_lambda_provenance, LambdaBodySpec, LambdaExprSpec,
@@ -82,6 +83,7 @@ mod metadata_constants;
 mod module_declarations;
 pub(crate) use module_declarations::{
     module_callable_record, publish_callable, publish_module_classifier,
+    publish_module_construction, publish_property,
 };
 mod node_positions;
 mod package_declarations;

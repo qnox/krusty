@@ -98,6 +98,9 @@ pub(crate) fn plan(
             .filter(|(_, capture)| {
                 substituted_inline_lambdas.contains(capture)
                     && !anonymous_owned_substitution_edges.contains(&(copy, **capture))
+                    // Only a lambda has a body to splice. A callable reference stays the value
+                    // the closure captures.
+                    && matches!(ir.expr(**capture), IrExpr::Lambda { .. })
                     // Direct capture splicing does not own a suspend lambda's continuation-carrying
                     // invoke shape; retain it as an ordinary closure capture for both source and
                     // dependency template closures.
@@ -2247,6 +2250,7 @@ fn checked_substitutions(operation: &IrCheckedOperation) -> Option<&[IrCheckedSu
         IrCheckedOperation::PropertyReference { .. }
         | IrCheckedOperation::ForeignStructCall { .. }
         | IrCheckedOperation::StaticCStructEntry { .. }
+        | IrCheckedOperation::IndirectCCall { .. }
         | IrCheckedOperation::ExternalPropertyRead { .. }
         | IrCheckedOperation::ExternalPropertyWrite { .. }
         | IrCheckedOperation::LateinitFieldRead { .. }
