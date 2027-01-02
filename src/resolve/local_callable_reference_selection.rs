@@ -164,20 +164,30 @@ impl Checker<'_> {
         expected: Option<Ty>,
     ) -> Option<Ty> {
         if let Some(TyKind::Fun(expected)) = expected.map(Ty::kind) {
-            if let Some(overloads) = self.lookup_local_fun_overloads(scope, name) {
+            // Each enclosing group of local functions is one scope level; a level without an
+            // applicable candidate hands the lookup to the next one outward.
+            let mut had_local_group = false;
+            for overloads in self.lookup_local_fun_overload_rungs(scope, name) {
                 let local_functions = overloads
                     .into_iter()
                     .filter(|(_, signature)| signature.source_receiver.is_none())
                     .collect::<Vec<_>>();
-                if !local_functions.is_empty() {
-                    return Some(self.select_adapted_receiverless_local_reference(
-                        scope,
-                        expression,
-                        name,
-                        expected,
-                        &local_functions,
-                    ));
+                if local_functions.is_empty() {
+                    continue;
                 }
+                had_local_group = true;
+                if let Some(selected) = self.select_adapted_receiverless_local_reference(
+                    scope,
+                    expression,
+                    name,
+                    expected,
+                    &local_functions,
+                ) {
+                    return Some(selected);
+                }
+            }
+            if had_local_group {
+                return None;
             }
         }
         let (statement, signature) = self.lookup_local_fun(scope, name)?;
@@ -194,13 +204,13 @@ impl Checker<'_> {
             let TyKind::Fun(natural) = natural.kind() else {
                 unreachable!("a function type has a function shape")
             };
-            return Some(self.select_adapted_receiverless_local_reference(
+            return self.select_adapted_receiverless_local_reference(
                 scope,
                 expression,
                 name,
                 natural,
                 &[(statement, signature)],
-            ));
+            );
         }
         self.record_local_reference_diagnostic(
             expression,
@@ -229,7 +239,7 @@ impl Checker<'_> {
         name: &str,
         expected: &'static crate::types::FnSig,
         local_functions: &[(StmtId, Signature)],
-    ) -> Ty {
+    ) -> Option<Ty> {
         let candidates = local_functions
             .iter()
             .filter_map(|(statement, signature)| {
@@ -330,26 +340,24 @@ impl Checker<'_> {
                     *statement,
                 );
             }
-            return realized;
+            return Some(realized);
+        }
+        // A scope level with no applicable candidate lets the lookup continue outward; only an
+        // ambiguity among applicable local candidates is final.
+        if candidates.is_empty() {
+            return None;
         }
         let span = self.member_name_span(expression, name);
-        if candidates.is_empty() {
-            self.diags.error(
-                span,
-                format!("none of the local function candidates for '{name}' is applicable"),
-            );
-        } else {
-            let message = crate::diagnostic_wording::overload_resolution_ambiguity(
-                maximal.into_iter().map(|index| {
-                    let Stmt::LocalFun(function) = self.file.stmt(candidates[index].0) else {
-                        unreachable!("a local reference candidate must be a local function")
-                    };
-                    source_function_display(self.file, function, candidates[index].2)
-                }),
-            );
-            self.diags.report_error(span, message);
-        }
-        Ty::Error
+        let message = crate::diagnostic_wording::overload_resolution_ambiguity(
+            maximal.into_iter().map(|index| {
+                let Stmt::LocalFun(function) = self.file.stmt(candidates[index].0) else {
+                    unreachable!("a local reference candidate must be a local function")
+                };
+                source_function_display(self.file, function, candidates[index].2)
+            }),
+        );
+        self.diags.report_error(span, message);
+        Some(Ty::Error)
     }
 }
 

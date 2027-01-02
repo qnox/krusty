@@ -643,12 +643,15 @@ pub(super) fn attach_checked_declaration_metadata(
     file: &File,
     active: &ActiveSourceDeclarations,
     info: &crate::resolve::TypeInfo,
-    _source: SourceFileId,
+    source: SourceFileId,
     selected_root: DeclarationId,
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
 ) {
     if !ir.file_annotations_attached {
+        ir.plugin_facts.record(crate::plugins::FileServedClasses(
+            index.file_served_classes(source).to_vec(),
+        ));
         let annotations = file
             .file_annotations
             .iter()

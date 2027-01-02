@@ -147,7 +147,7 @@ pub(crate) struct ReceiverMro {
     type_variables: Vec<crate::types::TyParamName>,
 }
 
-fn bind_receiver_type_variables(
+pub(crate) fn bind_receiver_type_variables(
     src: &dyn SymbolSource,
     decl_recv: Ty,
     recv: Ty,
@@ -159,7 +159,10 @@ fn bind_receiver_type_variables(
     let mut bindings = GSigBinds::default();
     unify_ty_from_symbols(src, recv, decl_recv, &mut bindings);
     bindings.retain(|variable, value| {
-        type_variables.iter().any(|formal| formal == variable) && !value.mentions_ty_param()
+        type_variables.iter().any(|formal| formal == variable)
+            // The declared part may still name the callee's own formals (`Sink<List<E>>`),
+            // which the arguments bind later; only a value naming an open variable is cyclic.
+            && !crate::types::ty_mentions_param(*value, type_variables)
     });
     ty_subst_keep_unbound(recv, &bindings)
 }
@@ -191,6 +194,27 @@ pub(crate) fn function_shape_matches(src: &dyn SymbolSource, actual: Ty, declare
     let cx = crate::assignable::TyCtx::new();
     let oracle = SourceOracle(src);
     crate::assignable::is_subtype(&cx, &oracle, actual, specialized)
+}
+
+/// The application of one supertype an intersection receiver binds through, from `applications`
+/// in nearest-first order.
+fn most_specific_application(src: &dyn SymbolSource, applications: &[Ty]) -> Ty {
+    let cx = crate::assignable::TyCtx::new();
+    let oracle = SourceOracle(src);
+    applications
+        .iter()
+        .find(|&&candidate| {
+            applications
+                .iter()
+                .all(|&other| crate::assignable::is_subtype(&cx, &oracle, candidate, other))
+        })
+        .or_else(|| {
+            applications
+                .iter()
+                .find(|applied| !applied.mentions_projection())
+        })
+        .copied()
+        .unwrap_or(applications[0])
 }
 
 /// The supertype closure of a classifier receiver, each applied supertype at its rung.
@@ -380,15 +404,17 @@ impl ReceiverMro {
                 receiver_type_args_match(src, decl_recv, binding_receiver, &self.type_variables)
             });
             if let Some(&(first, rung)) = matching.next() {
-                // A value proved to be several types is each of them, so a constituent that
+                // A value proved to be several types is each of them, so the application that is a
+                // subtype of all the others says the most (`A<String>` beside a covariant
+                // `A<Any>`), whichever constituent is nearer. Without one, a constituent that
                 // applies the supertype without a projection (`A<X>`) says more than one that
                 // projects it (`A<*>`): every `A<X>` is an `A<*>`, never the reverse.
                 let applied = if matches!(self.recv.non_null().kind(), TyKind::Intersection(_)) {
-                    std::iter::once(&(first, rung))
+                    let applications = std::iter::once(&(first, rung))
                         .chain(matching)
                         .map(|&(applied, _)| applied)
-                        .find(|applied| !applied.mentions_projection())
-                        .unwrap_or(first)
+                        .collect::<Vec<_>>();
+                    most_specific_application(src, &applications)
                 } else {
                     first
                 };
