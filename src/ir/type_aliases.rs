@@ -1,5 +1,6 @@
 //! The type aliases a source file declares, as its metadata records them.
 
+use super::DeclarationAnnotations;
 use crate::types::Ty;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -18,4 +19,7 @@ pub struct IrTypeAlias {
     pub visibility: crate::types::Visibility,
     pub expansion_spelling: crate::spelling::Spelled,
     pub source_order: u32,
+    /// The checked applications written on the alias. Handoff fills them for a top-level alias;
+    /// a backend that has no place for them on its target ignores the field.
+    pub annotations: DeclarationAnnotations,
 }

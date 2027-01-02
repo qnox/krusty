@@ -24,7 +24,9 @@ pub(crate) use intersection_fixation::with_intersection_upper_types;
 mod constructor_result_seed;
 mod postponed_result;
 mod receiver_constraints;
-pub(crate) use receiver_constraints::unify_receiver_from_symbols;
+pub(crate) use receiver_constraints::{
+    fix_receiver_identity_arguments, unify_receiver_from_symbols,
+};
 mod result_classifier_reachability;
 pub(crate) use result_classifier_reachability::result_classifier_reaches;
 use result_classifier_reachability::{matched_result_shapes, return_shape_at_expected_owner};
@@ -35,7 +37,7 @@ pub(crate) use bound_relations::{
     complete_return_only_captured_receiver_bindings, enclosing_bound_is_satisfiable,
     generic_binding_bound_violation, generic_bindings_admit_expected_return_intersection,
     generic_bindings_satisfy_bounds, generic_bound_failures_wait_on,
-    resolve_bound_violating_bindings, unsolved_formal_bound,
+    generic_witnesses_satisfy_bounds, resolve_bound_violating_bindings, unsolved_formal_bound,
 };
 pub(crate) use call_constraints::{
     collect_assignability_constraints_from_symbols, infer_generic_call_constraints_from_symbols,
@@ -43,7 +45,7 @@ pub(crate) use call_constraints::{
     infer_generic_call_constraints_with_receiver_from_symbols,
     integer_literal_adapts_to_existing_bindings, publish_denotable_upper_bindings,
     seed_denotable_upper_placeholders, update_preliminary_argument_bindings,
-    AssignabilityConstraints, GenericBoundViolation,
+    AssignabilityConstraints, GenericBoundViolation, InferredCallBindings,
 };
 pub(crate) use call_site_variables::{CallSiteVariableMap, CallSiteVariables};
 pub(crate) use conditional_result::{

@@ -389,6 +389,7 @@ impl Emitter<'_> {
                     )
                 {
                     self.inside_condition = false;
+                    self.inside_folded_elvis_safe_call = false;
                     lambda_frame_open = true;
                 }
                 if normalize_at_frame.is_some_and(|marker| marker.opens_at(self.ir, statement)) {
@@ -976,37 +977,6 @@ impl Emitter<'_> {
             && !self.machine_suspensions.contains_key(&value)
     }
 
-    /// An inlined `return this` (`also`, `apply`): the block's value reads a local this block
-    /// declared, and the block opened a spliced lambda frame. A read of an outer capture is the
-    /// lambda's own value and stays inside the frame.
-    fn spliced_lambda_result_read(&self, stmts: &[u32], value: u32) -> bool {
-        let IrExpr::GetValue(slot) = self.ir.expr(value) else {
-            return false;
-        };
-        let Some(marker_pos) = stmts.iter().position(|&statement| {
-            matches!(
-                self.ir.debug_local_provenance(statement),
-                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
-            )
-        }) else {
-            return false;
-        };
-        // Only temporaries declared ahead of the frame marker (such as `also`/`apply`'s saved
-        // receiver) are outer returned receivers; body locals declared after it stay inside.
-        stmts[..marker_pos].iter().any(|&statement| {
-            matches!(
-                self.ir.expr(statement),
-                IrExpr::Variable { index, .. } if *index == *slot
-            ) && !matches!(
-                self.ir.debug_local_provenance(statement),
-                Some(
-                    krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
-                        | krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
-                )
-            )
-        })
-    }
-
     /// Put the inline call's line on the instruction that follows, without a `nop`. The result
     /// load is that instruction; kotlinc's line table records the call there.
     fn anchor_spliced_lambda_result(&mut self, block: u32, code: &mut CodeBuilder) {
@@ -1168,15 +1138,17 @@ impl Emitter<'_> {
             .then_some(EnclosingOperandBinding(
                 self.copied_operand_binding,
                 self.inside_condition,
+                self.inside_folded_elvis_safe_call,
             ))
     }
 
     /// Leave a library inline expansion entered by [`Self::enter_external_operand_scope`],
     /// restoring the enclosing operand binding on every exit.
     fn leave_external_operand_scope(&mut self, enclosing: Option<EnclosingOperandBinding>) {
-        if let Some(EnclosingOperandBinding(binding, inside_condition)) = enclosing {
+        if let Some(EnclosingOperandBinding(binding, inside_condition, folded_elvis)) = enclosing {
             self.copied_operand_binding = binding;
             self.inside_condition = inside_condition;
+            self.inside_folded_elvis_safe_call = folded_elvis;
         }
     }
 
@@ -1846,6 +1818,7 @@ impl Emitter<'_> {
                     let before = code.stack_height();
                     self.emit_spliced_lambda_value(block, &stmts, value, code);
                     self.mark_lambda_result_return(value, code);
+                    self.unbox_library_inline_result(block, value, code);
                     let words = code.stack_height() - before;
                     discard_after_frame =
                         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16);
@@ -2422,7 +2395,7 @@ pub(super) struct OpenBlock {
 
 /// The same-module operand binding in effect when a library inline expansion began.
 #[derive(Clone, Copy)]
-struct EnclosingOperandBinding(Option<krusty::ir::ExprId>, bool);
+struct EnclosingOperandBinding(Option<krusty::ir::ExprId>, bool, bool);
 
 /// How a block that may be an external inline expansion enters its inlined body.
 #[derive(Clone, Copy, Default)]

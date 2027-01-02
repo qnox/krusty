@@ -6,6 +6,9 @@
 //! carrying the classic `Deprecated` attribute so nothing calls it) and names that method from the
 //! property's `JvmPropertySignature`, which is how a consumer finds the annotations again.
 //!
+//! A typealias is no class-file declaration either, so its annotations travel the same way, on a
+//! `<Name>$annotations()V` marker of the file facade.
+//!
 //! Runs BEFORE the value-class pass, which renames a marker alongside its mangled getter.
 
 use krusty::ir::{FnParamInfo, IrExpr, IrFile, IrFunction, IrParameterIdentity};
@@ -106,6 +109,37 @@ pub fn synthesize_property_annotation_markers(ir: &mut IrFile) {
         }
         ir.function_annotations.insert(marker, annotations);
         ir.mark_jvm_package_property_annotation_marker(property.property, marker);
+    }
+}
+
+/// Add the facade marker `<Name>$annotations()` of each package typealias that carries an
+/// annotation, in source order, and attach the alias's annotations to it. kotlinc emits the marker
+/// for every application, a SOURCE one included, and keeps the alias's `private` access on it.
+pub fn synthesize_type_alias_annotation_markers(ir: &mut IrFile) {
+    let aliases = ir
+        .package_type_aliases
+        .iter()
+        .filter(|alias| {
+            !alias.annotations.retains_none()
+                || alias.annotations.has_source_application()
+                || alias.annotations.has_suppressed_source_application()
+        })
+        .map(|alias| {
+            (
+                alias.source_order,
+                format!("{}$annotations", alias.name),
+                alias.visibility,
+                alias.annotations.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    for (source_order, name, visibility, annotations) in aliases {
+        let marker = synthesize_marker(ir, name, Vec::new(), Vec::new());
+        if visibility == krusty::types::Visibility::Private {
+            ir.set_method_visibility(marker, krusty::types::Visibility::Private);
+        }
+        ir.function_annotations.insert(marker, annotations);
+        ir.mark_jvm_type_alias_annotation_marker(source_order, marker);
     }
 }
 

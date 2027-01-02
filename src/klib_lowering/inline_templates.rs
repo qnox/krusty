@@ -1091,11 +1091,16 @@ impl CallLinker for TemplateCalls<'_, '_> {
         let KlibDeclarationSignature::Public(callee) = signature else {
             return Ok(None);
         };
-        // A prepared body can retain a numeric conversion even on a builtin whose physical
-        // declaration is virtual. Its exact scalar contract is the same as in an ordinary KLIB.
+        // A prepared body can retain a numeric conversion or comparison even on a builtin whose
+        // physical declaration is virtual. Its exact scalar contract is the same as in an ordinary
+        // KLIB. A range construction is not read here: whether it is a common operation depends on
+        // the range classes the target lays out, which a template does not know.
+        use crate::libraries::CompilerIntrinsic::{NumericConversion, PrimitiveCompare};
         self.provider_fact(signature, callee, |callable| {
-            (callable.compiler_intrinsic()
-                == Some(crate::libraries::CompilerIntrinsic::NumericConversion))
+            matches!(
+                callable.compiler_intrinsic(),
+                Some(NumericConversion | PrimitiveCompare)
+            )
             .then(|| super::primitive_calls::authenticate(callable, self.callees.declarations))
         })?
         .transpose()

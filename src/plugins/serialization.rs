@@ -36,6 +36,7 @@ pub(crate) use external_serializer::{
 pub use external_serializer::{ExternalSerializer, PolymorphicBase};
 pub(crate) mod generated_classifier;
 mod generated_members;
+mod missing_serializer;
 mod program_order_metadata;
 mod property_default;
 mod roles;
@@ -85,6 +86,7 @@ use serialize_body::SerializedClassElements;
 use std::sync::Mutex;
 pub(super) use type_argument_serializers::named_serializers;
 use type_parameter_serializers::TypeParameterSerializers;
+pub(super) use use_serializers::used_serializer_classes;
 use value_class_body::ValueClassBody;
 use value_class_types::value_class_underlying;
 
@@ -319,6 +321,19 @@ fn serializer_accessor_owner(ir: &IrFile, class_id: ClassId) -> TypeName {
             class.fq_name()
         )
     })
+}
+
+/// Whether `class_id` names a custom serializer and so does its `@Serializable` companion object,
+/// which then declares the one `serializer()` on that companion.
+fn companion_declares_the_accessor(ctx: &PluginContext, ir: &IrFile, class_id: ClassId) -> bool {
+    custom_serializer_of(ctx, ir, class_id).is_some()
+        && ir.classes[class_id as usize]
+            .companion_class
+            .is_some_and(|companion| {
+                ctx.classes_with(type_name(SERIALIZABLE_FQ))
+                    .into_iter()
+                    .any(|serializable| ir.classes[serializable as usize].fq_name_id() == companion)
+            })
 }
 
 /// The plugin-owned body of a generated function whose target realization is still to come.
@@ -967,30 +982,7 @@ impl SerializationPlugin {
                 .iter()
                 .map(|&operand| ir.add_expr(IrExpr::GetValue(operand + 1)))
                 .collect();
-            // A primary constructor this file declares is realized from its own class; another
-            // file's is reached through its declared parameters, as an ordinary module call is.
-            let declared_here = ir.class_id_by_name(construction.serializer).is_some();
-            let (target, external_target) = match construction.target {
-                crate::ir::IrCustomSerializerConstructorTarget::Module(target) => {
-                    (Some(target), None)
-                }
-                crate::ir::IrCustomSerializerConstructorTarget::External(target) => {
-                    (None, Some(target.declaration))
-                }
-            };
-            let new = ir.add_expr(IrExpr::New {
-                internal: construction.serializer,
-                args,
-                ctor_params: (!declared_here).then(|| construction.parameters.to_vec()),
-                declared_params: Some(construction.parameters.clone()),
-                ctor_desc: None,
-                external_target,
-                defaults: Box::new([]),
-                default_prefix_count: 0,
-            });
-            if let Some(target) = target {
-                ir.construction_targets.insert(new, target);
-            }
+            let new = declared_serializer::emit_selected_construction(ir, construction, args);
             ir.add_expr(IrExpr::type_op(
                 IrTypeOp::Cast,
                 new,
@@ -1101,6 +1093,7 @@ impl IrPlugin for SerializationPlugin {
         diagnostics: &mut Vec<crate::plugins::FrontendPluginDiagnostic>,
     ) {
         diagnostics.extend(transient_initializer::missing_initializers(ctx));
+        diagnostics.extend(missing_serializer::missing_serializers(ctx));
     }
 
     fn declared_serializable_elements(
@@ -1116,6 +1109,13 @@ impl IrPlugin for SerializationPlugin {
         diagnostics: &mut Vec<crate::plugins::FrontendPluginDiagnostic>,
     ) -> Option<crate::plugins::FrontendNamedClassConstruction> {
         custom_serializer_class::select_constructor(ctx, diagnostics)
+    }
+
+    fn file_type_classes(
+        &self,
+        applications: &[crate::types::ResolvedAnnotation],
+    ) -> Vec<crate::plugins::FrontendFileTypeClass> {
+        use_serializers::file_type_classes(applications)
     }
 
     fn plan_frontend_expressions(
@@ -1187,7 +1187,11 @@ impl IrPlugin for SerializationPlugin {
             let Some(implementation) = call.implementation else {
                 continue;
             };
-            if implementation.plugin != "serialization" || implementation.operation != "serializer"
+            // Another file's `serializer()` is an ordinary call of a declared member, which every
+            // target links to the file that declares it.
+            if implementation.plugin != "serialization"
+                || implementation.operation != "serializer"
+                || call.declared_in_another_file
             {
                 continue;
             }
@@ -1230,6 +1234,9 @@ impl IrPlugin for SerializationPlugin {
     fn generate_declarations(&self, ir: &mut IrFile, ctx: &PluginContext) {
         serial_info::record_declared(ir, ctx);
         for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
+            if companion_declares_the_accessor(ctx, ir, class_id) {
+                continue;
+            }
             let accessor = declare_serializer_accessor(ir, class_id);
             serializer_factory::declare(ir, class_id);
             let class = &ir.classes[class_id as usize];
@@ -1272,6 +1279,9 @@ impl IrPlugin for SerializationPlugin {
         for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
             let class_name = ir.classes[class_id as usize].fq_name_id();
             self.associate_serializer(ir, ctx, class_id);
+            if companion_declares_the_accessor(ctx, ir, class_id) {
+                continue;
+            }
             // `@Serializable(with = X::class)`: no generated `$serializer` — `serializer()` returns an
             // instance of the explicit serializer `X` (`new X(C::class)`), the way kotlinc compiles it.
             if let Some(custom) = custom_serializer_of(ctx, ir, class_id) {
@@ -1579,6 +1589,7 @@ mod tests {
                     plugin: "serialization",
                     operation: "serializer",
                 }),
+                declared_in_another_file: false,
                 type_arguments: vec![Some(inner)],
                 argument_slots: vec![Some(argument)],
             }],
@@ -1628,6 +1639,7 @@ mod tests {
             }),
             inline: InlineKind::MustInline,
             implementation: None,
+            declared_in_another_file: false,
             type_arguments: vec![Some(element)],
             argument_slots: vec![Some(name), None, Some(optional)],
         };
@@ -1816,6 +1828,7 @@ mod tests {
                 operands: vec![1, 0].into(),
                 target: crate::ir::IrCustomSerializerConstructorTarget::Module(
                     crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
+                    crate::fir::DeclarationId::from_raw(1),
                 ),
             },
         );

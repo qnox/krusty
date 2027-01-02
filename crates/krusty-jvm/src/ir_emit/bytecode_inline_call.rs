@@ -1009,6 +1009,19 @@ impl Emitter<'_> {
         if !target.inline_only {
             self.cw.map_inline_callee_signature(target.descriptor);
         }
+        // kotlinc's `InlineCodegen` maps the call's instantiated return type through the type
+        // mapper even when the callee is `@InlineOnly` or returns erased `Object` that the caller
+        // immediately widens to a supertype, so a nested class named only there still gets an
+        // `InnerClasses` row.
+        if let Some(result_ty) = self.ir.checked_type(call_expression) {
+            let jvm_ret = ir_ty_to_jvm(&result_ty);
+            if !matches!(jvm_ret, Ty::Unit | Ty::Nothing | Ty::Null | Ty::Error)
+                && (!self.is_value_class_ty(&result_ty) || result_ty.is_nullable())
+            {
+                self.cw
+                    .map_inline_callee_signature(&type_descriptor(jvm_ret));
+            }
+        }
         // The lambda's body is the caller's own code, and kotlinc's type mapper maps the type of
         // each parameter it declares even though the inliner binds it beside copied instructions.
         for lambda in lambdas {
@@ -1642,7 +1655,12 @@ impl Emitter<'_> {
         inline_only: bool,
         argument: u32,
     ) -> bool {
-        inline_only
+        // A suspension's result bound to a temporary before the call is stored into the parameter
+        // straight from the resumption: kotlinc has no read of it to give a line.
+        matches!(
+            self.ir.expr(argument),
+            IrExpr::GetValue(read) if self.is_suspension_result_temporary(*read)
+        ) || inline_only
             && !self.is_extension_receiver_argument(
                 call_expression,
                 leading_non_argument_operands,
@@ -1667,35 +1685,10 @@ impl Emitter<'_> {
                 {
                     current = *inner;
                 }
-                IrExpr::Call {
-                    callee,
-                    dispatch_receiver: None,
-                    args,
-                } if matches!(callee.as_ref(), Callee::Static { name, .. } if name == "box-impl")
-                    && args.len() == 1
-                    && self.ir.source_line(current).is_none() =>
-                {
-                    current = args[0];
-                }
-                IrExpr::Call {
-                    callee,
-                    dispatch_receiver: Some(receiver),
-                    args,
-                } if matches!(callee.as_ref(), Callee::Virtual { name, .. } if name == "unbox-impl")
-                    && args.is_empty()
-                    && self.ir.source_line(current).is_none() =>
-                {
-                    match self.ir.expr(*receiver) {
-                        IrExpr::TypeOp {
-                            op: IrTypeOp::Cast,
-                            arg,
-                            ..
-                        } if self.ir.source_line(*receiver).is_none() => {
-                            current = *arg;
-                        }
-                        _ => return false,
-                    }
-                }
+                IrExpr::Call { .. } => match self.value_class_wrapper_operand(current) {
+                    Some(operand) => current = operand,
+                    None => return false,
+                },
                 IrExpr::Block {
                     stmts,
                     value: Some(when_id),
@@ -1817,7 +1810,7 @@ impl Emitter<'_> {
 
     /// Whether `argument` is the continuation this emission reads from its own local, rather than
     /// a fake continuation or one the CPS pass bound to a value.
-    fn reads_continuation_local(&self, argument: u32) -> bool {
+    pub(super) fn reads_continuation_local(&self, argument: u32) -> bool {
         matches!(self.ir.expr(argument), IrExpr::CurrentContinuation)
             && self.continuation_slot.is_some()
             && !self.is_fake_continuation(argument)

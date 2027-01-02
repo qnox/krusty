@@ -818,10 +818,14 @@ impl Parser<'_> {
                 );
             }
             let operand = self.parse_bp(BP_PREFIX);
-            let end = self.file.expr_spans[operand.0 as usize];
+            // The operation ends where its operand is written to end: a parenthesized operand
+            // keeps no node, so its closing parenthesis is the last token consumed.
+            let end = self.file.expr_spans[operand.0 as usize]
+                .hi
+                .max(self.t[self.i.saturating_sub(1)].span.hi);
             return self
                 .file
-                .add_expr(Expr::Unary { op, operand }, Span::new(start.lo, end.hi));
+                .add_expr(Expr::Unary { op, operand }, Span::new(start.lo, end));
         }
         // Prefix `++target` / `--target` as a value (the new value). Statement position is intercepted
         // in `parse_stmt` before reaching here, so this fires only when used as a value.
@@ -2082,6 +2086,26 @@ impl Parser<'_> {
     pub(super) fn at_function_type_supertype(&self) -> bool {
         let mut j = self.i;
         let mut depth = 0i32;
+        // Parentheses opening the entry may wrap the whole function type (`((A) -> R)`), so its
+        // arrow sits as deep as they do; a type argument's arrow is below a `<` as well.
+        let suspends = usize::from(self.at(TokenKind::Ident) && self.keyword_text("suspend"));
+        // Annotations may stand before each of those parentheses (`(@A () -> R)`).
+        let mut wrappers = 0i32;
+        let mut head = self.i + suspends;
+        loop {
+            match self.t.get(head).map(|token| token.kind) {
+                Some(TokenKind::LParen) => {
+                    wrappers += 1;
+                    head += 1;
+                }
+                Some(TokenKind::At) => match self.lookahead_after_type_annotation(head) {
+                    Some(after) => head = after,
+                    None => break,
+                },
+                _ => break,
+            }
+        }
+        let mut brackets = 0i32;
         loop {
             // A bodyless declaration is complete at a line break that starts another declaration.
             // Do not scan into it, where its own function type or lambda may contain `->`.
@@ -2094,7 +2118,7 @@ impl Parser<'_> {
             }
             match self.t.get(j).map(|t| t.kind) {
                 None => return false,
-                Some(TokenKind::Arrow) if depth == 0 => return true,
+                Some(TokenKind::Arrow) if depth <= wrappers && brackets == 0 => return true,
                 Some(TokenKind::LBrace) if depth == 0 => return false, // class body
                 // A closing `}` at depth 0 is the END of the enclosing class body — the supertype
                 // clause is over. Stop here rather than decrementing into negative depth and scanning
@@ -2106,12 +2130,16 @@ impl Parser<'_> {
                 // Track generic-argument brackets too (`<` is a single `Lt`, `>` a single `Gt`), so a
                 // function type used as a type ARGUMENT — `Base<() -> R>` — keeps its `->` at depth > 0
                 // and is NOT mistaken for a function-type supertype.
-                Some(
-                    TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace | TokenKind::Lt,
-                ) => depth += 1,
-                Some(
-                    TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace | TokenKind::Gt,
-                ) => depth -= 1,
+                Some(TokenKind::LParen) => depth += 1,
+                Some(TokenKind::RParen) => depth -= 1,
+                Some(TokenKind::LBracket | TokenKind::LBrace | TokenKind::Lt) => {
+                    depth += 1;
+                    brackets += 1;
+                }
+                Some(TokenKind::RBracket | TokenKind::RBrace | TokenKind::Gt) => {
+                    depth -= 1;
+                    brackets -= 1;
+                }
                 // `by` (delegation) / `where` (constraints) terminate a plain-name supertype entry.
                 Some(TokenKind::Ident)
                     if depth == 0 && matches!(self.t[j].text(self.src), "by" | "where") =>
