@@ -33,7 +33,6 @@ mod expressions;
 mod file_features;
 mod for_loops;
 mod function_types;
-mod header_mode;
 mod incdec;
 mod interface_delegation;
 mod label_syntax;

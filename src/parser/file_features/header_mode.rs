@@ -125,17 +125,4 @@ fn collect_class(class: &ClassDecl, out: &mut StrippedBodies) {
             out.empty_blocks.push(*block);
         }
     }
-    for entry in &class.enum_entries {
-        for method in &entry.methods {
-            collect_function(method, out);
-        }
-        for property in &entry.props {
-            collect_property(property, out);
-        }
-        for init in &entry.init_order {
-            if let ClassInit::Block(block) = init {
-                out.empty_blocks.push(*block);
-            }
-        }
-    }
 }

@@ -1,6 +1,6 @@
 //! kotlinc's header mode (`-Xheader-mode`): the compilation produces only the declarations a
 //! module exposes. FIR diagnostics are not collected, and the parser leaves block bodies out (see
-//! `parser::header_mode`). What survives is the syntax errors and the JVM backend's checks over
+//! `parser::file_features::header_mode`). What survives is the syntax errors and the JVM backend's checks over
 //! the declarations (two functions with one JVM signature clash even though neither has a body).
 
 use crate::diag::{names, DiagnosticName};
