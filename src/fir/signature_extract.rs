@@ -76,6 +76,9 @@ pub struct SignatureConstraintExtractor {
     captured_local_classifier_headers: HashSet<DeclarationId>,
     extracting_local_effects: HashSet<DeclarationId>,
     lambda_returns: Vec<CompactLambdaReturnScope>,
+    /// Literals an enclosing contextual literal returns, until each is extracted: the result type
+    /// expected of the enclosing literal supplies their shape.
+    returned_literals: HashSet<ExprId>,
     /// Literals a call argument yields, with the callee's implicit label: their parameter
     /// supplies their shape.
     argument_literals: HashMap<ExprId, Option<Box<str>>>,
@@ -105,6 +108,8 @@ enum CompactLexicalType {
 #[derive(Default)]
 struct CompactLambdaReturnScope {
     label: Option<Box<str>>,
+    /// Whether the literal's shape waits for the function type its call expects.
+    contextual: bool,
     values: Vec<SigExprId>,
     /// A `return@label` without a value leaves the lambda, which then returns `Unit`.
     valueless: bool,
@@ -163,7 +168,16 @@ impl SignatureConstraintExtractor {
         origin: &mut impl FnMut(crate::diag::Span) -> OriginId,
     ) -> Result<(), ExpressionForm> {
         let produced = match value {
-            Some(value) => self.expression(file, value, scope, origin)?,
+            Some(value) => {
+                if self
+                    .lambda_returns
+                    .last()
+                    .is_some_and(|returns| returns.contextual)
+                {
+                    self.expect_returned_literals(file, value);
+                }
+                self.expression(file, value, scope, origin)?
+            }
             None => self.known(Ty::Unit),
         };
         let returns = self
@@ -173,6 +187,18 @@ impl SignatureConstraintExtractor {
         returns.valueless |= value.is_none();
         returns.values.push(produced);
         Ok(())
+    }
+
+    /// Leave the shape of every literal that `value`, returned by a contextual literal, can
+    /// produce to the result type its call expects.
+    fn expect_returned_literals(&mut self, file: &File, value: ExprId) {
+        let mut values = Vec::new();
+        crate::ast::terminal_value_expressions(file, value, &|_| true, &mut values);
+        self.returned_literals.extend(
+            values
+                .into_iter()
+                .filter(|value| matches!(file.expr(*value), Expr::Lambda { .. })),
+        );
     }
 
     fn finish_lambda_result(
@@ -1472,13 +1498,14 @@ impl SignatureConstraintExtractor {
                 }
             }
             Expr::Lambda { .. } => {
+                let returned = self.returned_literals.remove(&expression);
                 let parameter_shaped = self.argument_literals.get(&expression).cloned();
                 self.lambda(
                     file,
                     expression,
                     scope,
                     origin,
-                    parameter_shaped.is_some(),
+                    parameter_shaped.is_some() || returned,
                     parameter_shaped.flatten().as_deref(),
                 )?
             }
@@ -2306,9 +2333,11 @@ impl SignatureConstraintExtractor {
             self.lexical_values.push(bindings);
             self.lambda_returns.push(CompactLambdaReturnScope {
                 label: return_label.clone(),
+                contextual: true,
                 values: Vec::new(),
                 valueless: false,
             });
+            self.expect_returned_literals(file, *body);
             let result = self.expression(file, *body, scope, origin);
             let returns = self
                 .lambda_returns
@@ -2322,6 +2351,7 @@ impl SignatureConstraintExtractor {
                 result,
                 labeled_receiver,
                 scope,
+                origin: lambda_origin,
                 implicit_it: implicit_parameter_allowed,
                 suspend: file.suspend_lambdas.contains(&expression.0),
             }));
@@ -2349,6 +2379,7 @@ impl SignatureConstraintExtractor {
         self.lexical_values.push(bindings);
         self.lambda_returns.push(CompactLambdaReturnScope {
             label: return_label,
+            contextual: false,
             values: Vec::new(),
             valueless: false,
         });

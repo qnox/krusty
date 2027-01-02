@@ -170,12 +170,10 @@ impl ProductionSignatureSemantics<'_> {
         let constraints = self.scoped_frames.active.borrow();
         let inputs = self.scoped_frames.inputs.borrow();
         // A frame solves type variables; the scope's own type parameters are fixed types.
-        let mut fixed = crate::fx_hash::HashSet::default();
-        self.extend_with_declared_type_parameters(declaration, &mut fixed);
         let mentions_variable = |input: &Ty| {
-            let mut mentioned = crate::fx_hash::HashSet::default();
-            crate::types::collect_type_parameters(*input, &mut mentioned);
-            mentioned.iter().any(|name| !fixed.contains(name))
+            !self
+                .undeclared_type_parameters(declaration, *input)
+                .is_empty()
         };
         let mut current = Some(declaration);
         while let Some(declaration) = current {

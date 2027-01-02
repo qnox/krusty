@@ -45,8 +45,11 @@ impl ProductionSignatureSemantics<'_> {
             type_arguments,
             trailing_lambda,
             refresh_typed_postponed: _,
-            result_constraint: _,
+            result_constraint,
         } = call;
+        let expected_result = result_constraint
+            .expected()
+            .filter(|ty| self.undeclared_type_parameters(scope.owner, *ty).is_empty());
         let family = self.with_resolver(scope, |resolver| {
             Some(
                 self.receiver_member_level(scope, resolver, receiver, spelling)
@@ -61,6 +64,7 @@ impl ProductionSignatureSemantics<'_> {
                                 arguments,
                                 type_arguments,
                                 trailing_lambda,
+                                expected_result,
                             },
                         )
                     }),
