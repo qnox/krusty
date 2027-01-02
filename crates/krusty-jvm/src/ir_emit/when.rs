@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod erased_branch_tail;
 mod integer_bucket_order;
 #[cfg(test)]
 mod result_tests;
@@ -776,6 +777,24 @@ impl Emitter<'_> {
                 );
             }
             diverges
+        } else if let Some((target, tail, slot)) = branch_cast.and_then(|target| {
+            self.statement_block_erased_tail(body, target)
+                .map(|(tail, slot)| (target, tail, slot))
+        }) {
+            // The consumer's conversion is applied here, from the slot the call leaves.
+            self.emit_statement_block_erased_tail(body, tail, code);
+            let diverges = self.diverges(body);
+            if !diverges {
+                implicit_reference_coercion::emit(
+                    self.ir.expr(body),
+                    slot,
+                    target,
+                    None,
+                    self.cw,
+                    code,
+                );
+            }
+            diverges
         } else if let Some(target) = branch_cast.filter(|target| {
             matches!(
                 self.erased_reference_result(body),
@@ -857,6 +876,16 @@ impl Emitter<'_> {
                     // type the consumer of the join asks for.
                     kept_box = true;
                     self.emit_consumed_operand(boxed, code)
+                } else if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(
+                    &result_ty,
+                )) && self.emit_erased_suspension_result(
+                    body,
+                    Ty::obj("java/lang/Object"),
+                    code,
+                ) {
+                    // A join that erases to `Object` takes a suspension point's result as it
+                    // is: kotlinc narrows it only for a consumer that needs a narrower type.
+                    Ty::obj("java/lang/Object")
                 } else {
                     self.emit_value(body, code);
                     self.value_ty(body)

@@ -204,7 +204,13 @@ impl Emitter<'_> {
     fn rendered_by_value_class_to_string(&self, part: u32) -> bool {
         let ty = self.value_ty(part);
         let semantic = self.ir.logical_type(part).unwrap_or(ty);
-        !semantic.is_nullable()
+        // A part the value-class pass boxed is the box itself, which `String.valueOf` renders.
+        let boxed = self
+            .ir
+            .physical_type(part)
+            .is_some_and(|physical| self.is_value_class_ty(&physical));
+        !boxed
+            && !semantic.is_nullable()
             && (self.is_value_class_ty(&semantic)
                 || matches!(
                     self.ir.expr(part),
@@ -382,6 +388,16 @@ impl Emitter<'_> {
         let ty = self.value_ty(part);
         let object = Ty::obj("java/lang/Object");
         if !ty.is_reference() {
+            // A smart cast of a box to its primitive is kotlinc's `IMPLICIT_CAST`: the
+            // bootstrap takes the box already on hand, with no cast or unboxing.
+            if let Some(boxed) = self.smart_cast_box(part) {
+                return self.emit_indy_concat_operand(boxed, code);
+            }
+            // A non-null cast from a reference to a primitive (`x as Long`) already produces the
+            // target wrapper box after its check; `StringConcatFactory` takes that box directly.
+            if let Some(boxed) = self.emit_non_null_cast_box(part, code) {
+                return boxed;
+            }
             // A generic declaration's result read as a primitive reaches the bootstrap as the box
             // the declaration returns, as kotlinc passes it, with no cast or unboxing.
             if let Some((result, slot)) = self.erased_scalar_result(part) {

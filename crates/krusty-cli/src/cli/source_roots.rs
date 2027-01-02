@@ -3,7 +3,9 @@
 //! (a directory and a file inside it, or two lexical spellings of one path) is compiled once, silently.
 
 use std::collections::HashSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+
+use krusty::source::folded_path as folded;
 
 use super::CliWarning;
 
@@ -40,29 +42,6 @@ pub(super) fn duplicate_source_root(root: &str) -> CliWarning {
         leveled: true,
         message: format!("Duplicate source root: {root}"),
     }
-}
-
-/// The path a spelling names, as kotlinc reads it: `.` and `..` folded lexically, never through a
-/// symlink, and still relative when it was written relative.
-fn folded(file: &str) -> PathBuf {
-    let mut folded = PathBuf::new();
-    for component in Path::new(file).components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match folded.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    folded.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                _ => folded.push(Component::ParentDir),
-            },
-            other => folded.push(other),
-        }
-    }
-    if folded.as_os_str().is_empty() {
-        folded.push(Component::CurDir);
-    }
-    folded
 }
 
 /// How a diagnostic names a source file, as kotlinc prints it: a file under the working directory

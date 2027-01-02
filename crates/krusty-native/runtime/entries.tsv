@@ -47,7 +47,9 @@ __errno_location	locked
 abort	locked
 accept	locked
 accept4	locked
+access	locked
 bind	locked
+calloc	locked
 clock_gettime	locked
 close	locked
 closedir	locked
@@ -79,6 +81,7 @@ getpeername	locked
 getsockname	locked
 getsockopt	locked
 gettimeofday	locked
+gmtime_r	locked
 inet_ntop	locked
 inet_pton	locked
 kill	locked
@@ -476,6 +479,7 @@ kt_wrap_legacy_file_initialization_failure	yields
 listen	locked
 lseek	locked
 lstat	locked
+malloc	locked
 mkdir	locked
 nanosleep	locked
 open	locked
@@ -484,14 +488,19 @@ opendir	locked
 pipe	locked
 pipe2	locked
 printf	yields
+pselect	locked
 putc	locked
 putchar	locked
 puts	locked
 raise	locked
 read	locked
 readdir	locked
+realloc	locked
+realpath	locked
 recv	locked
 recvfrom	locked
+remove	locked
+rename	locked
 rmdir	locked
 sched_yield	locked
 send	locked
