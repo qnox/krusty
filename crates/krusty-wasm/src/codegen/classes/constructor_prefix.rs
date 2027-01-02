@@ -5,19 +5,9 @@ use krusty::ir::{ClassId, IrCapturedReceiver, IrCtorArg, IrCtorParameterProvenan
 use krusty::types::{Ty, TyKind, TypeName};
 
 pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
-    // A superclass edge still carries a holder this form does not pass through a super
-    // constructor. A class field is the same cell a local holds, stored by the capture
-    // parameter that fills it, so it stays in the prefix proof below.
-    if ir
-        .shared_super_capture_parameters
-        .keys()
-        .any(|(owner, _)| *owner == id)
-        || ir
-            .shared_secondary_super_capture_parameters
-            .keys()
-            .any(|(owner, _, _)| *owner == id)
-        || !shared_fields_are_captures(ir, id)
-    {
+    // A class field is the same cell a local holds, stored by the capture parameter that fills
+    // it, so it stays in the prefix proof below.
+    if !superclass_holders_are_proven(ir, id) || !shared_fields_are_captures(ir, id) {
         return false;
     }
     let class = &ir.classes[id as usize];
@@ -76,6 +66,27 @@ pub(super) fn supported(ir: &IrFile, id: ClassId) -> bool {
             }
             _ => false,
         }
+    })
+}
+
+/// Every holder `id` hands a superclass constructor is one that constructor's parameter takes,
+/// with the same element.
+fn superclass_holders_are_proven(ir: &IrFile, id: ClassId) -> bool {
+    let superclass = ir.class_id_by_name(ir.classes[id as usize].superclass);
+    let primary = ir
+        .shared_super_capture_parameters
+        .iter()
+        .filter(|((owner, _), _)| *owner == id)
+        .map(|(&(_, parameter), &element)| (parameter, element));
+    let secondary = ir
+        .shared_secondary_super_capture_parameters
+        .iter()
+        .filter(|((owner, _, _), _)| *owner == id)
+        .map(|(&(_, _, parameter), &element)| (parameter, element));
+    primary.chain(secondary).all(|(parameter, element)| {
+        superclass.is_some_and(|superclass| {
+            ir.constructor_shared_cell_element(superclass, parameter as usize) == Some(element)
+        })
     })
 }
 

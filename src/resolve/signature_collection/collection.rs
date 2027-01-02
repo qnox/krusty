@@ -44,6 +44,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         plugin_source_type_universe(files, &*libraries, diags, pass_one, frontend_plugins);
     let SourceTypeUniverse {
         file_type_aliases,
+        aliases,
         source_packages,
         source_package_ids,
         source_imports,
@@ -202,32 +203,14 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         );
             common || !optional
         });
-    type_use_binding::bind(&mut file_class_names, &table, files, compact_headers);
-    // Register every source annotation class with the default retention. A declared `@Retention`
-    // replaces it once the classifier-annotation pass has checked the application and selected its
-    // enum entry; the header never reads the argument's spelling.
-    if let Some(headers) = compact_headers {
-        collect_compact_annotation_policies(headers, &mut table);
-    } else {
-        for (file_index, file) in files.iter().enumerate() {
-            for &declaration in &file.decls {
-                let Decl::Class(class) = file.decl(declaration) else {
-                    continue;
-                };
-                if class.kind != crate::ast::ClassKind::Annotation {
-                    continue;
-                }
-                let Some(annotation_identity) = file_class_names[file_index].get_class(&class.name)
-                else {
-                    continue;
-                };
-                table.annotation_retentions.insert(
-                    annotation_identity,
-                    crate::types::AnnotationRetention::Default,
-                );
-            }
-        }
-    }
+    type_use_binding::bind(
+        &mut file_class_names,
+        &table,
+        files,
+        compact_headers,
+        aliases,
+    );
+    register_source_annotation_policies(files, compact_headers, &file_class_names, &mut table);
     // Providers normalize compiled declarations into `LibraryType`; retain only the semantic policy
     // for annotation identities actually referenced by this source set.
     normalize_referenced_library_annotations(&mut table, &*libraries);
@@ -4181,7 +4164,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     table.class_names = class_names;
     if let Some(headers) = compact_headers {
         break_supertype_cycles(&mut table, diags, |internal, signature, components| {
-            compact_cycle_span(internal, signature, headers, components)
+            compact_cycle_span(internal, signature, headers, files, components)
         });
     } else {
         break_supertype_cycles(&mut table, diags, |internal, signature, components| {

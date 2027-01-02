@@ -465,14 +465,23 @@ pub(super) struct InstanceReferenceExpectation<'a> {
     pub(super) open_result_declared: Option<&'static crate::types::FnSig>,
 }
 
-impl<'a> From<&'static crate::types::FnSig> for InstanceReferenceExpectation<'a> {
-    fn from(shape: &'static crate::types::FnSig) -> Self {
+impl<'a> InstanceReferenceExpectation<'a> {
+    pub(super) fn with_integer_literal_bounds(
+        shape: &'static crate::types::FnSig,
+        integer_literal_bounds: &'a crate::fir::IntegerLiteralBounds,
+    ) -> Self {
         Self {
             shape,
             type_variable_inputs: TypeVariableInputs::NONE,
-            integer_literal_bounds: crate::fir::IntegerLiteralBounds::empty(),
+            integer_literal_bounds,
             open_result_declared: None,
         }
+    }
+}
+
+impl<'a> From<&'static crate::types::FnSig> for InstanceReferenceExpectation<'a> {
+    fn from(shape: &'static crate::types::FnSig) -> Self {
+        Self::with_integer_literal_bounds(shape, crate::fir::IntegerLiteralBounds::empty())
     }
 }
 

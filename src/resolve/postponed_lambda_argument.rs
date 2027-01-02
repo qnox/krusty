@@ -160,7 +160,12 @@ impl Checker<'_> {
         } = lambda;
         let bounded = self.delegate_receiver_expectation != Some(call)
             && declared
-                .and_then(Ty::fun_ret)
+                .and_then(|parameter| {
+                    parameter.fun_ret().or_else(|| {
+                        crate::symbol_resolver::function_shape(&self.fed_source(), parameter)
+                            .and_then(Ty::fun_ret)
+                    })
+                })
                 .is_some_and(|result| ty_mentions_param(result, expected_only));
         // Only the still-open declaration variables belong to the postponed frame; freshening a
         // formal already replaced by an enclosing type parameter turns that fixed caller identity
@@ -323,12 +328,28 @@ impl Checker<'_> {
         // formal and re-check the call, so a member error the finalized recheck could not answer
         // remains outside the shared sink until the statement commits.
         let deferred_mark = expected.is_none().then_some(self.diags.diags.len());
-        for (expression, diagnostic_span, name) in state.aggregate.deferred_member_errors.drain(..)
-        {
-            if self.expr_types[expression.0 as usize] != Ty::Error {
-                continue;
-            }
-            let message = unresolved_reference(&name);
+        for error in state.aggregate.deferred_member_errors.drain(..) {
+            let diagnostic_span = error.span;
+            let message = match &error.unconstrained {
+                Some(variable) => crate::diagnostic_wording::unresolved_reference_on(
+                    &error.name,
+                    self.file
+                        .language
+                        .reference
+                        .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+                        .then(|| {
+                            format!(
+                                "TypeVariable({})",
+                                crate::types::type_parameter_source_name(variable)
+                            )
+                        })
+                        .as_deref(),
+                ),
+                None if self.expr_types[error.expression.0 as usize] == Ty::Error => {
+                    unresolved_reference(&error.name)
+                }
+                None => continue,
+            };
             let already_reported = self.postponed_diagnostics.contains(
                 self.diags,
                 self.file_index,
