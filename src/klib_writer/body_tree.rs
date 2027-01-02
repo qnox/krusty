@@ -2697,11 +2697,11 @@ pub(super) fn supported_type(ty: Ty, parameters: &[IrTypeParameter]) -> bool {
         TyKind::Fun(_) => {
             function_type_class(ty).is_some_and(|class| supported_type(class, parameters))
         }
+        TyKind::DefinitelyNotNull(inner) => supported_type(inner, parameters),
         TyKind::Null
         | TyKind::Error
         | TyKind::Pending
         | TyKind::Var(..)
-        | TyKind::DefinitelyNotNull(_)
         | TyKind::PlatformNullable(_)
         | TyKind::MutabilityFlexible(_)
         | TyKind::Captured(..)

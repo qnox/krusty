@@ -33,9 +33,10 @@ pub(super) fn erasures(parameters: &[IrTypeParameter]) -> Option<Vec<(String, Ty
 /// its bound, nullable where the occurrence is. Other types are written as they are; the type
 /// table erases their arguments as it writes each one.
 pub(super) fn erase(ty: Ty, erasures: &[(String, Ty)]) -> Ty {
-    let (inner, nullable) = match ty.kind() {
-        TyKind::Nullable(inner) => (inner, true),
-        _ => (ty, false),
+    let (inner, nullable, definitely_not_null) = match ty.kind() {
+        TyKind::Nullable(inner) => (inner, true, false),
+        TyKind::DefinitelyNotNull(inner) => (inner, false, true),
+        _ => (ty, false, false),
     };
     let TyKind::TyParam(name, _) = inner.kind() else {
         return ty;
@@ -45,6 +46,7 @@ pub(super) fn erase(ty: Ty, erasures: &[(String, Ty)]) -> Ty {
         .find(|(parameter, _)| parameter == name.as_str())
     {
         Some((_, bound)) if nullable => Ty::nullable(*bound),
+        Some((_, bound)) if definitely_not_null => bound.non_null(),
         Some((_, bound)) => *bound,
         None => ty,
     }
