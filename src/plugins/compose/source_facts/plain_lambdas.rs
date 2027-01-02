@@ -4,6 +4,8 @@
 use super::*;
 use crate::fx_hash::HashSet;
 
+const DONT_MEMOIZE: &str = "androidx/compose/runtime/DontMemoize";
+
 /// What `ComposerLambdaMemoization.rememberExpression` does with one non-composable lambda.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::plugins::compose) enum LambdaMemoization {
@@ -20,6 +22,8 @@ pub(in crate::plugins::compose) enum LambdaMemoization {
 /// Why kotlinc leaves a lambda that captures values un-memoized.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::plugins::compose) enum SkippedLambda {
+    /// The lambda carries `@DontMemoize`.
+    Annotated,
     /// It captures a `var`, which a memoized lambda would read stale.
     MutableCapture(u32),
 }
@@ -83,8 +87,20 @@ pub(in crate::plugins::compose) fn plain_lambdas(
                     _ => None,
                 })
                 .collect::<Vec<_>>();
+            // `@DontMemoize` has source retention, so the checked application is a source one.
+            let dont_memoize = crate::types::type_name(DONT_MEMOIZE);
+            let annotated = ir
+                .function_source_annotations
+                .get(impl_fn)
+                .is_some_and(|sources| sources.contains(&dont_memoize))
+                || ir
+                    .function_annotations
+                    .get(impl_fn)
+                    .is_some_and(|annotations| annotations.declares(dont_memoize));
             let memoization = if !memoize_without_captures && captured.is_empty() {
                 LambdaMemoization::Hoisted
+            } else if annotated {
+                LambdaMemoization::Skipped(SkippedLambda::Annotated)
             } else if let Some(&variable) = captured.iter().find(|index| boxed.contains(index)) {
                 LambdaMemoization::Skipped(SkippedLambda::MutableCapture(variable))
             } else {

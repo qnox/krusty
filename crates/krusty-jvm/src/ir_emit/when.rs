@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod erased_branch_tail;
 mod integer_bucket_order;
 #[cfg(test)]
 mod result_tests;
@@ -773,6 +774,24 @@ impl Emitter<'_> {
             if !diverges && carrier.non_null().obj_internal() != Some(owner) {
                 super::value_class_adapters::emit_value_class_box_adapter(
                     self.cw, code, owner, carrier, false,
+                );
+            }
+            diverges
+        } else if let Some((target, tail, slot)) = branch_cast.and_then(|target| {
+            self.statement_block_erased_tail(body, target)
+                .map(|(tail, slot)| (target, tail, slot))
+        }) {
+            // The consumer's conversion is applied here, from the slot the call leaves.
+            self.emit_statement_block_erased_tail(body, tail, code);
+            let diverges = self.diverges(body);
+            if !diverges {
+                implicit_reference_coercion::emit(
+                    self.ir.expr(body),
+                    slot,
+                    target,
+                    None,
+                    self.cw,
+                    code,
                 );
             }
             diverges

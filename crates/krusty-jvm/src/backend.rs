@@ -64,6 +64,8 @@ pub(crate) struct BackendPassPlugins<'a> {
 #[derive(Default)]
 pub(crate) struct BackendPassFacts {
     continuation_metadata: crate::suspend::ContinuationMetadataMap,
+    /// Lambda implementations used only in branches a constant condition drops, still written.
+    retained_lambdas: krusty::fx_hash::HashSet<u32>,
     /// Suspend functions whose state machine is built during emission because their only suspension
     /// lives inside a body the emitter splices.
     emit_time_machines: crate::suspend::EmitTimeMachines,
@@ -488,6 +490,7 @@ fn run_backend_passes_after_plugins(
         ir,
         &facts.local_delegate_access,
         &facts.physical_top_lambda_ordinals,
+        callables,
     );
     // Generic erasure and value-class projection have now fixed every declaration parameter's JVM
     // carrier. Consume and retarget the exact call-owned adapters before default/suspend/inline
@@ -1268,7 +1271,7 @@ impl JvmBackend {
             source_member_annotations,
             dependency_callables,
             inner_class_resolver,
-            pass_facts,
+            mut pass_facts,
             metadata,
             has_facade_members,
             native_plugins,
@@ -1339,7 +1342,8 @@ impl JvmBackend {
             );
             return outputs;
         };
-        let run = crate::ir_emit::EmitRun::default();
+        let mut run = crate::ir_emit::EmitRun::default();
+        run.retained_lambdas = std::mem::take(&mut pass_facts.retained_lambdas);
         let emit_metadata = crate::ir_emit::EmitMetadata {
             facade: metadata.as_ref(),
             continuations: &pass_facts.continuation_metadata,
@@ -1618,6 +1622,9 @@ impl Backend for JvmBackend {
         }
         crate::constant_when_subjects::realize(&mut file.ir);
         crate::inline_parameters::publish_external_inline_calls(&mut file.ir, &file.callables);
+        let retained_lambdas =
+            crate::dead_constant_branches::realize(&mut file.ir, self.lambda_modes);
+        file.ir.erase_local_class_declarations();
         let (spliced_getters, fun_interface_delegates) = match crate::function_references::realize(
             &mut file.ir,
             &file.callables,
@@ -1785,6 +1792,7 @@ impl Backend for JvmBackend {
             &file_classes,
             property_realizations,
             BackendPassFacts {
+                retained_lambdas,
                 super_accessors,
                 property_reference_realizations,
                 default_call_operands,
