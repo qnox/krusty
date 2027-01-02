@@ -482,12 +482,14 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             }
             // A delegation target whose primary ctor takes a value-class param has a PRIVATE primary —
             // reach it through the `(…args, DefaultConstructorMarker)` accessor, from a subclass's
-            // `super(…)` and from the class's own `this(…)` alike. So are a sealed class's
-            // constructors, and a private one that a nested subclass delegates to.
-            let takes_value_class = e.ir.has_value_class_parameter_delegation(
-                c.fq_name_id(),
-                u32::try_from(secondary_ordinal).ok(),
-            );
+            // `super(…)` and from the class's own `this(…)` alike (except enums, whose constructors
+            // are already private and reached directly by the enum's own `this(…)`). So are a
+            // sealed class's constructors, and a private one that a nested subclass delegates to.
+            let takes_value_class = !c.is_enum
+                && e.ir.has_value_class_parameter_delegation(
+                    c.fq_name_id(),
+                    u32::try_from(secondary_ordinal).ok(),
+                );
             let through_accessor = emitted_default_masks.is_empty()
                 && (takes_value_class
                     || super::constructor_accessors::reached_through_accessor(
@@ -765,7 +767,7 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                     real_params: &sc_source_tys,
                     defaults,
                     secondary_lines: Some((sc.lines.decl_line, sc.lines.decl_end_line)),
-                    target_uses_marker_accessor: sc.vc_params
+                    target_uses_marker_accessor: (!c.is_enum && sc.vc_params)
                         || super::constructor_accessors::hides_secondary(ir, c, secondary_ordinal),
                     deprecated: sc.annotations.deprecated(),
                     access: stub_access,
