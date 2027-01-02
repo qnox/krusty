@@ -53,7 +53,7 @@ impl BodyLowering<'_> {
                 // `SharedVariablesLowering` does for a declaration without an initializer
                 // (`lateinit` included): its `element` keeps the field's default.
                 let init = if self.shared_local_type(*target).is_some() {
-                    Some(self.shared_cell_new(*ty, init))
+                    Some(self.shared_cell_new(*ty, init.filter(|_| !*deferred)))
                 } else if *lateinit && init.is_none() {
                     Some(self.ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null)))
                 } else {
@@ -208,7 +208,11 @@ impl BodyLowering<'_> {
                 classifier,
                 delegation,
                 value,
-            } => self.interface_delegation_initializer(*classifier, *delegation, *value)?,
+                storage,
+            } => {
+                let storage = storage.get();
+                self.interface_delegation_initializer(*classifier, *delegation, *value, storage)?
+            }
             FirStatementKind::LocalTypeAlias => self.ir.add_expr(IrExpr::Block {
                 stmts: Vec::new(),
                 value: None,
@@ -284,6 +288,25 @@ impl BodyLowering<'_> {
         Some(empty)
     }
 
+    /// Whether `statement` declares the components of a destructured lambda parameter.
+    fn is_parameter_destructure(&self, statement: FirStatementId) -> bool {
+        let Some(crate::fir::FirStatementKind::Destructure { initializer, .. }) = self
+            .body
+            .statement(statement)
+            .map(|statement| &statement.kind)
+        else {
+            return false;
+        };
+        self.body.expr(*initializer).is_some_and(|expr| {
+            let FirExprKind::ValueRead(value) = expr.kind else {
+                return false;
+            };
+            self.body.parameters().iter().any(|parameter| {
+                parameter.value == value && parameter.name == FirValueParameterName::Destructured
+            })
+        })
+    }
+
     pub(super) fn block_expression(
         &mut self,
         expression_id: FirExprId,
@@ -293,6 +316,8 @@ impl BodyLowering<'_> {
     ) -> Result<(ExprId, bool), FirLoweringFailure> {
         let mut lowered_statements = Vec::new();
         let mut folded_any = false;
+        // The statements that declare the components of destructured lambda parameters.
+        let mut parameter_components = 0;
         for statement in statements.iter().copied() {
             let lowered = self.statement(statement)?;
             if self.folded_temporary_statements.contains(&statement) {
@@ -315,6 +340,9 @@ impl BodyLowering<'_> {
                     });
                 };
                 lowered_statements.extend(stmts.iter().copied());
+                if self.is_parameter_destructure(statement) {
+                    parameter_components = lowered_statements.len();
+                }
             } else {
                 lowered_statements.push(lowered);
             }
@@ -340,6 +368,21 @@ impl BodyLowering<'_> {
                 self.ir.set_statement_line(lowered_value, line);
             }
         }
+        // kotlinc declares a destructured parameter's components first and keeps the written body
+        // as a block of its own: its locals end where the body's value is complete, before the
+        // lambda's return.
+        let (lowered_statements, value) = if parameter_components > 0
+            && (lowered_statements.len() > parameter_components || value.is_some())
+        {
+            let written = lowered_statements.split_off(parameter_components);
+            let written = self.ir.add_expr(IrExpr::Block {
+                stmts: written,
+                value,
+            });
+            (lowered_statements, Some(written))
+        } else {
+            (lowered_statements, value)
+        };
         let block = self.ir.add_expr(IrExpr::Block {
             stmts: lowered_statements,
             value,
@@ -358,6 +401,7 @@ impl BodyLowering<'_> {
         declaration: crate::fir::DeclarationId,
         delegation: u32,
         value: crate::fir::FirExprId,
+        storage: crate::types::Ty,
     ) -> Result<ExprId, FirLoweringFailure> {
         let resolved = self
             .index
@@ -382,17 +426,11 @@ impl BodyLowering<'_> {
             .get(&(declaration, delegation))
             .copied()
             .ok_or(FirLoweringFailure::MissingLocalClass(declaration))?;
-        let value_ty = self
-            .body
-            .expr(value)
-            .ok_or(FirLoweringFailure::MissingExpression(value))?
-            .ty
-            .get();
         let previous = std::mem::replace(&mut self.in_interface_delegation_initializer, true);
         let lowered = self.expression(value);
         self.in_interface_delegation_initializer = previous;
         let value = lowered?;
-        self.ir.classes[class as usize].fields[field as usize].ty = value_ty;
+        self.ir.classes[class as usize].fields[field as usize].ty = storage;
         if !self
             .ir
             .checked_interface_delegation_initializers
@@ -433,10 +471,15 @@ impl BodyLowering<'_> {
             self.settle_class_name(declaration, class);
         }
         self.local_class_captures.insert(classifier, values);
-        Ok(self.ir.add_expr(IrExpr::Block {
-            stmts: Vec::new(),
-            value: None,
-        }))
+        Ok(self
+            .ir
+            .add_expr(match self.ir.checked_classifier_classes.get(&declaration) {
+                Some(&class) => IrExpr::LocalClassDeclaration(class),
+                None => IrExpr::Block {
+                    stmts: Vec::new(),
+                    value: None,
+                },
+            }))
     }
 
     /// Record a local class's first-use capture order for the JVM backend. The class keeps its
@@ -658,13 +701,6 @@ impl BodyLowering<'_> {
         let prefix = u32::try_from(captures.len()).expect("too many captured class fields");
         let shifted = u32::try_from(fields.len()).expect("too many captured class fields");
         for argument in &mut class.ctor_args {
-            if let crate::ir::IrCtorParameterProvenance::InterfaceDelegate { field, .. } =
-                &mut argument.provenance
-            {
-                *field = field
-                    .checked_add(shifted)
-                    .expect("captured class field index overflow");
-            }
             if let Some(field) = &mut argument.field_index {
                 *field = field
                     .checked_add(shifted)

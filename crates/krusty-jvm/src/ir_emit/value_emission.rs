@@ -1,6 +1,6 @@
 //! Physical JVM emission of one common-IR value node.
 
-use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck, NullCheckSite};
+use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::{method_descriptor, type_descriptor};
 use krusty::types::Ty;
@@ -66,6 +66,9 @@ impl super::Emitter<'_> {
         node: &IrExpr,
         code: &mut CodeBuilder,
     ) {
+        if self.emit_box_inside_inline_result(node, code) {
+            return;
+        }
         // A `Companion` field this class may not read is read through the accessor the plan
         // placed for it.
         if let (Some(context), Some(read)) = (
@@ -111,7 +114,9 @@ impl super::Emitter<'_> {
         match node {
             IrExpr::BottomValue { producer, .. } => {
                 let baseline = code.stack_height();
+                let started_live = code.can_fall_through();
                 self.emit_value(*producer, code);
+                self.mark_dead_bottom_completion(*producer, started_live, code);
                 if self.completes_bottom_value(e) {
                     bottom_values::finish(self.cw, code, baseline, true);
                 }
@@ -933,7 +938,7 @@ impl super::Emitter<'_> {
                         let result = self.array_get_result(e, array);
                         self.emit_array_get(array, args[0], result, code)
                     }
-                    krusty::ir::IrIntrinsic::ArraySet => {
+                    krusty::ir::IrIntrinsic::ArraySet { .. } => {
                         self.emit_array_set(dispatch_receiver.unwrap(), args[0], args[1], code)
                     }
                     op @ (krusty::ir::IrIntrinsic::ArraySize
@@ -1025,7 +1030,21 @@ impl super::Emitter<'_> {
                     krusty::ir::IrIntrinsic::GeneratedPropertyEquals { ty } => {
                         let left = args[0];
                         let right = args[1];
-                        if self.emit_value_class_property_equals(*ty, left, right, code) {
+                        let scalar = ty.non_null();
+                        if !ty.is_nullable() && matches!(scalar, Ty::Float | Ty::Double) {
+                            // The total order of a generated `equals`: `<Box>.compare(a, b) == 0`,
+                            // materialized as kotlinc's `ifne F; iconst_1; goto E; F: iconst_0`.
+                            self.emit_value(left, code);
+                            self.emit_value(right, code);
+                            let (owner, descriptor) = match scalar {
+                                Ty::Float => ("java/lang/Float", "(FF)I"),
+                                _ => ("java/lang/Double", "(DD)I"),
+                            };
+                            let method = self.cw.methodref(owner, "compare", descriptor);
+                            code.invokestatic(method, (slot_words(scalar) * 2) as i32, 1);
+                            let unequal = code.new_label();
+                            code.ifne(unequal);
+                            self.materialize_cmp_bool(unequal, code);
                             return;
                         }
                         self.emit_value(left, code);
@@ -1191,9 +1210,10 @@ impl super::Emitter<'_> {
                         // An operand elided because the body never reads it needs the splice too,
                         // and forwarding an enclosing `Splice` inline parameter into a real call
                         // leaves kotlinc's bytecode inliner with a dangling parameter slot.
-                        let elided = args
-                            .iter()
-                            .any(|&arg| self.ir.is_unread_inline_operand(arg));
+                        let elided = args.iter().any(|&arg| {
+                            self.ir.is_unread_inline_operand(arg)
+                                || self.ir.inline_callable_reference_arguments.contains(&arg)
+                        });
                         let forwards_inline_param = self.function.is_some_and(|fid| {
                             self.ir.inline_fns.contains(&fid)
                                 && args
@@ -1206,6 +1226,7 @@ impl super::Emitter<'_> {
                                 "inline splice failed for {owner}.{name}{descriptor}"
                             );
                             self.run.inline_failure.record_at(e, "inline splice failed");
+                            return;
                         }
                     }
                     // A public inline member whose body is not inlined is the member call its
@@ -1260,8 +1281,19 @@ impl super::Emitter<'_> {
                         leading_non_argument_operands,
                     );
                     self.mark_call_start(e, code);
+                    self.mark_boxed_operand(e, code);
                     code.invokestatic(m, aw, slot_words(ret) as i32);
                     self.guard_private_lateinit_read(e, &descriptor, code);
+                }
+                // `Object.getClass()` is the class of its receiver, which `T.javaClass` also
+                // reads from a primitive: the same token a bound class literal loads.
+                Callee::Virtual {
+                    owner,
+                    name,
+                    params: None,
+                    ..
+                } if *owner == krusty::types::wk::java_object() && name == "getClass" => {
+                    self.emit_java_class_token(None, *dispatch_receiver, false, false, code);
                 }
                 Callee::Virtual { .. } => {
                     self.emit_virtual_call(e, callee, *dispatch_receiver, args, code);
@@ -1444,32 +1476,13 @@ impl super::Emitter<'_> {
                 name,
                 erased,
             } => {
-                self.emit_value(*arg, code);
-                // The marker and its type operation take a reference: a scalar operand is boxed
-                // first, as kotlinc's `-value as T` boxes the negated `Double`.
-                let physical = self.value_ty(*arg);
-                if physical.is_jvm_scalar() {
-                    let semantic = self.ir.logical_type(*arg).unwrap_or(physical);
-                    super::box_prim_free(
-                        self.cw,
-                        code,
-                        super::semantic_scalar_adapter(semantic, physical),
-                    );
-                }
                 let mode = match op {
                     IrTypeOp::Cast | IrTypeOp::CastNonNull => 1,
                     IrTypeOp::SafeCast => 2,
                     IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => 3,
                     IrTypeOp::ImplicitCoercion => unreachable!("coercions cannot be reified"),
                 };
-                code.push_int(mode, self.cw);
-                code.push_string(name, self.cw);
-                let m = self.cw.methodref(
-                    "kotlin/jvm/internal/Intrinsics",
-                    "reifiedOperationMarker",
-                    "(ILjava/lang/String;)V",
-                );
-                code.invokestatic(m, 2, 0);
+                self.emit_reified_operation_marker(*arg, mode, name, code);
                 let ci = self.cw.class_ref(&erased.render());
                 if mode == 3 {
                     code.instance_of(ci);
@@ -1798,7 +1811,16 @@ impl super::Emitter<'_> {
                 // value afterwards: a captured `var`'s `ObjectRef.element` is checked as `Object`
                 // and only then cast to the variable's type (`getfield; dup; checkNotNull;
                 // checkcast`), and so is an erased result, such as a suspension point's `Object`.
+                // An unread assertion checks the reference the call left, so no read of it at the
+                // substituted type is emitted.
+                let operand = &if self.erased_results.contains(&e) {
+                    self.unread_call_result(*operand)
+                } else {
+                    *operand
+                };
                 let mut erased = None;
+                let mut kept_check = None;
+                let mut kept_check_temp = None;
                 let shared_cell = match *self.ir.expr(*operand) {
                     IrExpr::RefGet { holder, elem } if ir_ty_to_jvm(&elem).is_reference() => {
                         self.emit_shared_cell_read(holder, elem, false, code);
@@ -1807,34 +1829,51 @@ impl super::Emitter<'_> {
                     _ if matches!(
                         self.erased_reference_result(*operand),
                         Some(
-                            super::operand_representation::ErasedResult::Suspension
+                            super::operand_representation::ErasedResult::Invocation
+                                | super::operand_representation::ErasedResult::Suspension
                                 | super::operand_representation::ErasedResult::CopiedSuspension { .. }
+                                | super::operand_representation::ErasedResult::BlockSuspension { .. }
                                 | super::operand_representation::ErasedResult::Coerced { .. }
                                 | super::operand_representation::ErasedResult::OverriddenCall { .. }
                         )
                     ) =>
                     {
-                        erased = Some(self.emit_consumed_operand(*operand, code));
+                        let slot = self.emit_consumed_operand(*operand, code);
+                        // A consumer that narrows the checked value itself takes it in this slot.
+                        erased = (!self.erased_results.contains(&e)).then_some(slot);
+                        None
+                    }
+                    _ if self.transformed_result(*operand).is_none()
+                        && self.erased_override_result(*operand).is_some() =>
+                    {
+                        // A call bound to a wider JVM signature than its provider declared leaves
+                        // that signature's result: the check reads it there and the cast follows.
+                        let slot = self.erased_override_result(*operand);
+                        let inserted = self.erased_results.insert(*operand);
+                        self.emit_value(*operand, code);
+                        if inserted {
+                            self.erased_results.remove(operand);
+                        }
+                        erased = slot;
                         None
                     }
                     _ => {
                         // kotlinc declares the checked value's temporary before evaluating it, so
-                        // the locals the operand allocates sit above that slot. A checked
-                        // extension receiver declares none.
-                        let reserved = matches!(
-                            check,
-                            NullCheck::Named {
-                                site: NullCheckSite::Value,
-                                ..
-                            }
-                        )
-                        .then(|| {
-                            self.frame
-                                .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
-                        });
+                        // the locals the operand allocates sit above that slot.
+                        let reserved = (matches!(check, NullCheck::Named { .. })
+                            && self.receivers_ahead_evaluating == 0)
+                            .then(|| {
+                                self.frame
+                                    .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                            });
                         self.emit_value(*operand, code);
                         if let Some(reserved) = reserved {
-                            self.frame.leave_temp(reserved);
+                            kept_check = self.kept_check_temporary(*operand, &reserved, code);
+                            if kept_check.is_none() {
+                                self.frame.leave_temp(reserved);
+                            } else {
+                                kept_check_temp = Some(reserved);
+                            }
                         }
                         None
                     }
@@ -1846,7 +1885,10 @@ impl super::Emitter<'_> {
                 if self.value_ty(*operand).is_jvm_scalar() {
                     return;
                 }
-                self.emit_null_assertion_check(e, *operand, check, code);
+                self.emit_null_assertion_check_with(e, *operand, check, kept_check, code);
+                if let Some(reserved) = kept_check_temp {
+                    self.frame.leave_temp(reserved);
+                }
                 if let Some(elem) = shared_cell {
                     if !self.erased_results.contains(&e) {
                         self.narrow_shared_cell_element(elem, code);
@@ -1925,6 +1967,11 @@ impl super::Emitter<'_> {
             } => {
                 self.emit_function_invocation(e, *func, args, params, *owner, code);
                 self.finish_function_invocation_result(e, *ret, code);
+            }
+            IrExpr::CallableReference(_) => {
+                self.run.set_emit_error(
+                    "an unlowered callable reference reached JVM value emission".to_string(),
+                );
             }
             _ => {}
         }

@@ -8,6 +8,7 @@
 use crate::libraries::builtin_declaration::{
     BuiltinFunctionDeclaration, BuiltinPropertyDeclaration,
 };
+use crate::libraries::StdlibKlibIntrinsic;
 use crate::libraries::{
     kotlin_array_factory_kind, CompilerIntrinsic, FnKind, FunctionInfo, PropKind, PropertyInfo,
 };
@@ -44,6 +45,11 @@ pub(crate) fn attach_dependency_function_realization(
         compiler_builtin_owner,
         array_list_classifier,
     );
+    if compiler_builtin_owner {
+        if let Some(operation) = StdlibKlibIntrinsic::of_declaration(package, name, function) {
+            function.callable.compiler_intrinsic = Some(operation.compiler_intrinsic());
+        }
+    }
     let semantic_role = normalized_function_semantic_role(package, name, function);
     function.callable.semantic_role = match semantic_role {
         Some(
@@ -405,6 +411,29 @@ fn collection_or_text(facts: &BuiltinFunctionDeclaration<'_>) -> Option<Compiler
     }
 }
 
+/// `fun <T> Iterable<T>.toList(): List<T>`, the `kotlin.collections` extension whose receiver and
+/// result name the declaration's one type parameter.
+fn iterable_to_list(facts: &BuiltinFunctionDeclaration<'_>) -> bool {
+    use crate::types::wk;
+    let Some(receiver) = facts.receiver else {
+        return false;
+    };
+    let [element] = receiver.type_args() else {
+        return false;
+    };
+    facts.name == "toList"
+        && facts.package == wk::kotlin_collections_package()
+        && plain(facts, FnKind::Extension)
+        && facts.params.is_empty()
+        && facts.vararg.is_none()
+        && !facts.is_operator
+        && facts.type_parameter_count == 1
+        && receiver == receiver.non_null()
+        && receiver.obj_internal() == Some(wk::iterable())
+        && element.is_ty_param()
+        && facts.ret == Ty::obj_args("kotlin/collections/List", &[*element])
+}
+
 /// kotlinc's `WithIndexHandler.matchIterable`, over the complete stdlib declarations:
 /// - `kotlin.collections`: `fun <T> Array<out T>.withIndex(): Iterable<IndexedValue<T>>`, each
 ///   primitive array's `fun IntArray.withIndex(): Iterable<IndexedValue<Int>>`, and
@@ -650,12 +679,41 @@ fn coroutine(facts: &BuiltinFunctionDeclaration<'_>) -> Option<CompilerIntrinsic
     None
 }
 
+/// `fun <T : Comparable<*>> compareValues(a: T?, b: T?): Int` of `kotlin.comparisons`: both
+/// parameters are the nullable form of the declaration's one type parameter, whose bound is
+/// `Comparable<*>`.
+fn compare_values(facts: &BuiltinFunctionDeclaration<'_>) -> bool {
+    let [left, right] = facts.params else {
+        return false;
+    };
+    let value = left.non_null();
+    facts.name == "compareValues"
+        && facts.package.matches("kotlin/comparisons")
+        && plain(facts, FnKind::TopLevel)
+        && facts.receiver.is_none()
+        && facts.vararg.is_none()
+        && !facts.is_operator
+        && facts.type_parameter_count == 1
+        && left == right
+        && *left == Ty::nullable(value)
+        && value.is_ty_param()
+        && value
+            .ty_param_bound()
+            .and_then(Ty::obj_internal)
+            .is_some_and(|bound| bound.matches("kotlin/Comparable"))
+        && facts.ret == Ty::Int
+}
+
 fn function_realization_with_stdlib_owner(
     facts: BuiltinFunctionDeclaration<'_>,
     compiler_builtin_owner: bool,
 ) -> Option<CompilerIntrinsic> {
     if let Some(intrinsic) = with_index(&facts) {
         Some(intrinsic)
+    } else if compare_values(&facts) {
+        Some(CompilerIntrinsic::CompareValues)
+    } else if iterable_to_list(&facts) {
+        Some(CompilerIntrinsic::IterableToList)
     } else if facts.package.matches("kotlin") {
         kotlin_function(&facts, compiler_builtin_owner)
     } else if facts.package.matches("kotlin/io") {
@@ -976,7 +1034,7 @@ mod tests {
         };
         let mut callable =
             LibraryCallable::library("kotlin/collections", name, params.clone(), ret, ret, "");
-        callable.generic_sig = Some(Box::new(generic.clone()));
+        callable.generic_sig = Some(crate::shared::Shared::from(generic.clone()));
         let mut function = FunctionInfo::plain(FnKind::TopLevel, None, callable);
         function.generic_sig = Some(generic);
         function.call_sig = CallSig::metadata_member(
@@ -1401,6 +1459,139 @@ mod tests {
             is_suspend: false,
             is_operator: false,
             is_infix: false,
+        }
+    }
+
+    fn to_list_declaration<'a>(
+        name: &'a str,
+        receiver: Ty,
+        type_parameter_count: usize,
+        ret: Ty,
+    ) -> BuiltinFunctionDeclaration<'a> {
+        BuiltinFunctionDeclaration {
+            name,
+            ..with_index_declaration("kotlin/collections", receiver, type_parameter_count, ret)
+        }
+    }
+
+    /// Only `fun <T> Iterable<T>.toList(): List<T>` is the snapshot a target may answer itself:
+    /// not the array, map or sequence overloads, another name, or a result that is not the
+    /// read-only list of the receiver's own element.
+    #[test]
+    fn iterable_to_list_matches_only_the_complete_iterable_declaration() {
+        let t = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let iterable = Ty::obj_args("kotlin/collections/Iterable", &[t]);
+        let list = Ty::obj_args("kotlin/collections/List", &[t]);
+        assert_eq!(
+            function_realization(to_list_declaration("toList", iterable, 1, list)),
+            Some(CompilerIntrinsic::IterableToList)
+        );
+        for other in [
+            to_list_declaration("toMutableList", iterable, 1, list),
+            to_list_declaration(
+                "toList",
+                iterable,
+                1,
+                Ty::obj_args("kotlin/collections/MutableList", &[t]),
+            ),
+            to_list_declaration(
+                "toList",
+                Ty::obj_args("kotlin/Array", &[Ty::out_projection(t)]),
+                1,
+                list,
+            ),
+            to_list_declaration(
+                "toList",
+                Ty::obj_args("kotlin/collections/Iterable", &[Ty::Int]),
+                0,
+                Ty::obj_args("kotlin/collections/List", &[Ty::Int]),
+            ),
+            to_list_declaration("toList", Ty::nullable(iterable), 1, list),
+            BuiltinFunctionDeclaration {
+                package: type_name("kotlin/sequences"),
+                ..to_list_declaration("toList", iterable, 1, list)
+            },
+        ] {
+            assert_ne!(
+                function_realization(other),
+                Some(CompilerIntrinsic::IterableToList)
+            );
+        }
+    }
+
+    fn compare_values_declaration<'a>(
+        name: &'a str,
+        params: &'a [Ty],
+        type_parameter_count: usize,
+        ret: Ty,
+    ) -> BuiltinFunctionDeclaration<'a> {
+        BuiltinFunctionDeclaration {
+            package: type_name("kotlin/comparisons"),
+            name,
+            kind: FnKind::TopLevel,
+            receiver: None,
+            params,
+            ret,
+            context_count: 0,
+            type_parameter_count,
+            vararg: None,
+            is_suspend: false,
+            is_operator: false,
+            is_infix: false,
+        }
+    }
+
+    /// Only `fun <T : Comparable<*>> compareValues(a: T?, b: T?): Int` is the order a target may
+    /// answer for two scalars itself: not a same-named function of another package, name, bound,
+    /// nullability, arity or result.
+    #[test]
+    fn compare_values_matches_only_the_complete_declaration() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let comparable = Ty::obj_args("kotlin/Comparable", &[Ty::star_projection(any)]);
+        let t = Ty::ty_param("T", comparable);
+        let nullable = Ty::nullable(t);
+        assert_eq!(
+            function_realization(compare_values_declaration(
+                "compareValues",
+                &[nullable, nullable],
+                1,
+                Ty::Int
+            )),
+            Some(CompilerIntrinsic::CompareValues)
+        );
+        let unbounded = Ty::nullable(Ty::ty_param("T", any));
+        for other in [
+            compare_values_declaration("maxOf", &[nullable, nullable], 1, Ty::Int),
+            compare_values_declaration("compareValues", &[t, t], 1, Ty::Int),
+            compare_values_declaration("compareValues", &[nullable, t], 1, Ty::Int),
+            compare_values_declaration("compareValues", &[unbounded, unbounded], 1, Ty::Int),
+            compare_values_declaration(
+                "compareValues",
+                &[nullable, nullable, nullable],
+                1,
+                Ty::Int,
+            ),
+            compare_values_declaration("compareValues", &[nullable, nullable], 1, Ty::Long),
+            compare_values_declaration(
+                "compareValues",
+                &[Ty::nullable(comparable), Ty::nullable(comparable)],
+                0,
+                Ty::Int,
+            ),
+            BuiltinFunctionDeclaration {
+                package: type_name("kotlin/collections"),
+                ..compare_values_declaration("compareValues", &[nullable, nullable], 1, Ty::Int)
+            },
+            BuiltinFunctionDeclaration {
+                kind: FnKind::Extension,
+                receiver: Some(nullable),
+                ..compare_values_declaration("compareValues", &[nullable, nullable], 1, Ty::Int)
+            },
+        ] {
+            assert_ne!(
+                function_realization(other),
+                Some(CompilerIntrinsic::CompareValues)
+            );
         }
     }
 

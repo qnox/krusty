@@ -37,6 +37,7 @@ impl Checker<'_> {
     ) {
         let source = self.fed_source();
         let signature = context.signature;
+        let builder_bounds = self.builder_receiver_formal_bounds(context, inputs, bindings);
         for input in inputs {
             let PostponedProducerInput {
                 argument,
@@ -84,6 +85,7 @@ impl Checker<'_> {
             )
             .filter(|_| open_formal.is_none());
             let mut expectation_bindings = bindings.clone();
+            expectation_bindings.extend(builder_bounds.iter().map(|(&formal, &ty)| (formal, ty)));
             if let Some(formal) = result_formal {
                 expectation_bindings.remove(formal);
             }
@@ -174,10 +176,16 @@ impl Checker<'_> {
             // A formal reached only through an input projection has no lower/equality
             // evidence. The nested producer contributes Kotlin's most-specific bottom
             // solution here; its readable upper is a bound, not a concrete outer binding.
+            // An expected result is evidence of its own: the bottom must not displace it.
             for formal in nested_constraints.upper_only {
-                inferred_nested
-                    .entry(crate::types::TyParamName::new(&formal))
-                    .or_insert(Ty::Nothing);
+                let formal = crate::types::TyParamName::new(&formal);
+                if context
+                    .expected_result_bindings
+                    .is_some_and(|result| result.contains_key(formal.as_str()))
+                {
+                    continue;
+                }
+                inferred_nested.entry(formal).or_insert(Ty::Nothing);
             }
             // The producer's result is a lower bound for a bare outer variable.
             if open_formal.is_some() || result_formal.is_some() {
@@ -195,6 +203,12 @@ impl Checker<'_> {
                 "postponed argument call={:?} parameter={parameter} nested_actual={nested_actual:?} outer_bindings={inferred_nested:?}",
                 context.call,
             );
+            let equalities = self.equalities_within_expected_result(
+                context,
+                declared_parameter,
+                bindings,
+                &inferred_nested,
+            );
             crate::symbol_resolver::merge_call_argument_bindings(
                 &source,
                 signature,
@@ -203,6 +217,105 @@ impl Checker<'_> {
                 bindings,
                 inferred_nested,
             );
+            for (formal, actual) in equalities {
+                bindings.insert(formal, actual);
+            }
         }
+    }
+
+    /// Formals the producer's result fixes exactly, below what an expected supertype supplied.
+    ///
+    /// An expected result that the declared return only reads (`R` returned as `R`) bounds `R`
+    /// from above. A producer received where `R` is invariant (`Collector<T, A, R>`) states `R`'s
+    /// value, so that value replaces the bound it fits.
+    fn equalities_within_expected_result(
+        &self,
+        context: &PostponedProducerContext<'_>,
+        declared_parameter: Ty,
+        bindings: &crate::symbol_resolver::GSigBinds,
+        inferred: &crate::symbol_resolver::GSigBinds,
+    ) -> Vec<(crate::types::TyParamName, Ty)> {
+        let Some(expected) = context.expected_result_bindings else {
+            return Vec::new();
+        };
+        let source = self.fed_source();
+        let invariant = |shape: Ty, formal: &str| {
+            crate::symbol_resolver::formal_variance_in_type(&source, shape, formal)
+                == Some(crate::types::TypeVariance::Invariant)
+        };
+        context
+            .signature
+            .formals
+            .iter()
+            .enumerate()
+            .filter_map(|(index, formal)| {
+                // A written type argument or the receiver already fixes the formal.
+                let written = context
+                    .type_args
+                    .get(index)
+                    .is_some_and(|argument| *argument != Ty::Error);
+                if written || context.receiver_bindings.contains_key(formal.as_str()) {
+                    return None;
+                }
+                let upper = *expected.get(formal.as_str())?;
+                let actual = *inferred.get(formal.as_str())?;
+                (bindings.get(formal.as_str()) == Some(&upper)
+                    && actual != upper
+                    && actual != Ty::Nothing
+                    && invariant(declared_parameter, formal.as_str())
+                    && !invariant(context.signature.ret, formal.as_str())
+                    && self.receiver_is_assignable(actual, upper))
+                .then(|| (crate::types::TyParamName::new(formal.as_str()), actual))
+            })
+            .collect()
+    }
+}
+
+impl Checker<'_> {
+    /// The call's formals that only producer arguments reach and whose declared bound is a type
+    /// the builder receiver is applied to (`Inv<T>.yieldAll<S : T>(Inv<S>)`), each with the
+    /// bound it is fixed at. Outside a builder such a formal has no information and is reported.
+    fn builder_receiver_formal_bounds(
+        &self,
+        context: &PostponedProducerContext<'_>,
+        inputs: &[PostponedProducerInput],
+        bindings: &crate::symbol_resolver::GSigBinds,
+    ) -> crate::symbol_resolver::GSigBinds {
+        let signature = context.signature;
+        let calls = &self.postponed_diagnostics.builder_receiver_calls;
+        if signature
+            .formal_bounds
+            .iter()
+            .flatten()
+            .any(|&bound| self.postponed_call_mentions(bound))
+        {
+            calls.borrow_mut().insert(context.call);
+        }
+        let mut fixed = crate::symbol_resolver::GSigBinds::default();
+        if !calls.borrow().contains(&context.call) {
+            return fixed;
+        }
+        for (index, formal) in signature.formals.iter().enumerate() {
+            let own = &signature.formals[index..=index];
+            let formal = crate::types::TyParamName::new(formal);
+            if bindings.contains_key(&formal) {
+                continue;
+            }
+            let Some(&bound) = signature
+                .formal_bounds
+                .get(index)
+                .and_then(|bounds| bounds.first())
+            else {
+                continue;
+            };
+            let only_producers = signature.params.iter().enumerate().all(|(parameter, &ty)| {
+                !ty_mentions_param(ty, own)
+                    || inputs.iter().any(|input| input.parameter == parameter)
+            });
+            if only_producers && !ty_mentions_param(bound, &signature.formals) {
+                fixed.insert(formal, bound);
+            }
+        }
+        fixed
     }
 }

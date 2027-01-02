@@ -291,6 +291,14 @@ fn crossinline_literal_bodies(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
     if !moves_crossinline_literals(ir, call) {
         return Vec::new();
     }
+    every_crossinline_literal_body(ir, call)
+}
+
+/// [`crossinline_literal_bodies`] of a call whether or not its callee moves them: a coroutine
+/// intrinsic runs its literal in place, which keeps the caller's access to its private
+/// declarations, but kotlinc still writes the literal as a class of its own and every lambda in
+/// it as a class nested in that one.
+fn every_crossinline_literal_body(ir: &IrFile, call: ExprId) -> Vec<ExprId> {
     let Some(modifiers) = ir.call_inline_modifiers.get(&call) else {
         return Vec::new();
     };
@@ -325,7 +333,10 @@ pub(crate) fn lambdas_in_crossinline_literals(
     let mut found = krusty::fx_hash::HashSet::default();
     let mut seen = krusty::fx_hash::HashSet::default();
     let mut pending = (0..ir.exprs.len())
-        .flat_map(|call| crossinline_literal_bodies(ir, call as ExprId))
+        .flat_map(|call| every_crossinline_literal_body(ir, call as ExprId))
+        // The block of a `suspendCoroutineUninterceptedOrReturn` is such a literal: lowering
+        // splices it as the suspension point itself.
+        .chain(ir.intrinsic_suspension_points.keys().copied())
         .collect::<Vec<_>>();
     while let Some(expression) = pending.pop() {
         if !seen.insert(expression) {
@@ -346,17 +357,24 @@ pub(crate) fn lambdas_in_crossinline_literals(
     found
 }
 
-/// Lambda implementations passed to inline parameters of inline calls in `ir` (compiled module
-/// inline calls, same-module inline calls, and classpath inline calls).
+/// Lambda implementations passed to inline parameters of inline calls in `ir`.
 pub(crate) fn inlined_lambda_implementations(
     ir: &IrFile,
 ) -> krusty::fx_hash::HashSet<krusty::ir::FunId> {
-    let mut found = krusty::fx_hash::HashSet::default();
-    let mut record = |argument: ExprId| {
-        if let Some(IrExpr::Lambda { impl_fn, .. }) = ir.exprs.get(argument as usize) {
-            found.insert(*impl_fn);
-        }
-    };
+    inlined_arguments(ir)
+        .into_iter()
+        .filter_map(|argument| match ir.exprs.get(argument as usize) {
+            Some(IrExpr::Lambda { impl_fn, .. }) => Some(*impl_fn),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The operands passed to inline parameters of inline calls in `ir` (compiled module inline
+/// calls, same-module inline calls, and classpath inline calls).
+pub(crate) fn inlined_arguments(ir: &IrFile) -> Vec<ExprId> {
+    let mut found = Vec::new();
+    let mut record = |argument: ExprId| found.push(argument);
     for (call, _) in ir.compiled_inline_calls() {
         let takes_body = |parameter| is_inline_parameter(ir, call, parameter) == Some(true);
         match ir.exprs.get(call as usize) {
@@ -481,6 +499,7 @@ mod tests {
             synthetic_parameters: Default::default(),
             klib_compiled_function_parameters: None,
             target_scheme: None,
+            companion_extension: false,
         }
     }
 
@@ -723,7 +742,8 @@ mod tests {
         sc_realization.callable.params = vec![Ty::fun(
             vec![Ty::obj_args("kotlin/coroutines/Continuation", &[Ty::Unit])],
             Ty::Unit,
-        )];
+        )]
+        .into();
 
         let provider = TestCallables(vec![
             (

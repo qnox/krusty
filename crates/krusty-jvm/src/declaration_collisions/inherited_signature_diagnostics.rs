@@ -193,6 +193,14 @@ fn signature(
             if callable.descriptor.is_empty() {
                 return None;
             }
+            // A method the JDK adds to a built-in type (`Map.computeIfPresent` on `MutableMap`)
+            // is not part of the Kotlin declaration, so kotlinc lets a member take its signature.
+            if function.inherited_by_delegation
+                && krusty::jvm::jvm_class_map::to_jvm_type_name(callable.physical_owner)
+                    != callable.physical_owner
+            {
+                return None;
+            }
             Some((
                 krusty::jvm::names::mapped_builtin_virtual_name(
                     callable.physical_owner,
@@ -255,7 +263,7 @@ fn signature(
 
 /// How a slot is listed: as the class's member with the types the class sees, or as the bridge
 /// the class realizes for an overridden declaration, whose type parameters take their bounds.
-enum MemberView<'a> {
+pub(super) enum MemberView<'a> {
     Member(&'a ResolvedSlotFunction),
     Bridge(&'a ResolvedSlotFunction),
 }
@@ -280,6 +288,15 @@ fn bridged(ty: Ty) -> Ty {
 }
 
 fn render(name: &str, view: MemberView<'_>, owner: &str) -> Option<(String, String)> {
+    let (qualified, rendered) = render_signature(name, view)?;
+    Some((
+        format!("{qualified} defined in {owner}"),
+        format!("{rendered} defined in {owner}"),
+    ))
+}
+
+/// A slot member as `fun name(parameter: Type): Result`, qualified for ordering and as written.
+pub(super) fn render_signature(name: &str, view: MemberView<'_>) -> Option<(String, String)> {
     let (function, types, result) = match view {
         MemberView::Member(function) => (
             function,
@@ -336,8 +353,6 @@ fn render(name: &str, view: MemberView<'_>, owner: &str) -> Option<(String, Stri
         }
         target.push_str("): ");
         target.push_str(&type_name(result)?);
-        target.push_str(" defined in ");
-        target.push_str(owner);
         Some(())
     };
     write(&mut rendered, &|ty| source_type_name(ty).ok())?;

@@ -184,6 +184,7 @@ fn function_value(ir: &mut IrFile, reference: Reference) -> Option<IrExpr> {
         .then(|| writer(ir, &reference, &shape, captured))
         .flatten();
     Some(IrExpr::CallableReference(Box::new(IrCallableReference {
+        lifting: None,
         target: IrCallableReferenceTarget::Property(Box::new(IrPropertyFunctionReference {
             target: reference.target,
             binding: reference.binding,
@@ -524,10 +525,22 @@ fn read(
         _ => None,
     };
     if let Some((property, substitutions)) = module {
+        // An object's property is static storage qualified by the object: its read names that
+        // singleton, whichever value the reference captured as its receiver.
+        let dispatch_receiver = match ir.local_property_layouts.get(&property) {
+            Some(IrLocalPropertyLayout::TopLevelStorage {
+                qualifier: Some(classifier),
+                ..
+            }) if receivers.dispatch.is_some() => {
+                let classifier = *classifier;
+                Some(ir.add_expr(IrExpr::SingletonValue { classifier }))
+            }
+            _ => receivers.dispatch,
+        };
         let read = ir.add_expr(IrExpr::Checked(Box::new(
             IrCheckedOperation::PropertyRead {
                 target: property,
-                dispatch_receiver: receivers.dispatch,
+                dispatch_receiver,
                 extension_receiver: receivers.extension,
                 context_arguments: contexts,
                 substitutions,

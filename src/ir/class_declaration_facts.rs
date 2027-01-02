@@ -30,6 +30,56 @@ impl IrFile {
             .has(crate::kotlin_version::Quirk::SerializationMetadataIncludesSealedPropertyOrder)
     }
 
+    /// Whether atomicfu rejects atomic function and constructor parameter types.
+    pub fn atomicfu_checks_value_parameters(&self) -> bool {
+        !self
+            .reference
+            .has(crate::kotlin_version::Quirk::AtomicfuAllowsAtomicValueParameters)
+    }
+
+    /// Whether a constant operation whose floating result is NaN folds to that constant, as
+    /// kotlinc before 2.5 does ([`crate::kotlin_version::Quirk::NanResultFoldedToConstant`]).
+    pub fn folds_nan_results(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
+    }
+
+    /// Whether the IR constant folder folds `Char.code` of a constant, as kotlinc before 2.5 does
+    /// ([`crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded`]).
+    pub fn folds_inlined_conversions(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
+    }
+
+    /// Whether the IR constant folder folds a numeric `inc`, `dec` or conversion step of a constant
+    /// ([`crate::kotlin_version::Quirk::NumericStepCallsAreFolded`]).
+    pub(crate) fn folds_numeric_steps(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded)
+    }
+
+    /// Whether unbound callable references can move into parameter order with stable operands.
+    pub(crate) fn moves_unbound_callable_references_when_reordering(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::NamedArgumentsMoveUnboundCallableReferences)
+    }
+
+    /// Whether atomicfu checks every enclosing classifier when it checks a property's visibility.
+    pub(crate) fn atomicfu_checks_effective_property_visibility(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::AtomicfuChecksEffectivePropertyVisibility)
+    }
+
+    /// The in-IR (same-file) `ClassId` for `internal`, or `None` when the name is an external/other-module
+    /// class not compiled in this file. The bridge from the unified [`IrExpr::New`]'s owner name back to a
+    /// `ClassId` for consumers that need the in-IR class (emit, function/property-reference detection).
+    pub fn class_id_by_name(&self, internal: TypeName) -> Option<ClassId> {
+        self.classes
+            .iter()
+            .position(|c| c.fq_name == internal)
+            .map(|i| i as ClassId)
+    }
+
     /// Record that `function` is a method of `class`. Specialization copies this edge instead of
     /// scanning every class method list to rediscover it.
     pub fn note_class_method(&mut self, class: u32, function: super::FunId) {
@@ -37,6 +87,41 @@ impl IrFile {
             .entry(function)
             .or_default()
             .push(class);
+    }
+
+    /// Insert into or reorder a class's method list, keeping every `IrExpr::MethodCall` on the class
+    /// bound to the function it selected. A call names its method by position, so a pass that moves
+    /// methods after calls exist goes through here; removal is [`Self::detach_class_method`].
+    pub fn rearrange_class_methods(
+        &mut self,
+        class: ClassId,
+        rearrange: impl FnOnce(&mut Vec<super::FunId>),
+    ) {
+        let methods = &mut self.classes[class as usize].methods;
+        let before = methods.clone();
+        rearrange(methods);
+        if methods.starts_with(&before) {
+            return;
+        }
+        let positions: Vec<u32> = before
+            .iter()
+            .map(|function| {
+                let position = methods.iter().position(|method| method == function);
+                position.expect("a rearranged class keeps every method") as u32
+            })
+            .collect();
+        for expr in &mut self.exprs {
+            if let IrExpr::MethodCall {
+                class: called,
+                index,
+                ..
+            } = expr
+            {
+                if *called == class {
+                    *index = positions[*index as usize];
+                }
+            }
+        }
     }
 
     /// Detach `function` from every class method list that owns it and shift later
@@ -190,6 +275,33 @@ impl IrFile {
         Some((class, index))
     }
 
+    /// Whether `class` is final by declaration, so that no class anywhere extends it: it is not
+    /// `open`, `abstract` or `sealed`, not an interface, and not an enum one of whose entries has
+    /// a body, which is a subclass of it that the enum's own file declares.
+    pub fn class_admits_no_subclass(&self, class: super::ClassId) -> bool {
+        let declaration = &self.classes[class as usize];
+        if declaration.is_open
+            || declaration.is_abstract
+            || declaration.is_sealed
+            || declaration.is_interface
+        {
+            return false;
+        }
+        !declaration.is_enum
+            || !self
+                .classes
+                .iter()
+                .any(|entry| entry.is_enum_entry && entry.superclass == declaration.fq_name)
+    }
+
+    /// Whether a call naming `function` as a member of `class` can only run `function` itself:
+    /// the class admits no subclass to override the member, and the member has a body of its own.
+    pub fn is_final_class_member(&self, class: super::ClassId, function: super::FunId) -> bool {
+        self.class_admits_no_subclass(class)
+            && self.classes[class as usize].methods.contains(&function)
+            && self.functions[function as usize].body.is_some()
+    }
+
     /// The class declaring the member `function` and its place among the class's methods.
     pub(crate) fn method_slot(&self, function: super::FunId) -> Option<(super::ClassId, u32)> {
         let owner = self.functions[function as usize].dispatch_receiver?;
@@ -321,6 +433,18 @@ impl IrFile {
 
     pub fn insert_class_signature_name(&mut self, internal: TypeName, sig: IrGenericSig) {
         self.class_signatures.insert(internal, sig);
+    }
+
+    /// The class type parameter declared under the identity `semantic_name`, whichever class
+    /// declares it: an inner class names its enclosing classes' parameters by these identities.
+    pub fn class_type_parameter_by_identity(
+        &self,
+        semantic_name: &str,
+    ) -> Option<&IrTypeParameter> {
+        self.class_signatures
+            .values()
+            .flat_map(|signature| signature.type_params.iter())
+            .find(|parameter| parameter.semantic_name == semantic_name)
     }
 
     pub fn class_signature(&self, internal: &str) -> Option<&IrGenericSig> {
@@ -479,6 +603,57 @@ mod tests {
         assert!(matches!(
             ir.expr(call_other),
             IrExpr::MethodCall { class, index: 0, .. } if *class == other_id
+        ));
+    }
+
+    #[test]
+    fn rearrange_class_methods_keeps_method_calls_on_their_functions() {
+        let mut ir = IrFile::default();
+        let owner_name = type_name("Owner");
+        let add = |ir: &mut IrFile, name: &str| {
+            ir.add_fun(IrFunction {
+                name: name.to_string(),
+                params: Vec::new(),
+                ret: Ty::Unit,
+                body: None,
+                is_static: false,
+                dispatch_receiver: Some(owner_name),
+                param_checks: Vec::new(),
+            })
+        };
+        let first = add(&mut ir, "first");
+        let second = add(&mut ir, "second");
+        let inserted = add(&mut ir, "inserted");
+
+        let mut owner = IrClass::synthetic(owner_name);
+        owner.methods = vec![first, second];
+        let owner_id = ir.add_class(owner);
+
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        let calls = [0, 1].map(|index| {
+            ir.add_expr(IrExpr::MethodCall {
+                class: owner_id,
+                index,
+                receiver,
+                args: Vec::new(),
+                type_arguments: Box::default(),
+            })
+        });
+
+        ir.rearrange_class_methods(owner_id, |methods| methods.insert(1, inserted));
+        ir.rearrange_class_methods(owner_id, |methods| methods.rotate_left(1));
+
+        assert_eq!(
+            ir.classes[owner_id as usize].methods,
+            vec![inserted, second, first]
+        );
+        assert!(matches!(
+            ir.expr(calls[0]),
+            IrExpr::MethodCall { index: 2, .. }
+        ));
+        assert!(matches!(
+            ir.expr(calls[1]),
+            IrExpr::MethodCall { index: 1, .. }
         ));
     }
 }

@@ -8,7 +8,9 @@ use krusty::fx_hash::{HashMap, HashSet};
 use std::rc::Rc;
 
 use krusty::ir::{IrClass, IrFile};
-use krusty::jvm::classfile::{ClassWriter, DeclarationPaths, InnerClassSpec, TableOrders};
+use krusty::jvm::classfile::{
+    ClassWriter, DeclarationPaths, InnerClassSpec, LeadingRows, TableOrders,
+};
 use krusty::types::{type_name, ClassifierDeclarationName, TypeName};
 
 /// The complete ordered candidate list for one IR file. Every class writer receives the same list;
@@ -36,6 +38,8 @@ pub(super) struct InnerClasses {
     independent_capture_holders: Rc<HashMap<String, HashSet<String>>>,
     /// The table orders the file's writers share.
     orders: Rc<TableOrders>,
+    /// The rows that lead their qualified name in every table of the file.
+    leading: Rc<LeadingRows>,
 }
 
 impl InnerClasses {
@@ -102,7 +106,10 @@ impl InnerClasses {
 
         for (class_id, class) in ir.classes.iter().enumerate() {
             let identity = class.fq_name_id();
-            if serializers.contains(&identity) || class.is_companion {
+            if serializers.contains(&identity)
+                || class.is_companion
+                || class.ownership == krusty::ir::ClassOwnership::Unwritten
+            {
                 continue;
             }
             if class.is_anonymous_object {
@@ -116,7 +123,7 @@ impl InnerClasses {
             }
             // An annotation implementation is anonymous and synthetic too: its `$annotationImpl$`
             // name is a generated spelling, not a member of any class.
-            if class.annotation_impl_of.is_some() {
+            if class.annotation_impl_of.is_some() && !class.annotation_impl_is_member {
                 specs.push(InnerClassSpec {
                     inner: identity.render(),
                     outer: None,
@@ -209,7 +216,10 @@ impl InnerClasses {
                 inner: identity.render(),
                 outer: (!coroutine && !local).then_some(outer),
                 name: (!coroutine).then_some(name),
-                access: if coroutine {
+                access: if class.annotation_impl_is_member {
+                    // kotlinc marks the `Impl` it generates synthetic in this table too.
+                    0x1000 | 0x0019
+                } else if coroutine {
                     let class_id =
                         u32::try_from(class_id).expect("too many classes for a class id");
                     let public = u16::from(
@@ -310,14 +320,43 @@ impl InnerClasses {
                 Some((class.fq_name_id(), enclosure))
             })
             .collect();
+        // The launcher class of a `suspend fun main` is anonymous, and declared by the facade's
+        // synthetic `main(String[])`.
+        let launcher = crate::ir_emit::main_bridge::SuspendMain::of(ir, facade);
+        if let Some(launcher) = &launcher {
+            specs.push(InnerClassSpec {
+                inner: launcher.class.clone(),
+                outer: None,
+                name: None,
+                access: 0x1000 | 0x0008 | 0x0010,
+            });
+            paths.insert(
+                launcher.class.clone(),
+                format!("{}.main.<no name provided>", facade.replace('/', ".")),
+            );
+        }
+        let leading = Rc::new(LeadingRows {
+            continuations: ir
+                .jvm_continuation_functions
+                .keys()
+                .map(|&class| ir.classes[class as usize].fq_name())
+                .collect(),
+            launcher: launcher.as_ref().map(|launcher| launcher.class.clone()),
+        });
         let mut declaring = HashMap::default();
+        if let Some(launcher) = launcher {
+            declaring.insert(launcher.class, facade.to_string());
+        }
         let mut reference_only_declared = HashSet::default();
         for (class_id, class) in ir.classes.iter().enumerate() {
             let class_id = u32::try_from(class_id).expect("too many classes for a packed class id");
             let Some(scope) = class_declaration_scope(ir, class_id, class) else {
                 continue;
             };
-            if declared_by_another_file(ir, class) || foreign_scope(ir, scope) {
+            if declared_by_another_file(ir, class)
+                || foreign_scope(ir, scope)
+                || class.ownership == krusty::ir::ClassOwnership::Unwritten
+            {
                 continue;
             }
             // A class with a recorded enclosure reads the realized scope computed above; a
@@ -339,15 +378,7 @@ impl InnerClasses {
                 declaring.insert(fq_name, owner);
             }
         }
-        let source_orders = ir
-            .classes
-            .iter()
-            .enumerate()
-            .filter_map(|(class_id, class)| {
-                let order = ir.class_source_order(class_id.try_into().expect("packed class id"))?;
-                Some((class.fq_name(), order))
-            })
-            .collect();
+        let source_orders = declaration_source_orders(ir);
         Self {
             specs: specs.into_iter().map(Rc::new).collect(),
             paths: Rc::new(paths),
@@ -355,6 +386,7 @@ impl InnerClasses {
             reference_only_declared: Rc::new(reference_only_declared),
             enclosures,
             source_orders: Rc::new(source_orders),
+            leading,
             call_sites: Rc::new(call_site_regenerated_lambdas(ir)),
             copied_inline_holders: Rc::new(copied_inline_capture_holders(ir, facade, lambda_modes)),
             independent_capture_holders: Rc::new(independent_capture_holders(
@@ -381,6 +413,7 @@ impl InnerClasses {
         writer.set_declaring_classes(self.declaring.clone());
         writer.set_reference_only_declared(self.reference_only_declared.clone());
         writer.set_declaration_source_orders(self.source_orders.clone());
+        writer.set_leading_rows(self.leading.clone());
         writer.set_call_site_classes(self.call_sites.clone());
         writer.set_copied_inline_capture_holders(
             self.copied_inline_holders.clone(),
@@ -388,6 +421,41 @@ impl InnerClasses {
         );
         writer.set_table_orders(self.orders.clone());
     }
+}
+
+/// The visitation order of each class kotlinc registers as a nested declaration, doubled so that a
+/// continuation class has a slot between its neighbours: kotlinc creates a suspend function's
+/// continuation before it generates the function's body, so the continuation is registered ahead
+/// of every class that body declares.
+fn declaration_source_orders(ir: &IrFile) -> HashMap<String, u32> {
+    let mut orders: HashMap<String, u32> = ir
+        .classes
+        .iter()
+        .enumerate()
+        .filter_map(|(class_id, class)| {
+            let order = ir.class_source_order(class_id.try_into().expect("packed class id"))?;
+            Some((class.fq_name(), order * 2 + 1))
+        })
+        .collect();
+    for (&continuation, &function) in &ir.jvm_continuation_functions {
+        let first_declared = ir
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(_, class)| {
+                class.enclosure == Some(krusty::ir::IrEnclosure::Function(function))
+            })
+            .filter_map(|(class_id, _)| {
+                ir.class_source_order(class_id.try_into().expect("packed class id"))
+            })
+            .min();
+        if let Some(first) = first_declared {
+            orders
+                .entry(ir.classes[continuation as usize].fq_name())
+                .or_insert(first * 2);
+        }
+    }
+    orders
 }
 
 /// Capture-holder rows whose only introduction into a caller is the body of an inline declaration.
@@ -987,6 +1055,7 @@ mod tests {
             captures: vec![krusty::ir::IrLambdaCapture::Value {
                 source_name: "cell".into(),
                 inlined: true,
+                crossinline: false,
             }],
             shared_capture_holders: vec![(0, type_name("kotlin/jvm/internal/Ref$ObjectRef"))],
             captured_receivers: Vec::new(),
@@ -1045,7 +1114,9 @@ mod tests {
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
+                deep_copy: false,
             },
         );
         ir.add_expr(krusty::ir::IrExpr::Lambda {

@@ -2,56 +2,106 @@
 
 use super::*;
 
-#[derive(Clone, Copy)]
-struct UnavailableDispatchReceiver {
-    identity: (usize, usize),
-    ty: Ty,
+/// Stable identity for a semantic receiver supplied by the checker's `this`-label stack rather
+/// than by a live lexical [`CheckerScope`] rung. The label index is preserved while a nested/local
+/// classifier is checked, whereas its nearest-first receiver depth changes when the new class adds
+/// its own `this`. Capture discovery snapshots use counts across exactly that nested check, so this
+/// identity follows the same runtime receiver without comparing its type, label spelling, or shifted
+/// depth. Real scope identities use an address in the first component and cannot collide with the
+/// reserved sentinel.
+pub(super) fn receiver_label_identity(index: usize) -> (usize, usize) {
+    (usize::MAX, index)
 }
 
+/// The constructor whose header is being checked, while the instance it initializes cannot be
+/// read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConstructorHeader {
+    /// Supertype arguments, interface delegate values and primary parameter defaults.
+    Primary,
+    /// `this(…)`/`super(…)` arguments and parameter defaults of a secondary constructor.
+    Secondary,
+}
+
+impl Checker<'_> {
+    /// Check a constructor header of kind `header`, where the instance is not readable yet.
+    pub(super) fn with_this_unavailable<R>(
+        &mut self,
+        header: ConstructorHeader,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.this_unavailable.replace(header);
+        let result = f(self);
+        self.this_unavailable = previous;
+        result
+    }
+}
+
+/// `-ImprovedResolutionInSecondaryConstructors` keeps the class under construction first in a
+/// secondary constructor's header. A primary constructor's header ranks it last either way.
+fn binds_unavailable_member_first(checker: &Checker<'_>) -> bool {
+    checker.file.language.legacy_constructor_header_resolution
+        && checker.this_unavailable == Some(ConstructorHeader::Secondary)
+}
+
+/// The identity of the class rung a constructor header may not read yet, when the checker is
+/// inside one.
 fn unavailable_dispatch_receiver(
     checker: &Checker<'_>,
     scope: &CheckerScope<'_>,
-) -> Option<UnavailableDispatchReceiver> {
-    if !checker.this_unavailable
-        || checker.static_companion_this.is_some()
-        || checker.static_singleton_this.is_some()
+) -> Option<(usize, usize)> {
+    if checker.this_unavailable.is_none()
         || !checker.this_labels.iter().any(|(_, _, class, _)| *class)
     {
         return None;
     }
-    let identity = scope
-        .innermost_class_receiver_identity()
-        .expect("an unavailable class receiver must have a class scope rung");
-    let ty = scope
+    Some(
+        scope
+            .innermost_class_receiver_identity()
+            .expect("an unavailable class receiver must have a class scope rung"),
+    )
+}
+
+/// The declared type of the class rung with `identity`.
+fn unavailable_rung_ty(scope: &CheckerScope<'_>, identity: (usize, usize)) -> Option<Ty> {
+    scope
         .implicit_receivers_with_declarations()
         .into_iter()
         .find_map(|(ty, _, candidate, _)| (candidate == identity).then_some(ty))
-        .expect("the unavailable class rung retains its declared type");
-    Some(UnavailableDispatchReceiver { identity, ty })
 }
 
-/// Recognize an otherwise selected instance property without publishing a read or a capture.
-/// Ordinary lexical values and available receivers must have had their turn before this probe.
-pub(super) fn reject_unavailable_member(
+/// Whether a lexical dispatch-property binding belongs to the class rung a constructor header may
+/// not read yet.
+pub(super) fn is_unavailable_dispatch_property(
+    checker: &Checker<'_>,
+    scope: &CheckerScope<'_>,
+    origin: ReceiverFnValueOrigin,
+) -> bool {
+    let ReceiverFnValueOrigin::DispatchProperty {
+        receiver_identity, ..
+    } = origin
+    else {
+        return false;
+    };
+    !binds_unavailable_member_first(checker)
+        && unavailable_dispatch_receiver(checker, scope) == Some(receiver_identity)
+}
+
+/// The class rung a constructor header may not read yet is the last candidate of a name read: an
+/// applicable candidate from any other rung wins, and only when none is left does the selection
+/// land here and report `INSTANCE_ACCESS_BEFORE_SUPER_CALL`.
+pub(super) fn read_unavailable_receiver_name(
     checker: &mut Checker<'_>,
     scope: &CheckerScope<'_>,
     expression: ExprId,
     name: &str,
-) -> bool {
-    let Some(receiver) = unavailable_dispatch_receiver(checker, scope) else {
-        return false;
-    };
-    if !matches!(
-        checker.select_property_read(scope, receiver.ty, name),
-        Ok(Some(PropertyReadSelection::Member(_)))
-    ) {
-        return false;
-    }
-    checker.diags.report_error(
-        checker.span(expression),
-        crate::diagnostic_wording::instance_access_before_super_call(),
-    );
-    true
+    unavailable: &[ImplicitReceiver],
+) -> Option<Ty> {
+    unavailable.iter().copied().find_map(|receiver| {
+        let ty = checker.read_implicit_receiver_name(scope, expression, name, receiver)?;
+        checker.mark_implicit_receiver_selection(expression, receiver);
+        Some(ty)
+    })
 }
 
 /// Type and receiver of an unqualified `this`.
@@ -70,7 +120,12 @@ pub(super) fn unqualified_this(
     expression: ExprId,
 ) -> (Ty, Option<ImplicitReceiver>) {
     let receivers = checker.implicit_receivers(scope);
-    if let Some(local) = checker.lookup(scope, "this") {
+    if let Some(local) = checker.lookup(scope, "this").filter(|local| {
+        !matches!(
+            local.origin,
+            ReceiverFnValueOrigin::DispatchProperty { .. } | ReceiverFnValueOrigin::ClassStorage(_)
+        )
+    }) {
         return (local.ty, receivers.into_iter().next());
     }
     let Some(ty) = scope.this_ty() else {
@@ -80,7 +135,7 @@ pub(super) fn unqualified_this(
         );
         return (Ty::Error, None);
     };
-    if checker.this_unavailable
+    if checker.this_unavailable.is_some()
         && checker.static_companion_this.is_none()
         && checker.static_singleton_this.is_none()
         && checker
@@ -90,7 +145,7 @@ pub(super) fn unqualified_this(
     {
         return match receivers
             .into_iter()
-            .find(|receiver| receiver.receiver_depth != usize::MAX)
+            .find(|receiver| receiver.receiver_depth != usize::MAX && !receiver.unavailable)
         {
             Some(receiver) => (receiver.ty, Some(receiver)),
             None => {
@@ -218,18 +273,89 @@ fn complete_class_receivers(
                 current: receiver_depth == 0,
                 receiver_depth,
                 dsl_shadowed: false,
+                unavailable: false,
+                proven_present: false,
             },
         );
     }
 }
 
 impl Checker<'_> {
+    /// Resolve `this_labels[idx]` to the live semantic receiver rung in `scope`.
+    pub(super) fn resolve_this_label_receiver(
+        &self,
+        scope: &CheckerScope<'_>,
+        idx: usize,
+    ) -> ImplicitReceiver {
+        let ty = self.this_labels[idx].1;
+        let top = self.this_labels.len() - 1;
+        let label_depth = top - idx;
+        let extension_declaration = self
+            .extension_receiver_labels
+            .iter()
+            .rev()
+            .find_map(|(index, span)| (*index == idx).then_some(*span));
+        let semantic_receivers = self.implicit_receivers(scope);
+        let receiver_role = self.this_labels[idx].3;
+        // Named context parameters occupy receiver-tower rungs but do not enter the `this@label`
+        // stack. Therefore label ordinal is not a receiver depth. Bind extension/receiver-lambda
+        // labels through their exact declaration identity; only class labels, which have no source
+        // receiver declaration, use the structural label depth completed by `implicit_receivers`.
+        let receiver = match receiver_role {
+            Some(role) => semantic_receivers
+                .iter()
+                .find(|receiver| receiver.receiver_role == Some(role)),
+            None => semantic_receivers
+                .iter()
+                .find(|receiver| {
+                    self.this_labels[idx].2 && receiver.identity == receiver_label_identity(idx)
+                })
+                .or_else(|| {
+                    semantic_receivers.iter().find(|receiver| {
+                        self.this_labels[idx].2
+                            && receiver.class_receiver
+                            && receiver.declared_ty.canonical_semantic() == ty.canonical_semantic()
+                    })
+                })
+                .or_else(|| {
+                    semantic_receivers
+                        .iter()
+                        .find(|receiver| receiver.receiver_depth == label_depth)
+                }),
+        }
+        .copied();
+        match (receiver, receiver_role) {
+            (Some(receiver), _) => receiver,
+            (None, Some(_)) => {
+                panic!("a recorded labeled receiver remains in its declaration's tower")
+            }
+            (None, None) => ImplicitReceiver {
+                receiver_role: None,
+                ty,
+                declared_ty: ty,
+                identity: (0, label_depth),
+                extension_receiver: extension_declaration,
+                class_receiver: self.this_labels[idx].2,
+                current: idx == top,
+                receiver_depth: label_depth,
+                dsl_shadowed: false,
+                unavailable: false,
+                proven_present: false,
+            },
+        }
+    }
+
     /// The receiver tower with each receiver's declared type.
     pub(super) fn declared_implicit_receivers(
         &self,
         scope: &CheckerScope<'_>,
     ) -> Vec<ImplicitReceiver> {
-        declared_receivers(self, scope)
+        let mut receivers = declared_receivers(self, scope);
+        for receiver in &mut receivers {
+            let path = NarrowPath::root_only(super::scope::PathRoot::Receiver(receiver.identity));
+            receiver.proven_present = self.lookup_path_narrowing(scope, &path).is_some();
+        }
+        receivers
     }
 
     pub(super) fn implicit_receiver_types(&self, scope: &CheckerScope<'_>) -> Vec<Ty> {
@@ -271,10 +397,40 @@ impl Checker<'_> {
             })
     }
 
-    /// The receiver tower as a query sees it: each rung's declared type, narrowed by the flow
-    /// facts proved for it, with its captures. The declared tower is built once and handed to the
-    /// narrowing step.
+    /// The receiver tower as a query sees it: each available rung's declared type, narrowed by
+    /// the flow facts proved for it, with its captures. The class a constructor header is still
+    /// initializing is not part of it; see `unavailable_implicit_receivers`.
     pub(super) fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
+        let mut receivers = self.implicit_receivers_with_unavailable(scope);
+        if !binds_unavailable_member_first(self) {
+            receivers.retain(|receiver| !receiver.unavailable);
+        }
+        receivers
+    }
+
+    /// The class rung a constructor header may not read yet, when the checker is inside one. It is
+    /// the last candidate of a name or call: an applicable candidate from any other rung wins.
+    pub(super) fn unavailable_implicit_receivers(
+        &self,
+        scope: &CheckerScope<'_>,
+    ) -> Vec<ImplicitReceiver> {
+        if binds_unavailable_member_first(self)
+            || unavailable_dispatch_receiver(self, scope).is_none()
+        {
+            return Vec::new();
+        }
+        let mut receivers = self.implicit_receivers_with_unavailable(scope);
+        receivers.retain(|receiver| receiver.unavailable);
+        receivers
+    }
+
+    /// The receiver tower with each receiver's declared type, narrowed by the flow facts proved
+    /// for it, with its captures. The declared tower is built once and handed to the narrowing
+    /// step.
+    fn implicit_receivers_with_unavailable(
+        &self,
+        scope: &CheckerScope<'_>,
+    ) -> Vec<ImplicitReceiver> {
         #[cfg(test)]
         let builds_before = TOWER_BUILDS.with(std::cell::Cell::get);
         let mut receivers = self.declared_implicit_receivers(scope);
@@ -330,6 +486,8 @@ pub(super) fn declared_receivers(
                         coordinate
                     },
                     dsl_shadowed: false,
+                    unavailable: false,
+                    proven_present: false,
                 }
             },
         )
@@ -339,7 +497,9 @@ pub(super) fn declared_receivers(
     // Remove that exact class-rung identity, not the first same-typed receiver: a receiver lambda
     // may introduce another `Outer.Inner` immediately above it, and that value remains valid.
     if let Some(unavailable) = unavailable_class_receiver {
-        receivers.retain(|receiver| receiver.identity != unavailable.identity);
+        for receiver in &mut receivers {
+            receiver.unavailable |= receiver.identity == unavailable;
+        }
     }
     // A retained local/anonymous classifier can be checked independently from the expression
     // that introduced it. Its captured receiver labels carry the already-selected semantic
@@ -379,6 +539,8 @@ pub(super) fn declared_receivers(
                         current: depth == 0,
                         receiver_depth: depth,
                         dsl_shadowed: false,
+                        unavailable: false,
+                        proven_present: false,
                     },
                 );
             }
@@ -418,7 +580,13 @@ pub(super) fn declared_receivers(
     // from the lexical owner chain; ordinary nested classes remain a receiver cut. Lowering can
     // materialize this exact selection from the object's `INSTANCE`, so no storage inference or
     // name-based retry is involved.
+    let unavailable_owner = unavailable_class_receiver
+        .and_then(|identity| unavailable_rung_ty(scope, identity))
+        .and_then(|ty| ty.kotlin_class_internal());
     for owner in checker.lexical_source_class_names() {
+        if unavailable_owner == Some(owner) {
+            continue;
+        }
         let receiver = Ty::obj_name(owner);
         if checker.classifier_is_object(owner)
             && !receivers
@@ -435,6 +603,8 @@ pub(super) fn declared_receivers(
                 current: false,
                 receiver_depth: usize::MAX,
                 dsl_shadowed: false,
+                unavailable: false,
+                proven_present: false,
             });
         }
     }
@@ -449,7 +619,7 @@ pub(super) fn declared_receivers(
         .flat_map(|owner| checker.companions_of(owner).to_vec())
         .collect::<Vec<_>>();
     for companion in companions {
-        if checker.annotated_classifier == Some(companion) {
+        if checker.annotated_classifier == Some(companion) || unavailable_owner == Some(companion) {
             continue;
         }
         let ty = Ty::obj_name(companion);
@@ -464,6 +634,8 @@ pub(super) fn declared_receivers(
                 current: false,
                 receiver_depth: usize::MAX,
                 dsl_shadowed: false,
+                unavailable: false,
+                proven_present: false,
             });
         }
     }
@@ -486,6 +658,8 @@ impl ImplicitReceiver {
             current: true,
             receiver_depth: 0,
             dsl_shadowed: false,
+            unavailable: false,
+            proven_present: false,
         }
     }
 }
@@ -525,6 +699,10 @@ pub struct ImplicitReceiverSelection {
     pub(crate) context_receiver_role: Option<ReceiverDeclarationRole>,
     /// Role-authenticated frame changes, consumed only for construction-site forwards.
     pub(crate) construction_sites: Vec<constructor_receiver_frames::ConstructorReceiverProjection>,
+    /// The classifier a smart cast narrowed the receiver to, where the access that selected it has
+    /// no expression of its own to key the cast (a write through a bare name). The receiver is
+    /// loaded as `ty` and cast to this.
+    pub narrowed_to: Option<TypeName>,
 }
 
 impl ImplicitReceiverSelection {
@@ -540,12 +718,75 @@ impl ImplicitReceiverSelection {
             object_receiver: None,
             context_parameter: false,
             context_receiver_role: None,
+            narrowed_to: None,
             construction_sites: Vec::new(),
         }
     }
 }
 
+impl<'a> Checker<'a> {
+    /// The label of the receiver `lambda` binds, given the implicit label of the call it is passed
+    /// to. An explicit label on the literal replaces that label for every semantic target the
+    /// lambda owns, its extension receiver (`this@label`) as well as its local returns. An
+    /// anonymous function takes no label from the call.
+    pub(super) fn lambda_receiver_label<'label>(
+        &self,
+        lambda: ExprId,
+        call_label: Option<&'label str>,
+    ) -> Option<&'label str>
+    where
+        'a: 'label,
+    {
+        let file = self.file;
+        let call_label = call_label.filter(|_| !file.anon_fun_lambdas.contains(&lambda.0));
+        file.lambda_labels
+            .get(&lambda.0)
+            .map(String::as_str)
+            .or(call_label)
+    }
+
+    /// Record that `expression` reads, or binds, the receiver of a labelled lambda.
+    pub(super) fn note_labelled_lambda_receiver(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        receiver: ImplicitReceiver,
+    ) {
+        if scope
+            .implicit_receiver_lambda_label(receiver.identity)
+            .is_some()
+        {
+            self.labelled_lambda_receiver_reads.insert(expression);
+        } else {
+            self.labelled_lambda_receiver_reads.remove(&expression);
+        }
+    }
+}
+
 impl Checker<'_> {
+    /// Report an expression whose selection landed on the class rung a constructor header may not
+    /// read yet, at the name it binds.
+    pub(super) fn check_expression_unavailable_instance(&mut self, expression: ExprId) {
+        let (used, span) = match self.file.expr(expression) {
+            Expr::Call { callee, .. } => (
+                self.unavailable_instance_uses.remove(&expression)
+                    | self.unavailable_instance_uses.remove(callee),
+                self.span(*callee),
+            ),
+            _ => (
+                self.unavailable_instance_uses.remove(&expression),
+                self.span(expression),
+            ),
+        };
+        if self.discover_anonymous_captures || !used {
+            return;
+        }
+        self.diags.report_error(
+            span,
+            crate::diagnostic_wording::instance_access_before_super_call(),
+        );
+    }
+
     /// Preserve the receiver selected for a bare member access, including a receiver-lambda capture.
     /// Lowering must not repeat this lookup.
     pub(super) fn mark_implicit_receiver_selection(
@@ -573,22 +814,16 @@ impl Checker<'_> {
         if self.is_script_receiver(receiver.declared_ty) {
             self.script_receiver_members.insert(expression);
         }
-        let current = selection.current;
-        let receiver_depth = selection.receiver_depth;
         let record_use = selection.singleton.is_none();
         self.implicit_receiver_selections
             .insert(expression, selection);
         self.implicit_receiver_identities
             .insert(expression, receiver.identity);
-        self.anonymous_super_read_provenance.insert(
-            expression,
-            AnonymousSuperReadProvenance::ImplicitReceiver {
-                identity: receiver.identity,
-                current,
-                receiver_depth,
-            },
-        );
         self.record_dsl_scope_use(expression, receiver);
+        if receiver.unavailable {
+            self.unavailable_instance_uses.insert(expression);
+        }
+        self.record_lambda_receiver_use(expression, &receiver);
         if record_use {
             self.mark_extension_receiver_used(expression, receiver);
         }
@@ -605,6 +840,22 @@ impl Checker<'_> {
         }
         self.resolved_index?
             .classifier_declaration(receiver.declared_ty.non_null().kotlin_class_internal()?)
+    }
+
+    /// [`Self::implicit_receiver_selection`] for a write through a bare name: a narrowed receiver
+    /// is selected at its declared type with the cast recorded on the selection itself.
+    pub(super) fn implicit_write_receiver_selection(
+        &self,
+        receiver: ImplicitReceiver,
+    ) -> ImplicitReceiverSelection {
+        let mut selection = self.implicit_receiver_selection(receiver);
+        if receiver.ty != receiver.declared_ty {
+            if let Some(owner) = receiver.ty.non_null().obj_internal() {
+                selection.ty = receiver.declared_ty;
+                selection.narrowed_to = Some(owner);
+            }
+        }
+        selection
     }
 
     pub(super) fn implicit_receiver_selection(
@@ -633,6 +884,7 @@ impl Checker<'_> {
             context_receiver_role: receiver
                 .receiver_role
                 .filter(|role| role.is_context_parameter()),
+            narrowed_to: None,
             construction_sites: self
                 .constructor_receiver_frames
                 .iter()
@@ -663,6 +915,8 @@ mod tests {
             current: receiver_depth == 0,
             receiver_depth,
             dsl_shadowed: false,
+            unavailable: false,
+            proven_present: false,
         }
     }
 
@@ -782,7 +1036,7 @@ mod tests {
         assert_eq!(receivers[2].receiver_role, Some(lambda_role()));
     }
 
-    fn checked_receiver_query_builds(source: &str) -> usize {
+    fn check_frontend_diagnostics(source: &str) -> (usize, Vec<String>) {
         use crate::features::Session;
         use crate::source::SourceInput;
         MAX_BUILDS_PER_QUERY.with(|max| max.set(0));
@@ -800,9 +1054,11 @@ mod tests {
             &Session::default(),
             &mut diagnostics,
         );
-        let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
-        assert!(diagnostics.diags.is_empty());
-        MAX_BUILDS_PER_QUERY.with(std::cell::Cell::get)
+        let _ = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
+        (
+            MAX_BUILDS_PER_QUERY.with(std::cell::Cell::get),
+            diagnostics.diags.into_iter().map(|diag| diag.msg).collect(),
+        )
     }
 
     #[test]
@@ -811,6 +1067,33 @@ mod tests {
     fun double(): Int = size + size
 }
 "#;
-        assert_eq!(checked_receiver_query_builds(source), 1);
+        let (builds, diags) = check_frontend_diagnostics(source);
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(builds, 1);
+    }
+
+    #[test]
+    fn unavailable_object_or_companion_is_excluded_from_its_super_constructor_receivers() {
+        for source in [
+            "abstract class Base(val x: String)\nobject O : Base(ok) { val ok = \"OK\" }\n",
+            "abstract class Base(val x: String)\nclass Host { companion object : Base(ok) { val ok = \"OK\" } }\n",
+            "abstract class Base(val x: String)\ninterface IHost { companion object : Base(ok) { val ok = \"OK\" } }\n",
+        ] {
+            let (_, diags) = check_frontend_diagnostics(source);
+            assert_eq!(
+                diags,
+                vec!["Cannot access '<this>' before the instance has been initialized."]
+            );
+        }
+
+        let nested_outer_available = r#"// WITH_STDLIB
+abstract class Base(val x: String)
+object Outer {
+    fun outerOk() = "OK"
+    object Inner : Base(run { outerOk() })
+}
+"#;
+        let (_, diags) = check_frontend_diagnostics(nested_outer_available);
+        assert!(diags.is_empty(), "{diags:?}");
     }
 }

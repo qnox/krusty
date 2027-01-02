@@ -93,7 +93,12 @@ impl BodyLowering<'_, '_, '_> {
                 let Some(c_strings) = self.copy_c_strings(&mut arguments, &strings)? else {
                     return Ok(None);
                 };
-                let result = self.runtime_call(symbol, &carried, ret, &arguments)?;
+                let id = self.file.import(symbol, &carried, ret)?;
+                let waits = !self.file.non_blocking_c_functions.contains(symbol);
+                let result = self.foreign_call(waits, &mut |body| {
+                    let func_ref = body.func_ref(id);
+                    Ok(body.builder.ins().call(func_ref, &arguments))
+                })?;
                 self.free_c_strings(&c_strings)?;
                 Ok(result)
             }
@@ -144,13 +149,13 @@ fn c_pointer() -> TypeName {
 
 /// Whether `ty` is a pointer type a C function crosses as an address: `CValuesRef<T>` or
 /// `CPointer<T>`, either nullable. A `CPointer` is its address (`0` for `null`) in every position.
-fn is_pointer(ty: Ty) -> bool {
+pub(super) fn is_pointer(ty: Ty) -> bool {
     is_values_ref(ty) || ty.non_null().nominal_classifier() == Some(c_pointer())
 }
 
 /// Whether `ty` is `CValuesRef<T>` or `CValuesRef<T>?`, the type Kotlin/Native declares for a C
 /// pointer parameter.
-fn is_values_ref(ty: Ty) -> bool {
+pub(super) fn is_values_ref(ty: Ty) -> bool {
     ty.non_null()
         .nominal_classifier()
         .is_some_and(|name| name.matches("kotlinx/cinterop/CValuesRef"))
@@ -409,25 +414,67 @@ impl BodyLowering<'_, '_, '_> {
             .count();
         let vector_registers =
             vector_register_count(self.sets_vector_register_count(), floating_arguments);
-        let call = if vector_registers == 0 {
-            let func_ref = self.func_ref(id);
-            let address = self.builder.ins().func_addr(types::I64, func_ref);
-            let signature = self.builder.import_signature(signature);
-            self.builder
-                .ins()
-                .call_indirect(signature, address, &arguments)
+        let stub = if vector_registers == 0 {
+            None
         } else {
             // The callee reads, from `%al`, how many vector registers hold arguments. The stub
             // sets it and jumps to the symbol, leaving every argument register as the call set it.
-            let stub =
-                self.file
-                    .vector_count_stub(symbol, id, vector_registers, &carried, signature)?;
-            let func_ref = self.func_ref(stub);
-            self.builder.ins().call(func_ref, &arguments)
+            Some(self.file.vector_count_stub(
+                symbol,
+                id,
+                vector_registers,
+                &carried,
+                signature.clone(),
+            )?)
         };
-        self.check_pending()?;
-        let result = self.builder.inst_results(call).first().copied();
+        let result = self.foreign_call(true, &mut |body| {
+            Ok(match stub {
+                None => {
+                    let func_ref = body.func_ref(id);
+                    let address = body.builder.ins().func_addr(types::I64, func_ref);
+                    let signature = body.builder.import_signature(signature.clone());
+                    body.builder
+                        .ins()
+                        .call_indirect(signature, address, &arguments)
+                }
+                Some(stub) => {
+                    let func_ref = body.func_ref(stub);
+                    body.builder.ins().call(func_ref, &arguments)
+                }
+            })
+        })?;
         self.free_c_strings(&c_strings)?;
+        Ok(result)
+    }
+
+    /// A call into C. The runtime's mutator lock is released for its duration and taken again
+    /// before the exception check, so a C function that blocks, or calls back into Kotlin on this
+    /// or another thread, does not hold every other thread of the program (`kt_native_enter` and
+    /// `kt_native_leave`, which also keep this frame's references roots while it is away).
+    ///
+    /// A function that `waits` as little as the compiler can prove (see
+    /// [`super::CraneliftBackend::with_non_blocking_c_functions`]) is called in place: it ends
+    /// after a fixed run of its own instructions, so no other thread has anything to gain from the
+    /// lock and nothing it calls can raise an exception or reach a safepoint.
+    pub(super) fn foreign_call(
+        &mut self,
+        waits: bool,
+        call: &mut dyn FnMut(&mut Self) -> Result<Inst, Unsupported>,
+    ) -> Result<Option<Value>, Unsupported> {
+        if !waits {
+            let call = call(self)?;
+            return Ok(self.builder.inst_results(call).first().copied());
+        }
+        let enter = self.file.import("kt_native_enter", &[], any())?;
+        let leave = self.file.import("kt_native_leave", &[any()], Ty::Unit)?;
+        let enter = self.func_ref(enter);
+        let entered = self.builder.ins().call(enter, &[]);
+        let thread = self.builder.inst_results(entered)[0];
+        let call = call(self)?;
+        let result = self.builder.inst_results(call).first().copied();
+        let leave = self.func_ref(leave);
+        self.builder.ins().call(leave, &[thread]);
+        self.check_pending()?;
         Ok(result)
     }
 
@@ -485,7 +532,7 @@ fn is_string(ty: Ty) -> bool {
         .is_some_and(|name| name.matches("kotlin/String"))
 }
 
-fn spelling(ty: Ty) -> String {
+pub(super) fn spelling(ty: Ty) -> String {
     let nullable = if ty.is_nullable() { "?" } else { "" };
     match ty.non_null().obj_internal() {
         Some(name) => format!("{}{nullable}", name.render().replace('/', ".")),

@@ -209,11 +209,15 @@ impl SamSignature {
 }
 
 /// The function type a lambda has against `target`: `target` itself when it is a function type,
-/// otherwise the function shape of the functional interface's abstract method.
+/// its normalized function shape when it is a `FunctionN` classifier, otherwise the function shape
+/// of the functional interface's abstract method.
 pub(crate) fn function_shape(source: &dyn SymbolSource, target: Ty) -> Option<Ty> {
     let target = target.non_null();
     if target.is_fun() {
         return Some(target);
+    }
+    if let Some(function) = super::declared_function_type(source, target) {
+        return Some(function);
     }
     Some(semantic_sam_signature(source, target)?.function_shape())
 }
@@ -315,6 +319,7 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
                 MemberRole {
                     retain_direct_kotlin_object_method: depth == 0 && classifier.is_kotlin,
                     receiver_convention,
+                    java_declaration: !classifier.is_kotlin,
                 },
                 &specialization,
                 &mut declarations,
@@ -366,6 +371,7 @@ fn specialized_sam_signature(source: &dyn SymbolSource, target: Ty) -> Option<Sa
                 MemberRole {
                     retain_direct_kotlin_object_method: false,
                     receiver_convention: false,
+                    java_declaration: false,
                 },
                 &specialization,
                 &mut declarations,
@@ -569,7 +575,7 @@ fn property_default_frames(property: &crate::libraries::PropertyInfo) -> Vec<Sam
     let frame = |accessor: &crate::libraries::LibraryCallable| {
         accessor.external_identity.map(|identity| SamMethodFrame {
             declaration: Some(SamMethodDeclaration::External(identity)),
-            parameters: accessor.params.clone(),
+            parameters: accessor.params.to_vec(),
             result: accessor.ret,
         })
     };
@@ -599,6 +605,9 @@ fn member_declaration(member: &LibraryMember) -> Option<SamMethodDeclaration> {
 struct MemberRole {
     /// The member is the Kotlin fun interface's own redeclaration of an `Any` member.
     retain_direct_kotlin_object_method: bool,
+    /// The declaring interface is a Java one, so its bare type variables are flexible however a
+    /// predefined enhancement bounded them for a call.
+    java_declaration: bool,
     /// The declaring interface carries a sam-with-receiver annotation.
     receiver_convention: bool,
 }
@@ -607,7 +616,12 @@ struct MemberRole {
 /// still checks a rigid argument as flexible, while a direct call of the method expects the rigid
 /// argument an enhancement published. Diagnostics spell that enhancement (`String`, `Int`). An
 /// argument that is already flexible keeps `String!`.
-fn flexible_java_sam_parameter(declared: Ty, specialized: Ty, bindings: &GSigBinds) -> Ty {
+fn flexible_java_sam_parameter(
+    declared: Ty,
+    specialized: Ty,
+    bindings: &GSigBinds,
+    enhanced: EnhancedVariable,
+) -> Ty {
     if let Some(argument) = java_sam_type_argument(declared, bindings) {
         if rigid_sam_argument(argument) {
             return Ty::enhanced_flexible(argument);
@@ -618,10 +632,35 @@ fn flexible_java_sam_parameter(declared: Ty, specialized: Ty, bindings: &GSigBin
         TyKind::TyParam(_, bound) if bound.is_platform_nullable()
     );
     if bare_variable && rigid_sam_argument(specialized) {
-        Ty::enhanced_flexible(specialized)
-    } else {
-        specialized
+        return Ty::enhanced_flexible(specialized);
     }
+    // A Java declaration's variable that a predefined enhancement of a call bounded by `Any?`.
+    // Written for an explicit `Consumer<String>` it stays flexible. Handed over by a call's
+    // projected parameter (`in V`) a reference keeps its rigid argument, so the lambda guards its
+    // parameter as kotlinc does, while a scalar arrives boxed through the erased interface slot
+    // and is read through the flexible slot.
+    let enhanced_variable = matches!(
+        declared.kind(),
+        TyKind::TyParam(_, bound) if bound == Ty::nullable(Ty::obj("kotlin/Any"))
+    );
+    if enhanced.java_declaration && enhanced_variable && rigid_sam_argument(specialized) {
+        if !enhanced.projected {
+            return Ty::enhanced_flexible(specialized);
+        }
+        if specialized.scalar_value_repr().is_some() {
+            return Ty::platform_nullable(specialized);
+        }
+    }
+    specialized
+}
+
+/// What a Java SAM parameter's type variable was made by the call that converts to it.
+#[derive(Clone, Copy)]
+struct EnhancedVariable {
+    /// The declaring interface is a Java one.
+    java_declaration: bool,
+    /// The slot is projected (`in V`): its logical and capture-read arguments differ.
+    projected: bool,
 }
 
 /// The classifier argument a Java SAM parameter's type variable was applied to.
@@ -659,6 +698,7 @@ fn collect_member(
     let MemberRole {
         retain_direct_kotlin_object_method,
         receiver_convention,
+        java_declaration,
     } = role;
     // A public `Any`-shaped member inherited by the interface does not create a SAM method.
     // Kotlin does, however, allow the fun interface itself to redeclare that shape abstractly
@@ -705,18 +745,30 @@ fn collect_member(
             .map(|parameter| sam_substitute(*parameter, &occurrence_bounds, bindings))
             .collect::<Vec<_>>()
     };
+    let logical_specialized = substitute(&logical);
+    let capture_read_specialized = substitute(&capture_read);
     let params = declared_params
         .iter()
-        .zip(substitute(&logical))
-        .map(|(declared, specialized)| {
-            flexible_java_sam_parameter(*declared, specialized, &logical)
+        .zip(&logical_specialized)
+        .zip(&capture_read_specialized)
+        .map(|((declared, &specialized), &read)| {
+            let enhanced = EnhancedVariable {
+                java_declaration,
+                projected: !crate::assignable::same_flexible_type(specialized, read),
+            };
+            flexible_java_sam_parameter(*declared, specialized, &logical, enhanced)
         })
         .collect::<Vec<_>>();
     let capture_read_params = declared_params
         .iter()
-        .zip(substitute(&capture_read))
-        .map(|(declared, specialized)| {
-            flexible_java_sam_parameter(*declared, specialized, &capture_read)
+        .zip(&capture_read_specialized)
+        .zip(&logical_specialized)
+        .map(|((declared, &specialized), &logical_type)| {
+            let enhanced = EnhancedVariable {
+                java_declaration,
+                projected: !crate::assignable::same_flexible_type(logical_type, specialized),
+            };
+            flexible_java_sam_parameter(*declared, specialized, &capture_read, enhanced)
         })
         .collect::<Vec<_>>();
     let contravariant_params = params
@@ -780,7 +832,8 @@ mod tests {
             vec![crate::fir::ResolvedParameterIdentity::ContextValue {
                 ordinal: 0,
                 source_name: "context".into(),
-            }];
+            }]
+            .into();
         assert!(sam_parameter_identities(&member).is_some());
     }
 }

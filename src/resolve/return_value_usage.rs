@@ -223,7 +223,8 @@ impl Checker<'_> {
         Some(warned || warned_from_lambda)
     }
 
-    fn lambda_return_values(&self, lambda: ExprId, body: ExprId, out: &mut Vec<ExprId>) {
+    /// The expressions that produce a lambda's value: its trailing value and each value it returns.
+    pub(super) fn lambda_return_values(&self, lambda: ExprId, body: ExprId, out: &mut Vec<ExprId>) {
         use super::conditional_branch::terminal_value_expressions;
 
         let is_exhaustive = |expression| self.exhaustive_whens.contains(&expression);
@@ -245,6 +246,23 @@ impl Checker<'_> {
                 }
             }
         }
+    }
+
+    /// Whether `expression` is a value of the lambda being checked whose result type is still
+    /// being inferred: a terminal value of its body or the operand of a return to it.
+    pub(super) fn is_inferred_lambda_result(&self, expression: ExprId) -> bool {
+        let Some((lambda, body, constraint)) = self.lambda_returns.active_result() else {
+            return false;
+        };
+        if matches!(constraint, LambdaResultConstraint::Fixed(_)) {
+            return false;
+        }
+        if self.lambda_returns.is_result_value(expression) {
+            return true;
+        }
+        let mut values = Vec::new();
+        self.lambda_return_values(lambda, body, &mut values);
+        values.contains(&expression)
     }
 
     /// A known callable reference carries the status of the declaration it invokes. Unknown
@@ -346,19 +364,22 @@ impl Checker<'_> {
             ));
         }
         let (name, status) = match call {
-            ResolvedCall::Member(selected) => {
-                (&selected.member.name, selected.member.return_value_status)
-            }
-            ResolvedCall::Companion(member) => (&member.name, member.return_value_status),
-            ResolvedCall::TopLevel(call) => {
-                (&call.callable.name, call.callable.return_value_status)
-            }
-            ResolvedCall::Extension(call) => {
-                (&call.callable.name, call.callable.return_value_status)
-            }
+            ResolvedCall::Member(selected) => (
+                selected.member.name.as_str(),
+                selected.member.return_value_status,
+            ),
+            ResolvedCall::Companion(member) => (member.name.as_str(), member.return_value_status),
+            ResolvedCall::TopLevel(call) => (
+                call.callable.name.as_str(),
+                call.callable.return_value_status,
+            ),
+            ResolvedCall::Extension(call) => (
+                call.callable.name.as_str(),
+                call.callable.return_value_status,
+            ),
             ResolvedCall::MemberExtension { .. } | ResolvedCall::LocalFunction(_) => return None,
         };
-        Some((name.clone(), status?))
+        Some((name.to_string(), status?))
     }
 
     /// The name and return value status of the property `expression` reads.

@@ -198,6 +198,7 @@ impl CallSiteVariables {
                 .map(|(name, inputs)| (formal(name), inputs.into_iter().map(ty).collect()))
                 .collect(),
             upper_only: inferred.upper_only.into_iter().map(formal).collect(),
+            invariantly_fixed: inferred.invariantly_fixed.into_iter().map(formal).collect(),
             upper_bounds: inferred
                 .upper_bounds
                 .into_iter()

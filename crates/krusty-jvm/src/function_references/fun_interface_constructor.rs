@@ -156,6 +156,7 @@ mod tests {
         });
         let reference_expr = ir.add_expr(IrExpr::CallableReference(Box::new(
             krusty::ir::IrCallableReference {
+                lifting: None,
                 target: krusty::ir::IrCallableReferenceTarget::Classifier {
                     classifier: type_name("demo/KRunnable"),
                     operation: IrClassifierCallable::SamConstructor,
@@ -184,6 +185,7 @@ mod tests {
             bound_contexts: 0,
             field_capture_count: 0,
             capture_fields: Vec::new(),
+            capture_parameters: Vec::new(),
             arity: 1,
             is_suspend: false,
             declaration_suspend: false,
@@ -225,7 +227,7 @@ mod tests {
             IrExpr::CallableReference(reference) => reference.clone(),
             _ => unreachable!(),
         };
-        let parameters = super::super::OwnInvokeParameters::new(&reference, signature)
+        let parameters = super::super::OwnInvokeParameters::new(&ir, &reference, signature)
             .expect("valid fun-interface constructor parameters");
         super::super::realize_own_invoke(
             &mut ir,

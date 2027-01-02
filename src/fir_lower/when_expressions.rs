@@ -30,6 +30,29 @@ pub(super) struct CheckedWhen<'a> {
 }
 
 impl BodyLowering<'_> {
+    /// The condition of a `when` branch. A `&&`, `||` or conditional over constants has a known
+    /// value, but kotlinc's codegen does not see one and keeps the branch, so the value stays
+    /// inside a block.
+    fn branch_condition(&mut self, condition: FirExprId) -> Result<ExprId, FirLoweringFailure> {
+        let lowered = self.expression(condition)?;
+        self.ir.mark_early_inline_result_adaptation(lowered);
+        if !matches!(self.ir.expr(lowered), IrExpr::Const(_))
+            || super::constant_evaluation::is_constant_to_codegen(
+                self.body,
+                condition,
+                self.ir
+                    .reference
+                    .has(crate::kotlin_version::Quirk::OperationOverConstantBranchIsFolded),
+            )
+        {
+            return Ok(lowered);
+        }
+        Ok(self.ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: Some(lowered),
+        }))
+    }
+
     /// Lower an `if` / `else if` chain into a single `IrWhenOrigin::If` expression, matching
     /// fir2ir, distributing outer widening/unit conversions onto each leaf arm and stopping before
     /// any `else` that carries another conversion, constant-folds, or wraps a block.
@@ -61,8 +84,7 @@ impl BodyLowering<'_> {
             let root_exhaustive = *root_deeply_exhaustive.get_or_insert(*deeply_exhaustive);
             let drops_outer_widening = result_ty == Ty::Unit || !root_exhaustive;
 
-            let condition = self.expression(*condition)?;
-            self.ir.mark_early_inline_result_adaptation(condition);
+            let condition = self.branch_condition(*condition)?;
             let then_branch =
                 self.lower_conditional_branch(*then_branch, *then_conversion, &outer_conversions)?;
             branches.push((Some(condition), then_branch));
@@ -268,25 +290,34 @@ impl BodyLowering<'_> {
                             }
                             self.set_expression_state(expression, LoweringState::Lowered(read));
                         }
-                        let candidate = self.expression(candidate)?;
-                        self.ir.mark_early_inline_result_adaptation(candidate);
-                        candidate
+                        self.branch_condition(candidate)?
                     }
                 };
                 condition = Some(match condition {
-                    Some(previous) => self.short_circuit_or(previous, candidate),
+                    Some(previous) => {
+                        let either = self.short_circuit_or(previous, candidate);
+                        // fir2ir joins the conditions at the first one's start offset, so the
+                        // line the `||` marks ahead of its operands is the first condition's.
+                        if let Some(line) = self.ir.source_line(previous).filter(|&line| line != 0)
+                        {
+                            self.ir.set_source_line(either, line);
+                        }
+                        either
+                    }
                     None => candidate,
                 });
             }
             if let Some(guard) = branch.guard {
-                let guard = self.expression(guard)?;
-                self.ir.mark_early_inline_result_adaptation(guard);
+                let guard = self.branch_condition(guard)?;
                 condition = Some(match condition {
                     Some(previous) => self.short_circuit_and(previous, guard),
                     None => guard,
                 });
             }
-            lowered_branches.push((condition, self.expression(branch.result)?));
+            lowered_branches.push((
+                condition,
+                self.expression_with_conversion(branch.result, branch.result_conversion)?,
+            ));
         }
 
         // fir2ir builds the implicit `else` of an exhaustive subject `when` as a call passing the

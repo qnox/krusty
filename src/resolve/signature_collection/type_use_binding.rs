@@ -1,18 +1,28 @@
 //! Binding of written type-use annotations to the per-file name universes.
 //!
 //! Function types in signatures carry their type-use annotations, and the name universe of the
-//! file they are written in resolves them by the occurrence's start offset.
+//! file they are written in resolves them by the occurrence's start offset. The same universe
+//! keeps the file's qualified-type segment spans for its unresolved-name diagnostics.
+//!
+//! The universe typed its alias templates before annotation identities were bound, so binding
+//! types them again: a `typealias` of an annotated function type denotes the annotated type.
 
 use super::*;
 
-/// Record each file's bound type-use annotations on its name universe.
+/// Record each file's bound type-use annotations on its name universe, and type the alias
+/// templates again when any were written.
 pub(super) fn bind(
     file_class_names: &mut [ClassNames],
     table: &SymbolTable,
     files: &[File],
     compact_headers: Option<&crate::fir::StreamedHeaderModule>,
+    aliases: type_universe::SourceAliases,
 ) {
+    let mut annotated = false;
     for (file_index, names) in file_class_names.iter_mut().enumerate() {
+        if let Some(file) = files.get(file_index) {
+            names.record_type_segment_spans(file.type_segment_spans.clone());
+        }
         let bound = |span: crate::diag::Span| {
             table
                 .resolved_annotations
@@ -45,6 +55,10 @@ pub(super) fn bind(
                 })
                 .collect()
         };
+        annotated |= !occurrences.is_empty();
         names.record_type_use_annotations(occurrences);
+    }
+    if annotated {
+        type_universe::seed_source_alias_expansions(file_class_names, &aliases);
     }
 }

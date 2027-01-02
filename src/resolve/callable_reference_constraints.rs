@@ -129,7 +129,7 @@ impl Checker<'_> {
                 resolved_argument_mapping,
                 ..
             } => Some((
-                target.params.clone(),
+                target.params.to_vec(),
                 target.ret,
                 resolved_argument_mapping.clone(),
                 Ty::fun(adapted_params.clone(), *ret),

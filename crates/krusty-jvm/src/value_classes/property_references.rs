@@ -7,6 +7,7 @@
 //! needs about the selected accessor was recorded where the selection happened, in
 //! [`PropertyReferenceRealization`]; this pass reads them and writes back the ones it changes.
 
+use super::local_members::{self, ReferencedAccessors};
 use super::*;
 
 use crate::property_references::{
@@ -72,6 +73,7 @@ fn realize_value_class_contexts(
     reference: &mut krusty::ir::PropRef,
     realization: &mut PropertyReferenceRealization,
     callable_under: &Under,
+    keeps: ReferencedAccessors,
 ) {
     if realization.accessor_names_are_physical
         || !realization
@@ -85,6 +87,7 @@ fn realize_value_class_contexts(
     let is_file_class = realization.declared_on_file_facade;
     if realization.accessor_role != PropertyAccessorRole::AccessBridge
         && realization.bridged_getter.is_none()
+        && !keeps.getter
     {
         reference.getter_name = vc_mangle(
             &realization.declared_getter_name,
@@ -116,6 +119,7 @@ fn realize_value_class_contexts(
     }
     if realization.accessor_role != PropertyAccessorRole::AccessBridge
         && realization.bridged_setter.is_none()
+        && !keeps.setter
     {
         if let (Some(setter), Some(declared_setter)) = (
             reference.setter_name.as_mut(),
@@ -163,6 +167,7 @@ pub(super) fn realize(
     // itself uses the mangled name and carrier descriptor, but `get` must box that carrier and `set` must
     // unbox the incoming value-class object. Record that JVM realization on the already-selected target;
     // no declaration lookup or overload resolution happens here.
+    let source_names = local_members::referenced_accessors(ir, realizations);
     for class in &mut ir.classes {
         let owner = class.fq_name;
         let Some(reference) = class.prop_ref.as_mut() else {
@@ -182,6 +187,7 @@ pub(super) fn realize(
         if top_level && (!realization.package_owner || realization.accessor_names_are_physical) {
             continue;
         }
+        let keeps = source_names.get(&owner).copied().unwrap_or_default();
         // The context arguments the carrier binds are passed ahead of the receiver and value, so
         // a value-class context mangles the accessor and travels as its carrier.
         let parameters = realization.declared_accessor_parameters.clone();
@@ -207,7 +213,7 @@ pub(super) fn realize(
             .obj_internal()
             .filter(|name| callable_under.contains_key(name))
         else {
-            realize_value_class_contexts(reference, realization, callable_under);
+            realize_value_class_contexts(reference, realization, callable_under, keeps);
             continue;
         };
         if !top_level
@@ -218,13 +224,13 @@ pub(super) fn realize(
         if !carrier_erased {
             // The context parameters are independent of the boxed result: they still mangle both
             // accessor names and travel as carriers.
-            realize_value_class_contexts(reference, realization, callable_under);
+            realize_value_class_contexts(reference, realization, callable_under, keeps);
             // The storage stayed boxed — a nullable value class over a scalar carrier. Its
             // accessors exchange the box, so nothing about this reference's descriptors changes;
             // only the SETTER's name does, because its value-class PARAMETER mangles whether or not
             // the field behind it holds the carrier. Tying the two together left the reference
             // naming an unmangled setter the facade does not declare.
-            if !realization.accessor_names_are_physical {
+            if !realization.accessor_names_are_physical && !keeps.setter {
                 if let (Some(setter), Some(declared_setter)) = (
                     reference.setter_name.as_mut(),
                     realization.declared_setter_name.as_deref(),
@@ -255,6 +261,8 @@ pub(super) fn realize(
         // always does — which is why the two accessors of the same property do not agree on it.
         let physical_getter_name = if realization.accessor_names_are_physical {
             reference.getter_name.clone()
+        } else if keeps.getter {
+            realization.declared_getter_name.clone()
         } else {
             vc_mangle(
                 &realization.declared_getter_name,
@@ -300,7 +308,10 @@ pub(super) fn realize(
             name.clone_from(&physical_getter_name);
             *descriptor = erase_descriptor(descriptor, callable_under);
         }
-        if !realization.accessor_names_are_physical && realization.bridged_setter.is_none() {
+        if !realization.accessor_names_are_physical
+            && realization.bridged_setter.is_none()
+            && !keeps.setter
+        {
             if let (true, Some(declared_setter)) = (
                 reference.setter_name.is_some(),
                 realization.declared_setter_name.as_deref(),
@@ -588,6 +599,7 @@ mod tests {
                 bridged_setter: None,
                 package_owner: true,
                 declared_on_file_facade: false,
+                declared_member: None,
                 getter_function: Some(accessor),
                 setter_function: None,
                 module_suffix_getter: false,
@@ -595,6 +607,7 @@ mod tests {
                 physical_getter_ret: None,
                 physical_setter_value: None,
                 getter_constant: None,
+                getter_constant_line: 0,
                 getter_field: None,
                 setter_field: None,
                 declares_value_class_storage: false,
@@ -750,6 +763,7 @@ mod tests {
             bridged_setter: None,
             package_owner: false,
             declared_on_file_facade: false,
+            declared_member: None,
             getter_function: None,
             setter_function: None,
             module_suffix_getter: false,
@@ -757,6 +771,7 @@ mod tests {
             physical_getter_ret: Some(Ty::nullable(Ty::Int)),
             physical_setter_value: Some(Ty::Int),
             getter_constant: None,
+            getter_constant_line: 0,
             getter_field: None,
             setter_field: None,
             declares_value_class_storage: false,
@@ -775,7 +790,12 @@ mod tests {
             hoisted_companion_getter: None,
             hoisted_companion_setter: None,
         };
-        realize_value_class_contexts(&mut reference, &mut realization, &under);
+        realize_value_class_contexts(
+            &mut reference,
+            &mut realization,
+            &under,
+            ReferencedAccessors::default(),
+        );
         assert_eq!(
             reference.getter_descriptor.as_deref(),
             Some("(I)Ljava/lang/Integer;")

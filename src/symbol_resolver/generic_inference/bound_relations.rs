@@ -10,6 +10,7 @@ use super::{
     ty_subst_keep_unbound, unify_ty_from_symbols, ExplicitTypeArgumentFixity, GSigBinds,
     GenericSig, SourceOracle, SymbolSource,
 };
+use crate::symbol_resolver::CallArgKind;
 use crate::types::{Ty, TyKind};
 
 /// The type an unsolved `formal` stands for before its call-site evidence arrives: its declared
@@ -25,11 +26,11 @@ pub(crate) fn unsolved_formal_bound(bound: Ty, formal: &str, bindings: &GSigBind
     ty_subst(bound, &own)
 }
 
-/// Materialize a type argument that is observable only through a bound which another inferred
-/// formal has made concrete. In `<T : KFunction<E>, E : Any> f(A<E>)`, the argument fixes `E`; `T`
-/// has no independent input/result occurrence, so its unique solution is the now-concrete bound
-/// `KFunction<E>`. This is different from an unconstrained `<T : Any> f()`: a static bound alone is
-/// not call-site evidence and remains unbound.
+/// Materialize a type argument that no input can constrain and whose bound another inferred formal
+/// has made concrete. In `<T : KFunction<E>, E : Any> f(A<E>)` the argument fixes `E`, and in
+/// `<V, V1 : V> Map<String, V>.getValue(..): V1` the receiver fixes `V`; `T` and `V1` occur in no
+/// input, so their solution is the now-concrete bound. This is different from an unconstrained
+/// `<T : Any> f(): T`: a static bound alone is not call-site evidence and remains unbound.
 pub(crate) fn complete_dependency_instantiated_bound_bindings(
     generic_sig: &GenericSig,
     bindings: &mut GSigBinds,
@@ -46,15 +47,12 @@ pub(crate) fn complete_dependency_instantiated_bound_bindings(
             if explicit.fixes(index) || bindings.contains_key(formal.as_str()) {
                 continue;
             }
-            let observable = generic_sig.receiver.is_some_and(|receiver| {
+            let constrained_by_input = generic_sig.receiver.is_some_and(|receiver| {
                 crate::types::ty_mentions_param(receiver, std::slice::from_ref(formal))
             }) || generic_sig.params.iter().any(|parameter| {
                 crate::types::ty_mentions_param(*parameter, std::slice::from_ref(formal))
-            }) || crate::types::ty_mentions_param(
-                generic_sig.ret,
-                std::slice::from_ref(formal),
-            );
-            if observable {
+            });
+            if constrained_by_input {
                 continue;
             }
             let [bound] = bounds.as_slice() else {
@@ -323,15 +321,20 @@ pub(crate) fn resolve_bound_violating_bindings(
                 // A bare formal bound (`U : T`) names no class whose applied supertype could be
                 // read; its erasure (`Any`) would bind `T` before the receiver's own bound
                 // (`C : Poly<T>`) has spoken.
-                if !matches!(bound.non_null().kind(), TyKind::Obj(..)) {
+                let function_bound = bound.non_null().is_fun();
+                if !function_bound && !matches!(bound.non_null().kind(), TyKind::Obj(..)) {
                     continue;
                 }
-                let Some(target) = bound.kotlin_class_internal() else {
-                    continue;
+                // A function-type bound (`T : (A) -> R`) has no class to read an applied
+                // supertype of: the solution of `T` is matched against it directly.
+                let applied = if function_bound {
+                    Some(actual)
+                } else {
+                    bound.kotlin_class_internal().and_then(|target| {
+                        crate::assignable::applied_supertype(&oracle, actual, Ty::obj_name(target))
+                    })
                 };
-                let Some(applied) =
-                    crate::assignable::applied_supertype(&oracle, actual, Ty::obj_name(target))
-                else {
+                let Some(applied) = applied else {
                     continue;
                 };
                 let mut inferred = GSigBinds::default();
@@ -577,6 +580,55 @@ fn meet_upper_constrained_bindings(
             );
         }
     }
+}
+
+/// Whether each value that fixes a self-referential bound's variable meets the bound at the
+/// solution. `T : Comparable<T>` solved from `Int` and `String` by their join `S` holds the bound
+/// at `S` for the join itself, but `Int` is a `Comparable<Int>`, and `Comparable<Int>` is no
+/// `Comparable<S>` (its parameter is contravariant), which is the incorporation kotlinc performs
+/// and the reason `1..""` has no `rangeTo`. `witnesses` pair each declared parameter (or the
+/// receiver) with the type of its argument and, for an argument, the argument itself: an integer
+/// literal takes the type of the solution when it fits (`two(1, 2L)`), so it is no witness.
+pub(crate) fn generic_witnesses_satisfy_bounds<'a>(
+    generic_sig: &GenericSig,
+    bindings: &GSigBinds,
+    witnesses: impl IntoIterator<Item = (Ty, Ty, Option<&'a CallArgKind>)>,
+    mut admits: impl FnMut(Ty, Ty) -> bool,
+) -> bool {
+    let mut bindings = bindings.clone();
+    complete_dependent_bound_bindings(generic_sig, &mut bindings, 0);
+    witnesses.into_iter().all(|(declared, actual, argument)| {
+        let (TyKind::TyParam(name, _) | TyKind::Var(name, _)) = declared.non_null().kind() else {
+            return true;
+        };
+        let Some(position) = generic_sig
+            .formals
+            .iter()
+            .position(|formal| formal.as_str() == name.as_str())
+        else {
+            return true;
+        };
+        let Some(solution) = bindings.get(name.as_str()).copied() else {
+            return true;
+        };
+        // A bottom witness bounds nothing, and a witness that is the solution is already held to
+        // the bound by the solution check itself.
+        if bindings.is_open(name.as_str())
+            || actual == Ty::Null
+            || actual.non_null() == Ty::Nothing
+            || actual.non_null() == solution.non_null()
+            || argument.is_some_and(|argument| argument.adapts_integer_literal_to(solution))
+        {
+            return true;
+        }
+        generic_sig.formal_bounds[position]
+            .iter()
+            .filter(|bound| crate::types::ty_mentions_param(**bound, &[name]))
+            .all(|bound| {
+                let bound = crate::types::ty_subst_formals(*bound, &generic_sig.formals, &bindings);
+                admits(actual.non_null(), bound)
+            })
+    })
 }
 
 pub(crate) fn generic_bindings_satisfy_bounds(

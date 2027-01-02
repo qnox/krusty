@@ -57,6 +57,10 @@ pub enum DiagnosticIdentity {
     /// A type parameter whose upper bounds name one another. The source occurrence identifies the
     /// report however many times the declaration's bounds are resolved.
     CyclicUpperBound { reference: Span },
+    /// A type parameter whose written upper bound is a disallowed array type.
+    ArrayUpperBound { parameter: Span },
+    /// A written upper bound that is an extension or contextual function type.
+    ExtensionFunctionUpperBound { reference: Span },
     /// A classifier or typealias applied with the wrong number of type arguments. The source
     /// occurrence identifies the report however many times its declaration's types are resolved.
     TypeArgumentCount { reference: Span },
@@ -239,6 +243,16 @@ pub struct DiagSink {
     /// The module already had errors when this sink was split off for one source file. They live
     /// in the module's sink, and this one still answers that the compilation has failed.
     earlier_errors: bool,
+    /// Pass-1 failures that recorded no source diagnostic of their own. A failure that a source
+    /// error explains stays silent; when none does, `report_unexplained_failures` names each one
+    /// so the compilation never fails without saying where.
+    unexplained_failures: Vec<UnexplainedFailure>,
+}
+
+struct UnexplainedFailure {
+    file: u32,
+    span: Span,
+    reason: String,
 }
 
 impl DiagSink {
@@ -250,6 +264,7 @@ impl DiagSink {
             module_diagnostics: Vec::new(),
             module_errors: Vec::new(),
             earlier_errors: false,
+            unexplained_failures: Vec::new(),
         }
     }
 
@@ -274,7 +289,41 @@ impl DiagSink {
             }
         }
         self.module_errors.append(&mut source.module_errors);
+        for failure in std::mem::take(&mut source.unexplained_failures) {
+            self.record_unexplained_failure(failure.file, failure.span, failure.reason);
+        }
         source.earlier_errors = self.has_errors();
+    }
+
+    /// Remember that Pass 1 gave up at `span` of `file` without reporting why.
+    pub fn record_unexplained_failure(&mut self, file: u32, span: Span, reason: impl Into<String>) {
+        let reason = reason.into();
+        if !self
+            .unexplained_failures
+            .iter()
+            .any(|known| known.file == file && known.span == span && known.reason == reason)
+        {
+            self.unexplained_failures
+                .push(UnexplainedFailure { file, span, reason });
+        }
+    }
+
+    /// Report every recorded unexplained failure, unless a source error already explains the
+    /// compilation's failure. Returns whether anything was reported.
+    pub fn report_unexplained_failures(&mut self) -> bool {
+        if self.has_errors() {
+            self.unexplained_failures.clear();
+            return false;
+        }
+        let failures = std::mem::take(&mut self.unexplained_failures);
+        let reported = !failures.is_empty();
+        let restore = self.current_file;
+        for failure in failures {
+            self.current_file = failure.file;
+            self.internal_error(failure.span, format!("internal error: {}", failure.reason));
+        }
+        self.current_file = restore;
+        reported
     }
 
     /// Report a warning about the module's configuration, once however many units report it.
@@ -663,6 +712,15 @@ impl DiagSink {
         }
     }
 
+    /// Keep the errors alone: kotlinc reports no warning of a compilation that failed, unless
+    /// `-Xreport-all-warnings` asks for them.
+    pub fn retain_errors(&mut self) {
+        self.diags
+            .retain(|diagnostic| diagnostic.severity == Severity::Error);
+        self.module_diagnostics
+            .retain(|diagnostic| diagnostic.severity == Severity::Error);
+    }
+
     pub fn has_errors(&self) -> bool {
         self.earlier_errors
             || !self.module_errors.is_empty()
@@ -699,7 +757,7 @@ impl DiagSink {
             out.push_str(&diagnostic.message(names));
             out.push('\n');
         }
-        for d in &self.diags {
+        for d in in_source_path_order(&self.diags, files) {
             let (path, src) = files
                 .get(d.file as usize)
                 .copied()
@@ -714,6 +772,29 @@ impl DiagSink {
         }
         out
     }
+}
+
+/// The diagnostics as kotlinc lists them: by their file's path, one file's in the order they
+/// stand. The path is the absolute one with `.` and `..` folded, symlinks unresolved, compared as
+/// Java compares strings.
+fn in_source_path_order<'a>(
+    diagnostics: &'a [Diagnostic],
+    files: &[(&str, &str)],
+) -> Vec<&'a Diagnostic> {
+    let directory = std::env::current_dir().unwrap_or_default();
+    let paths = files
+        .iter()
+        .map(|(path, _)| {
+            let absolute = directory.join(path);
+            crate::source::folded_path(&absolute.to_string_lossy())
+                .to_string_lossy()
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let mut ordered = diagnostics.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|d| paths.get(d.file as usize).or_else(|| paths.first()));
+    ordered
 }
 
 fn render_one(d: &Diagnostic, path: &str, src: &str, names: DiagnosticNames) -> String {
@@ -806,6 +887,46 @@ pub fn line_col(src: &str, offset: u32) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unexplained_failures_are_reported_once_in_record_order_when_no_error_exists() {
+        let mut sink = DiagSink::new();
+        sink.record_unexplained_failure(2, Span::new(4, 9), "first");
+        sink.record_unexplained_failure(2, Span::new(4, 9), "first");
+        sink.record_unexplained_failure(0, Span::new(1, 2), "second");
+        sink.set_file(7);
+
+        assert!(sink.report_unexplained_failures());
+
+        let reported = sink
+            .diags
+            .iter()
+            .map(|diagnostic| (diagnostic.file, diagnostic.span, diagnostic.msg.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reported,
+            [
+                (2, Span::new(4, 9), "internal error: first"),
+                (0, Span::new(1, 2), "internal error: second"),
+            ]
+        );
+        assert!(!sink.report_unexplained_failures());
+        assert_eq!(sink.diags.len(), 2);
+    }
+
+    #[test]
+    fn unexplained_failures_stay_silent_beside_a_source_error() {
+        let mut sink = DiagSink::new();
+        sink.record_unexplained_failure(0, Span::new(1, 2), "hidden");
+        sink.error(Span::new(5, 6), "real error");
+
+        assert!(!sink.report_unexplained_failures());
+
+        assert_eq!(sink.diags.len(), 1);
+        assert_eq!(sink.diags[0].msg, "real error");
+        assert!(!sink.report_unexplained_failures());
+        assert_eq!(sink.diags.len(), 1);
+    }
 
     #[test]
     fn an_excerpt_omits_a_leading_byte_order_mark() {

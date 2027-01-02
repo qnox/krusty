@@ -1,9 +1,9 @@
 //! Context and publication of values checked against an expected expression type.
 
-use super::{Checker, CheckerScope, IntegerConstant};
+use super::{signed_literal_ty, unsigned_literal_ty, Checker, CheckerScope, IntegerConstant};
 use crate::ast::{Expr, ExprId};
 use crate::fir::{DeclarationId, ResolvedModuleIndex};
-use crate::types::Ty;
+use crate::types::{Ty, TyKind};
 
 /// Inference evidence may be more precise than a declaration's denotable public result. Rechecking
 /// its body consumes the former; call sites and declaration ABI continue to consume the latter.
@@ -33,6 +33,18 @@ impl Checker<'_> {
         } else {
             match self.integer_constant_provenance(expression)? {
                 IntegerConstant::Signed(value) => {
+                    let narrows = expected.is_some_and(|expected| {
+                        matches!(
+                            self.integer_literal_semantic_type(expected.non_null()),
+                            Ty::Byte | Ty::Short
+                        )
+                    });
+                    let expected = expected.filter(|_| {
+                        !narrows
+                            || super::integer_constants::denotes_integer_literal(
+                                self.file, expression,
+                            )
+                    });
                     self.contextual_signed_integer_literal_type(i64::from(value), expected)
                 }
                 IntegerConstant::Unsigned(value) => {
@@ -176,10 +188,101 @@ impl Checker<'_> {
                 )
                 && self.integer_constant_provenance(expression).is_some()
             {
-                self.selected_numeric_conversions
-                    .insert(expression, expected);
+                // A conditional of constants takes its type from its leaves: each constant is
+                // adapted where it is written, not converted after the conditional runs. A
+                // reference expectation (`Number`, `Int?`) boxes the conditional's value instead.
+                if !(expected.is_numeric()
+                    && self.adapt_constant_conditional_leaves(scope, expression, contextual))
+                {
+                    self.selected_numeric_conversions
+                        .insert(expression, expected);
+                }
             }
         }
         contextual
+    }
+
+    /// A conditional of integer constants adapts each constant where it is written, as kotlinc
+    /// types the leaves, instead of converting the conditional's `Int` value afterwards. Returns
+    /// whether `expression` is such a conditional.
+    pub(super) fn adapt_constant_conditional_leaves(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        expected: Ty,
+    ) -> bool {
+        let Some(branches) =
+            super::integer_constants::integer_constant_branches(self.file, expression)
+        else {
+            return false;
+        };
+        for branch in branches {
+            let leaf = self.expr_types[branch.0 as usize];
+            let adapted = self.recorded_expression_type_for_expected_with_numeric_class(
+                scope, branch, leaf, expected, false,
+            );
+            // An arithmetic leaf keeps its operand width: its conversion is recorded, and its
+            // own type stays the one the arithmetic wraps in.
+            if self.selected_numeric_conversions.get(&branch) != Some(&adapted) {
+                self.set(branch, adapted);
+            }
+        }
+        self.set(expression, expected);
+        true
+    }
+
+    /// Contextual scalar expected by an integer literal, following symbolic bounds until the first
+    /// semantic value type. A lexically fixed `T : Int` remains the expression's checked type when
+    /// the literal fits: every legal instantiation of a type variable bounded by a final scalar is
+    /// that scalar, while publishing the symbolic `T` preserves the selected generic value boundary
+    /// in checked FIR. Non-scalar bounds (`T : Number`) deliberately fall back to the ordinary
+    /// no-context literal type.
+    fn contextual_integer_literal_type(
+        &self,
+        expected: Option<Ty>,
+        literal_type: impl FnOnce(Option<Ty>) -> Ty,
+    ) -> Ty {
+        let Some(expected) = expected else {
+            return literal_type(None);
+        };
+        let symbolic = expected.non_null();
+        let mut bound = symbolic;
+        while let TyKind::TyParam(_, upper) | TyKind::Var(_, upper) = bound.kind() {
+            bound = upper.non_null();
+        }
+        let scalar = self.integer_literal_semantic_type(bound);
+        let concrete = literal_type(Some(scalar));
+        // An expected type that is only a lower bound of what the expression produces, as an
+        // elvis's left value is of its fallback, gives the literal its type's scalar, never the
+        // type parameter itself: the constant is not a value of `T`.
+        if symbolic.is_ty_param()
+            && !self.checking_under_lower_bound()
+            && scalar.scalar_value_repr().is_some()
+            && concrete == scalar
+        {
+            symbolic
+        } else {
+            concrete
+        }
+    }
+
+    pub(super) fn contextual_signed_integer_literal_type(
+        &self,
+        value: i64,
+        expected: Option<Ty>,
+    ) -> Ty {
+        self.contextual_integer_literal_type(expected, |expected| {
+            signed_literal_ty(value, expected)
+        })
+    }
+
+    pub(super) fn contextual_unsigned_integer_literal_type(
+        &self,
+        value: i64,
+        expected: Option<Ty>,
+    ) -> Ty {
+        self.contextual_integer_literal_type(expected, |expected| {
+            unsigned_literal_ty(value, expected)
+        })
     }
 }

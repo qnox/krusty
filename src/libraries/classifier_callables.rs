@@ -194,11 +194,11 @@ impl FunctionInfo {
             member.descriptor.clone(),
         );
         callable.declaration_owner = Some(crate::types::SemanticCallableOwner::Classifier(owner));
-        callable.physical_name = member.physical_name.clone();
-        callable.signature = member.signature.clone();
-        callable.physical_params = member.physical_params.clone();
+        callable.physical_name = member.physical_name.clone().map(Into::into);
+        callable.signature = member.signature.clone().map(Into::into);
+        callable.physical_params = member.physical_params.clone().into();
         callable.physical_parameter_plan = member.physical_parameter_plan.clone();
-        callable.generic_sig = member.generic_sig.clone().map(Box::new);
+        callable.generic_sig = member.generic_sig.clone().map(Into::into);
         callable.declared_params = member.declared_params.clone().or_else(|| {
             member
                 .generic_sig
@@ -224,6 +224,7 @@ impl FunctionInfo {
         callable.external_default_provider = member.external_default_provider;
         callable.nonvirtual_realization = member.nonvirtual_realization.clone();
         callable.declared_ret = member.declared_ret;
+        callable.enhanced_result = member.enhanced_result.clone();
         callable.result_alias = member.result_alias;
         callable.overridden_results = member.overridden_results.clone();
         callable.context_count = member.context_count;
@@ -233,7 +234,7 @@ impl FunctionInfo {
         callable.external_identity = member.external_identity;
         callable.declaration_owner = member.declaration_owner;
         callable.external_property_identity = member.external_property_identity;
-        callable.reflection_name = Some(member.name.clone());
+        callable.reflection_name = Some(member.name.clone().into());
 
         let mut candidate = FunctionInfo::plain(kind, None, callable);
         candidate.receiver = member.semantic_extension_receiver();
@@ -254,8 +255,8 @@ impl FunctionInfo {
         candidate.flags.signature_polymorphic = member.is_signature_polymorphic();
         candidate.flags.return_value_status = member.return_value_status;
         candidate.classifier_static = member.is_classifier_static();
-        candidate.callable.annotations = member.annotations.clone();
-        candidate.callable.annotation_applications = member.annotation_applications.clone();
+        candidate.callable.annotations = member.annotations.clone().into();
+        candidate.callable.annotation_applications = member.annotation_applications.clone().into();
         candidate.callable.deprecation = member.deprecation.clone();
         candidate.default_values = member.default_values.clone();
         candidate.stable_declaration = member.stable_declaration;
@@ -506,7 +507,7 @@ mod tests {
         );
 
         // Receiver specialization changes applicability while the declaration remains generic.
-        candidate.callable.params = vec![token];
+        candidate.callable.params = vec![token].into();
         candidate
             .generic_sig
             .as_mut()
@@ -565,7 +566,7 @@ mod tests {
             candidate.callable.declared_params.as_deref(),
             Some(declared.as_slice())
         );
-        candidate.callable.params = vec![context, Ty::String, token];
+        candidate.callable.params = vec![context, Ty::String, token].into();
         let signature = candidate.generic_sig.as_mut().expect("member signature");
         signature.receiver = Some(Ty::String);
         signature.params = vec![context, token];

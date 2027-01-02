@@ -236,6 +236,7 @@ abstract class KrustyVerifyCompileTask @Inject constructor(
         val result = execOperations.exec {
             executable = binary.get().asFile.absolutePath
             args(arguments)
+            workingDir = kotlincWorkingDirectory()
             standardOutput = output
             isIgnoreExitValue = true
         }

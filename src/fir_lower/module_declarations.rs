@@ -223,7 +223,7 @@ pub(super) fn header_annotations(
         .collect()
 }
 
-pub(super) fn publish_callable(
+pub(crate) fn publish_callable(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
     target: CallableId,
@@ -339,7 +339,59 @@ fn accessor_annotations(
         .collect()
 }
 
-fn publish_property(
+/// The construction a compiler plugin wrote with a primary constructor of the module: every
+/// argument given, in parameter order.
+pub(crate) fn publish_module_construction(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    constructor: DeclarationId,
+    args: Vec<crate::ir::ExprId>,
+) -> Option<crate::ir::ExprId> {
+    let classifier = index.enclosing_classifier(constructor)?.classifier;
+    let parameters = index
+        .signature(constructor)?
+        .parameters
+        .iter()
+        .map(|parameter| parameter.get())
+        .collect::<Vec<_>>();
+    let in_current_file = ir.class_id_by_name(classifier).is_some();
+    // This file may name the constructor for the first time here, after the pass that records the
+    // constructors its sources reference.
+    publish_constructible(index, ir, constructor).ok()?;
+    let target = super::constructors::module_constructor_target(index, constructor)?;
+    let construction = ir.add_expr(crate::ir::IrExpr::New {
+        internal: classifier,
+        args,
+        ctor_params: (!in_current_file).then(|| parameters.clone()),
+        declared_params: Some(parameters.into_boxed_slice()),
+        ctor_desc: None,
+        external_target: None,
+        defaults: Box::default(),
+        default_prefix_count: 0,
+    });
+    ir.construction_targets.insert(construction, target);
+    ir.module_constructions
+        .selected
+        .insert(construction, constructor);
+    Some(construction)
+}
+
+/// Publish the module facts a construction with `constructor` needs: its class and itself. For a
+/// construction a compiler plugin writes, which no source in this file names.
+pub(crate) fn publish_constructible(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    constructor: DeclarationId,
+) -> Result<(), FirFileLoweringFailure> {
+    let classifier = index
+        .enclosing_classifier(constructor)
+        .ok_or(FirFileLoweringFailure::MissingCallable(constructor))?
+        .classifier;
+    publish_classifier(index, ir, classifier)?;
+    publish_constructor(index, ir, constructor)
+}
+
+pub(crate) fn publish_property(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
     target: PropertyId,
@@ -385,6 +437,10 @@ fn publish_property(
     let header = index.declaration_header(property.declaration).ok_or(
         FirFileLoweringFailure::MissingProperty(property.declaration),
     )?;
+    let entry_class = index
+        .declaration_anchor(property.declaration)
+        .and_then(|anchor| anchor.owner)
+        .and_then(|entry| ir.checked_enum_entry_classes.get(&entry).copied());
     // As for a function, only the owner's edges for its own declaration say what it overrides.
     let overridden_types = owner
         .map(|classifier| {
@@ -415,7 +471,11 @@ fn publish_property(
             context_parameters,
             extension_receiver: property.extension_receiver.map(crate::fir::ResolvedTy::get),
             mutable: property.mutable,
-            owner: owner.map(|classifier| classifier.classifier),
+            // An entry body's property is declared by the entry's subclass, which its delegate
+            // metadata names and whose array holds it.
+            owner: entry_class
+                .map(|class| ir.classes[class as usize].fq_name)
+                .or_else(|| owner.map(|classifier| classifier.classifier)),
             owner_kind: owner.map(|_| classifier_kind(owner_flags)),
             companion_associated: header.flags.has(DeclarationFlags::COMPANION),
             companion_owner,
@@ -841,11 +901,15 @@ pub(super) fn publish_referenced(
                 crate::fir::ResolvedFunctionOverrideTarget::External(_) => None,
             }),
     );
-    properties.extend(ir.property_overrides.values().flatten().filter_map(|edge| {
-        match edge.overridden {
-            crate::fir::ResolvedPropertyOverrideTarget::Module(target) => Some(target),
-            crate::fir::ResolvedPropertyOverrideTarget::External(_) => None,
-        }
+    // The same two ends of a property's override.
+    properties.extend(ir.property_overrides.values().flatten().flat_map(|edge| {
+        [edge.implementation.checked(), Some(edge.overridden)]
+            .into_iter()
+            .flatten()
+            .filter_map(|target| match target {
+                crate::fir::ResolvedPropertyOverrideTarget::Module(target) => Some(target),
+                crate::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+            })
     }));
     // Declaration headers for overrides and delegations of sibling-file superclasses, so JVM bridge
     // inheritance deduplication reads the same internal/boxed facts as the superclass's own file.

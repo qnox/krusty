@@ -273,9 +273,9 @@ mod tests {
     fn call(name: &str) -> Insn {
         Insn::Method {
             op: 0xb6,
-            owner: "A".to_string(),
-            name: name.to_string(),
-            desc: "()Ljava/lang/Object;".to_string(),
+            owner: "A".to_string().into(),
+            name: name.to_string().into(),
+            desc: "()Ljava/lang/Object;".to_string().into(),
             interface: false,
         }
     }
@@ -283,18 +283,18 @@ mod tests {
     fn unit() -> Insn {
         Insn::Field {
             op: GETSTATIC,
-            owner: "kotlin/Unit".to_string(),
-            name: "INSTANCE".to_string(),
-            desc: "Lkotlin/Unit;".to_string(),
+            owner: "kotlin/Unit".to_string().into(),
+            name: "INSTANCE".to_string().into(),
+            desc: "Lkotlin/Unit;".to_string().into(),
         }
     }
 
     fn compare(owner: &str) -> Insn {
         Insn::Method {
             op: INVOKESTATIC,
-            owner: owner.to_string(),
-            name: "compare".to_string(),
-            desc: "(II)I".to_string(),
+            owner: owner.to_string().into(),
+            name: "compare".to_string().into(),
+            desc: "(II)I".to_string().into(),
             interface: false,
         }
     }

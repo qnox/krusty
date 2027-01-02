@@ -209,15 +209,19 @@ impl Emitter<'_> {
             StaticFieldReceiverRule::DropQualifier => {}
             StaticFieldReceiverRule::DirectFieldWrite
             | StaticFieldReceiverRule::InlinedStaticAccessor => {
-                if self.operand_runs_no_code(receiver) {
-                    return;
-                }
                 let inside_owner = matches!(
                     self.static_owner,
                     Some(crate::private_static_access::StaticOwner::Class(owner))
                         if owner == access_owner
                 );
-                if inside_owner && self.reads_published_singleton_of(receiver, access_owner) {
+                if self.operand_runs_no_code(receiver)
+                    || (inside_owner && self.reads_published_singleton_of(receiver, access_owner))
+                {
+                    // kotlinc pushes and pops the object receiver of a private-setter store, and
+                    // its pop propagation leaves a `nop` where they stood.
+                    if matches!(rule, StaticFieldReceiverRule::DirectFieldWrite) {
+                        code.nop();
+                    }
                     return;
                 }
                 self.emit_value(receiver, code);
@@ -541,12 +545,10 @@ impl Emitter<'_> {
                 if let Some(method) = exported {
                     code.invokestatic(method, 1, slot.words());
                 } else {
-                    if !is_static {
-                        self.record_property_read_realization(
-                            operation.expression,
-                            PropertyReadRealization::Named(name.clone()),
-                        );
-                    }
+                    self.record_property_read_realization(
+                        operation.expression,
+                        PropertyReadRealization::Named(name.clone()),
+                    );
                     let fref = self.cw.fieldref(&owner, &name, &descriptor);
                     if is_static {
                         code.getstatic(fref, slot.words());
@@ -663,7 +665,7 @@ impl Emitter<'_> {
             physical
         };
         let logical = ir_ty_to_jvm(&stored_value_ty(*ty));
-        let value_class = self.is_value_class_ty(ty);
+        let value_class = self.is_value_class_ty(ty) || self.is_value_class_ty(&logical);
         if !value_class && !reference_slot && logical.is_reference() && !logical.is_jvm_scalar() {
             box_prim_free(self.cw, code, semantic_scalar_adapter(*ty, physical));
         } else if !value_class && reference_slot && logical.is_jvm_scalar() {
@@ -913,6 +915,9 @@ impl Emitter<'_> {
             return None;
         };
         let planned = self.run.static_accessor_plan.borrow();
+        if static_storage(self.ir, self.ir.classes.get(*class as usize)?) {
+            return None;
+        }
         static_accessors::cross_class_backing_field_accessor_shape(
             self.ir,
             self.run,
