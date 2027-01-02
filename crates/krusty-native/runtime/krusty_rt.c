@@ -641,47 +641,6 @@ static KRef kt_string_slice(KRef self, kt_int from, kt_int to) {
 
 static kt_int kt_render_char(kt_char unit, char *buffer);
 
-/* Units between two checkpoints of a string's table. A lookup on non-ASCII text walks at most this
-   many units from a checkpoint, however far it is from the start, the end and the last lookup. */
-#define KT_CHECKPOINT_SPAN 128
-
-/* The checkpoint table of `self`, built on first use. Entry `k` is the (unit, byte) pair of the
-   first character starting at or after unit `k * KT_CHECKPOINT_SPAN`, each half an int32 in a heap
-   byte array: one pair per span, so about 6% of the units. The text is immutable and a table is
-   complete before it is published, so two threads that both build one publish equal tables. */
-static KRef kt_string_checkpoints(KRef self, const char *bytes, kt_int byte_length, kt_int units) {
-    KString *string = (KString *)self;
-    KRef built = __atomic_load_n(&string->checkpoints, __ATOMIC_ACQUIRE);
-    if (built != NULL) {
-        return built;
-    }
-    kt_int entries = units / KT_CHECKPOINT_SPAN + 1;
-    KByteArray *table = kt_bytes_new(entries * 8);
-    /* The allocation may collect; the text is read through `bytes`, which `self` keeps alive. */
-    char *out = kt_bytes_of(table);
-    kt_int next = 0;
-    kt_int unit = 0;
-    kt_int at = 0;
-    while (next < entries) {
-        if (at >= byte_length) {
-            unit = units;
-            at = byte_length;
-        }
-        if (unit >= next * KT_CHECKPOINT_SPAN) {
-            int32_t pair[2] = {unit, at};
-            memcpy(out + (size_t)next * 8, pair, 8);
-            next++;
-            continue;
-        }
-        unsigned char lead = (unsigned char)bytes[at];
-        kt_int width = lead < 0x80u ? 1 : lead < 0xE0u ? 2 : lead < 0xF0u ? 3 : 4;
-        unit += width == 4 ? 2 : 1;
-        at += width;
-    }
-    __atomic_store_n(&string->checkpoints, (KRef)table, __ATOMIC_RELEASE);
-    return (KRef)table;
-}
-
 /* The BYTE offset of the character in which UTF-16 unit `index` falls; `index` equal to the length
    answers the end of the text. When `index` is the SECOND unit of a character above U+FFFF — a
    bound between the halves of its surrogate pair — the offset is that character's and `*split` is
@@ -732,18 +691,9 @@ kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split) {
             near_at = byte_length;
         }
         kt_int distance = from_cursor < units - index ? from_cursor : units - index;
-        if (is_string && index <= units && distance > KT_CHECKPOINT_SPAN) {
-            /* Far from every known place: start from the checkpoint at or before `index`. */
-            KRef table = kt_string_checkpoints(self, bytes, byte_length, units);
-            const char *entries = kt_bytes_of((KByteArray *)table);
-            kt_int slot = index / KT_CHECKPOINT_SPAN;
-            int32_t pair[2];
-            memcpy(pair, entries + (size_t)slot * 8, 8);
-            if (pair[0] > index && slot > 0) {
-                memcpy(pair, entries + (size_t)(slot - 1) * 8, 8);
-            }
-            near_unit = pair[0];
-            near_at = pair[1];
+        if (is_string && index <= units) {
+            kt_string_checkpoint_place(self, bytes, byte_length, units, index, distance,
+                                       &near_unit, &near_at);
         }
         unit = near_unit;
         at = near_at;
