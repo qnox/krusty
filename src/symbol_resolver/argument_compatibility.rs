@@ -91,9 +91,13 @@ pub(crate) fn sam_arg_matches(
     // A nullable function value converts to a functional interface that admits `null`, and stays
     // `null` through the conversion; it never converts to a non-null interface.
     let function = argument.function_type().or_else(|| {
-        let nullable = argument.ty();
-        (nullable.is_nullable() && parameter.admits_null() && nullable.non_null().is_fun())
-            .then(|| nullable.non_null())
+        let arity = semantic_sam_signature(source, parameter)?.params.len();
+        let value = argument
+            .implemented_function_type(source, arity)
+            .unwrap_or_else(|| argument.ty());
+        (value.is_fun()
+            || (value.is_nullable() && parameter.admits_null() && value.non_null().is_fun()))
+        .then(|| value.non_null())
     });
     let postponed = argument.is_lambda_literal() && argument.ty() == Ty::Error;
     if function.is_none() && !postponed {
@@ -127,10 +131,22 @@ pub(crate) fn sam_arg_matches(
 /// `Any?`. A parameter not known yet, or a SAM parameter naming an open type parameter that
 /// inference fixes later, does not decide it.
 pub(crate) fn sam_parameters_admit(source: &dyn SymbolSource, sam: &[Ty], function: &[Ty]) -> bool {
+    sam_parameters_admit_where_open(source, sam, function, Ty::mentions_ty_param)
+}
+
+/// [`sam_parameters_admit`] with the caller deciding which SAM parameters are still open: a type
+/// parameter the surrounding declaration fixes is a rigid type, which a written lambda parameter
+/// must take like any other.
+pub(crate) fn sam_parameters_admit_where_open(
+    source: &dyn SymbolSource,
+    sam: &[Ty],
+    function: &[Ty],
+    is_open: impl Fn(Ty) -> bool,
+) -> bool {
     sam.iter().zip(function).all(|(&sam, &parameter)| {
         parameter == Ty::Error
             || parameter.mentions_pending()
-            || sam.mentions_ty_param()
+            || is_open(sam)
             || sam.mentions_pending()
             || resolution_subtype(source, sam, parameter)
     })

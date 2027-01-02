@@ -2,6 +2,7 @@
 
 use crate::ast::{Expr, ExprId, File, IncDecAccess, Stmt};
 use crate::libraries::ClassifierDeclaration;
+use crate::symbol_resolver::qualified_classifiers::written_nested_classifier;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::TypeName;
 
@@ -160,9 +161,9 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
                 }
             }
             ResolvedQualifier::Classifier(owner) => {
-                let namespace = SymbolNamespace::Classifier(owner);
-                let record = source.classifier_symbols(namespace, segment);
-                let Some(classifier) = record.classifier_name else {
+                let selected = written_nested_classifier(source, owner, segment)
+                    .and_then(|record| Some((record.classifier_name?, record)));
+                let Some((classifier, record)) = selected else {
                     return Err(QualifierError::UnresolvedSegment {
                         expression: *segment_expression,
                         name: segment.clone(),

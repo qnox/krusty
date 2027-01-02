@@ -1852,6 +1852,7 @@ fn semantic_property(
         "kotlin/DeprecatedSinceKotlin",
         "hiddenSince",
     );
+    let deprecated_hidden = metadata::declares_hidden_deprecation(&annotation_applications);
     let member = metadata::KotlinMember {
         name: name.clone(),
         receiver: receiver.clone(),
@@ -1886,6 +1887,7 @@ fn semantic_property(
     let has_context_parameters = !context_params.is_empty();
     let property = metadata::KotlinProperty {
         name,
+        deprecated_hidden,
         receiver,
         ty: ret,
         formals,
@@ -2018,7 +2020,7 @@ fn semantic_constructor(
     tables: &SemanticTables<'_>,
     type_parameters: &TypeParameterScope,
 ) -> Result<metadata::KotlinConstructor, PackageFragmentDecodeError> {
-    validate_annotation_fields(
+    let annotation_applications = annotation_applications(
         body,
         &[3, 170],
         tables.strings,
@@ -2054,6 +2056,7 @@ fn semantic_constructor(
         }
     }
     Ok(metadata::KotlinConstructor {
+        deprecated_hidden: metadata::declares_hidden_deprecation(&annotation_applications),
         // Constructor flag bit 4 is `isSecondary`.
         is_primary: flags & (1 << 4) == 0,
         params,

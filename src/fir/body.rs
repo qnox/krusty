@@ -523,6 +523,8 @@ pub struct FirCall {
     pub parameter_types: Box<[ResolvedTy]>,
     pub arguments: Box<[FirCallArgument]>,
     pub substitutions: Box<[FirTypeSubstitution]>,
+    /// The interface-delegation forwarder the call enters, where its class supplies the selected
+    /// member by delegation: by dispatch on the receiver, or outright for a `super` target.
     pub delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
 }
 
@@ -1624,6 +1626,8 @@ pub struct FirIteratorCall {
     /// protocol call is not specialized per site, so a substituted receiver (`Int` for `T?`)
     /// crosses into the declared type here.
     pub receiver_conversion: Option<FirConversion>,
+    /// The result at this loop's own types: `Name` where the declaration returns its `T`.
+    pub result: ResolvedTy,
     /// The not-null check of an enhanced Java result the loop stores (`ArrayList.iterator()`, and
     /// the `next()` of the iterator it returns), named by the protocol call.
     pub result_check: Option<FirPlatformNarrowingId>,
@@ -1706,7 +1710,7 @@ pub struct FirBody {
     declaration_span: Option<crate::diag::Span>,
     /// Target-realized callables declared in this body that have no common FIR body: the accessors
     /// of a local delegated property.
-    bodiless_lifting_sites: Vec<FirLiftingSite>,
+    bodiless_lifting_sites: Vec<(Option<FirExprId>, FirLiftingSite)>,
     /// Target-neutral selected convention plans for local delegated properties declared here.
     local_delegate_plans: Vec<FirLocalDelegatePlan>,
     pub(super) interface_delegate_calls: Vec<super::FirInterfaceDelegateCalls>,

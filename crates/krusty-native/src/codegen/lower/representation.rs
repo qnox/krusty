@@ -47,8 +47,26 @@ pub(super) fn runtime_value_box(
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// Store `value` in the declaration `variable` stands for. Under `-Xkotlinc-native-runtime`, a
+    /// scalar a primitive-typed declaration holds no longer remembers the box it was read out of,
+    /// so storing it into a generic position boxes it again as kotlinc-native does
+    /// (`Quirk::NativeUnboxedScalarIsReboxed`). A generic result handed straight to a generic
+    /// position never reaches a declaration and keeps its box.
+    pub(super) fn bind_declaration(&mut self, variable: Variable, value: Value) {
+        if self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
+        {
+            self.unboxed_from.remove(&value);
+        }
+        self.builder.def_var(variable, value);
+    }
+
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
+        let holding = self.conversion_holding(arg, target);
         let arg = self.smart_cast_operand(arg, target).unwrap_or(arg);
         let arg = self.scalar_operand(arg, target);
         let Some(value) = self.expression(arg)? else {
@@ -63,14 +81,19 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(Some(value));
         }
+        let value = self.checked_library_result(arg, value, target)?;
         let source = self.physical_type(arg);
-        let Some(boxed) = self.held_box_type(arg, source, target) else {
-            return self.convert(value, source, target);
+        let converted = match self.held_box_type(arg, source, target) {
+            None => self.convert(value, source, target)?,
+            Some(boxed) => match self.convert(value, source, boxed)? {
+                Some(unboxed) if !self.terminated => self.convert(unboxed, Some(boxed), target)?,
+                unboxed => unboxed,
+            },
         };
-        match self.convert(value, source, boxed)? {
-            Some(unboxed) if !self.terminated => self.convert(unboxed, Some(boxed), target),
-            unboxed => Ok(unboxed),
+        if let Some(answered) = converted {
+            self.note_conversion(value, answered, holding);
         }
+        Ok(converted)
     }
 
     /// The primitive or unsigned type whose box `arg`'s reference is, where `target` reads it at
@@ -115,7 +138,7 @@ impl BodyLowering<'_, '_, '_> {
     /// primitive again would answer a new box with another identity, which `===` can tell apart
     /// outside the range the runtime caches. A coercion that converts a declaration's erased
     /// result to its use-site type keeps its own conversion semantics.
-    fn smart_cast_operand(&self, arg: u32, target: Ty) -> Option<u32> {
+    pub(super) fn smart_cast_operand(&self, arg: u32, target: Ty) -> Option<u32> {
         if self.carrier(target) != Carrier::Ref {
             return None;
         }
@@ -179,11 +202,20 @@ impl BodyLowering<'_, '_, '_> {
         .is_some()
     }
 
+    /// Learn what the slots of the body rooted at `root` hold, before any read of one is lowered.
+    pub(super) fn record_root_slots(&mut self, root: u32) {
+        self.declared_value_types
+            .extend(self.file.ir.declared_value_slot_types(root));
+        self.erased_value_types
+            .extend(self.file.ir.erased_inline_value_slot_types(root));
+        self.record_guarded_inline_primitive_slots(root);
+    }
+
     /// Inventory scalar inline call-operand bindings initialized directly or transitively from a
     /// guarded reference smart cast so Native keeps the guarded box under
     /// `Quirk::NativeSmartCastReusesGuardedPrimitiveBox` before any downstream consumer queries
     /// `physical_type`.
-    pub(super) fn record_guarded_inline_primitive_slots(&mut self, root: u32) {
+    fn record_guarded_inline_primitive_slots(&mut self, root: u32) {
         if !self
             .file
             .ir
@@ -473,6 +505,27 @@ impl BodyLowering<'_, '_, '_> {
         source: Option<Ty>,
         target: Ty,
     ) -> Result<Option<Value>, Unsupported> {
+        self.convert_reading(value, source, target, BoxRead::Tested)
+    }
+
+    /// [`Self::convert`] of a reference some earlier cast already checked against `target`: a box
+    /// of a value class is read without asking its class again.
+    pub(super) fn convert_checked_reference(
+        &mut self,
+        value: Value,
+        source: Option<Ty>,
+        target: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        self.convert_reading(value, source, target, BoxRead::Trusted)
+    }
+
+    fn convert_reading(
+        &mut self,
+        value: Value,
+        source: Option<Ty>,
+        target: Ty,
+        read: BoxRead,
+    ) -> Result<Option<Value>, Unsupported> {
         let values = self.file.values;
         let unboxed_source = source.and_then(|source| values.unboxed(source));
         let unboxed_target = values.unboxed(target);
@@ -497,7 +550,16 @@ impl BodyLowering<'_, '_, '_> {
                 let boxed = self.box_nullable(value, from, source)?;
                 self.convert_carriers(boxed, Some(any()), values.project(target))
             }
-            (None, Some(to)) => self.unbox_nullable(value, to, target),
+            (None, Some(to)) => {
+                // The literal `null` is no box to ask: it has no class, and what reads it never
+                // runs.
+                let read = if source == Some(Ty::Null) {
+                    BoxRead::Trusted
+                } else {
+                    read
+                };
+                self.unbox_nullable(value, to, target, read)
+            }
             (None, None) => self.convert_carriers(
                 value,
                 source.map(|source| values.project(source)),
@@ -533,6 +595,31 @@ impl BodyLowering<'_, '_, '_> {
         Ok(self.builder.block_params(merge)[0])
     }
 
+    /// The box `object` is of value class `class`: a reference of any other class, or `null`, is
+    /// not one, and reading the value out of it would read another object's memory. A reference a
+    /// cast already checked is passed as it is.
+    fn box_of_class(
+        &mut self,
+        object: Value,
+        class: TypeName,
+        read: BoxRead,
+    ) -> Result<Value, Unsupported> {
+        if read == BoxRead::Trusted {
+            return Ok(object);
+        }
+        let Some(descriptor) = self.file.type_descriptor(Ty::obj_name(class))? else {
+            return Ok(object);
+        };
+        let descriptor = self.data_address(descriptor);
+        let checked = self.runtime_call(
+            "kt_cast_non_null",
+            &[any(), any()],
+            any(),
+            &[object, descriptor],
+        )?;
+        Ok(checked.unwrap_or(object))
+    }
+
     /// The value in a box of value class `class`, where `target` carries it unboxed. A `null`
     /// reaching a `V?` carried as the value is that value's own `null`.
     fn unbox_nullable(
@@ -540,8 +627,10 @@ impl BodyLowering<'_, '_, '_> {
         object: Value,
         class: TypeName,
         target: Ty,
+        read: BoxRead,
     ) -> Result<Option<Value>, Unsupported> {
         if !target.is_nullable() {
+            let object = self.box_of_class(object, class, read)?;
             return self.unbox_value(object, class).map(Some);
         }
         let is_null = self.is_null(object);
@@ -553,6 +642,7 @@ impl BodyLowering<'_, '_, '_> {
             .brif(is_null, merge, &[BlockArg::Value(object)], present, &[]);
         self.continue_in(present);
         self.builder.seal_block(present);
+        let object = self.box_of_class(object, class, read)?;
         let value = self.unbox_value(object, class)?;
         self.builder.ins().jump(merge, &[BlockArg::Value(value)]);
         self.continue_in(merge);
@@ -693,12 +783,12 @@ impl BodyLowering<'_, '_, '_> {
                 // Kotlin promises no identity for a box, so the box a scalar was read out of is
                 // handed back rather than a second one allocated. `-Xjvm-platform-behavior` asks
                 // for the JVM's answers (`Quirk::NativeSmartCastReusesGuardedPrimitiveBox`) and
-                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again
-                // (`Quirk::NativeUnboxedScalarIsReboxed`).
+                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again a scalar a
+                // primitive-typed declaration held (`Quirk::NativeUnboxedScalarIsReboxed`, see
+                // `bind_declaration`).
                 let reference = self.file.ir.reference;
                 if reference
                     .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
-                    && !reference.has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
                 {
                     if let Some(&(boxed, unboxed_ty)) = self.unboxed_from.get(&value) {
                         if unboxed_ty == ty {
@@ -964,4 +1054,13 @@ fun main() { loopGuarded(null) }
             "loop condition on guarded inline Boolean must unbox before brif"
         );
     }
+}
+
+/// Whether a reference read as a box of a value class has been asked its class already.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoxRead {
+    /// Nothing asked: the read tests the box.
+    Tested,
+    /// A cast checked it: the read takes the payload.
+    Trusted,
 }

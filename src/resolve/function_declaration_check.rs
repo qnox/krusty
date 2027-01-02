@@ -40,6 +40,12 @@ impl Checker<'_> {
         let stable_declaration = stable_declaration.or_else(|| {
             source_member.and_then(|source| self.active_source_member_declaration(source))
         });
+        let private_inline = self.enter_private_inline_body(
+            stable_declaration,
+            private_inline_exposure::InlinedBody::Function,
+            f.is_inline() && f.visibility == Visibility::Private,
+            f.span,
+        );
         let selected_default_container =
             self.selected_signature_default_container(stable_declaration);
         let demanded_local_method = self.signature_defaults_only
@@ -61,7 +67,7 @@ impl Checker<'_> {
                 });
         let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
-            .enter_function(self.expectation_frames.len(), f);
+            .enter_function(self.conditional_flow.expectation_frames.len(), f);
         self.check_infix_declaration(f, true);
         self.reset_body_mutations(
             (!self.signature_defaults_only
@@ -136,6 +142,7 @@ impl Checker<'_> {
             f,
             AnnotationHostKind::MemberFunction,
         );
+        self.note_published_inline_body(&inline_frame, f.span);
         if finalized_local_header {
             if let Some(declaration) = stable_declaration {
                 if !self.record_finalized_type_parameter_bounds(
@@ -449,7 +456,6 @@ impl Checker<'_> {
                         capture.source,
                         AnonymousObjectCaptureSource::LexicalValue
                             | AnonymousObjectCaptureSource::ClassStorage(_)
-                            | AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. }
                     ) && capture.storage_ty.is_none()
                     {
                         let Some(owner) = body_class_declaration
@@ -618,6 +624,7 @@ impl Checker<'_> {
         }
         self.this_extension_receiver = dispatch_extension_receiver;
         self.leave_inline_body(inline_frame);
+        self.leave_private_inline_body(private_inline);
         self.lambda_returns.leave_function(enclosing_return_frame);
         self.suspension_points.leave_function();
         self.restore_type_parameter_owners(owned_type_parameters);
@@ -633,11 +640,17 @@ impl Checker<'_> {
         let inline_frame = self.enter_inline_function(scope, f);
         let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
-            .enter_function(self.expectation_frames.len(), f);
+            .enter_function(self.conditional_flow.expectation_frames.len(), f);
         let stable_declaration = source_decl.and_then(|source| {
             self.active_declarations
                 .and_then(|active| active.file_declaration(self.file, source))
         });
+        let private_inline = self.enter_private_inline_body(
+            stable_declaration,
+            private_inline_exposure::InlinedBody::Function,
+            f.is_inline() && f.visibility == Visibility::Private,
+            f.span,
+        );
         let deferred_local_header = self.has_deferred_local_header(stable_declaration);
         let finalized_local_header =
             stable_declaration
@@ -652,6 +665,7 @@ impl Checker<'_> {
             f,
             AnnotationHostKind::TopLevelFunction,
         );
+        self.note_published_inline_body(&inline_frame, f.span);
         self.check_infix_declaration(f, false);
         let owned_type_parameters = self.publish_function_type_parameter_owner(scope, f);
         if finalized_local_header || deferred_local_header {
@@ -1138,6 +1152,7 @@ impl Checker<'_> {
         self.this_extension_receiver = prev_extension_receiver;
         self.allow_lambda_mutation = prev_allow;
         self.leave_inline_body(inline_frame);
+        self.leave_private_inline_body(private_inline);
         self.leave_block_body(block);
         self.lambda_returns.leave_function(enclosing_return_frame);
         self.suspension_points.leave_function();
