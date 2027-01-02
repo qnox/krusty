@@ -1814,6 +1814,9 @@ pub struct File {
     /// Exact parser identities of `::class` expressions. A backticked callable named `class` is a
     /// different syntax form and is intentionally absent.
     pub class_literal_references: crate::fx_hash::HashSet<u32>,
+    /// `ExprId`s of `Expr::Name` expressions written with backticks (such as `` `this` ``).
+    /// Backticked identifiers are ordinary names and never the `this`/`super` keywords.
+    pub escaped_name_exprs: crate::fx_hash::HashSet<u32>,
     /// Dot spans for member expressions with trivia between `.` and the member name.
     pub non_adjacent_member_dot_spans: Vec<(u32, Span)>,
     /// `ExprId`s of `Expr::Call`s whose LAST argument is a SYNTACTIC trailing lambda (`f(a) { … }` /
@@ -2144,6 +2147,7 @@ impl File {
         self.anon_fun_receivers = Default::default();
         self.suspend_lambdas = Default::default();
         self.unescaped_underscore_names.clear();
+        self.escaped_name_exprs = Default::default();
         self.lambda_labels = Default::default();
         self.lambda_call_labels = Default::default();
         self.destructuring = Default::default();
@@ -2152,6 +2156,10 @@ impl File {
         self.anon_fun_ret = Default::default();
         self.file_annotations = Default::default();
         self.spread_arg_stars = Default::default();
+    }
+
+    pub fn is_escaped_name_expr(&self, id: ExprId) -> bool {
+        self.escaped_name_exprs.contains(&id.0)
     }
 
     pub fn expr_span(&self, id: ExprId) -> Option<Span> {

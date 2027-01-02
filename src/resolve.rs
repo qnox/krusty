@@ -34866,7 +34866,7 @@ impl<'a> Checker<'a> {
                     c.expr_inner_safe_call(scope, e, expected, receiver, name, args)
                 });
             }
-            Expr::Name(n) if n == "this" => {
+            Expr::Name(n) if n == "this" && !self.file.is_escaped_name_expr(e) => {
                 self.mark_current_extension_receiver_used(e);
                 let (declared_ty, selected_receiver) =
                     receiver_tower::unqualified_this(self, scope, e);
@@ -34895,7 +34895,7 @@ impl<'a> Checker<'a> {
             // enclosing local function's receiver at depth zero. Checked FIR uses this selection to
             // turn the value into a callable-frame capture instead of treating it as the lambda's
             // nonexistent bare `this`.
-            Expr::Name(n) if n.starts_with("this@") => {
+            Expr::Name(n) if n.starts_with("this@") && !self.file.is_escaped_name_expr(e) => {
                 let label = &n["this@".len()..];
                 match self.this_labels.iter().rposition(|(l, _, _, _)| l == label) {
                     Some(idx) => {
