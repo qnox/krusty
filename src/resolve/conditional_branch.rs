@@ -1055,6 +1055,15 @@ impl Checker<'_> {
             .is_some_and(ExpectationFrame::is_lower_bound)
     }
 
+    /// Whether the expectation was inherited from an expression-bodied declaration with no written
+    /// return type, which guides inference without imposing a declared lambda contract.
+    pub(super) fn checking_inferred_body_expectation(&self) -> bool {
+        self.conditional_flow
+            .expectation_frames
+            .last()
+            .is_some_and(ExpectationFrame::is_inferred_body)
+    }
+
     /// What the propagated expectation of the expression about to be checked inherits from the
     /// expression being checked: a block forwards a declared one to its result expression, and a
     /// branching form forwards a lower bound to its branches, each as open as the whole.
@@ -1062,17 +1071,19 @@ impl Checker<'_> {
         let Some(frame) = self.conditional_flow.expectation_frames.last() else {
             return;
         };
-        let lower_bound = frame.is_lower_bound()
-            && matches!(
-                self.file.expr(frame.expression),
-                Expr::If { .. }
-                    | Expr::When { .. }
-                    | Expr::Try { .. }
-                    | Expr::Block { .. }
-                    | Expr::Elvis { .. }
-            );
+        let propagates_branch = matches!(
+            self.file.expr(frame.expression),
+            Expr::If { .. }
+                | Expr::When { .. }
+                | Expr::Try { .. }
+                | Expr::Block { .. }
+                | Expr::Elvis { .. }
+        );
+        let lower_bound = frame.is_lower_bound() && propagates_branch;
+        let inferred_body = frame.is_inferred_body() && propagates_branch;
         self.expected_provenance.declared |= self.block_forwards_declared_expectation();
         self.expected_provenance.lower_bound |= lower_bound;
+        self.expected_provenance.inferred_body |= inferred_body;
     }
 
     /// Recheck a branch whose selected generic call has an unbound result formal, using a sibling's
@@ -1176,6 +1187,7 @@ pub(super) struct ExpectationFrame {
     expression: ExprId,
     declared: bool,
     lower_bound: bool,
+    inferred_body: bool,
 }
 
 /// Where a propagated expectation comes from. A declared one is a declaration's, an assignment
@@ -1185,6 +1197,7 @@ pub(super) struct ExpectationFrame {
 pub(super) struct ExpectationProvenance {
     pub(super) declared: bool,
     pub(super) lower_bound: bool,
+    pub(super) inferred_body: bool,
 }
 
 impl ExpectationProvenance {
@@ -1211,11 +1224,16 @@ impl ExpectationFrame {
         self.lower_bound
     }
 
+    pub(super) fn is_inferred_body(&self) -> bool {
+        self.inferred_body
+    }
+
     pub(super) fn new(expression: ExprId, provenance: ExpectationProvenance) -> Self {
         Self {
             expression,
             declared: provenance.declared,
             lower_bound: provenance.lower_bound,
+            inferred_body: provenance.inferred_body,
         }
     }
 }

@@ -1576,6 +1576,11 @@ impl Checker<'_> {
         signature: &'static crate::types::FnSig,
         label: Option<&str>,
     ) -> Ty {
+        if self.checking_inferred_body_expectation() {
+            return self.check_lambda_with_open_function_type_labeled(
+                scope, lambda, signature, false, label,
+            );
+        }
         if !self.checking_under_lower_bound()
             && self.lambda_returns.bounded_literals.contains(&lambda)
             && Checker::type_is_lexically_fixed(scope, signature.ret)

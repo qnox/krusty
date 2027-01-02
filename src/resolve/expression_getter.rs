@@ -29,6 +29,7 @@ impl<'a> Checker<'a> {
                 declaration,
                 result,
             );
+            self.expected_provenance.inferred_body = true;
             self.expr_expected(scope, body, expected)
         };
         self.expect_assignable(result, actual, self.span(body), "getter body");

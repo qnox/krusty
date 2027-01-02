@@ -18,14 +18,20 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         function: &FunDecl,
-        _declaration: Option<crate::fir::DeclarationId>,
+        declaration: Option<crate::fir::DeclarationId>,
     ) {
         match &function.body {
             FunBody::Expr(expression) => {
                 let checked = if function.ret.is_some() {
                     self.expr_declared(scope, *expression, self.ret_ty)
                 } else {
-                    self.expr(scope, *expression)
+                    let expected = super::expected_expression::declaration_body_type(
+                        self.resolved_index,
+                        declaration,
+                        self.ret_ty,
+                    );
+                    self.expected_provenance.inferred_body = true;
+                    self.expr_expected(scope, *expression, expected)
                 };
                 if self.selects_contract_intrinsic(*expression) {
                     self.check_contract_expression_body(*expression);
