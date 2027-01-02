@@ -92,6 +92,7 @@ use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
 mod value_classes;
+mod value_facts;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::MemFlagsData;
@@ -978,6 +979,7 @@ impl<'a> FileLowering<'a> {
         let carried = self.carrier(result);
         let frontend_config = self.module.target_config();
         let propagates;
+        let value_facts;
         let checks;
         let mut context = self.module.make_context();
         context.func.signature = signature;
@@ -1005,6 +1007,7 @@ impl<'a> FileLowering<'a> {
                     handlers: Vec::new(),
                     propagate: None,
                     check_failures: check_failures::CheckFailures::default(),
+                    value_facts: value_facts::ValueFacts::default(),
                     checks: dominated_checks::Checks::default(),
                     finallys: Vec::new(),
                     dead: Vec::new(),
@@ -1041,12 +1044,14 @@ impl<'a> FileLowering<'a> {
                 // Last, because the two above may still be emitting into a dead block — the final
                 // `trap` just above is emitted into one whenever the body ended terminated.
                 body.seal_dead_blocks();
+                value_facts = std::mem::take(&mut body.value_facts);
                 checks = std::mem::take(&mut body.checks);
             }
             builder.seal_all_blocks();
             builder.finalize(frontend_config);
         }
         checks.drop_dominated(&mut context.func);
+        value_facts.settle(&mut context.func);
         // The emitted function, for when a compiled program answers wrongly and the IR that made it
         // reads correctly — the difference is then in this, and nothing else shows it.
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
@@ -1220,6 +1225,8 @@ struct BodyLowering<'a, 'b, 'c> {
     propagate: Option<Block>,
     /// The blocks this frame's failed checks raise their exceptions in.
     check_failures: check_failures::CheckFailures,
+    /// What this frame notes about its values, settled once the whole function is emitted.
+    value_facts: value_facts::ValueFacts,
     /// The checks this frame has emitted, for the pass that drops the dominated ones.
     checks: dominated_checks::Checks,
     /// The `finally` blocks the current position sits inside, innermost last. Every way out of a
