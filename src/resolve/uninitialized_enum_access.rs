@@ -420,14 +420,21 @@ impl Walk<'_, '_> {
         else {
             return;
         };
-        let (ImplicitPropertyWriteTarget::Member { receiver, .. }
-        | ImplicitPropertyWriteTarget::Extension { receiver, .. }) = target.as_ref();
-        if self.reads_companion_here()
-            && receiver
+        // A member extension writes through two implicit receivers, and either may be the companion.
+        let (receiver, dispatch) = match target.as_ref() {
+            ImplicitPropertyWriteTarget::Member { receiver, .. }
+            | ImplicitPropertyWriteTarget::Extension { receiver, .. } => (receiver, None),
+            ImplicitPropertyWriteTarget::MemberExtension { receiver, property } => {
+                (receiver, Some(&property.dispatch_receiver))
+            }
+        };
+        let reads_companion = std::iter::once(receiver).chain(dispatch).any(|receiver| {
+            receiver
                 .singleton
                 .as_ref()
                 .is_some_and(|singleton| Some(singleton.classifier) == self.companion)
-        {
+        });
+        if self.reads_companion_here() && reads_companion {
             self.record(
                 self.checker.file.stmt_spans[statement.0 as usize],
                 Access::Companion,

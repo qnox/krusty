@@ -171,9 +171,13 @@ impl Checker<'_> {
 
     /// The classifier kotlinc names as the owner of `declaring`'s member seen from `class`: the
     /// nearest class on an inheritance path whose direct supertype on that path carries type
-    /// arguments, else `declaring` itself.
-    fn substituted_member_owner(&self, class: (DeclId, TypeName), declaring: TypeName) -> String {
-        let (declaration, internal) = class;
+    /// arguments, else `declaring` itself. The flag tells which of the two it is.
+    pub(super) fn member_owner_classifier(
+        &self,
+        class: (DeclId, TypeName),
+        declaring: TypeName,
+    ) -> (TypeName, bool) {
+        let (_, internal) = class;
         let mut queue = std::collections::VecDeque::from([(Ty::obj_name(internal), None)]);
         let mut seen = crate::fx_hash::HashSet::default();
         while let Some((current, substituting)) = queue.pop_front() {
@@ -182,13 +186,8 @@ impl Checker<'_> {
             };
             if current_name == declaring {
                 return match substituting {
-                    Some(owner) if owner == internal => self.declared_classifier_label(
-                        declaration,
-                        internal,
-                        self.file.is_anonymous_object_class(declaration),
-                    ),
-                    Some(owner) => super::access_control::owner_display(owner),
-                    None => super::access_control::owner_display(declaring),
+                    Some(owner) => (owner, true),
+                    None => (declaring, false),
                 };
             }
             if !seen.insert(current_name) {
@@ -204,7 +203,20 @@ impl Checker<'_> {
                 queue.push_back((supertype.non_null(), next));
             }
         }
-        super::access_control::owner_display(declaring)
+        (declaring, false)
+    }
+
+    /// [`Self::member_owner_classifier`] as the qualified name a message prints.
+    fn substituted_member_owner(&self, class: (DeclId, TypeName), declaring: TypeName) -> String {
+        let (declaration, internal) = class;
+        match self.member_owner_classifier(class, declaring) {
+            (owner, true) if owner == internal => self.declared_classifier_label(
+                declaration,
+                internal,
+                self.file.is_anonymous_object_class(declaration),
+            ),
+            (owner, _) => super::access_control::owner_display(owner),
+        }
     }
 
     /// Whether a source member is an `override`: by its modifier, or by the status a compiler
@@ -231,7 +243,7 @@ impl Checker<'_> {
     pub(super) fn check_resolved_function_override(
         &mut self,
         scope: &CheckerScope<'_>,
-        (class, owner): (&ClassDecl, TypeName),
+        (declaration, class, owner): (DeclId, &ClassDecl, TypeName),
         function: &FunDecl,
         implementation: Option<&FunctionInfo>,
         mut overrides_super: bool,
@@ -263,11 +275,68 @@ impl Checker<'_> {
                 });
         }
         if !overrides_super {
+            let depth = self.push_declaration_policies(
+                scope,
+                &function.annotations,
+                &function.annotation_args,
+            );
             self.report_unmatched_function_override(class, function, final_owner, &declarations);
+            self.active_lexical_policies.truncate(depth);
         }
         if overrides_super || final_owner.is_some() {
             self.check_override_default_values(scope, function);
         }
+        if let Some(implementation) = implementation {
+            self.check_function_override_visibility(
+                scope,
+                (declaration, owner),
+                function,
+                implementation,
+                candidates,
+            );
+        }
+    }
+
+    /// A body-local super member with an inferred result intentionally has no Pass-1 signature. Its
+    /// stable header and active Pass-2 declaration still provide the non-extension override shape.
+    pub(super) fn has_body_local_super_function_override(
+        &self,
+        function: &FunDecl,
+        direct_supertypes: &[crate::types::Ty],
+    ) -> bool {
+        let Some(index) = self.resolved_index else {
+            return false;
+        };
+        let Some(active) = self.active_declarations else {
+            return false;
+        };
+        direct_supertypes.iter().any(|supertype| {
+            let Some(owner_name) = supertype.non_null().kotlin_class_internal() else {
+                return false;
+            };
+            let Some(owner) = index.classifier_declaration(owner_name) else {
+                return false;
+            };
+            index
+                .declarations_named(&function.name)
+                .iter()
+                .any(|declaration| {
+                    let Some(header) = index.declaration_header(*declaration) else {
+                        return false;
+                    };
+                    header.owner == Some(owner)
+                        && header.kind == crate::fir::DeclarationKind::Function
+                        && header.visibility != Visibility::Private
+                        && !header.flags.has(crate::fir::DeclarationFlags::FINAL)
+                        && index.signature(*declaration).is_none()
+                        && active
+                            .function(self.file, *declaration)
+                            .is_some_and(|candidate| {
+                                candidate.receiver.is_none()
+                                    && candidate.params.len() == function.params.len()
+                            })
+                })
+        })
     }
 
     /// The owner of a final declaration `implementation` would replace: an override of it is
@@ -302,7 +371,12 @@ impl Checker<'_> {
         final_owner: Option<TypeName>,
         declarations: &[&FunctionInfo],
     ) {
-        if final_owner.is_none() && self.declared_supertype_unresolved(class) {
+        // kotlinc honours a suppression of this error: the member compiles as an ordinary one,
+        // which still overrides on the JVM when the erased signatures agree.
+        if final_owner.is_none()
+            && (self.declared_supertype_unresolved(class)
+                || self.suppresses_diagnostic(crate::diag::names::NOTHING_TO_OVERRIDE.as_str()))
+        {
             return;
         }
         let (name, message) = if let Some(owner) = final_owner {

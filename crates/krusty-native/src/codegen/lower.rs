@@ -36,10 +36,12 @@ pub use unsupported::Unsupported;
 mod construct_names;
 mod dispatch;
 mod dominated_checks;
+mod enclosing_function;
 mod entry;
 mod enums;
 mod equality;
 mod exceptions;
+use enclosing_function::enclosing_function_name;
 mod expression_types;
 mod extended_classes;
 mod frame_objects;
@@ -79,7 +81,6 @@ mod reified_templates;
 mod representation;
 mod safepoints;
 mod scalar_handover;
-pub(super) use scalar_handover::type_inline_locals;
 mod scope;
 mod static_c_function;
 mod statics;
@@ -91,6 +92,7 @@ use type_checks::CastFacts;
 mod type_of;
 mod unsigned;
 mod value_classes;
+mod value_facts;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::MemFlagsData;
@@ -232,6 +234,9 @@ pub struct FileInput<'a> {
     /// The exported entry answering each object instance and enum constant another file
     /// realizes.
     pub dependency_instances: &'a HashMap<krusty::backend::instance_links::InstanceEntry, String>,
+    /// The symbol each object of this file publishes its instance slot under, where another file
+    /// reads the slot itself before it asks the object's entry.
+    pub singleton_slot_exports: &'a HashMap<TypeName, String>,
     /// The interface member numbers beyond the module's own, shared by every file in the source
     /// module: installed interfaces' members and the dependency members its files call.
     pub dependency_interface_numbers: &'a mut ModuleInterfaceNumbers,
@@ -266,6 +271,9 @@ pub struct FileInput<'a> {
     >,
     /// The classes of this file another file of the module extends.
     pub extended: krusty::fx_hash::HashSet<krusty::ir::ClassId>,
+    /// The C functions a call of which keeps the mutator lock (see
+    /// [`super::CraneliftBackend::with_non_blocking_c_functions`]).
+    pub non_blocking_c_functions: &'a krusty::fx_hash::HashSet<String>,
 }
 
 pub(in crate::codegen) use module_abi::planned_class_slots;
@@ -297,6 +305,7 @@ pub fn lower_file(
         dependency_symbols,
         dependency_default_entries,
         dependency_instances,
+        singleton_slot_exports,
         dependency_interface_numbers,
         unimplementable_interface_members,
         program_declarations,
@@ -307,6 +316,7 @@ pub fn lower_file(
         class_model,
         class_slots,
         extended,
+        non_blocking_c_functions,
     } = input;
     if unit_kind == krusty::backend::CheckedIrUnitKind::Source {
         program_declarations.absorb(ir, classifiers, |owner| laid_out.get(owner).is_some());
@@ -361,10 +371,12 @@ pub fn lower_file(
         classifiers,
         callables,
         inert_singleton_bindings,
+        coerced_results: type_checks::coerced_results(ir),
         values: value_classes,
         slot_plan,
         module_facts,
         laid_out,
+        non_blocking_c_functions,
         extended,
         class_slots,
         exported,
@@ -425,6 +437,7 @@ pub fn lower_file(
         dependency_interface_numbers,
         unimplementable_interface_members,
         dependency_instances,
+        singleton_slot_exports,
     };
     // Before anything reads a shape: the walking members a class answers for decide both which
     // receivers have a runtime-walkable representation and which shapes still decline; both are read while
@@ -542,6 +555,8 @@ struct FileLowering<'a> {
     callables: &'a krusty::backend::CheckedBackendCallables,
     /// Staged bound singleton accesses proven inert by the exact checked call and export effect.
     inert_singleton_bindings: krusty::fx_hash::HashSet<krusty::ir::ExprId>,
+    /// See [`type_checks::coerced_results`].
+    coerced_results: krusty::fx_hash::HashSet<krusty::ir::ExprId>,
     /// Which classifiers are value classes, and which occurrences travel unboxed.
     values: &'a krusty::backend::value_classes::ValueClassInventory,
     /// The module's dispatch numbering, which a call through a class of another file reads.
@@ -550,6 +565,8 @@ struct FileLowering<'a> {
     module_facts: &'a krusty::backend::BackendModuleFacts,
     /// The classes earlier files of the source module laid out.
     laid_out: &'a LaidOutClasses,
+    /// The C functions a call of which keeps the mutator lock.
+    non_blocking_c_functions: &'a krusty::fx_hash::HashSet<String>,
     class_descriptors: Vec<(krusty::backend::KlibClassIdentity, String)>,
     value_boxes: Vec<(krusty::backend::KlibClassIdentity, ValueBoxEntries)>,
     /// The classes of this file another file of the module extends.
@@ -694,6 +711,8 @@ struct FileLowering<'a> {
     /// The exported entry answering each object instance and enum constant another file
     /// realizes.
     dependency_instances: &'a HashMap<krusty::backend::instance_links::InstanceEntry, String>,
+    /// See [`FileInput::singleton_slot_exports`].
+    singleton_slot_exports: &'a HashMap<TypeName, String>,
 }
 
 impl<'a> FileLowering<'a> {
@@ -967,6 +986,7 @@ impl<'a> FileLowering<'a> {
         let carried = self.carrier(result);
         let frontend_config = self.module.target_config();
         let propagates;
+        let value_facts;
         let checks;
         let mut context = self.module.make_context();
         context.func.signature = signature;
@@ -994,6 +1014,7 @@ impl<'a> FileLowering<'a> {
                     handlers: Vec::new(),
                     propagate: None,
                     check_failures: check_failures::CheckFailures::default(),
+                    value_facts: value_facts::ValueFacts::default(),
                     checks: dominated_checks::Checks::default(),
                     finallys: Vec::new(),
                     dead: Vec::new(),
@@ -1030,12 +1051,14 @@ impl<'a> FileLowering<'a> {
                 // Last, because the two above may still be emitting into a dead block — the final
                 // `trap` just above is emitted into one whenever the body ended terminated.
                 body.seal_dead_blocks();
+                value_facts = std::mem::take(&mut body.value_facts);
                 checks = std::mem::take(&mut body.checks);
             }
             builder.seal_all_blocks();
             builder.finalize(frontend_config);
         }
         checks.drop_dominated(&mut context.func);
+        value_facts.settle(&mut context.func);
         // The emitted function, for when a compiled program answers wrongly and the IR that made it
         // reads correctly — the difference is then in this, and nothing else shows it.
         krusty::trace_compiler!("native", "{name}\n{}", context.func.display());
@@ -1209,6 +1232,8 @@ struct BodyLowering<'a, 'b, 'c> {
     propagate: Option<Block>,
     /// The blocks this frame's failed checks raise their exceptions in.
     check_failures: check_failures::CheckFailures,
+    /// What this frame notes about its values, settled once the whole function is emitted.
+    value_facts: value_facts::ValueFacts,
     /// The checks this frame has emitted, for the pass that drops the dominated ones.
     checks: dominated_checks::Checks,
     /// The `finally` blocks the current position sits inside, innermost last. Every way out of a
@@ -1259,6 +1284,11 @@ pub(super) struct PendingFinally {
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
+    /// The function this body is being lowered for; see [`enclosing_function_name`].
+    fn lowered_function(&self) -> String {
+        enclosing_function_name(self.file.ir, &self.scope)
+    }
+
     /// How a semantic type is carried in this file; see [`FileLowering::carrier`].
     fn carrier(&self, ty: Ty) -> Carrier {
         self.file.carrier(ty)
@@ -1415,14 +1445,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     fn statement(&mut self, id: u32) -> Result<(), Unsupported> {
         if self.lowering_depth == 0 {
-            self.declared_value_types
-                .extend(self.file.ir.declared_value_slot_types(id));
-            self.erased_value_types
-                .extend(self.file.ir.erased_inline_value_slot_types(id));
-            self.record_guarded_inline_primitive_slots(id);
+            self.record_root_slots(id);
         }
         self.lowering_depth += 1;
-        let result = self.statement_effect(id);
+        let result = self.statement_effect(self.discarded_producer(id));
         self.lowering_depth -= 1;
         result.map_err(|declined| declined.at(self.file.ir.node_origin(id)))
     }
@@ -1601,7 +1627,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return Ok(());
                 }
                 let Some(&(variable, ty)) = self.values.get(&var) else {
-                    return Err("an assignment to an undeclared local".into());
+                    return Err(format!(
+                        "an assignment to the undeclared local {var} in {}",
+                        self.lowered_function()
+                    )
+                    .into());
                 };
                 let value = self.coerce(value, ty)?;
                 if self.terminated {
@@ -1919,11 +1949,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// thought of one at a time.
     fn expression(&mut self, id: u32) -> Result<Option<Value>, Unsupported> {
         if self.lowering_depth == 0 {
-            self.declared_value_types
-                .extend(self.file.ir.declared_value_slot_types(id));
-            self.erased_value_types
-                .extend(self.file.ir.erased_inline_value_slot_types(id));
-            self.record_guarded_inline_primitive_slots(id);
+            self.record_root_slots(id);
         }
         self.lowering_depth += 1;
         let result = self.expression_value(id);
@@ -2012,7 +2038,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return Ok(None);
                 }
                 let Some(&(variable, _)) = self.values.get(&slot) else {
-                    return Err("a read of an undeclared local".into());
+                    return Err(format!(
+                        "a read of the undeclared local {slot} in {}",
+                        self.lowered_function()
+                    )
+                    .into());
                 };
                 Ok(Some(self.builder.use_var(variable)))
             }

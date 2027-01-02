@@ -375,6 +375,8 @@ pub struct ClassSig {
     /// Member extension functions keyed by source name.
     pub member_ext_funs: HashMap<String, Vec<MemberExtFunSig>>,
     pub has_primary_ctor: bool,
+    pub primary_constructor_implicit: bool,
+    pub primary_constructor_visibility: Visibility,
     pub primary_constructor_declaration: Option<crate::fir::DeclarationId>,
     /// Resolved annotations on the primary constructor declaration. These are signature/header
     /// facts and are projected into the stable module index before Pass 2.
@@ -455,6 +457,8 @@ pub struct ClassSig {
     pub secondary_constructor_declarations: Vec<Option<crate::fir::DeclarationId>>,
     /// Resolved annotations parallel to [`Self::secondary_constructor_declarations`].
     pub secondary_constructor_annotations: Vec<Vec<TypeName>>,
+    /// Declared visibilities parallel to [`Self::secondary_constructor_declarations`].
+    pub secondary_constructor_visibilities: Vec<Visibility>,
     /// This class's own type parameters, in declaration order (`class Box<T, U>` → `["T", "U"]`).
     /// Lets a member read substitute the receiver's type arguments for a property whose declared
     /// type is one of these parameters.
@@ -575,6 +579,8 @@ impl ClassSig {
             member_ext_props: HashMap::default(),
             member_ext_funs,
             has_primary_ctor: false,
+            primary_constructor_implicit: false,
+            primary_constructor_visibility: Visibility::Public,
             primary_constructor_declaration: None,
             primary_constructor_annotations: Vec::new(),
             ctor_params: Vec::new(),
@@ -608,6 +614,7 @@ impl ClassSig {
             secondary_ctor_call_sigs: Vec::new(),
             secondary_constructor_declarations: Vec::new(),
             secondary_constructor_annotations: Vec::new(),
+            secondary_constructor_visibilities: Vec::new(),
             type_parameters,
             type_parameter_extra_bounds,
             captured_type_parameters,
@@ -648,6 +655,7 @@ pub struct GenericMethod {
 pub(super) struct GenericMemberPlan {
     pub(super) method: GenericMethod,
     pub(super) call_bindings: crate::types::TyParamBindings,
+    pub(super) expected_only_formals: Vec<crate::types::TyParamName>,
 }
 
 pub(super) struct GenericMemberQuery<'a> {

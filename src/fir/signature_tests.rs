@@ -358,6 +358,61 @@ fn compact_mutable_local_keeps_its_declared_value_beside_assignment_flow() {
 }
 
 #[test]
+fn valueless_labelled_return_distinguishes_object_name_from_binding_read() {
+    let text = "object Token\n\
+                fun <T> id(t: T): T = t\n\
+                fun objectName(b: Boolean) = run { if (b) return@run; Token }\n\
+                fun parameterName(b: Boolean, x: Int) = run { if (b) return@run; x }\n\
+                fun localBindingName(b: Boolean) = run { val r = id(1); if (b) return@run; r }\n";
+    let sources = [SourceInput::kotlin(text).with_file_stem("ValuelessLabelledReturnBindings")];
+    let mut diagnostics = DiagSink::new();
+    let file = crate::frontend::parse_source_with_detected_features(text, &mut diagnostics);
+    let headers = inventory_parsed_source_headers(&sources, std::slice::from_ref(&file));
+    let mut origins = OriginStore::default();
+    let mut extractor = SignatureConstraintExtractor::default();
+    extractor.extract_file(&file, SourceFileId::from_raw(0), &headers.stubs, |span| {
+        origins.source(SourceFileId::from_raw(0), span)
+    });
+
+    assert_eq!(diagnostics.diags.len(), 0, "{:?}", diagnostics.diags);
+    assert_eq!(extractor.failures(), []);
+    let graph = extractor.finish().unwrap();
+    let lambda_exit_tail = |constraint_index: usize| {
+        let SigExpr::Call { arguments, .. } =
+            graph.expr(graph.constraints()[constraint_index].result)?
+        else {
+            panic!("inferred function must call run")
+        };
+        let [argument] = graph.call_arguments(arguments) else {
+            panic!("run takes one trailing lambda argument")
+        };
+        let lambda_result = match graph.expr(argument.value)? {
+            SigExpr::ContextualFunction { result, .. } | SigExpr::Function { result, .. } => result,
+            other => panic!("expected compact lambda, got {other:?}"),
+        };
+        let SigExpr::Sequence {
+            result: exit_unit, ..
+        } = graph.expr(lambda_result)?
+        else {
+            panic!("valueless exit must wrap result in a sequence")
+        };
+        let SigExpr::ExitUnit(body) = graph.expr(exit_unit)? else {
+            panic!("valueless exit must keep ExitUnit node")
+        };
+        let SigExpr::Sequence { result: tail, .. } = graph.expr(body)? else {
+            panic!("lambda body must remain a sequence")
+        };
+        graph.expr(tail)
+    };
+    assert!(matches!(lambda_exit_tail(0), Some(SigExpr::Value(_))));
+    assert!(matches!(
+        lambda_exit_tail(1),
+        Some(SigExpr::Parameter { .. })
+    ));
+    assert!(matches!(lambda_exit_tail(2), Some(SigExpr::BindingRead(_))));
+}
+
+#[test]
 fn receiver_and_top_level_overloads_match_lambda_literal_value_arity() {
     let text = "class Ctx(val tag: String)\n\
         class Call(val path: String)\n\

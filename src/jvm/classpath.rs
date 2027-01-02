@@ -3024,51 +3024,6 @@ impl Classpath {
         rc
     }
 
-    fn build_facade_statics(&self, root: TypeName) -> Vec<ExtCandidate> {
-        let mut out = Vec::new();
-        let Some(root_ci) = self.find_name(root) else {
-            return out;
-        };
-        let root_public = root_ci.is_public();
-        let mut cur = Some(root);
-        let mut visited = crate::fx_hash::HashSet::default();
-        while let Some(cn) = cur {
-            if !visited.insert(cn) {
-                break;
-            }
-            let Some(ci) = self.find_name(cn) else { break };
-            let compiler_stdlib = self.compiler_stdlib_owns(cn);
-            let mut class_facade = ClassFacade::named(ci.meta.multifile_facade.as_deref());
-            for m in &ci.methods {
-                if !m.is_static() || m.name.starts_with('<') {
-                    continue;
-                }
-                if !root_public && m.is_public() {
-                    continue;
-                }
-                let Some((_, ret_desc)) = descriptor_parts(&m.descriptor) else {
-                    continue;
-                };
-                let public = root_public && m.is_public();
-                out.push(ExtCandidate {
-                    // A public inherited static is callable through the public multifile facade. A
-                    // non-public inline implementation can only be spliced from the class that actually
-                    // declares its bytecode, so retain the current superclass/part as its owner.
-                    owner: if public { root } else { cn },
-                    name: m.name.clone(),
-                    descriptor: m.descriptor.clone(),
-                    ret_desc,
-                    signature: m.signature.clone(),
-                    public,
-                    compiler_stdlib,
-                    facade: class_facade.of_static(public, type_name),
-                });
-            }
-            cur = ci.super_class;
-        }
-        out
-    }
-
     /// The spec's `(jar, package) → PkgMembers`: the member index (`name → static callables`) that ONE
     /// jar/dir contributes for `pkg`, built once from that jar's `kotlin_module` facades and shared across
     /// classpaths (keyed by jar path + package id in [`global_jar_pkg_members`]). Roots at the PUBLIC facade
