@@ -752,8 +752,6 @@ compiler/testData/diagnostics/tests/secondaryConstructors/useOfPropertiesWithout
 compiler/testData/diagnostics/tests/settersGetters.kt
 compiler/testData/diagnostics/tests/simpleClass.kt
 compiler/testData/diagnostics/tests/smartCasts/alwaysNullWithJava.kt
-compiler/testData/diagnostics/tests/smartCasts/castchecks/castInTryWithCatch.kt
-compiler/testData/diagnostics/tests/smartCasts/castchecks/castInTryWithoutCatch.kt
 compiler/testData/diagnostics/tests/smartCasts/kt30826.kt
 compiler/testData/diagnostics/tests/smartCasts/kt50875.kt
 compiler/testData/diagnostics/tests/smartCasts/noSmartcastForNonFinalMembersFromJava.kt
@@ -892,7 +890,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/fromSource/good/returnsI
 compiler/testData/diagnostics/testsWithStdLib/contracts/propertyAccessors/annotationInContract.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/propertyAccessors/openSetterNotAllowed.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/propertyAccessors/override.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/catchExceptionSpilling.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/callableReference/property.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/inlineCrossinline/inlineOrdinaryOfNoinlineSuspend.kt
 compiler/testData/diagnostics/testsWithStdLib/coroutines/mixingSuspendability.kt

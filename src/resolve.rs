@@ -35123,6 +35123,9 @@ impl<'a> Checker<'a> {
                         return self.set(e, ty);
                     }
                 }
+                // A completed call's `returns()` contract holds for everything evaluated after it,
+                // the rest of an enclosing call's arguments included.
+                self.apply_returns_contract_narrowings(scope, e);
                 called
             }
             Expr::If { .. } => {
@@ -38002,14 +38005,6 @@ impl<'a> Checker<'a> {
                             self.apply_narrowings(scope, &casts, &declined, compound);
                             self.apply_condition_exclusions(scope, lhs, truth);
                         }
-                    }
-                    self.apply_returns_contract_narrowings(scope, ie);
-                }
-                // `val x = requireNotNull(y)`: the call's contract holds after its initializer
-                // completes, exactly as for the same call written as a statement.
-                if let Stmt::Local { init, .. } = self.file.stmt(*s).clone() {
-                    if !self.stmt_diverges(*s) {
-                        self.apply_returns_contract_narrowings(scope, init);
                     }
                 }
                 if signature_default_cutoff

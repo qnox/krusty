@@ -1378,7 +1378,6 @@ compiler/testData/diagnostics/tests/dataFlowInfoTraversal/IfThenElseBothInvalid.
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/IsExpression.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/ManyIfs.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/Return.kt
-compiler/testData/diagnostics/tests/dataFlowInfoTraversal/TryFinally.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/UnaryExpression.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/When.kt
 compiler/testData/diagnostics/tests/dataFlowInfoTraversal/WhileCondition.kt
@@ -4450,9 +4449,7 @@ compiler/testData/diagnostics/tests/smartCasts/boundSmartcasts/boundSmartcastWit
 compiler/testData/diagnostics/tests/smartCasts/boundSmartcasts/boundSmartcasts.kt
 compiler/testData/diagnostics/tests/smartCasts/boundSmartcasts/boundSmartcastsInBranches.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/basicOn.kt
-compiler/testData/diagnostics/tests/smartCasts/castchecks/castInTryWithCatch.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/castInTryWithJump.kt
-compiler/testData/diagnostics/tests/smartCasts/castchecks/castInTryWithoutCatch.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/impossible.kt
 compiler/testData/diagnostics/tests/smartCasts/castchecks/variables.kt
 compiler/testData/diagnostics/tests/smartCasts/classObjectMember.kt
@@ -5332,7 +5329,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/fromSource/good/returnsI
 compiler/testData/diagnostics/testsWithStdLib/contracts/fromSource/good/variousContracts/newSyntax/functionsWithContract.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/fromStdlib/contractWithSubstitution.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/fromStdlib/fromStandardKt.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/fromStdlib/require.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/classTypeParam.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/extensionOnInterface.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/genericsInContractTypeAssertions/finalMemberFunction.kt
@@ -5373,7 +5369,6 @@ compiler/testData/diagnostics/testsWithStdLib/contracts/propertyAccessors/overri
 compiler/testData/diagnostics/testsWithStdLib/contracts/propertyAccessors/samInterface.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/propertyAccessors/setterReceiverNullability.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/propertyAccessors/simple.kt
-compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/catchExceptionSpilling.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/contractWithNonNullAssertion.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/contractsOnMembers.kt
 compiler/testData/diagnostics/testsWithStdLib/contracts/smartcasts/deeplyNested.kt
@@ -5735,8 +5730,6 @@ compiler/testData/diagnostics/testsWithStdLib/smartcasts/withChangesToNull.kt
 compiler/testData/diagnostics/testsWithStdLib/streams/wrongNullability.kt
 compiler/testData/diagnostics/testsWithStdLib/targetedBuiltIns/blackListed.kt
 compiler/testData/diagnostics/testsWithStdLib/trailingComma/noDisambiguation.kt
-compiler/testData/diagnostics/testsWithStdLib/tryCatch/correctSmartcasts.kt
-compiler/testData/diagnostics/testsWithStdLib/tryCatch/falsePositiveSmartcasts.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/tryExpression.kt
 compiler/testData/diagnostics/testsWithStdLib/typealias/exceptionTypeAliasesInvisibleWithApiVersion1_0.kt
 compiler/testData/diagnostics/testsWithStdLib/typealias/upperBoundViolated.kt
