@@ -442,7 +442,7 @@ mod tests {
                 Vec::new(),
             ),
         );
-        ir.external_overridden_declarations.insert(
+        ir.external_overridden_declarations.by_callable.insert(
             ext_override,
             Box::new([OverriddenDeclaration {
                 owner: wk::any(),

@@ -681,6 +681,13 @@ impl CraneliftBackend {
         );
         let class_model = {
             let slot_plan = &state.slot_plan.as_ref().expect("planned above").1;
+            let local_plan = super::classes::local_dependency_plan(
+                &file.ir,
+                &value_classes,
+                &file.callables,
+                &file.classifiers,
+                &state.laid_out,
+            );
             match super::classes::build(
                 &file.ir,
                 &value_classes,
@@ -688,6 +695,7 @@ impl CraneliftBackend {
                 &mut dependency_interface_numbers.extended,
                 &state.laid_out,
                 &file.callables,
+                local_plan.as_ref(),
             ) {
                 Ok(model) => model,
                 Err(declined) => {

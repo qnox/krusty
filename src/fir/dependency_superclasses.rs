@@ -70,4 +70,27 @@ impl ResolvedModuleIndex {
         );
         *self.dependency_superclasses = superclasses.into_boxed_slice();
     }
+
+    /// The dependency classes body-local classes extend, with every ancestor, so a file plans their
+    /// numbering without the module-wide list.
+    pub fn local_dependency_superclasses(&self) -> &[ResolvedDependencySuperclass] {
+        &self.local_dependency_superclasses
+    }
+
+    /// Record the dependency classes body-local classes extend, whose hierarchies Pass 2
+    /// publishes. A class already recorded keeps its shape.
+    pub(crate) fn publish_local_dependency_superclasses(
+        &mut self,
+        superclasses: Vec<ResolvedDependencySuperclass>,
+    ) {
+        for superclass in superclasses {
+            let known = self
+                .local_dependency_superclasses
+                .iter()
+                .any(|published| published.classifier == superclass.classifier);
+            if !known {
+                self.local_dependency_superclasses.push(superclass);
+            }
+        }
+    }
 }

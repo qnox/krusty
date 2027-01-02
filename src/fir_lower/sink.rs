@@ -203,6 +203,9 @@ impl<'a> CommonIrBodySink<'a> {
         )?;
         self.predeclare_functions(index)?;
         finalize_inherited_statuses(index, self.ir);
+        self.ir
+            .external_overridden_declarations
+            .local_dependency_superclasses = index.local_dependency_superclasses().to_vec();
         finalize_constructors(index, self.ir)?;
         super::annotation_constructions::finalize_defaults(self.ir)?;
         super::annotation_constructions::normalize_declaration_defaults(self.ir);

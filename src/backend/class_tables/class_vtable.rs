@@ -23,6 +23,10 @@ use super::{
 /// property types, the leading operands (declared, implemented) and whether it is the setter.
 type BridgedAccessor = (u32, Ty, Ty, Vec<(Ty, Ty)>, bool);
 
+/// A laid-out superclass member whose slot needs a [`Slot::DeclaredBridge`]: the slot and the
+/// declared parameter and result carriers on the override edge.
+type DeclaredBridge = (u32, Box<[Ty]>, Ty);
+
 /// Build the table of `tabled`, whose superclass in this file (already tabled) is its `parent`.
 ///
 /// A local class extending a superclass another file laid out starts from that file's table, each
@@ -237,6 +241,9 @@ pub(super) fn class_table(
         // an interface base's number is program-wide rather than this vtable's, so one there is
         // still declined.
         let mut bridged: Vec<(u32, FunId)> = Vec::new();
+        // The same, for a member of a superclass another file laid out: there is no `FunId` in
+        // this file for the base, so the bridge carries the declared carriers on the edge.
+        let mut declared_bridged: Vec<DeclaredBridge> = Vec::new();
         // The same, for a property accessor whose base declares a different representation. It is
         // kept apart because neither end need be a source accessor, so the entry carries the two
         // property TYPES rather than two declaration ids.
@@ -266,10 +273,13 @@ pub(super) fn class_table(
                 bridged.push((slot, overridden));
             }
         }
-        if class_replaces.is_none() {
-            if let Some((_, superclass)) = laid_out {
-                class_replaces = laid_out_override(representation, edges, superclass)?;
+        if let Some((_, superclass)) = laid_out {
+            let (laid_out_replaces, laid_out_bridged) =
+                laid_out_override(representation, function, edges, superclass);
+            if class_replaces.is_none() {
+                class_replaces = laid_out_replaces;
             }
+            declared_bridged = laid_out_bridged;
         }
         let replaces = match replaces {
             Some(slot) => Some(slot),
@@ -336,6 +346,7 @@ pub(super) fn class_table(
             && replaces.is_none()
             && interface_keys.is_empty()
             && bridged.is_empty()
+            && declared_bridged.is_empty()
             && accessor_bridged.is_empty()
             && function_bridge.is_none()
             && matches!(own_key, SlotKey::Function(_))
@@ -378,6 +389,14 @@ pub(super) fn class_table(
         for (base_slot, declared) in bridged {
             vtable[base_slot as usize] = Slot::Bridge {
                 declared,
+                target_slot: Some(slot),
+                target: fid,
+            };
+        }
+        for (base_slot, parameters, result) in declared_bridged {
+            vtable[base_slot as usize] = Slot::DeclaredBridge {
+                parameters,
+                result,
                 target_slot: Some(slot),
                 target: fid,
             };
@@ -528,6 +547,12 @@ fn inherited_vtable(superclass: &LaidOutSuperclass) -> (Vec<Slot>, HashMap<SlotK
             PlanKey::Setter(property) => {
                 SlotKey::Setter(ResolvedPropertyOverrideTarget::Module(property))
             }
+            PlanKey::DependencyGetter(property) => {
+                SlotKey::Getter(ResolvedPropertyOverrideTarget::External(property))
+            }
+            PlanKey::DependencySetter(property) => {
+                SlotKey::Setter(ResolvedPropertyOverrideTarget::External(property))
+            }
             // A function of another file has no id here; an override finds it by its identity.
             _ => continue,
         };
@@ -539,35 +564,42 @@ fn inherited_vtable(superclass: &LaidOutSuperclass) -> (Vec<Slot>, HashMap<SlotK
     (vtable, slots)
 }
 
-/// The slot of the member of the superclass another file laid out that a method overrides through
-/// one of `edges`, which must carry it alike: a bridge would need that member's own declaration.
+/// The slot of the member of the superclass another file laid out that `function` overrides
+/// through `edges`, and any slots of that superclass whose declared representation differs from
+/// `function`'s and so require a [`Slot::DeclaredBridge`].
 fn laid_out_override<'e>(
     representation: &dyn Representation,
-    mut edges: impl Iterator<Item = &'e crate::ir::IrFunctionOverride>,
+    function: &IrFunction,
+    edges: impl Iterator<Item = &'e crate::ir::IrFunctionOverride>,
     superclass: &LaidOutSuperclass,
-) -> Result<Option<u32>, Unsupported> {
-    let Some((edge, slot)) = edges.find_map(|edge| {
-        (!edge.overridden_is_interface)
-            .then(|| superclass.members.get(&PlanKey::function(edge.overridden)))
-            .flatten()
-            .map(|&slot| (edge, slot))
-    }) else {
-        return Ok(None);
-    };
-    let alike = edge.declared_parameters.len() == edge.implementation_parameters.len()
-        && edge
-            .declared_parameters
-            .iter()
-            .zip(&edge.implementation_parameters)
-            .all(|(&declared, &implemented)| representation.same(declared, implemented))
-        && representation.same(edge.declared_result, edge.implementation_result);
-    if !alike {
-        return Err(format!(
-            "an override carried differently from the member of another file it overrides (`{}`)",
-            edge.name
-        ));
+) -> (Option<u32>, Vec<DeclaredBridge>) {
+    let mut replaces = None;
+    let mut bridged = Vec::new();
+    for edge in edges {
+        if edge.overridden_is_interface {
+            continue;
+        }
+        let Some(&slot) = superclass.members.get(&PlanKey::function(edge.overridden)) else {
+            continue;
+        };
+        let (declared_parameters, declared_result) = super::module_slots::carried(
+            &edge.declared_parameters,
+            edge.declared_result,
+            edge.suspend,
+        );
+        let alike = declared_parameters.len() == function.params.len()
+            && declared_parameters
+                .iter()
+                .zip(&function.params)
+                .all(|(&declared, &implemented)| representation.same(declared, implemented))
+            && representation.same(declared_result, function.ret);
+        if alike {
+            replaces = Some(slot);
+        } else {
+            bridged.push((slot, declared_parameters, declared_result));
+        }
     }
-    Ok(Some(slot))
+    (replaces, bridged)
 }
 
 /// Point an interface's member numbers at implementations this class INHERITS rather than declares.

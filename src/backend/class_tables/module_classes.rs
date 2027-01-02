@@ -243,6 +243,21 @@ impl ModuleInterface {
 }
 
 impl ModuleClasses {
+    /// The dependency classes `superclasses` alone, for numbering the ones body-local classes
+    /// extend without a module-wide plan.
+    pub fn of_dependency_superclasses(
+        superclasses: &[crate::fir::ResolvedDependencySuperclass],
+    ) -> Self {
+        Self {
+            classes: superclasses
+                .iter()
+                .map(|superclass| (superclass.classifier, dependency_class(superclass)))
+                .collect(),
+            interfaces: Vec::new(),
+            inline_template_superclasses: HashSet::default(),
+        }
+    }
+
     /// Give the member `callable` the parameters and result a compiler plugin's transform left its
     /// function with, so a slot is typed by what the emitted body takes: a plugin appends
     /// parameters the declaration's header never listed.

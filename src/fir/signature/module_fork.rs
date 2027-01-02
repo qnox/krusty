@@ -79,6 +79,7 @@ impl ResolvedModuleIndex {
             superclass_chains: self.superclass_chains.fork(),
             override_relations: self.override_relations.fork(),
             dependency_superclasses: self.dependency_superclasses.fork(),
+            local_dependency_superclasses: Vec::new(),
             inherited: self.inherited.fork(),
             function_slot_families: self.function_slot_families.fork(),
             callable_inherited_statuses: self.callable_inherited_statuses.fork(),
