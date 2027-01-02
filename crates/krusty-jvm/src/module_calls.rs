@@ -14,6 +14,7 @@ use super::default_call_operands::{DefaultCallOperand, DefaultCallOperands, Defa
 #[cfg(test)]
 mod tests;
 
+mod relocated_super_calls;
 mod super_accessors;
 pub(super) use super_accessors::SuperAccessors;
 
@@ -819,6 +820,9 @@ pub(super) fn realize_default_calls(
                     &stub_boxed,
                 )
                 .ok_or(failure)?;
+                // The stub's operands are the declaration's parameters, omitted ones included, after
+                // the receiver it takes first.
+                let mut declared_parameters = provider.parameters.to_vec();
                 // A named object's `@JvmStatic` member has a static stub that takes no receiver.
                 let static_member =
                     super::ir_emit::jvm_static_members::module_singleton_static_owner(
@@ -836,13 +840,17 @@ pub(super) fn realize_default_calls(
                                 .then_some(receiver);
                     }
                     Some(receiver) => {
-                        params.insert(0, dispatch_receiver_ty.ok_or(failure)?);
+                        let receiver_ty = dispatch_receiver_ty.ok_or(failure)?;
+                        params.insert(0, receiver_ty);
+                        declared_parameters.insert(0, receiver_ty);
                         args.insert(0, receiver);
                         plan.insert(0, DefaultCallOperand::supplied(receiver));
                     }
                     None if dispatch_receiver_ty.is_some() => return Err(failure),
                     None => {}
                 }
+                ir.call_declared_params
+                    .insert(raw as ExprId, declared_parameters.into_boxed_slice());
                 Some((
                     IrExpr::Call {
                         callee: Box::new(Callee::CrossFile {
@@ -881,6 +889,7 @@ pub(super) fn realize_super_calls(
     accessors: &mut SuperAccessors,
     jvm_default: crate::ir_emit::JvmDefaultMode,
 ) -> Result<(), ModuleRealizationTarget> {
+    let relocated = relocated_super_calls::find(ir);
     for raw in 0..ir.exprs.len() {
         // `super` dispatch: the checker fixed the supertype declaration, so only the PHYSICAL
         // descriptor is left to choose, and that is a JVM ABI decision derived from the semantic
@@ -918,6 +927,9 @@ pub(super) fn realize_super_calls(
         ir.call_declared_params
             .entry(raw as ExprId)
             .or_insert_with(|| params.clone().into_boxed_slice());
+        // Its declared result likewise: a value class whose carrier is `Any` is told apart from a
+        // generic result only by that declaration.
+        ir.call_declared_ret.entry(raw as ExprId).or_insert(ret);
         // The current-module declaration a realized call keeps as its source. A dependency
         // declaration whose ordinary descriptor is not a legal nonvirtual entry (a legacy
         // interface body) names its holder: realize the selected declaration there, as a
@@ -941,7 +953,8 @@ pub(super) fn realize_super_calls(
         };
         // A holder static is public, so `super@Outer` from an inner class calls it directly
         // with the outer receiver; only a real nonvirtual dispatch needs the outer accessor.
-        let enclosing_dispatch = enclosing_dispatch && holder.is_none();
+        let through_accessor =
+            (enclosing_dispatch || relocated.contains(&(raw as ExprId))) && holder.is_none();
         let (owner, descriptor, realization) = match holder {
             Some(holder) => (
                 holder.owner,
@@ -1036,7 +1049,7 @@ pub(super) fn realize_super_calls(
                 selected_parameters: params.clone().into_boxed_slice(),
             },
         );
-        if enclosing_dispatch {
+        if through_accessor {
             let selected = SuperAccessors::select(
                 ir,
                 classifiers,

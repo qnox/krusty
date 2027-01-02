@@ -203,16 +203,29 @@ impl CallArgKind {
         )
     }
 
-    /// When this argument is a typed lambda literal passed to a function-typed parameter, decide
-    /// applicability solely by value-parameter arity and parameter/return compatibility rather
-    /// than falling through to raw total-arity or function-value assignability.
+    /// When this argument is a typed lambda literal passed to a function-typed or `FunctionN`
+    /// parameter, decide applicability solely by value-parameter arity and parameter/return
+    /// compatibility rather than falling through to raw total-arity or function-value
+    /// assignability.
     pub(super) fn lambda_literal_fits_function(
         &self,
         src: &dyn SymbolSource,
         parameter: Ty,
     ) -> Option<bool> {
-        (self.is_lambda_literal() && self.ty() != Ty::Error && parameter.non_null().is_fun())
-            .then(|| super::overload_selection::fun_arg_matches(src, &parameter, &self.ty(), true))
+        if !self.is_lambda_literal() || self.ty() == Ty::Error {
+            return None;
+        }
+        let function = if parameter.non_null().is_fun() {
+            parameter
+        } else {
+            super::declared_function_type(src, parameter)?
+        };
+        Some(super::overload_selection::fun_arg_matches(
+            src,
+            &function,
+            &self.ty(),
+            true,
+        ))
     }
 
     /// Whether this argument can be passed to a parameter of type `parameter` when overload
@@ -636,7 +649,7 @@ pub(crate) fn expected_result_keeps_call_evidence(
     is_subtype: impl Fn(Ty, Ty) -> bool,
 ) -> bool {
     let admits_null = |ty: Ty| ty.admits_null() || ty.upper_bound_admits_null();
-    if generic_sig.ret.is_nullable() && !admits_null(expected) {
+    if generic_sig.ret.is_nullable() && !expected.admits_null() {
         return false;
     }
     if !nested_result_is_input_constrained(provisional.open, generic_sig) {

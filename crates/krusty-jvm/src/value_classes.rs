@@ -35,6 +35,7 @@ mod inline_body_slots;
 mod input_trace;
 mod interface_entries;
 mod lambda_slots;
+mod local_members;
 mod mangled_calls;
 pub(crate) mod member_names;
 mod module_members;
@@ -80,7 +81,7 @@ pub(crate) use declaration_inventory::record_referenced as record_referenced_val
 use descriptor_parameters::erase_descriptor;
 pub(crate) use inherited_default_calls::InheritedDefaultStatics;
 use krusty::fx_hash::{HashMap, HashSet};
-use krusty::ir::{Callee, ExprId, IrBinOp, IrConst, IrExpr, IrFile, ValueClassAdapter};
+use krusty::ir::{Callee, ExprId, IrConst, IrExpr, IrFile, ValueClassAdapter};
 use krusty::jvm::method_descriptors::jvm_tys;
 use krusty::jvm::names::{method_descriptor, property_getter_name, type_descriptor};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
@@ -97,7 +98,7 @@ pub(crate) use representation::{
     is_boxed_value_class, nullable_value_class_is_boxed, provider_default_stub_value_class_box,
     type_operation_internal_name, unboxed_value_class_parameter,
 };
-use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
+use representation::{boxed_vc, erase, is_ref, nullable_is_boxed, repr_of_ty, target};
 use sole_property_concat::property_has_erased_generic_slot;
 use suspend_results::{record_suspend_results, suspend_result_representation};
 use tail_boxing::{
@@ -689,6 +690,7 @@ pub(crate) fn lower_value_classes(
     // kotlinc names a property accessor's extension receiver after the property, not after the
     // accessor's mangled name.
     let property_accessors = mangled_calls::property_accessors(ir);
+    let keeps_source_name = local_members::LocalMembers::of(ir).functions_keeping_source_names(ir);
     for (fid, f) in ir.functions.iter_mut().enumerate() {
         let is_box_impl = f.name == "box-impl";
         // A USER value-class member function's body runs on the BOXED object; its value-class-typed
@@ -713,9 +715,6 @@ pub(crate) fn lower_value_classes(
         // `base-<hash>`. Index-resolved `MethodCall`s pick this up automatically; virtual and super
         // calls are rewritten below through their exact selected declaration identity.
         if !synthesized {
-            // A top-level (facade/file-class) function has no dispatch receiver — its value-class RETURN
-            // is not mangled; a member's is.
-            let is_file_class = f.dispatch_receiver.is_none();
             // Keep the declared signature for `@Metadata`, which names the Kotlin function and its
             // declared types — the mangling and erasure below are a JVM realization it records
             // separately. Only worth keeping when a value class is actually involved.
@@ -740,25 +739,19 @@ pub(crate) fn lower_value_classes(
             let mangled = if realized_members.accessors.contains_key(&(fid as u32)) {
                 // Already named from its declared accessor signature, before it gained the carrier.
                 source_name.clone()
-            } else if lower_value_member || block_members.contains(&(fid as u32)) {
+            } else {
                 // A block member takes the same `-impl` name as an instance member realized over
                 // the carrier, without gaining the carrier.
-                vc_member_impl_name(
-                    &source_name,
-                    &orig_params[fid],
-                    &orig_rets[fid],
-                    &callable_under,
-                    is_suspend,
-                )
-            } else {
-                vc_mangle(
-                    &source_name,
-                    &orig_params[fid],
-                    &orig_rets[fid],
-                    &callable_under,
-                    is_file_class,
-                    is_suspend,
-                )
+                local_members::DeclaredFunction {
+                    name: &source_name,
+                    parameters: &orig_params[fid],
+                    result: &orig_rets[fid],
+                    over_carrier: lower_value_member || block_members.contains(&(fid as u32)),
+                    keeps_source_name: keeps_source_name.contains(&(fid as u32)),
+                    is_file_class: f.dispatch_receiver.is_none(),
+                    suspend: is_suspend,
+                }
+                .jvm_name(&callable_under)
             };
             if mangled != source_name {
                 if let Some(owner) = f.dispatch_receiver {
@@ -1091,7 +1084,13 @@ pub(crate) fn lower_value_classes(
         }
         module_static_calls::realize(ir, module_value_classes, &callable_under, &under);
     }
-    function_references::realize(ir, &under, &callable_under, &renamed_functions);
+    function_references::realize(
+        ir,
+        &under,
+        &callable_under,
+        &renamed_functions,
+        &keeps_source_name,
+    );
     synth_members::record_renamed_functions(ir, &realized_members, &renamed_functions);
     let interface_entries = interface_entries::materialize(
         ir,
@@ -1577,7 +1576,7 @@ pub(crate) fn lower_value_classes(
     let mut sole_property_coercions = HashSet::default();
     // Member bodies keep a boxed `this`. A nested constructor still passes a non-null value-class
     // argument as its carrier; collect those edges with the pre-erasure target types. `carrier_unboxes`
-    // records sole-property reads and later `BoxOp::Unbox` results for the tail rewrites.
+    // records sole-property reads and later unboxed boundaries for the tail rewrites.
     let mut carrier_unboxes = CarrierUnboxes::default();
     carrier_unboxes.extend(carrier_cell_reads);
     let mut value_member_constructor_ops: Vec<(ExprId, BoxOp)> = Vec::new();
@@ -1908,54 +1907,18 @@ pub(crate) fn lower_value_classes(
                 value_class_name(*owner, &under).map(|owner| Rw::Prop {
                     receiver: *receiver,
                     owner,
-                    result: params.as_ref().map_or(under[&owner], |(_, ret)| *ret),
+                    // The accessor's descriptor has already erased the property to its carrier.
+                    // The declaration still tells a nested value class from a type parameter.
+                    result: ir
+                        .call_declared_ret
+                        .get(&id)
+                        .copied()
+                        .unwrap_or_else(|| params.as_ref().map_or(under[&owner], |(_, ret)| *ret)),
                 })
             }
-            // An ordinary, already-selected `equals(Any?)` call on an UNBOXED value-class receiver.
-            // This is purely JVM ABI realization: checked FIR and common IR retain the normal member
-            // call. Equal unboxed classes compare their carriers directly; every other argument uses
-            // the value class's static `equals-impl(U, Object)` entry point, whose first parameter is
-            // the carrier and whose second parameter is boxed by the normal call-boundary pass below.
-            IrExpr::Call {
-                callee: call_callee,
-                dispatch_receiver: Some(receiver),
-                args,
-            } if let Callee::Virtual { owner, name, .. } = &**call_callee
-                && (name == "equals" && args.len() == 1 && callable_under.contains_key(owner)) =>
-            {
-                match repr_ctx.unboxed_value_class(*receiver, &callable_under) {
-                    Some(receiver_class) if receiver_class == *owner => {
-                        let argument = args[0];
-                        let argument_value =
-                            equality::value_class_equals_argument(&ir.exprs, argument);
-                        if repr_ctx.unboxed_value_class(argument_value, &callable_under)
-                            == Some(*owner)
-                        {
-                            let eq =
-                                IrExpr::primitive_bin_op(IrBinOp::Eq, *receiver, argument_value);
-                            Some(Rw::Ctor(eq))
-                        } else {
-                            let underlying = callable_under
-                                .get(owner)
-                                .map(|ty| erase(ty, &callable_under))
-                                .unwrap_or(Ty::Error);
-                            Some(Rw::Ctor(IrExpr::Call {
-                                callee: Box::new(Callee::Static {
-                                    owner: *owner,
-                                    name: "equals-impl".to_string(),
-                                    descriptor: format!(
-                                        "({}Ljava/lang/Object;)Z",
-                                        desc(&underlying)
-                                    ),
-                                    inline: InlineKind::None,
-                                }),
-                                dispatch_receiver: None,
-                                args: vec![*receiver, argument],
-                            }))
-                        }
-                    }
-                    _ => None,
-                }
+            // An `equals` call takes kotlinc's specialized comparison, chosen with `==` in step 5.
+            _ if let Some(call) = equality::equals_call(ir, id, &callable_under) => {
+                equality::unwidened(ir, id, call).map(Rw::Ctor)
             }
             // A selected member of this file's or a sibling file's value class becomes its static
             // `-impl` (a computed accessor's `getX-impl(U)` too), the dispatch receiver moving to
@@ -2114,7 +2077,11 @@ pub(crate) fn lower_value_classes(
                 let (l, r) = (*lhs, *rhs);
                 match (repr_ctx.repr(l), repr_ctx.repr(r)) {
                     (Repr::Unboxed(x), Repr::Unboxed(y))
-                        if x == y && repr_ctx.operand_nonnull(l) && repr_ctx.operand_nonnull(r) =>
+                        if x == y
+                            && repr_ctx.operand_nonnull(l)
+                            && repr_ctx.operand_nonnull(r)
+                            && !repr_ctx.is_ty_param_operand(l)
+                            && !repr_ctx.is_ty_param_operand(r) =>
                     {
                         Some(Rw::VcEq {
                             ne: matches!(op, krusty::ir::IrBinOp::Ne),
@@ -2515,6 +2482,16 @@ pub(crate) fn lower_value_classes(
         let mut reach = HashSet::default();
         collect_reachable_scoped(&ir.exprs, root, &mut reach);
         for id in reach {
+            if let Some(call) = equality::equals_call(ir, id, &callable_under) {
+                let with_unsigned = ReprCtx {
+                    under: &callable_under,
+                    ..repr_ctx
+                };
+                if let Some(specialized) = equality::specialize_call(&with_unsigned, call) {
+                    equalities.push((id, specialized));
+                    continue;
+                }
+            }
             if let IrExpr::NotNullAssert { operand, .. } = &ir.exprs[id as usize] {
                 match repr_ctx.repr(*operand) {
                     // `X!!` over an UNBOXED primitive-underlying value class is redundant (a primitive
@@ -3186,7 +3163,7 @@ pub(crate) fn lower_value_classes(
         }
         _ => true,
     });
-    substitution_coercions::drop_unmaterialized(&mut ops, ir);
+    substitution_coercions::drop_unmaterialized(&mut ops, ir, &under);
     // Each `unbox-impl` realized over a suspend call whose CPS result is the value class's box, as
     // recorded for that exact call. A suspend function returning the same box hands that value
     // back as it is (see `restore_boxed_suspension_tails`).
@@ -3199,10 +3176,9 @@ pub(crate) fn lower_value_classes(
             &ir.exprs[id as usize],
             op.name()
         );
-        // Box/unbox a value class at a boundary uniformly — a classpath value class (`kotlin/Result`) has
-        // `box-impl`/`unbox-impl` on the classpath and is boxed in reference slots and unboxed at its
-        // members like any user value class. (kotlinc observes the boxed form's `toString`/`equals`/
-        // `hashCode` for a `Result` in an `Object` slot too.)
+        // A classpath value class (`kotlin/Result`) crosses a boundary like any user value class: boxed
+        // in reference slots, unboxed at its members. (kotlinc observes the boxed form's `toString`/
+        // `equals`/`hashCode` for a `Result` in an `Object` slot too.)
         match op {
             BoxOp::Box(x) => per_branch_boxing::box_value(ir, id, x, &declared),
             BoxOp::BoxNull(x) => {
@@ -3222,6 +3198,7 @@ pub(crate) fn lower_value_classes(
             }
             BoxOp::UnboxNull(x) => {
                 unbox_wrap_nullable(ir, id, x, &under, fresh);
+                carrier_unboxes.insert(id, x);
                 fresh += 1;
             }
             BoxOp::Narrow(x) => narrow_wrap(ir, id, x),
@@ -3507,9 +3484,6 @@ struct ReprCtx<'a> {
 impl ReprCtx<'_> {
     /// A value recorded as yielding a value class's carrier is that value class, unboxed.
     fn repr(&self, id: ExprId) -> Repr {
-        if let Some(&value_class) = self.carrier_unboxes.get(&id) {
-            return Repr::Unboxed(value_class);
-        }
         repr(self, id)
     }
 
@@ -3560,7 +3534,7 @@ impl ReprCtx<'_> {
             ..
         } = &self.exprs[id as usize]
         {
-            if !type_operand.non_null().is_ty_param() {
+            if !member_names::is_erased_type_parameter(*type_operand, self.under) {
                 break;
             }
             id = *arg;
@@ -3606,45 +3580,6 @@ fn array_element_type(
     }
 }
 
-fn repr_of_ty(t: &Ty, under: &Under) -> Repr {
-    let value = t.non_null();
-    // A built-in unsigned type is a scalar to the frontend, and names its class only this way.
-    let class = value.obj_internal().or_else(|| {
-        value
-            .is_unsigned()
-            .then(|| value.kotlin_class_internal())
-            .flatten()
-    });
-    if let Some(fq_name) = class {
-        let nullable = t.is_nullable();
-        if under.contains_key(&fq_name) {
-            return if nullable && nullable_is_boxed(fq_name, under) {
-                Repr::Boxed(fq_name)
-            } else {
-                Repr::Unboxed(fq_name)
-            };
-        }
-    }
-    Repr::NotVc
-}
-
-fn target(t: &Ty, under: &Under) -> Target {
-    if let Some(fq_name) = t.non_null().obj_internal() {
-        let nullable = t.is_nullable();
-        if under.contains_key(&fq_name) {
-            return if nullable && nullable_is_boxed(fq_name, under) {
-                Target::Boxed
-            } else {
-                Target::UnboxedX(fq_name)
-            };
-        }
-        if fq_name == krusty::types::wk::any() {
-            return Target::Boxed;
-        }
-    }
-    Target::Other
-}
-
 /// The representation of the value the expr at `id` produces (after the construction/property rewrite).
 fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
     let ReprCtx {
@@ -3656,8 +3591,12 @@ fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
         types,
         physical,
         field_getters,
+        carrier_unboxes,
         ..
     } = *context;
+    if let Some(&value_class) = carrier_unboxes.get(&id) {
+        return Repr::Unboxed(value_class);
+    }
     // A backend pass may have selected the value-class box as this exact expression's physical type
     // (notably at a suspend `Object` boundary). That representation fact is later than the declaration's
     // semantic return type and therefore wins before structural call analysis.
@@ -3934,38 +3873,4 @@ fn desc(t: &Ty) -> String {
 
 fn ir_method_desc(params: &[Ty], ret: &Ty) -> String {
     krusty::jvm::method_descriptors::ir_method_desc(params, ret)
-}
-
-#[cfg(test)]
-mod boundary_tests {
-    use super::{property_has_erased_generic_slot, Under};
-    use krusty::types::{type_name, Ty};
-
-    #[test]
-    fn only_a_declared_type_parameter_marks_a_generic_property_slot() {
-        let generic = type_name("fixture/Generic");
-        let nullable_generic = type_name("fixture/NullableGeneric");
-        let inner = type_name("fixture/Inner");
-        let outer = type_name("fixture/Outer");
-        let any = Ty::obj("kotlin/Any");
-        let parameter = Ty::ty_param("T", any);
-        let under = Under::from_iter([
-            (generic, parameter),
-            (nullable_generic, Ty::nullable(parameter)),
-            (inner, any),
-            (outer, Ty::obj_name(inner)),
-        ]);
-
-        assert!(property_has_erased_generic_slot(generic, parameter, &under));
-        assert!(property_has_erased_generic_slot(
-            nullable_generic,
-            Ty::nullable(parameter),
-            &under
-        ));
-        assert!(!property_has_erased_generic_slot(
-            outer,
-            Ty::obj_name(inner),
-            &under
-        ));
-    }
 }

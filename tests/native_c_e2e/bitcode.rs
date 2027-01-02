@@ -343,6 +343,77 @@ fn the_most_negative_64_bit_integer_keeps_its_value() {
     );
 }
 
+#[test]
+fn a_helper_runs_without_waiting_only_when_everything_it_can_run_is_a_body_of_the_module() {
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let Some(module) = bitcode_of(
+        &compiler,
+        &scratch,
+        "\
+extern int sink(int);
+extern void (*hook)(void);
+static int twice(int x) { return x + x; }
+int leaf(int a) { return a + 1; }
+int through(int a) { return leaf(a) + leaf(twice(a)); }
+int outside(int a) { return sink(a); }
+int pointer(int a) { hook(); return a; }
+extern volatile int flag;
+int branch(int a) { while (!flag) {} return a; }
+int select_only(int a) { return a > 3 ? 1 : 0; }
+int popcount(long a) { return __builtin_popcountl(a); }
+void spin(void) { __asm__ volatile(\"pause\"); }
+int ping(int a);
+int pong(int a) { return ping(a) + 1; }
+int ping(int a) { return pong(a) - 1; }
+",
+    ) else {
+        return;
+    };
+    let runs: Vec<(&str, bool)> = [
+        "leaf",
+        "through",
+        "select_only",
+        "outside",
+        "pointer",
+        "branch",
+        "popcount",
+        "spin",
+        "ping",
+        "pong",
+        "missing",
+        "sink",
+    ]
+    .into_iter()
+    .map(|name| (name, module.runs_without_waiting(name)))
+    .collect();
+    assert_eq!(
+        runs,
+        vec![
+            // A body of its own, and one that only calls such bodies.
+            ("leaf", true),
+            ("through", true),
+            // The compiler turned the comparison into a select: still straight-line.
+            ("select_only", true),
+            // Calls a function the module only declares, or one behind a pointer.
+            ("outside", false),
+            ("pointer", false),
+            // A loop that waits on a flag another thread sets, an intrinsic, and assembly (a syscall is one).
+            ("branch", false),
+            ("popcount", false),
+            ("spin", false),
+            // Each can reach itself, which `-O1` leaves as a call cycle.
+            ("ping", false),
+            ("pong", false),
+            // Not defined here at all.
+            ("missing", false),
+            ("sink", false),
+        ]
+    );
+}
+
 fn helpers<'a>(names: &[&'a str]) -> Vec<Helper<'a>> {
     names.iter().map(|name| Helper::named(name)).collect()
 }
