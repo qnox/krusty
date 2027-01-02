@@ -514,7 +514,7 @@ fn property_target_is_internal(
 
 /// The common-IR function implementing `edge`: a compiler-generated forwarder's own function, or the
 /// function lowered from the selected source declaration.
-pub(super) fn implementation_function(
+pub(crate) fn implementation_function(
     ir: &IrFile,
     edge: &krusty::ir::IrFunctionOverride,
 ) -> Option<krusty::ir::FunId> {
@@ -676,13 +676,24 @@ fn superclass_method_bridges(
             concrete_params[0] = Ty::nullable(concrete_params[0]);
         }
         // The implementation's JVM result: the wrapper where its primitive result is boxed, as it
-        // is for an implementation inherited from another file's declaration (or a sibling
-        // delegation forwarder whose implementation target is an interface slot).
+        // is for an implementation inherited from another file's or module's declaration (or a
+        // sibling delegation forwarder whose implementation target is an interface slot).
         let mut concrete_ret = match (own_fid, edge.implementation) {
             (Some(function), _) => override_results.physical_result(ir, function),
             (None, krusty::fir::ResolvedFunctionOverrideTarget::Module(callable))
                 if override_results
                     .boxed_callable_result(ir, callable)
+                    .is_some() =>
+            {
+                Ty::nullable(edge.implementation_result)
+            }
+            (None, krusty::fir::ResolvedFunctionOverrideTarget::External(implementation))
+                if !edge.suspend
+                    && crate::override_results::external_boxed_result(
+                        callables,
+                        implementation,
+                        edge.implementation_result,
+                    )?
                     .is_some() =>
             {
                 Ty::nullable(edge.implementation_result)
@@ -861,7 +872,13 @@ fn superclass_method_bridges(
                 .non_null()
                 .obj_internal()
                 .is_some_and(|n| crate::value_classes::is_boxed_value_class(ir, n));
-            if base_params == own_params && !vc_ret && !internal_name_bridge {
+            // `vc_ret` misses a `Nothing?` override of a member returning a value class: only the
+            // overridden member is named for that result.
+            if base_params == own_params
+                && !vc_ret
+                && !value_class_return_difference
+                && !internal_name_bridge
+            {
                 continue;
             }
         }
@@ -1004,7 +1021,7 @@ fn property_bridges(
                     .unwrap_or_else(|| source_getter.clone())
             }
             krusty::fir::ResolvedPropertyOverrideTarget::External(target) => {
-                external_method_name(callables, target)?
+                external_function_name(ir, callables, target)?
             }
         };
         let target_getter = if let Some(function) = edge.implementation_getter {
@@ -1021,6 +1038,14 @@ fn property_bridges(
                 }
                 None => return Err(SkipReason::Bridges),
             }
+        };
+        let target_logical_getter = match edge.implementation.checked() {
+            Some(krusty::fir::ResolvedPropertyOverrideTarget::External(target))
+                if edge.implementation_getter.is_none() =>
+            {
+                external_function_name(ir, callables, target)?
+            }
+            _ => target_getter.clone(),
         };
         let sees_internal = sees_internal_member(
             superclasses.classpath,
@@ -1100,7 +1125,7 @@ fn property_bridges(
                 krusty::jvm::names::same_type_descriptor(declared, implementation)
             }
             _ => false,
-        } && bridge_getter == target_getter
+        } && bridge_getter == target_logical_getter
             && !internal_getter_bridge
             && !internal_setter_bridge
         {
@@ -1113,7 +1138,7 @@ fn property_bridges(
             &declared_receiver.into_iter().collect::<Vec<_>>(),
             bridge_erasure(getter_results.declared),
         );
-        if bridge_getter != target_getter
+        if bridge_getter != target_logical_getter
             && inherited::inherits_final_special_bridge(
                 ir,
                 target.superclass_chain,

@@ -4,6 +4,7 @@
 //! A hand-written companion receives the member; a class without one gets a synthesized `Companion`
 //! object that holds only the contributed members.
 
+use super::plugin_member_signatures::CompanionMembers;
 use crate::resolve::*;
 
 /// The companion members one class contributes, recorded while its declaration is collected.
@@ -11,8 +12,7 @@ pub(super) struct ContributedCompanion {
     pub(super) owner: TypeName,
     pub(super) internal: TypeName,
     pub(super) source_file: u32,
-    pub(super) order: Vec<String>,
-    pub(super) methods: MethodMap,
+    pub(super) members: CompanionMembers,
 }
 
 /// Install every contribution once the whole source set is collected, so a hand-written companion
@@ -21,16 +21,25 @@ pub(super) fn install_contributed_companions(
     table: &mut SymbolTable,
     contributions: Vec<ContributedCompanion>,
 ) {
-    for contribution in contributions {
-        if let Some(companion) = table.classes.get_mut(&contribution.internal) {
-            extend_companion(companion, contribution);
+    for mut contribution in contributions {
+        let implemented = std::mem::take(&mut contribution.members.interfaces);
+        let internal = contribution.internal;
+        if let Some(companion) = table.classes.get_mut(&internal) {
+            table
+                .plugin_supertypes
+                .add(internal, implemented, &mut companion.interfaces);
+            extend_companion(companion, contribution.members);
         } else {
-            table.insert_class_sig(contribution.internal, synthesized_companion(contribution));
+            let mut companion = synthesized_companion(contribution);
+            table
+                .plugin_supertypes
+                .add(internal, implemented, &mut companion.interfaces);
+            table.insert_class_sig(internal, companion);
         }
     }
 }
 
-fn extend_companion(companion: &mut ClassSig, mut contribution: ContributedCompanion) {
+fn extend_companion(companion: &mut ClassSig, mut contribution: CompanionMembers) {
     for name in contribution.order {
         let signatures = contribution
             .methods
@@ -76,8 +85,8 @@ fn synthesized_companion(contribution: ContributedCompanion) -> ClassSig {
         primary_constructor_annotations: Vec::new(),
         ctor_params: Vec::new(),
         ctor_param_shapes: Vec::new(),
-        methods: contribution.methods,
-        declared_callable_order: contribution.order,
+        methods: contribution.members.methods,
+        declared_callable_order: contribution.members.order,
         source_methods: Vec::new(),
         flags: ClassFlags::default().with_final(true).with_object(true),
         enum_entries: Vec::new(),

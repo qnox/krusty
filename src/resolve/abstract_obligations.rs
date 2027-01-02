@@ -12,19 +12,22 @@ use crate::types::{Ty, TyKind, TypeName};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// An abstract member a concrete class inherits and does not implement, as its supertype declares
-/// it: unsubstituted, with the supertype's own type parameters.
+/// An abstract member a concrete class inherits and does not implement: `declaration` keeps the
+/// supertype's own unsubstituted shape (`ABSTRACT_MEMBER_NOT_IMPLEMENTED`), while `specialized`
+/// keeps the hierarchy-applied shape (`ABSTRACT_MEMBER_NOT_IMPLEMENTED_BY_ENUM_ENTRY`).
 pub(super) struct UnimplementedMember {
     pub(super) declaration: UnimplementedDeclaration,
+    pub(super) specialized: UnimplementedDeclaration,
     /// Whether an interface declares it, rather than a class.
     pub(super) in_interface: bool,
-    /// kotlinc's listing order: the declaring supertype's place in the hierarchy, then functions
-    /// before properties, each in declaration order.
-    order: (usize, bool, usize, usize),
+    /// kotlinc's listing order: the declaring supertype's place in the hierarchy, then the
+    /// declaration's place among its callables, a function before a property of the same name.
+    order: (usize, usize, bool, usize),
 }
 
 impl UnimplementedMember {
-    fn is_declared_by(&self, class: TypeName) -> bool {
+    /// Whether `class` itself declares the member.
+    pub(super) fn is_declared_by(&self, class: TypeName) -> bool {
         let declaring = match &self.declaration {
             UnimplementedDeclaration::Function(function) => function.callable.owner_type(),
             UnimplementedDeclaration::Property(property) => property.owner,
@@ -178,7 +181,7 @@ fn function_key(function: &FunctionInfo) -> FunctionKey {
     let normalize =
         |ty| crate::types::ty_canonicalize_params(neutral_formal_occurrences(ty, formals), formals);
     FunctionKey {
-        name: function.callable.name.clone(),
+        name: function.callable.name.to_string(),
         suspend: function.flags.suspend,
         context_count: function.context_count,
         formal_count: formals.len(),
@@ -255,9 +258,6 @@ fn delegated_function_key(
     }
 }
 
-/// Whether two properties occupy one override slot. A member-extension receiver compares as an
-/// override input does, so a common declaration's `expect` class and its `actual` typealias are
-/// one slot, as they are for a function's inputs.
 fn property_slots_match(
     source: &dyn SymbolSource,
     left: &PropertyKey,
@@ -538,7 +538,19 @@ fn unimplemented_abstract_members_in_source(
     // not count its duplicate function facet independently.
     let property_accessor_targets = families
         .iter()
-        .flat_map(|(_, callables)| callables.properties())
+        .flat_map(|(_, callables)| {
+            // A synthetic property over a Java accessor is a use-site view, not a declaration:
+            // the accessor method itself is the obligation, unless a declared property of that
+            // name is what the hierarchy implements it with (a Kotlin property over a Java
+            // getter, as `specialFunctionInJava_3` has).
+            let properties = callables.properties();
+            let declared = properties
+                .iter()
+                .any(|property| !property.accessor_derived());
+            properties
+                .iter()
+                .filter(move |property| declared || !property.accessor_derived())
+        })
         .flat_map(|property| {
             std::iter::once(property.getter.external_identity).chain(std::iter::once(
                 property
@@ -764,7 +776,7 @@ fn unimplemented_abstract_members_in_source(
                 declarations.iter().any(|property| {
                     hierarchy.iter().any(|(_, applied, _)| {
                         families.iter().any(|(name, _)| {
-                            crate::symbol_resolver::java_accessor_implements(
+                            crate::symbol_resolver::member_hierarchy::java_accessor_implements(
                                 source, *applied, name, property, setter, &concrete,
                             )
                         })
@@ -841,10 +853,7 @@ fn unimplemented_abstract_members_in_source(
         owner.render(),
         unresolved.len(),
     );
-    // A member the class declares abstract itself is its own diagnostic (`abstract function in
-    // non-abstract class`), not an unimplemented inherited one.
     let mut members = unresolved;
-    members.retain(|member| !member.is_declared_by(owner));
     let unnamed = reached_only_through_unusable_supertypes(source, root, &hierarchy_classifiers);
     members.retain(|member| !unnamed.contains(&member.declaring_classifier()));
     members.sort_by_key(|member| member.order);
@@ -980,11 +989,12 @@ fn declared_function(
                 })?;
             Some(UnimplementedMember {
                 declaration: UnimplementedDeclaration::Function(Box::new(declaration.clone())),
+                specialized: UnimplementedDeclaration::Function(Box::new(function.clone())),
                 in_interface: classifier.is_interface(),
                 order: (
                     place,
-                    false,
                     declaration_order(classifier, &function.callable.name),
+                    false,
                     overload,
                 ),
             })
@@ -993,8 +1003,9 @@ fn declared_function(
         // the hierarchy presents it, after every directly declared one.
         .unwrap_or_else(|| UnimplementedMember {
             declaration: UnimplementedDeclaration::Function(Box::new(function.clone())),
+            specialized: UnimplementedDeclaration::Function(Box::new(function.clone())),
             in_interface: false,
-            order: (classifiers.len(), false, 0, 0),
+            order: (classifiers.len(), 0, false, 0),
         })
 }
 
@@ -1160,10 +1171,11 @@ fn declared_property(
     };
     UnimplementedMember {
         declaration: UnimplementedDeclaration::Property(Box::new(declaration)),
+        specialized: UnimplementedDeclaration::Property(Box::new(obligation.clone())),
         // A fake override does not redeclare its interface accessor in the abstract class that
         // merely inherits it. The nearest direct declaration/accessor remains the diagnostic owner.
         in_interface: declaring_interface,
-        order: (place, true, position, overload),
+        order: (place, position, true, overload),
     }
 }
 
@@ -1252,11 +1264,12 @@ fn provider_slot_implements(
     let declaration_owner = declaration_scope.owner();
     let inherits = |classifier: TypeName, owner: TypeName| {
         classifier == owner
-            || crate::symbol_resolver::resolution_subtype(
-                source,
-                Ty::obj_name(classifier),
-                Ty::obj_name(owner),
-            )
+            || platform.library_value_form_name(classifier) == owner
+            || crate::symbol_resolver::applied_hierarchy(source, Ty::obj_name(classifier))
+                .iter()
+                .any(|(ancestor, _, _)| {
+                    *ancestor == owner || platform.library_value_form_name(*ancestor) == owner
+                })
     };
     // Provider slots normalize dependency declarations at their provider boundary. A source
     // declaration has already been resolved in Kotlin's semantic model and must never be
@@ -1271,11 +1284,12 @@ fn provider_slot_implements(
     // origin-specific parallel hierarchy is needed to rediscover that relation. Conversely, a
     // nearer abstract declaration can re-abstract a concrete superclass member.
     if implementation_owner != declaration_owner
-        && inherits(declaration_owner, implementation_owner)
+        && (inherits(declaration_owner, implementation_owner)
+            || inherits(declaration.callable.owner, implementation_owner))
     {
         return false;
     }
-    let shares_provider_scope = inherits(implementation_owner, declaration_owner)
+    let shares_provider_scope = inherits(implementation.callable.owner, declaration_owner)
         || hierarchy_classifiers.iter().any(|&classifier| {
             inherits(classifier, implementation_owner) && inherits(classifier, declaration_owner)
         });

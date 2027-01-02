@@ -45,6 +45,9 @@ pub(super) struct ModuleEmission<'a> {
     /// ([`crate::backend::Backend::appends_char_sequences_by_index`]).
     pub appends_char_sequences_by_index: bool,
     pub klib_first_stage_inlining: bool,
+    /// The backend calls a class's own member on a receiver of exactly that class
+    /// ([`crate::backend::Backend::calls_members_of_exact_receivers`]).
+    pub calls_members_of_exact_receivers: bool,
 }
 
 /// Freeze `ir`'s backend view, or report an internal error when a dependency identity the IR holds
@@ -87,6 +90,9 @@ pub(super) fn checked_ir_file<'a>(
     // Range realization orders unsigned values through two stdlib functions the source need not
     // name; select them now, as for the coroutine runtime.
     ir.range_runtime = symbols.range_runtime().clone();
+    if module.calls_members_of_exact_receivers {
+        super::exact_receivers::call_own_members(&mut ir, &classifiers);
+    }
     let mut callables = match CheckedBackendCallables::freeze_with_class_declarations(
         &ir,
         symbols.semantic_platform(),
@@ -371,6 +377,8 @@ pub(super) fn prepare_common_ir(
             || !static_c_function_targets.is_empty())
         .then(|| crate::backend::target_calls::struct_bridge(provider))
         .flatten();
+        let c_function_invoke_targets =
+            crate::backend::target_calls::c_function_invoke_targets(&file.ir, provider);
         let values_ref_targets =
             crate::backend::target_calls::values_ref_targets(&file.ir, provider);
         let memory_scope = (!values_ref_targets.is_empty())
@@ -385,6 +393,7 @@ pub(super) fn prepare_common_ir(
                 ktype_arguments_targets: &ktype_arguments_targets,
                 projection_list: projection_list.as_ref(),
                 foreign_struct_targets: &foreign_struct_targets,
+                c_function_invoke_targets: &c_function_invoke_targets,
                 struct_bridge: struct_bridge.as_ref(),
                 static_c_function_targets: &static_c_function_targets,
                 values_ref_targets: &values_ref_targets,
@@ -490,6 +499,7 @@ pub(super) fn prepare_common_ir(
             ))
         })?;
     file.callables = callables;
+    crate::backend::index_bounds::prove(&mut file.ir, &file.callables);
     Ok(())
 }
 

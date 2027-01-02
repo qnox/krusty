@@ -154,7 +154,7 @@ impl JvmLibraries {
         };
         for &annotation in method.annotations.iter() {
             if !callable.annotations.contains(&annotation) {
-                callable.annotations.push(annotation);
+                callable.annotations.edit(|values| values.push(annotation));
             }
         }
     }
@@ -389,7 +389,7 @@ impl JvmLibraries {
         )
         .into_iter()
         .filter(|realization| {
-            realization.physical_name == own_physical_name
+            realization.physical_name == *own_physical_name
                 || !declares_jvm_name(&realization.physical_name)
         })
         .collect()

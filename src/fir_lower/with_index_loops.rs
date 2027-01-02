@@ -127,6 +127,7 @@ impl BodyLowering<'_> {
     /// `next()` read for its effect only: no element is declared, so the call keeps its declared
     /// result instead of the element type a declaration would cast it to (`IterableLoopHeader`).
     pub(super) fn undeclared_next(
+        &self,
         next: &crate::fir::FirIteratorCall,
     ) -> crate::fir::FirIteratorCall {
         let mut next = next.clone();
@@ -138,6 +139,9 @@ impl BodyLowering<'_> {
         } = &mut next.target
         {
             *result = *declared;
+        }
+        if let Some(declared) = self.declared_call_result(&next.target) {
+            next.result = declared;
         }
         next
     }
