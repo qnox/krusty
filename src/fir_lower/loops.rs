@@ -172,7 +172,7 @@ impl BodyLowering<'_> {
         post_test: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
         let condition = self.expression(condition)?;
-        let body = self.expression(body)?;
+        let body = self.discarded_expression(body)?;
         Ok(self.ir.add_expr(IrExpr::While {
             cond: condition,
             body,
@@ -195,7 +195,7 @@ impl BodyLowering<'_> {
                 (element, Some(index))
             }
         };
-        let body = self.expression(lp.body)?;
+        let body = self.discarded_expression(lp.body)?;
         Ok(self.ir.add_expr(IrExpr::Checked(Box::new(
             crate::ir::IrCheckedOperation::RangeLoop {
                 variable: self.value_slot(variable),
@@ -505,7 +505,7 @@ impl BodyLowering<'_> {
             }
         };
         let mut iteration = self.iteration(binding, variable_ty, element, false)?;
-        iteration.push(self.expression(body)?);
+        iteration.push(self.discarded_expression(body)?);
         let body = self.ir.add_expr(IrExpr::Block {
             stmts: iteration,
             value: None,
@@ -633,7 +633,7 @@ impl BodyLowering<'_> {
             LoopBinding::WithIndex(with_index) => Some(self.index_declaration(with_index)),
         };
         let mut iteration = self.iteration(binding, variable_ty, element, true)?;
-        iteration.push(self.expression(body)?);
+        iteration.push(self.discarded_expression(body)?);
         let body = self.ir.add_expr(IrExpr::Block {
             stmts: iteration,
             value: None,

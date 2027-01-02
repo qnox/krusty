@@ -60,8 +60,13 @@ pub enum IrWhenOrigin {
     /// A null-guarded selector (`receiver?.selector`) that proves `guarded_local` non-null along
     /// its selector branch. `chain_line` is the line an elvis chain starts on when the guard is the
     /// chain's last link, a safe call selecting a value that is never null that the chain's elvis
-    /// folded into it (`0` otherwise).
-    SafeCallGuard { guarded_local: u32, chain_line: u32 },
+    /// folded into it (`0` otherwise). `selector_exit_line` is the elvis's start line when a
+    /// head safe call selecting a non-null scalar folded into an elvis (`0` otherwise).
+    SafeCallGuard {
+        guarded_local: u32,
+        chain_line: u32,
+        selector_exit_line: u32,
+    },
     /// A safe call's guard that a primitive equality was folded into: the null branch answers
     /// `false` where the safe call's own `null` (`null_arm`, which carries its source position)
     /// stood.
