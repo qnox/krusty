@@ -1866,7 +1866,6 @@ compiler/testData/diagnostics/tests/expressions/UnusedExpressionByLocation.kt
 compiler/testData/diagnostics/tests/expressions/UnusedExpressionByType.kt
 compiler/testData/diagnostics/tests/expressionsInQaSelectorsCornerCases.kt
 compiler/testData/diagnostics/tests/expressionsInQaSelectorsReceiverConversion.kt
-compiler/testData/diagnostics/tests/expresssions/CallBasedInExpressionGenerator.kt
 compiler/testData/diagnostics/tests/expresssions/access.kt
 compiler/testData/diagnostics/tests/expresssions/annotationWithReturn.kt
 compiler/testData/diagnostics/tests/expresssions/genericDescriptor.kt
@@ -2579,7 +2578,6 @@ compiler/testData/diagnostics/tests/inference/pcla/issues/kt50498.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt50989.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt51148.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt51464.kt
-compiler/testData/diagnostics/tests/inference/pcla/issues/kt53422b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt53740a.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt53740b.kt
 compiler/testData/diagnostics/tests/inference/pcla/issues/kt54664.kt
@@ -4906,7 +4904,6 @@ compiler/testData/diagnostics/tests/typealias/cyclicInheritanceViaTypeAlias.kt
 compiler/testData/diagnostics/tests/typealias/expansionToCompilerRequiredAnnotation.kt
 compiler/testData/diagnostics/tests/typealias/illegalTypeInTypeAliasExpansion.kt
 compiler/testData/diagnostics/tests/typealias/import.kt
-compiler/testData/diagnostics/tests/typealias/inSupertypesList.kt
 compiler/testData/diagnostics/tests/typealias/inheritedNestedTypeAlias.kt
 compiler/testData/diagnostics/tests/typealias/innerClassTypeAliasConstructorInSupertypes.kt
 compiler/testData/diagnostics/tests/typealias/innerTypeAliasAsType.kt

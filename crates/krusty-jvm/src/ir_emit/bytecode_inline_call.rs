@@ -1655,7 +1655,12 @@ impl Emitter<'_> {
         inline_only: bool,
         argument: u32,
     ) -> bool {
-        inline_only
+        // A suspension's result bound to a temporary before the call is stored into the parameter
+        // straight from the resumption: kotlinc has no read of it to give a line.
+        matches!(
+            self.ir.expr(argument),
+            IrExpr::GetValue(read) if self.is_suspension_result_temporary(*read)
+        ) || inline_only
             && !self.is_extension_receiver_argument(
                 call_expression,
                 leading_non_argument_operands,

@@ -1818,6 +1818,7 @@ impl Emitter<'_> {
                     let before = code.stack_height();
                     self.emit_spliced_lambda_value(block, &stmts, value, code);
                     self.mark_lambda_result_return(value, code);
+                    self.unbox_library_inline_result(block, value, code);
                     let words = code.stack_height() - before;
                     discard_after_frame =
                         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16);

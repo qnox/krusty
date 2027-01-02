@@ -283,6 +283,7 @@ mod explicit_receiver_levels;
 mod expression_qualifier_tree;
 mod expression_qualifiers;
 mod extension_reference_selection;
+mod function_invoke_reference;
 use bound_reference_selection::BoundReferenceSite;
 mod misfit_callable_references;
 use misfit_callable_references::{MisfitReference, ReferenceCandidateLevels};
@@ -299,6 +300,7 @@ mod function_exit;
 pub(crate) mod function_type_parameters;
 mod function_value_conversions;
 pub(crate) use function_value_conversions::SamOperandConversion;
+mod declaration_shape_checks;
 mod generic_argument_bounds;
 mod generic_call_bindings;
 mod if_expression;
@@ -314,6 +316,7 @@ mod member_slot_calls;
 mod module_member_choice;
 mod nested_producer_bindings;
 mod postponed_producer_round;
+mod private_inline_exposure;
 mod selected_extension_slots;
 mod tailrec_calls;
 mod try_expression;
@@ -9028,14 +9031,13 @@ impl<'a> Checker<'a> {
                     }
                 }
                 let mut inapplicable_candidates = rejected_member_candidates;
-                // This is the constraint-collection visit of a postponed builder call. The
-                // enclosing invocation rechecks the lambda after solving its variables; member
-                // applicability is only final during that concrete visit.
-                if self.postponed_call_mentions(rt)
-                    || arg_tys
-                        .iter()
-                        .any(|argument| self.postponed_call_mentions(*argument))
-                {
+                if self.defer_postponed_receiver_call_error(
+                    rt,
+                    &arg_tys,
+                    call,
+                    &name,
+                    member_mapping_failure.is_some() || !inapplicable_candidates.is_empty(),
+                ) {
                     return Ty::Error;
                 }
                 if self.call_has_error_argument(args)
@@ -23418,6 +23420,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     };
     c.approximate_selected_call_results();
     c.report_java_nullability();
+    c.report_private_types_exposed_by_inline();
     let callable_reference_realized_types = c.callable_reference_realized_types();
     let Checker {
         selected_external_members: _,
@@ -26916,6 +26919,7 @@ impl<'a> Checker<'a> {
         }
         self.expr_types[e.0 as usize] = t;
         self.note_open_postponed_type(e, t);
+        self.note_private_inline_use(self.span(e), &[t]);
         t
     }
     fn span(&self, e: ExprId) -> Span {
@@ -27141,6 +27145,7 @@ impl<'a> Checker<'a> {
             ),
             selected.flags.inline,
         );
+        self.note_private_inline_call(call, selected.stable_declaration, &selected.callable.params);
         let mut ret = selected.callable.ret;
         let expectations = self.source_generic_argument_expectations(
             scope,
@@ -28163,7 +28168,7 @@ impl<'a> Checker<'a> {
                 *selected
             }
             SourceConstructorSelection::NoMatch { rejected, .. } => {
-                let reported = self.report_rejected_delegation(
+                let reported = self.report_rejected_secondary_delegation(
                     scope,
                     arguments,
                     &candidates,
@@ -28875,6 +28880,7 @@ impl<'a> Checker<'a> {
         // Nullability on the written use is part of the intermediate type kotlinc quotes. The
         // conflict spans belong to this application; nested alias arguments already reported theirs.
         self.report_alias_projection_conflicts(&conflicts, resolved);
+        self.note_private_inline_written_type(r, resolved);
         resolved
     }
 
@@ -29417,37 +29423,6 @@ impl<'a> Checker<'a> {
         scope.narrow_path(path, ty);
     }
 
-    /// The flow-narrowed type of a stable property READ (`a.b`, `a?.b`, `this.b`): when an
-    /// enclosing condition proved this exact access path non-null or `is T`, the read sees the
-    /// narrowed type, and the lowerer emits the `checkcast`/unbox from its generic per-expression
-    /// coercion (`info.ty(e)` against the property's physical type). Re-validated against the
-    /// CURRENT scope state — a changed binding or an unstable step drops the narrowing.
-    /// Record a parameter list, whose declarations conflict with each other by name.
-    fn check_duplicate_param_names(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        params: &[Param],
-        anonymous_prefix: usize,
-    ) {
-        let list = scope::ScopeFrame::next();
-        for (index, parameter) in params.iter().enumerate() {
-            if index < anonymous_prefix && parameter.name == "_" {
-                continue;
-            }
-            let ty = self.type_ref_ty_silent(scope, &parameter.ty);
-            self.record_value_parameter_declaration(list, parameter, ty);
-        }
-    }
-
-    fn check_infix_declaration(&mut self, function: &FunDecl, member: bool) {
-        for diagnostic in
-            crate::declaration_validation::infix_declaration_diagnostics(function, member)
-        {
-            self.diags
-                .error(diagnostic.span, diagnostic.message.to_string());
-        }
-    }
-
     fn is_optional_expectation_classifier(&self, classifier: TypeName) -> bool {
         self.libraries.is_optional_expectation(classifier)
             || self.resolved_index.is_some_and(|index| {
@@ -29729,8 +29704,6 @@ impl<'a> Checker<'a> {
             // Member annotations see the classifier's own static rungs (nested classifiers and
             // its companion), which the class body scope below has not opened yet.
             self.check_classifier_member_declaration_annotations(scope, cl, current_owner);
-            // Compiler plugins' own class rules read the applications checked just above.
-            self.check_plugin_class_rules(scope, cl);
         }
         self.record_primary_constructor_parameter_declarations(scope, d, current_owner, cl);
         // A `data class`'s primary-constructor parameters must all be `val`/`var` (kotlinc:
@@ -30534,6 +30507,8 @@ impl<'a> Checker<'a> {
                 inherited_reified_type_parameters.contains(name)
             });
             self.publish_class_type_parameter_owner(scope, cl, current_owner);
+            // Compiler plugins' class rules; types they quote may name the class's parameters.
+            self.check_plugin_class_rules(scope, cl, current_owner);
             scope.declare_context_receivers(&class_context_receivers);
             let mut context_names = crate::fx_hash::HashSet::default();
             for receiver in &class_context_receivers {
@@ -34191,46 +34166,6 @@ impl<'a> Checker<'a> {
         self.libraries
             .reference_primitive(canonical)
             .unwrap_or_else(|| self.libraries.library_value_form(canonical))
-    }
-
-    /// Contextual scalar expected by an integer literal, following symbolic bounds until the first
-    /// semantic value type. A lexically fixed `T : Int` remains the expression's checked type when
-    /// the literal fits: every legal instantiation of a type variable bounded by a final scalar is
-    /// that scalar, while publishing the symbolic `T` preserves the selected generic value boundary
-    /// in checked FIR. Non-scalar bounds (`T : Number`) deliberately fall back to the ordinary
-    /// no-context literal type.
-    fn contextual_integer_literal_type(
-        &self,
-        expected: Option<Ty>,
-        literal_type: impl FnOnce(Option<Ty>) -> Ty,
-    ) -> Ty {
-        let Some(expected) = expected else {
-            return literal_type(None);
-        };
-        let symbolic = expected.non_null();
-        let mut bound = symbolic;
-        while let TyKind::TyParam(_, upper) | TyKind::Var(_, upper) = bound.kind() {
-            bound = upper.non_null();
-        }
-        let scalar = self.integer_literal_semantic_type(bound);
-        let concrete = literal_type(Some(scalar));
-        if symbolic.is_ty_param() && scalar.scalar_value_repr().is_some() && concrete == scalar {
-            symbolic
-        } else {
-            concrete
-        }
-    }
-
-    fn contextual_signed_integer_literal_type(&self, value: i64, expected: Option<Ty>) -> Ty {
-        self.contextual_integer_literal_type(expected, |expected| {
-            signed_literal_ty(value, expected)
-        })
-    }
-
-    fn contextual_unsigned_integer_literal_type(&self, value: i64, expected: Option<Ty>) -> Ty {
-        self.contextual_integer_literal_type(expected, |expected| {
-            unsigned_literal_ty(value, expected)
-        })
     }
 
     /// The [`CallArgKind`] for an already-checked argument — pure, no checking side effects.
@@ -39235,33 +39170,9 @@ impl<'a> Checker<'a> {
                 // and must not be reconstructed as `FunctionN`; select that one semantic operation
                 // directly and retain both the target and exposed reference shapes.
                 if name == "invoke" {
-                    if let TyKind::Fun(function) = rty.non_null().kind() {
-                        let selected = match expected.map(|ty| ty.kind()) {
-                            Some(TyKind::Fun(expected))
-                                if self.callable_ref_is_compatible(
-                                    &function.params,
-                                    function.ret,
-                                    function.suspend,
-                                    expected,
-                                    true,
-                                ) =>
-                            {
-                                Ty::from(TyKind::Fun(expected))
-                            }
-                            Some(TyKind::Fun(_)) => Ty::Error,
-                            Some(_) | None => Ty::from(TyKind::Fun(function)),
-                        };
-                        if selected != Ty::Error {
-                            self.expr_lowers.insert(
-                                e,
-                                ExprLowering::FunctionInvokeReference {
-                                    target: Ty::from(TyKind::Fun(function)),
-                                    signature: selected,
-                                },
-                            );
-                            self.callable_reference_types.insert(e, selected);
-                            return self.set(e, selected);
-                        }
+                    if let Some(selected) = self.function_invoke_reference(scope, e, rty, expected)
+                    {
+                        return self.set(e, selected);
                     }
                 }
                 let member_candidates = (rty != Ty::Null && !rty.is_nullable())
