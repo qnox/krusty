@@ -2732,46 +2732,6 @@ pub struct IrAppliedClassifier {
 }
 
 impl IrFile {
-    /// Whether atomicfu rejects atomic function and constructor parameter types.
-    pub fn atomicfu_checks_value_parameters(&self) -> bool {
-        !self
-            .reference
-            .has(crate::kotlin_version::Quirk::AtomicfuAllowsAtomicValueParameters)
-    }
-
-    /// Whether a constant operation whose floating result is NaN folds to that constant, as
-    /// kotlinc before 2.5 does ([`crate::kotlin_version::Quirk::NanResultFoldedToConstant`]).
-    pub fn folds_nan_results(&self) -> bool {
-        self.reference
-            .has(crate::kotlin_version::Quirk::NanResultFoldedToConstant)
-    }
-
-    /// Whether the IR constant folder folds `Char.code` of a constant, as kotlinc before 2.5 does
-    /// ([`crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded`]).
-    pub fn folds_inlined_conversions(&self) -> bool {
-        self.reference
-            .has(crate::kotlin_version::Quirk::CharCodeOfConstantIsFolded)
-    }
-
-    /// Whether the IR constant folder folds a numeric `inc`, `dec` or conversion step of a constant
-    /// ([`crate::kotlin_version::Quirk::NumericStepCallsAreFolded`]).
-    pub(crate) fn folds_numeric_steps(&self) -> bool {
-        self.reference
-            .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded)
-    }
-
-    /// Whether unbound callable references can move into parameter order with stable operands.
-    pub(crate) fn moves_unbound_callable_references_when_reordering(&self) -> bool {
-        self.reference
-            .has(crate::kotlin_version::Quirk::NamedArgumentsMoveUnboundCallableReferences)
-    }
-
-    /// Whether atomicfu checks every enclosing classifier when it checks a property's visibility.
-    pub(crate) fn atomicfu_checks_effective_property_visibility(&self) -> bool {
-        self.reference
-            .has(crate::kotlin_version::Quirk::AtomicfuChecksEffectivePropertyVisibility)
-    }
-
     /// Whether this file is a Kotlin script, which compiles to its script class.
     pub fn is_script(&self) -> bool {
         self.classes.iter().any(|class| class.is_script)
@@ -2874,58 +2834,6 @@ impl IrFile {
         })
     }
 
-    pub fn new_external(
-        &mut self,
-        internal: &str,
-        ctor_desc: impl Into<String>,
-        args: Vec<ExprId>,
-    ) -> ExprId {
-        self.new_external_name(crate::types::type_name(internal), ctor_desc, args)
-    }
-
-    /// An external construction whose classifier is already resolved.
-    pub fn new_external_name(
-        &mut self,
-        internal: TypeName,
-        ctor_desc: impl Into<String>,
-        args: Vec<ExprId>,
-    ) -> ExprId {
-        self.add_expr(IrExpr::New {
-            internal,
-            args,
-            ctor_params: None,
-            declared_params: None,
-            ctor_desc: Some(ctor_desc.into().into_boxed_str()),
-            external_target: None,
-            defaults: Box::new([]),
-            default_prefix_count: 0,
-        })
-    }
-
-    pub fn new_cross_file(&mut self, internal: &str, params: Vec<Ty>, args: Vec<ExprId>) -> ExprId {
-        let internal = crate::types::type_name(internal);
-        self.add_expr(IrExpr::New {
-            internal,
-            args,
-            ctor_params: Some(params),
-            declared_params: None,
-            ctor_desc: None,
-            external_target: None,
-            defaults: Box::new([]),
-            default_prefix_count: 0,
-        })
-    }
-
-    /// The in-IR (same-file) `ClassId` for `internal`, or `None` when the name is an external/other-module
-    /// class not compiled in this file. The bridge from the unified [`IrExpr::New`]'s owner name back to a
-    /// `ClassId` for consumers that need the in-IR class (emit, function/property-reference detection).
-    pub fn class_id_by_name(&self, internal: TypeName) -> Option<ClassId> {
-        self.classes
-            .iter()
-            .position(|c| c.fq_name == internal)
-            .map(|i| i as ClassId)
-    }
-
     pub fn param_defaults(&self, fid: u32) -> Option<&Vec<Option<ExprId>>> {
         self.function_facts.param_defaults(fid)
     }
@@ -2942,26 +2850,6 @@ impl IrFile {
     }
     pub fn expr(&self, id: ExprId) -> &IrExpr {
         &self.exprs[id as usize]
-    }
-
-    /// The selected constructor declaration's own parameter types a construction carries; `None`
-    /// for a construction synthesized without a checked declaration, or for another node.
-    pub fn construction_declared_params(&self, construction: ExprId) -> Option<&[Ty]> {
-        match self.expr(construction) {
-            IrExpr::New {
-                declared_params, ..
-            } => declared_params.as_deref(),
-            _ => None,
-        }
-    }
-
-    /// The checker-selected constructor a source construction reaches; `None` for a construction
-    /// synthesized without a checked selection.
-    pub fn construction_target(
-        &self,
-        construction: ExprId,
-    ) -> Option<crate::ir::IrConstructorTarget> {
-        self.construction_targets.get(&construction).copied()
     }
 
     pub fn add_expr(&mut self, mut e: IrExpr) -> ExprId {
