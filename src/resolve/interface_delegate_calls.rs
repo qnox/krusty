@@ -134,11 +134,13 @@ impl Checker<'_> {
             object_construction.map(|(_, label_depth)| self.this_labels.split_off(label_depth));
         let delegation_scope = match object_construction {
             Some((construction_scope, _)) => {
+                let header_receivers = self.declared_implicit_receivers(construction_scope);
+                let construction_receivers = self.declared_implicit_receivers(constructor_scope);
                 self.constructor_receiver_frames.push(
-                    constructor_receiver_frames::ConstructorReceiverFrame::new(
+                    constructor_receiver_frames::ConstructorReceiverFrame::from_receivers(
                         declaration,
-                        construction_scope,
-                        constructor_scope,
+                        &header_receivers,
+                        &construction_receivers,
                     ),
                 );
                 construction_scope
