@@ -1398,6 +1398,7 @@ mod tests {
             has_primary_ctor: true,
             applied_annotations: crate::ir::DeclarationAnnotations::default(),
             primary_ctor_annotations: crate::ir::DeclarationAnnotations::default(),
+            primary_ctor_spellings: None,
             annotation_retention: None,
         }
     }
