@@ -1077,7 +1077,10 @@ fn record_class_function_exports(
         }
         let origins = record.function_origins_in_metadata_order();
         for (declaration, origin) in class.functions.iter().zip(&origins) {
-            if declaration.visibility == crate::types::Visibility::Private {
+            let private = declaration.visibility == crate::types::Visibility::Private;
+            // A private member is declared and called by this file's own IR alone: no other
+            // module names it, so it is signed for the file's bodies but never exported.
+            if private && !matches!(origin, FunctionOrigin::Declared(_)) {
                 continue;
             }
             let function = match origin {
@@ -1175,6 +1178,9 @@ fn record_class_function_exports(
                         .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;
                     declarations.record_prepared(function, prepared);
                 }
+            }
+            if private {
+                continue;
             }
             if !declaration.is_static {
                 let identity = crate::libraries::KlibDependencyCallable {
