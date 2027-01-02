@@ -219,7 +219,7 @@ impl<'a> BodyLowering<'a> {
                 fields.outer.is_some(),
                 OwnDelegation {
                     arguments: &secondary.arguments,
-                    temporaries: &[],
+                    temporaries: secondary.temporaries,
                     initialization: None,
                 },
                 statements,
@@ -243,7 +243,7 @@ impl<'a> BodyLowering<'a> {
             fields.outer.is_some(),
             OwnDelegation {
                 arguments: &secondary.arguments,
-                temporaries: &[],
+                temporaries: secondary.temporaries,
                 initialization: Some(initialization),
             },
             statements,
