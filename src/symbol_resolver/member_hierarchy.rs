@@ -760,6 +760,23 @@ pub(crate) fn member_declarations_in_hierarchy(
     ))
 }
 
+/// [`member_declarations_in_hierarchy`] including caller-supplied direct supertypes for active
+/// body-local classifiers whose headers are deferred out of the immutable `source`.
+pub(crate) fn member_declarations_in_hierarchy_with_supertypes(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    name: &str,
+    extra_supertypes: &dyn Fn(TypeName, Ty) -> Option<Vec<Ty>>,
+) -> Callables {
+    members_in_hierarchy_for_with(
+        source,
+        receiver,
+        name,
+        HierarchyMemberView::Declarations,
+        Some(extra_supertypes),
+    )
+}
+
 /// [`member_declarations_in_hierarchy`] read in place; see [`members_in_hierarchy_shared`].
 pub(crate) fn member_declarations_in_hierarchy_shared(
     source: &dyn SymbolSource,
@@ -800,6 +817,16 @@ fn members_in_hierarchy_for(
     name: &str,
     view: HierarchyMemberView,
 ) -> Callables {
+    members_in_hierarchy_for_with(source, receiver, name, view, None)
+}
+
+fn members_in_hierarchy_for_with(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    name: &str,
+    view: HierarchyMemberView,
+    extra_supertypes: Option<&dyn Fn(TypeName, Ty) -> Option<Vec<Ty>>>,
+) -> Callables {
     // A function type is an instance of its function classifier (`(A) -> R` is `Function1<A, R>`,
     // `suspend A.() -> R` is `SuspendFunction1<A, R>`), so its member scope is that classifier's:
     // the operator `invoke` it declares, then `Function<R>` and `Any`. kotlinc resolves an
@@ -834,7 +861,16 @@ fn members_in_hierarchy_for(
         if !seen.insert(current) {
             continue;
         }
+        let override_supertypes =
+            extra_supertypes.and_then(|supertypes| supertypes(internal, current));
         let Some(classifier) = source.classifier_for_hierarchy(internal) else {
+            if let Some(supertypes) = override_supertypes {
+                queue.extend(
+                    supertypes
+                        .into_iter()
+                        .map(|supertype| (supertype, depth + 1)),
+                );
+            }
             continue;
         };
         // This is the classifier the walk just loaded. Whether the root hides `name` is read
@@ -949,7 +985,8 @@ fn members_in_hierarchy_for(
         functions.overloads.extend(current_functions.overloads);
         properties.overloads.extend(current_properties.overloads);
         queue.extend(
-            projected_supertypes(source, &classifier, current)
+            override_supertypes
+                .unwrap_or_else(|| projected_supertypes(source, &classifier, current))
                 .into_iter()
                 .map(|supertype| (supertype, depth + 1)),
         );

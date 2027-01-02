@@ -97,4 +97,18 @@ impl Checker<'_> {
                 .collect(),
         )
     }
+
+    /// Applied semantic hierarchy of `root` in breadth-first order, including direct supertypes
+    /// of active body-local classifiers whose headers were deferred to Pass 2.
+    pub(super) fn body_local_hierarchy(&self, root: Ty) -> Vec<(TypeName, Ty, usize)> {
+        let source = self.fed_source();
+        let root = crate::libraries::function_classifiers::supertype_classifier(root);
+        crate::assignable::applied_hierarchy_through(root, |owner, applied| {
+            if self.resolved_body_local_supertypes.contains_key(&owner) {
+                self.body_local_supertypes(applied)
+            } else {
+                crate::symbol_resolver::direct_supertypes(&source, applied)
+            }
+        })
+    }
 }

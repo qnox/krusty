@@ -415,137 +415,14 @@ impl Checker<'_> {
         let Some(owner) = owner else {
             return false;
         };
-        if let Some(receiver_ref) = property.receiver.as_ref() {
-            let (deprecated_hidden, accessor_availability) =
-                self.checked_property_availability(stable_declaration, Some(property));
-            let header_scope = scope.child(ScopeKind::Function { receiver: None });
-            let visible = header_scope.visible_tparams();
-            let type_parameters = visible
-                .symbolic_extended_with(
-                    &property.type_params,
-                    &property.type_param_bounds,
-                    &|name| self.select_classifier(&header_scope, name).found(),
-                )
-                .alpha_renamed_declaration(
-                    &property.type_params,
-                    self.compilation_id,
-                    self.file_index,
-                    property.span.lo,
-                );
-            header_scope.declare_tparams(&property.type_params, &type_parameters, |name| {
-                property.reified_type_params.contains(name)
-            });
-            let receiver = self.check_declaration_type(&header_scope, receiver_ref);
-            let context_params = property
-                .context_params
-                .iter()
-                .map(|parameter| {
-                    semantic_value_parameter_ty(
-                        self.check_declaration_type(&header_scope, &parameter.ty),
-                        parameter.is_vararg,
-                    )
-                })
-                .collect::<Vec<_>>();
-            let result = match property.declared_ty() {
-                Some(declared) => self.check_declaration_type(&header_scope, declared),
-                None => {
-                    let inferred = self.infer_member_extension_getter(
-                        &header_scope,
-                        property,
-                        (receiver_ref, receiver),
-                        &context_params,
-                    );
-                    // The declaration stated no type, so this one is its signature's.
-                    if inferred != Ty::Error && !inferred.mentions_pending() {
-                        self.property_decl_types
-                            .insert((property.span.lo, property.span.hi), inferred);
-                        self.record_checked_source_member_result(
-                            source_member,
-                            stable_declaration,
-                            inferred,
-                        );
-                    }
-                    inferred
-                }
-            };
-            let type_params = property
-                .type_params
-                .iter()
-                .map(|source| {
-                    type_parameters
-                        .bound(source)
-                        .ty_param_name()
-                        .map(crate::types::TyParamName::new)
-                })
-                .collect::<Option<Vec<_>>>();
-            let formal_bounds = property
-                .type_params
-                .iter()
-                .map(|source| {
-                    property
-                        .type_param_bounds
-                        .iter()
-                        .filter(|(parameter, _)| parameter == source)
-                        .map(|(_, bound)| self.check_declaration_type(&header_scope, bound))
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>();
-            let type_param_bounds = formal_bounds
-                .iter()
-                .map(|bounds| {
-                    bounds
-                        .first()
-                        .copied()
-                        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
-                })
-                .collect::<Vec<_>>();
-            let Some(type_params) = type_params else {
-                return false;
-            };
-            if std::iter::once(receiver)
-                .chain(std::iter::once(result))
-                .chain(context_params.iter().copied())
-                .chain(formal_bounds.iter().flatten().copied())
-                .any(|ty| ty.mentions_error() || ty.mentions_pending())
-            {
-                return false;
-            }
-            self.record_checked_local_member_extension_property(
+        if property.receiver.is_some() {
+            return self.record_deferred_member_extension_property(
+                scope,
                 owner,
-                &property.name,
-                member_extension_properties::MemberExtPropSig {
-                    receiver,
-                    ret: result,
-                    context_params,
-                    context_param_names: property
-                        .context_params
-                        .iter()
-                        .map(|parameter| parameter.name.clone())
-                        .collect(),
-                    context_parameter_identities: Vec::new(),
-                    type_params,
-                    type_param_bounds,
-                    formal_bounds,
-                    is_var: property.is_var,
-                    is_abstract: property.is_abstract,
-                    visibility: property.visibility,
-                    setter_visibility: property.is_var.then(|| {
-                        property
-                            .setter
-                            .as_ref()
-                            .and_then(|setter| setter.visibility)
-                            .unwrap_or(property.visibility)
-                    }),
-                    annotations: Vec::new(),
-                    deprecated_hidden,
-                    accessor_availability,
-                    stable_declaration,
-                    source_member: Some(source_member),
-                    getter: None,
-                    setter: None,
-                },
+                property,
+                publication,
+                None,
             );
-            return false;
         }
         let Some(declared) = property.declared_ty() else {
             return false;
@@ -612,6 +489,162 @@ impl Checker<'_> {
         let checked = &properties[index];
         self.declare_scoped_property(scope, checked, false);
         true
+    }
+
+    /// Record a deferred body-local member-extension property into the active overlay from its
+    /// explicit type or, once an expression getter or delegate finishes checking, its inferred type.
+    pub(super) fn record_deferred_member_extension_property(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        owner: TypeName,
+        property: &PropDecl,
+        publication: DeferredBodyProperty,
+        inferred_result: Option<Ty>,
+    ) -> bool {
+        let DeferredBodyProperty {
+            source_member,
+            stable_declaration,
+            ..
+        } = publication;
+        if !self.has_deferred_local_header(stable_declaration) {
+            return false;
+        }
+        let Some(receiver_ref) = property.receiver.as_ref() else {
+            return false;
+        };
+        let (deprecated_hidden, accessor_availability) =
+            self.checked_property_availability(stable_declaration, Some(property));
+        let header_scope = scope.child(ScopeKind::Function { receiver: None });
+        let visible = header_scope.visible_tparams();
+        let type_parameters = visible
+            .symbolic_extended_with(
+                &property.type_params,
+                &property.type_param_bounds,
+                &|name| self.select_classifier(&header_scope, name).found(),
+            )
+            .alpha_renamed_declaration(
+                &property.type_params,
+                self.compilation_id,
+                self.file_index,
+                property.span.lo,
+            );
+        header_scope.declare_tparams(&property.type_params, &type_parameters, |name| {
+            property.reified_type_params.contains(name)
+        });
+        let receiver = self.check_declaration_type(&header_scope, receiver_ref);
+        let context_params = property
+            .context_params
+            .iter()
+            .map(|parameter| {
+                semantic_value_parameter_ty(
+                    self.check_declaration_type(&header_scope, &parameter.ty),
+                    parameter.is_vararg,
+                )
+            })
+            .collect::<Vec<_>>();
+        let result = match inferred_result {
+            Some(inferred) => inferred,
+            None => match property.declared_ty() {
+                Some(declared) => self.check_declaration_type(&header_scope, declared),
+                None => {
+                    let inferred = self.infer_member_extension_getter(
+                        &header_scope,
+                        property,
+                        (receiver_ref, receiver),
+                        &context_params,
+                    );
+                    // The declaration stated no type, so this one is its signature's.
+                    if inferred != Ty::Error && !inferred.mentions_pending() {
+                        self.property_decl_types
+                            .insert((property.span.lo, property.span.hi), inferred);
+                        self.record_checked_source_member_result(
+                            source_member,
+                            stable_declaration,
+                            inferred,
+                        );
+                    }
+                    inferred
+                }
+            },
+        };
+        let type_params = property
+            .type_params
+            .iter()
+            .map(|source| {
+                type_parameters
+                    .bound(source)
+                    .ty_param_name()
+                    .map(crate::types::TyParamName::new)
+            })
+            .collect::<Option<Vec<_>>>();
+        let formal_bounds = property
+            .type_params
+            .iter()
+            .map(|source| {
+                property
+                    .type_param_bounds
+                    .iter()
+                    .filter(|(parameter, _)| parameter == source)
+                    .map(|(_, bound)| self.check_declaration_type(&header_scope, bound))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let type_param_bounds = formal_bounds
+            .iter()
+            .map(|bounds| {
+                bounds
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
+            })
+            .collect::<Vec<_>>();
+        let Some(type_params) = type_params else {
+            return false;
+        };
+        if std::iter::once(receiver)
+            .chain(std::iter::once(result))
+            .chain(context_params.iter().copied())
+            .chain(formal_bounds.iter().flatten().copied())
+            .any(|ty| ty.mentions_error() || ty.mentions_pending())
+        {
+            return false;
+        }
+        self.record_checked_local_member_extension_property(
+            owner,
+            &property.name,
+            member_extension_properties::MemberExtPropSig {
+                receiver,
+                ret: result,
+                context_params,
+                context_param_names: property
+                    .context_params
+                    .iter()
+                    .map(|parameter| parameter.name.clone())
+                    .collect(),
+                context_parameter_identities: Vec::new(),
+                type_params,
+                type_param_bounds,
+                formal_bounds,
+                is_var: property.is_var,
+                is_abstract: property.is_abstract,
+                visibility: property.visibility,
+                setter_visibility: property.is_var.then(|| {
+                    property
+                        .setter
+                        .as_ref()
+                        .and_then(|setter| setter.visibility)
+                        .unwrap_or(property.visibility)
+                }),
+                annotations: Vec::new(),
+                deprecated_hidden,
+                accessor_availability,
+                stable_declaration,
+                source_member: Some(source_member),
+                getter: None,
+                setter: None,
+            },
+        );
+        false
     }
 
     /// A receiver-less body property with context parameters enters the overlay with its checked

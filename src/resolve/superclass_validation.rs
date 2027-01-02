@@ -115,13 +115,10 @@ impl Checker<'_> {
     }
 
     /// Whether the class has a direct supertype whose obligations are checked here: an abstract
-    /// superclass, or an interface of a class whose members are published before its body is
-    /// checked, emitted in another unit than this file. A body-local class publishes its member
-    /// extensions only when its enclosing body finishes, so its interface obligations wait for
-    /// that publication.
+    /// superclass, or an interface emitted in another unit than this file. For body-local and
+    /// anonymous classes, this runs after their properties and methods are checked.
     fn has_checked_supertype_emitted_elsewhere(
         &self,
-        declaration: DeclId,
         class: &ClassDecl,
         current_owner: Option<TypeName>,
     ) -> bool {
@@ -145,23 +142,26 @@ impl Checker<'_> {
                         .classifier(superclass)
                         .is_some_and(|shape| shape.inheritance.is_abstract)
             },
-        ) || !(self.file.is_local_declaration(declaration)
-            || self.file.is_anonymous_object_class(declaration))
-            && current_owner.is_some_and(|owner| {
-                // A supertype counts when it names a classifier with the arguments it declares: an
-                // argument that does not resolve (`List<Unres>`) leaves the classifier's
-                // obligations, a wrong number of arguments (`Comparable`) names no usable type.
+        ) || current_owner.is_some_and(|owner| {
+            let supertypes = if self.resolved_body_local_supertypes.contains_key(&owner) {
+                self.body_local_supertypes(Ty::obj_name(owner))
+            } else {
                 crate::symbol_resolver::direct_supertypes(&self.fed_source(), Ty::obj_name(owner))
-                    .into_iter()
-                    .filter_map(|supertype| {
-                        let internal = supertype.non_null().kotlin_class_internal()?;
-                        let shape = self.resolver().classifier(internal)?;
-                        (shape.kind == crate::libraries::TypeKind::Interface
-                            && supertype.non_null().type_args().len() == shape.type_params.len())
-                        .then_some(internal)
-                    })
-                    .any(declared_by_a_dependency)
-            })
+            };
+            // A supertype counts when it names a classifier with the arguments it declares: an
+            // argument that does not resolve (`List<Unres>`) leaves the classifier's
+            // obligations, a wrong number of arguments (`Comparable`) names no usable type.
+            supertypes
+                .into_iter()
+                .filter_map(|supertype| {
+                    let internal = supertype.non_null().kotlin_class_internal()?;
+                    let shape = self.resolver().classifier(internal)?;
+                    (shape.kind == crate::libraries::TypeKind::Interface
+                        && supertype.non_null().type_args().len() == shape.type_params.len())
+                    .then_some(internal)
+                })
+                .any(declared_by_a_dependency)
+        })
     }
 
     /// The class's own identity, its selected superclass, and whether that superclass is emitted
@@ -681,8 +681,9 @@ impl Checker<'_> {
     /// of a supertype emitted elsewhere, and those of a class whose supertypes are all Kotlin
     /// declarations. A Java supertype is left out until the obligation check receives Java's
     /// override equivalence from the provider (a raw supertype's erased slots, a built-in renamed
-    /// by its JVM name); the checker would reject programs kotlinc accepts. A body-local class
-    /// waits for its methods and is covered by [`Self::check_abstract_members_after_methods`].
+    /// by its JVM name); the checker would reject programs kotlinc accepts. A body-local or anonymous
+    /// class is checked as well, once its methods are known, by
+    /// [`Self::check_abstract_members_after_methods`].
     fn class_abstract_members_are_checked(
         &self,
         declaration: DeclId,
@@ -691,21 +692,18 @@ impl Checker<'_> {
     ) -> bool {
         self.file.enum_entry_classes.contains(&declaration)
             || (class.is_enum() && !self.file.is_local_declaration(declaration))
-            || self.has_checked_supertype_emitted_elsewhere(declaration, class, current_owner)
-            || !(self.file.is_local_declaration(declaration)
-                || self.file.is_anonymous_object_class(declaration))
-                && current_owner.is_some_and(|owner| {
-                    let source = self.fed_source();
-                    crate::symbol_resolver::applied_hierarchy(&source, Ty::obj_name(owner))
-                        .iter()
-                        .all(|(classifier, _, _)| {
-                            crate::types::same(*classifier, crate::types::wk::any())
-                                || crate::types::same(*classifier, crate::types::wk::java_object())
-                                || self
-                                    .resolved_type_name(*classifier)
-                                    .is_none_or(|shape| shape.is_kotlin)
-                        })
-                })
+            || self.has_checked_supertype_emitted_elsewhere(class, current_owner)
+            || current_owner.is_some_and(|owner| {
+                self.body_local_hierarchy(Ty::obj_name(owner))
+                    .iter()
+                    .all(|(classifier, _, _)| {
+                        crate::types::same(*classifier, crate::types::wk::any())
+                            || crate::types::same(*classifier, crate::types::wk::java_object())
+                            || self
+                                .resolved_type_name(*classifier)
+                                .is_none_or(|shape| shape.is_kotlin)
+                    })
+            })
     }
 
     /// The abstract-member checks that wait for the class's methods: a body-local class's own
