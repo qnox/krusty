@@ -2863,7 +2863,6 @@ compiler/testData/diagnostics/tests/innerClasses/inCallableReferenceLHS/nullable
 compiler/testData/diagnostics/tests/innerClasses/inCallableReferenceLHS/simple.kt
 compiler/testData/diagnostics/tests/innerClasses/inCallableReferenceLHS/upperBoundViolated.kt
 compiler/testData/diagnostics/tests/innerClasses/inCallableReferenceLHS/withInvokeCall.kt
-compiler/testData/diagnostics/tests/innerClasses/inCallableReferenceLHS/withPackage.kt
 compiler/testData/diagnostics/tests/innerClasses/inCallableReferenceLHS/withTypealias.kt
 compiler/testData/diagnostics/tests/innerClasses/inner.kt
 compiler/testData/diagnostics/tests/innerClasses/innerInsideNestedSealed.kt
