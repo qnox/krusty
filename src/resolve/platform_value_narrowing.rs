@@ -210,7 +210,13 @@ impl Checker<'_> {
     /// the outermost conditional commits its arms, so a nested one is guarded in place by it.
     fn is_conditional_arm(&self, e: ExprId) -> bool {
         let mut child = e;
-        for frame in self.expectation_frames.iter().rev().skip(1) {
+        for frame in self
+            .conditional_flow
+            .expectation_frames
+            .iter()
+            .rev()
+            .skip(1)
+        {
             let parent = frame.expression();
             return match self.file.expr(parent) {
                 Expr::Block { trailing, .. } if *trailing == Some(child) => {
@@ -235,7 +241,8 @@ impl Checker<'_> {
 
     /// Whether `e` is the written receiver of the member access being checked around it.
     fn is_member_receiver(&self, e: ExprId) -> bool {
-        self.expectation_frames
+        self.conditional_flow
+            .expectation_frames
             .iter()
             .rev()
             .nth(1)
