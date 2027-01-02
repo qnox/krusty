@@ -2,6 +2,7 @@
 
 use super::candidate_mapping_failures::RecordedFamily;
 use super::literal_argument_adaptation::AdaptedInferenceActuals;
+use super::type_parameter_owners::ty_param_names_into;
 use super::*;
 
 /// Whether an argument of exactly the parameter's type takes the top specificity rank. A type
@@ -48,6 +49,38 @@ pub(super) fn bind_context_argument_types(
 }
 
 impl Checker<'_> {
+    /// `actuals` without the arguments typed by a variable that a postponed body call still owns,
+    /// where other arguments already constrain every type parameter of theirs: that variable is
+    /// the body call's to commit, and joining it here would widen this call's variables. Where
+    /// nothing else constrains one, the variable is its only evidence and stays.
+    fn without_covered_outer_evidence(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        actuals: Vec<(usize, usize, Ty, bool)>,
+    ) -> Vec<(usize, usize, Ty, bool)> {
+        let outer = |actual: Ty| {
+            actual.is_ty_param() && !self.postponed_type_variables_in(actual).is_empty()
+        };
+        let mut covered = Vec::new();
+        for &(_, parameter, actual, _) in &actuals {
+            if !outer(actual) {
+                ty_param_names_into(signature.params[parameter], &mut covered);
+            }
+        }
+        let mut names = Vec::new();
+        actuals
+            .into_iter()
+            .filter(|&(_, parameter, actual, _)| {
+                if !outer(actual) {
+                    return true;
+                }
+                names.clear();
+                ty_param_names_into(signature.params[parameter], &mut names);
+                !names.iter().all(|name| covered.contains(name))
+            })
+            .collect()
+    }
+
     /// Select one declaration from a provider's raw callable family. Receiver/name lookup has already
     /// produced the family; applicability, generic binding, and contextual argument shape are shared.
     pub(super) fn select_callable_candidate<'family>(
@@ -179,9 +212,16 @@ impl Checker<'_> {
                 );
                 continue;
             }
+            let context_wanted = self.context_parameters_under_arguments(
+                &signature,
+                type_args,
+                (&candidate.call_sig, candidate.context_count),
+                &partial,
+                (argument_names, trailing_lambda),
+            );
             let (initial_shape, missing_context) = match self.contextual_call_shape(
                 scope,
-                &signature.params,
+                &context_wanted,
                 &candidate.call_sig,
                 candidate.context_count,
                 argument_names,
@@ -385,6 +425,8 @@ impl Checker<'_> {
                 )
                 .flatten()
                 .collect::<Vec<_>>();
+            let inference_actuals =
+                self.without_covered_outer_evidence(&signature, inference_actuals);
             let AdaptedInferenceActuals {
                 actuals: adapted_inference_actuals,
                 preliminary,
@@ -1385,6 +1427,7 @@ impl Checker<'_> {
                 intersection_bindings,
                 index,
                 ambiguous_literals,
+                initial_shape.context_sources.clone(),
             );
             let shapes = call_site_publication::CandidateParameterShapes {
                 selection: selection_params,
