@@ -630,9 +630,10 @@ fn superclass_chain<'a>(
     Ok(chain)
 }
 
-/// kotlinc's effective-override check for a materialization: a member of the class, of a
-/// superclass, or an inherited interface default with the same JVM name and parameters already
-/// stands for it, abstract or not.
+/// kotlinc's effective-override check for a materialization: a member declared on the class
+/// itself (abstract or concrete), an inherited interface default, or a concrete member of a
+/// superclass with the same JVM name and parameters already stands for it. An abstract member on a
+/// non-collection superclass still needs the abstract materialization and final bridge here.
 fn implemented(
     ir: &IrFile,
     ancestors: &[Ancestor<'_>],
@@ -640,25 +641,28 @@ fn implemented(
     candidate: &AbstractBuiltinOverride,
 ) -> Result<bool, SkipReason> {
     let parameters = parameter_descriptor(&candidate.parameters);
-    let declares = |class: &IrClass| {
+    let declares = |class: &IrClass, concrete_only: bool| {
         class.methods.iter().any(|&function| {
             let function = &ir.functions[function as usize];
             !function.is_static
+                && (!concrete_only || function.body.is_some())
                 && function.name == candidate.name
                 && parameter_descriptor(&function.params) == parameters
         }) || (candidate.parameters.is_empty()
-            && class
-                .properties
-                .iter()
-                .any(|property| property_getter_name(&property.name) == candidate.name))
+            && class.properties.iter().any(|property| {
+                (!concrete_only
+                    || property.modifiers.modality != krusty::ir::IrPropertyModality::Abstract)
+                    && property_getter_name(&property.name) == candidate.name
+            }))
     };
     let own = match &class.own {
-        Own::File(source) => declares(source),
+        Own::File(source) => declares(source, false),
         Own::Module(members) => module_declares(
             class.classifier,
             members,
             class.hierarchy.first().map(|own| own.applied),
             candidate,
+            false,
         )?,
     };
     if own {
@@ -674,13 +678,18 @@ fn implemented(
     let jvm_parameters = &parameters[..parameters.len() - 1];
     for ancestor in ancestors {
         let found = match &ancestor.declaring {
-            Declaring::Module(members) => {
-                module_declares(ancestor.classifier, members, ancestor.applied, candidate)?
-            }
-            Declaring::File(source) => declares(source),
+            Declaring::Module(members) => module_declares(
+                ancestor.classifier,
+                members,
+                ancestor.applied,
+                candidate,
+                true,
+            )?,
+            Declaring::File(source) => declares(source, true),
             Declaring::Dependency(info) => info.methods.iter().any(|method| {
                 !method.is_static()
                     && !method.is_private()
+                    && !method.is_abstract()
                     && method.name == candidate.name
                     && method
                         .descriptor
@@ -698,12 +707,14 @@ fn implemented(
 /// Whether a named source superclass declares a member that stands for `candidate`: a visible
 /// non-extension function whose parameters, applied in the materializing class, erase to the
 /// candidate's (`fun contains(element: T)` of `Base<T>` under `Base<String>`), or, for a getter,
-/// a visible property without receivers.
+/// a visible property without receivers. When `concrete_only` is true, abstract declarations are
+/// ignored.
 fn module_declares(
     owner: TypeName,
     members: &SourceClassMembers,
     applied: Option<Ty>,
     candidate: &AbstractBuiltinOverride,
+    concrete_only: bool,
 ) -> Result<bool, SkipReason> {
     let refuse = |what: &str| {
         SkipReason::AbstractBuiltinOverrides(format!(
@@ -727,7 +738,10 @@ fn module_declares(
         .collect();
     let parameters = parameter_descriptor(&candidate.parameters);
     for function in members.functions.iter() {
-        if *function.name != *candidate.name || function.visibility == Visibility::Private {
+        if *function.name != *candidate.name
+            || function.visibility == Visibility::Private
+            || (concrete_only && function.is_abstract)
+        {
             continue;
         }
         let signature = function
@@ -751,6 +765,7 @@ fn module_declares(
     }
     for property in members.properties.iter() {
         if property.visibility == Visibility::Private
+            || (concrete_only && property.is_abstract)
             || property_getter_name(&property.name) != candidate.name
         {
             continue;
