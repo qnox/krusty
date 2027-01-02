@@ -1656,7 +1656,7 @@ impl Checker<'_> {
         name: &str,
         span: Span,
     ) -> Result<Option<ResolvedOperatorCall>, ()> {
-        let candidate = match self.member_extension_function(
+        let mut candidate = match self.member_extension_function(
             scope,
             MemberExtensionFunctionCall {
                 extension_receiver: recv,
@@ -1681,6 +1681,7 @@ impl Checker<'_> {
                 return Err(());
             }
         };
+        self.settle_member_extension_result(scope, &mut candidate, span);
         if !candidate.visible_params.is_empty() {
             return Ok(None);
         }

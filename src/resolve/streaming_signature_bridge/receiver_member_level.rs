@@ -78,6 +78,7 @@ impl ProductionSignatureSemantics<'_> {
         let open = self.active_postponed_type_variables(scope);
         super::super::member_extension_function_shapes_in(
             &source,
+            None,
             &receivers,
             (extension_receiver, &open),
             spelling,

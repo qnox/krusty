@@ -3247,7 +3247,6 @@ compiler/testData/diagnostics/tests/lateinit/local/inapplicableLateinitModifier.
 compiler/testData/diagnostics/tests/lateinit/local/loopParameter.kt
 compiler/testData/diagnostics/tests/lateinit/modifierApplicability_lv12.kt
 compiler/testData/diagnostics/tests/library/Collections.kt
-compiler/testData/diagnostics/tests/localClasses/implicitInLocalClasses.kt
 compiler/testData/diagnostics/tests/localClasses/inCallableReferenceLHS/insideGenericClass.kt
 compiler/testData/diagnostics/tests/localClasses/inCallableReferenceLHS/withLocalTypealias.kt
 compiler/testData/diagnostics/tests/localClasses/localAnnotationClassError.kt

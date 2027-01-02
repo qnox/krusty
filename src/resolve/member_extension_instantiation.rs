@@ -18,6 +18,8 @@ pub(crate) struct MemberExtensionProbes<'p> {
     pub(super) is_spread_arg: &'p dyn Fn(usize) -> bool,
     pub(super) unit_coerced_lambda: &'p dyn Fn(usize, Ty, Ty) -> Option<Ty>,
     pub(super) score_candidate: &'p CandidateScorer<'p>,
+    /// Signature solving has no body-local classifiers, so it supplies none.
+    pub(super) body_local: Option<&'p member_extension_declarations::BodyLocalCallables>,
 }
 
 /// Scores one candidate's parameters against the call's argument slots; `None` is inapplicable.
@@ -43,6 +45,7 @@ pub(super) fn instantiate_member_extension_with(
         is_spread_arg,
         unit_coerced_lambda,
         score_candidate,
+        body_local: _,
     } = probes;
     let MemberExtensionCall {
         extension_receiver,

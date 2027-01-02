@@ -111,6 +111,8 @@ impl Checker<'_> {
                 // must not be reported when this check is revisited.
                 self.clear_retained_member_extension_rejection(call);
                 let mut candidate = *candidate;
+                let callee = self.call_callee_name_span(call);
+                self.settle_member_extension_result(scope, &mut candidate, callee);
                 for &(parameter, source) in &candidate.argument_parameters {
                     let (Some(&expected), Some(&actual)) =
                         (candidate.visible_params.get(parameter), arg_tys.get(source))

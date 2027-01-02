@@ -558,10 +558,45 @@ impl Checker<'_> {
         (candidates, contains_body_local)
     }
 
+    /// Register all selected body-local methods of `class` before its source-order method walk
+    /// begins.
+    pub(super) fn register_local_class_method_dependencies(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        owner: DeclId,
+        class: &ClassDecl,
+        properties: &[ScopedProperty],
+    ) {
+        for (method_index, method) in class.methods.iter().enumerate() {
+            let source_member = crate::libraries::SourceMember::Class {
+                file: self.file_index,
+                owner: owner.0,
+                method: method_index as u32,
+            };
+            let selected = if self.signature_defaults_only {
+                true
+            } else {
+                self.selected_body_declarations
+                    .as_ref()
+                    .is_none_or(|selected| selected.contains(&method.span))
+            };
+            if selected {
+                self.register_local_method_dependency(
+                    scope,
+                    owner,
+                    method_index,
+                    method,
+                    properties,
+                    source_member,
+                );
+            }
+        }
+    }
+
     /// Register one selected body-local member before the class's source-order method walk begins.
     /// Stable declaration identity coordinates the dependency; parser coordinates remain confined
     /// to the active unit and are used only to fetch the already-reparsed declaration body.
-    pub(super) fn register_local_method_dependency(
+    fn register_local_method_dependency(
         &mut self,
         scope: &CheckerScope<'_>,
         owner: DeclId,
@@ -1000,6 +1035,51 @@ impl Checker<'_> {
             self.diags.diags.extend(diagnostics);
         }
         true
+    }
+
+    /// Replace the `Pending` result of a selected body-local member extension with the one its
+    /// body infers, checking that body now. `callee` is where a recursive inference is reported.
+    pub(super) fn settle_member_extension_result(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        candidate: &mut super::MemberExtensionFunctionCandidate,
+        callee: Span,
+    ) {
+        if !candidate.ret.mentions_pending() {
+            return;
+        }
+        let inferred = match self.force_local_method_dependency(scope, candidate.stable_declaration)
+        {
+            LocalMethodDemand::Complete(Some(inferred)) => inferred,
+            LocalMethodDemand::Recursive => {
+                self.diags.error(callee, super::RECURSIVE_INFERENCE_MESSAGE);
+                Ty::Error
+            }
+            LocalMethodDemand::Complete(None) => Ty::Error,
+            LocalMethodDemand::NotScheduled => return,
+        };
+        candidate.ret = super::apply_inference_bindings(inferred, &candidate.bindings);
+        candidate.physical_ret = inferred;
+        if let Some(generic) = candidate.generic_sig.as_mut() {
+            generic.ret = inferred;
+        }
+        if candidate.declared_ret.is_some_and(Ty::mentions_pending) {
+            candidate.declared_ret = Some(inferred);
+        }
+    }
+
+    /// Update the saved class properties on registered local method dependencies of `owner`
+    /// after nested-class checking refines body-local property types.
+    pub(super) fn refresh_local_method_dependency_properties(
+        &mut self,
+        owner: DeclId,
+        properties: &[ScopedProperty],
+    ) {
+        for dependency in self.local_method_dependencies.values_mut() {
+            if dependency.owner == owner {
+                dependency.properties = properties.to_vec();
+            }
+        }
     }
 
     /// Force a later body-local member while its declaring class scope is still on the stack.

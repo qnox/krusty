@@ -320,6 +320,7 @@ impl Checker<'_> {
         );
         let candidates = member_extension_function_shapes_in(
             &self.fed_source(),
+            Some(&self.checked_local_methods),
             &receivers,
             (receiver, &self.postponed_type_variables_in(receiver)),
             name,
