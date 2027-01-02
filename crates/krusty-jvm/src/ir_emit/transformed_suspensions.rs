@@ -462,13 +462,10 @@ impl Emitter<'_> {
     fn emit_spilled_platform_check(
         &mut self,
         operand: ExprId,
-        check: &krusty::ir::NullCheck,
+        message: &str,
         line: u32,
         code: &mut CodeBuilder,
     ) {
-        let krusty::ir::NullCheck::Named { message, .. } = check else {
-            unreachable!("only a named platform check follows a suspension result");
-        };
         let ty = self.value_ty(operand);
         let temp = self
             .frame
@@ -503,15 +500,34 @@ impl Emitter<'_> {
             crate::ir_emit::load(ty, slot, code);
             return;
         }
+        // The point marks where it starts before its operands, and so does a source `!!` over it,
+        // as any intrinsic call. Every other wrapper writes nothing of its own.
+        let marks_start = match self.ir.expr(e) {
+            IrExpr::NotNullAssert { check, .. } => matches!(check, krusty::ir::NullCheck::Source),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                ..
+            }
+            | IrExpr::Block { value: Some(_), .. } => self.transformed_result(e).is_some(),
+            _ => true,
+        };
+        if marks_start {
+            self.mark_expression_start(e, code);
+        }
         match self.ir.expr(e) {
             IrExpr::NotNullAssert { operand, check } => {
                 let (operand, check) = (*operand, check.clone());
                 let marks_before = code.line_marks().len();
                 self.emit_erased_suspension(operand, code);
-                if let Some(line) = self.line_before_checked_suspension(operand, marks_before, code)
-                {
-                    self.emit_spilled_platform_check(operand, &check, line, code);
-                    return;
+                // Only kotlinc's own named check keeps a temporary over the suspension result;
+                // a source `!!` checks a duplicate of the value, on whatever line it stands.
+                if let krusty::ir::NullCheck::Named { message, .. } = &check {
+                    if let Some(line) =
+                        self.line_before_checked_suspension(operand, marks_before, code)
+                    {
+                        self.emit_spilled_platform_check(operand, message, line, code);
+                        return;
+                    }
                 }
                 self.emit_null_assertion_check(e, operand, &check, code);
                 return;
@@ -530,7 +546,6 @@ impl Emitter<'_> {
             }
             _ => {}
         }
-        self.mark_expression_start(e, code);
         self.open_transformed_suspension(e, code);
         let node = self.ir.expr(e).clone();
         self.emit_value_node(e, &node, code);
