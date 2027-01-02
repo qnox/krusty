@@ -110,6 +110,22 @@ impl Emitter<'_> {
     }
 }
 
+const MARKER_RETURNING_VOID: &str = "Lkotlin/jvm/internal/DefaultConstructorMarker;)V";
+
+/// Whether a dependency superclass constructor delegation targets its `DefaultConstructorMarker`
+/// overload without default-argument masks.
+pub(super) fn uses_dependency_marker(
+    target: Option<&krusty::ir::IrExternalConstructorTarget>,
+) -> bool {
+    target.is_some_and(|target| {
+        !target.default_entry
+            && target
+                .descriptor
+                .as_deref()
+                .is_some_and(|descriptor| descriptor.ends_with(MARKER_RETURNING_VOID))
+    })
+}
+
 fn super_ctor_jvm_tys(ir: &IrFile, c: &IrClass) -> (Vec<Ty>, bool) {
     let mut params = jvm_tys(&capture_order::physical_for(
         ir,
@@ -122,6 +138,11 @@ fn super_ctor_jvm_tys(ir: &IrFile, c: &IrClass) -> (Vec<Ty>, bool) {
             Some(c.fq_name_id()),
             c.superclass,
         );
+    // A dependency's constructor hidden behind the marker overload is reached the same way: its
+    // selected descriptor names the marker.
+    let dependency_marker =
+        uses_dependency_marker(ir.external_super_constructors.get(&c.fq_name_id()));
+    let uses_accessor = uses_accessor || dependency_marker;
     if uses_accessor {
         params.push(Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker"));
     }
