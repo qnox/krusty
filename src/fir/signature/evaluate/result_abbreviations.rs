@@ -155,7 +155,9 @@ pub(super) fn result_abbreviation<S: SignatureSemantics>(
                 }),
             )
         }
-        SigExpr::Sequence { result, .. } => result_abbreviation(semantics, graph, result, memo),
+        SigExpr::Sequence { result, .. } | SigExpr::BindingRead(result) => {
+            result_abbreviation(semantics, graph, result, memo)
+        }
         SigExpr::MutableLocalFlow { declared, .. } => {
             result_abbreviation(semantics, graph, declared, memo)
         }

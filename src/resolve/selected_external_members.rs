@@ -125,6 +125,10 @@ impl<K: std::hash::Hash + Eq, V: SelectsExternalMembers> SelectionTable<K, V> {
         self.entries.get_mut(key)
     }
 
+    pub(super) fn iter(&self) -> std::collections::hash_map::Iter<'_, K, V> {
+        self.entries.iter()
+    }
+
     pub(super) fn values_mut(&mut self) -> std::collections::hash_map::ValuesMut<'_, K, V> {
         self.entries.values_mut()
     }
@@ -358,6 +362,10 @@ impl SelectsExternalMembers for ImplicitPropertyWriteTarget {
                 setter.selected_external_members(record);
             }
             Self::Extension { access, .. } => access.selected_external_members(record),
+            Self::MemberExtension { property, .. } => {
+                property.getter.selected_external_members(record);
+                property.setter.selected_external_members(record);
+            }
         }
     }
 }

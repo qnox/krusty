@@ -32,7 +32,7 @@ impl Checker<'_> {
                 .lookup_path_narrowing(scope, &path)
                 .filter(|narrowed| *narrowed != declared && *narrowed != Ty::Error)
             {
-                receiver.ty = self.receiver_view_with_proof(receiver.declared_ty, narrowed);
+                receiver.ty = self.receiver_view(scope, &path, receiver.declared_ty, narrowed);
             }
         }
         let Some(narrowed) = self.actual_this_narrow_of(scope, receivers.first()) else {
@@ -41,7 +41,28 @@ impl Checker<'_> {
         let Some(current) = receivers.iter_mut().find(|receiver| receiver.current) else {
             return;
         };
-        current.ty = self.receiver_view_with_proof(current.declared_ty, narrowed);
+        let path = NarrowPath::root_only(PathRoot::Receiver(current.identity));
+        current.ty = self.receiver_view(scope, &path, current.declared_ty, narrowed);
+    }
+
+    /// A receiver's view: every proof about it when several hold together, else the one.
+    fn receiver_view(
+        &self,
+        scope: &CheckerScope<'_>,
+        path: &NarrowPath,
+        declared: Ty,
+        narrowed: Ty,
+    ) -> Ty {
+        let proofs = self.lookup_intersection_narrowing(scope, path);
+        if proofs.len() > 1 {
+            // The read type leads, as it does when it is the only proof: a member it overrides
+            // covariantly keeps its narrower type.
+            let mut parts = vec![narrowed];
+            parts.extend(proofs.into_iter().filter(|proof| *proof != narrowed));
+            self.intersection_of(&parts)
+        } else {
+            self.receiver_view_with_proof(declared, narrowed)
+        }
     }
 
     /// A receiver's view under a proof about it. An `is B` proof on a receiver of an incomparable
@@ -93,6 +114,47 @@ impl Checker<'_> {
                 .bound_receiver_view(scope, receiver, rt, name)
                 .unwrap_or(rt),
         }
+    }
+
+    /// The receiver of a subscript `receiver[…]` read at `read`: the intersection the flow proved
+    /// for it, whose every constituent contributes its `get` members and whose extensions apply
+    /// to any of them. Instantiations of one classifier are not a class intersection: the latest
+    /// proof, which is the read type, selects whenever its own `get` takes the indices, and the
+    /// intersection only when it does not.
+    pub(super) fn indexed_receiver(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        read: Ty,
+        indices: &[crate::symbol_resolver::CallArgKind],
+    ) -> Ty {
+        let Some(view) = self.receiver_intersection_view(scope, receiver) else {
+            return read;
+        };
+        if same_classifier_intersection(view) && self.own_get_takes(read, indices) {
+            return read;
+        }
+        view
+    }
+
+    /// Whether a member `get` of `receiver` is applicable to `indices`.
+    fn own_get_takes(&self, receiver: Ty, indices: &[crate::symbol_resolver::CallArgKind]) -> bool {
+        let (mut members, properties) =
+            self.stable_receiver_callables(receiver, "get").into_parts();
+        members.overloads.retain(|candidate| {
+            candidate.kind == crate::libraries::FnKind::Member && candidate.context_count == 0
+        });
+        !matches!(
+            self.resolver()
+                .select_receiver_indexed_get_function_with_params(
+                    receiver,
+                    indices,
+                    &[],
+                    &crate::libraries::Callables::from_parts(members, properties),
+                    None,
+                ),
+            crate::symbol_resolver::CandidateSelection::None
+        )
     }
 
     /// The view a property access `receiver.name` selects through: a flow intersection's
@@ -249,6 +311,8 @@ impl Checker<'_> {
         }
         // `this@label` names its receiver explicitly, so `@DslMarker` scope control never applies.
         receiver.dsl_shadowed = false;
+        self.read_flow_roots
+            .insert(read, PathRoot::Receiver(receiver.identity));
         self.note_labelled_lambda_receiver(scope, read, receiver);
         self.mark_implicit_receiver_selection(read, receiver);
         narrowed
@@ -498,6 +562,34 @@ impl Checker<'_> {
         }
     }
 
+    /// Record that `path` is a `proof` without replacing what was already proved about it: a
+    /// later test or cast adds to the earlier ones and both are read together. An earlier proof
+    /// that already satisfies the new one stays the read type.
+    pub(super) fn apply_proof_beside_earlier(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        path: &NarrowPath,
+        declared: Option<Ty>,
+        proof: Ty,
+    ) {
+        let earlier = self
+            .current_path_proof(scope, path)
+            .filter(|earlier| Some(*earlier) != declared);
+        if let Some(earlier) = earlier {
+            let mut constituents = self.lookup_intersection_narrowing(scope, path);
+            if constituents.is_empty() {
+                constituents.push(earlier);
+            }
+            for constituent in constituents {
+                scope.narrow_intersection(path.clone(), constituent);
+            }
+        }
+        scope.narrow_intersection(path.clone(), proof);
+        if !earlier.is_some_and(|earlier| self.proof_covers(path.root.clone(), earlier, proof)) {
+            self.apply_narrowing_unchecked(scope, path, proof);
+        }
+    }
+
     /// The newest proof for `path`: a local's narrowing shadow or flow fact, else the nearest
     /// property-path narrowing.
     pub(super) fn current_path_proof(
@@ -659,7 +751,7 @@ impl Checker<'_> {
         let Some(stable_ty) = self.stable_path_ty(scope, &path, self.span(expression)) else {
             return;
         };
-        let Some(narrowed) = self.proven_narrowed_ty(scope, Some(stable_ty), ty) else {
+        let Some(narrowed) = self.proven_narrowed_ty(scope, &path.root, stable_ty, ty) else {
             return;
         };
         // Replace the stable type only when the cast refines it. `x: R as Any` and
@@ -667,7 +759,7 @@ impl Checker<'_> {
         // An unrelated cast written as its own statement still reaches later reads
         // through the block's cast walk.
         if self.receiver_is_assignable(narrowed, stable_ty)
-            && !self.receiver_is_assignable(stable_ty, narrowed)
+            && !self.proof_covers(path.root.clone(), stable_ty, narrowed)
         {
             self.apply_narrowing_unchecked(scope, &path, narrowed);
         }
@@ -908,6 +1000,13 @@ impl Checker<'_> {
     pub(super) fn effective_this_narrow(&self, scope: &CheckerScope<'_>) -> Option<Ty> {
         self.current_receiver_narrowing(scope).or_else(|| {
             self.lookup(scope, "this")
+                .filter(|local| {
+                    !matches!(
+                        local.origin,
+                        ReceiverFnValueOrigin::DispatchProperty { .. }
+                            | ReceiverFnValueOrigin::ClassStorage(_)
+                    )
+                })
                 .map(|local| self.local_narrowing(scope, "this").unwrap_or(local.ty))
         })
     }
@@ -940,13 +1039,22 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let path =
             current.map(|receiver| NarrowPath::root_only(PathRoot::Receiver(receiver.identity)));
-        current
-            .and_then(|receiver| self.current_receiver_narrowing_of(receiver))
+        // A later proof on the receiver's path (`this as T` after `is S`) is the newer fact.
+        path.and_then(|path| self.lookup_path_narrowing(scope, &path))
+            .or_else(|| current.and_then(|receiver| self.current_receiver_narrowing_of(receiver)))
             .or_else(|| self.local_narrowing(scope, "this"))
-            .or_else(|| self.lookup_path_narrowing(scope, &path?))
             .or_else(|| {
                 let declared = scope.this_ty()?;
-                let shadow = self.lookup(scope, "this")?.ty;
+                let shadow = self
+                    .lookup(scope, "this")
+                    .filter(|local| {
+                        !matches!(
+                            local.origin,
+                            ReceiverFnValueOrigin::DispatchProperty { .. }
+                                | ReceiverFnValueOrigin::ClassStorage(_)
+                        )
+                    })?
+                    .ty;
                 (shadow != declared).then_some(shadow)
             })
     }
@@ -1011,4 +1119,16 @@ impl Checker<'_> {
             ty: runtime_tt,
         })
     }
+}
+
+/// Whether every constituent of the intersection `view` is an instantiation of one classifier.
+fn same_classifier_intersection(view: Ty) -> bool {
+    let TyKind::Intersection(bounds) = view.kind() else {
+        return false;
+    };
+    let mut owners = bounds.iter().map(|bound| bound.non_null().obj_internal());
+    owners
+        .next()
+        .flatten()
+        .is_some_and(|first| owners.all(|owner| owner == Some(first)))
 }

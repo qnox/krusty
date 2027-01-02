@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod erased_branch_tail;
 mod integer_bucket_order;
 #[cfg(test)]
 mod result_tests;
@@ -251,7 +252,10 @@ impl Emitter<'_> {
         selector_to_unit: bool,
         code: &mut CodeBuilder,
     ) {
-        let exit = self.safe_call_null_exits.remove(&expression);
+        let exit = self
+            .safe_call_chains
+            .safe_call_null_exits
+            .remove(&expression);
         let null_path = exit.map_or_else(|| code.new_label(), |(label, _)| label);
         // A guard folded to a constant `null` receiver jumps unconditionally: the selector is dead
         // and is not laid down, as `emit_when` treats a constant-false arm.
@@ -349,12 +353,12 @@ impl Emitter<'_> {
             } => Some(*guarded_local),
             _ => None,
         };
-        let enclosing_safe_call_selector =
-            self.active_safe_call_selector
-                .replace(super::safe_calls::ActiveSafeCallSelector {
-                    expression: selector_boundary,
-                    non_null_local,
-                });
+        let enclosing_safe_call_selector = self.safe_call_chains.active_safe_call_selector.replace(
+            super::safe_calls::ActiveSafeCallSelector {
+                expression: selector_boundary,
+                non_null_local,
+            },
+        );
         // kotlinc declares the temporary the selector's result is stored in before evaluating it,
         // so the selector's own temporaries sit above it. Its declaration enters it for good.
         let result_hold = self
@@ -369,7 +373,7 @@ impl Emitter<'_> {
         if let Some((index, _)) = result_hold {
             self.frame.leave(super::frame_map::FrameKey::Value(index));
         }
-        self.active_safe_call_selector = enclosing_safe_call_selector;
+        self.safe_call_chains.active_safe_call_selector = enclosing_safe_call_selector;
         if !selector_diverges
             && (self.inside_condition || matches!(exit, Some((_, false))))
             && crate::line_numbers::realizes_inlined_call(self.ir, selector_boundary)
@@ -420,6 +424,27 @@ impl Emitter<'_> {
                     && matches!(self.ir.expr(null_result), IrExpr::Const(IrConst::Null))
             })
             .unwrap_or(null_result);
+        // A comparison folded into the guard answers `false` where the safe call's `null` stood.
+        // kotlinc marks that `null`'s line (the chain's innermost one) and its optimizer leaves a
+        // `nop` where the constant went, ahead of the answer on the comparison's own line.
+        if let IrExpr::When {
+            origin: krusty::ir::IrWhenOrigin::SafeCallEquality { null_arm: original },
+            ..
+        } = self.ir.expr(expression)
+        {
+            if !emission.is_stmt {
+                let anchor = chain_null.unwrap_or(*original);
+                self.safe_call_chains
+                    .folded_answer_lines
+                    .insert(expression, anchor);
+                self.emit_discarded_safe_call_null_anchor(anchor, selector_diverges, code);
+                self.write_start_site(
+                    null_arm,
+                    |lines| crate::line_numbers::visit_const(true, lines),
+                    code,
+                );
+            }
+        }
         let _ = emit_arm(self, null_arm, selector_diverges, code);
         self.bind(emission.end, code);
         land_joined_value(
@@ -776,6 +801,24 @@ impl Emitter<'_> {
                 );
             }
             diverges
+        } else if let Some((target, tail, slot)) = branch_cast.and_then(|target| {
+            self.statement_block_erased_tail(body, target)
+                .map(|(tail, slot)| (target, tail, slot))
+        }) {
+            // The consumer's conversion is applied here, from the slot the call leaves.
+            self.emit_statement_block_erased_tail(body, tail, code);
+            let diverges = self.diverges(body);
+            if !diverges {
+                implicit_reference_coercion::emit(
+                    self.ir.expr(body),
+                    slot,
+                    target,
+                    None,
+                    self.cw,
+                    code,
+                );
+            }
+            diverges
         } else if let Some(target) = branch_cast.filter(|target| {
             matches!(
                 self.erased_reference_result(body),
@@ -857,6 +900,16 @@ impl Emitter<'_> {
                     // type the consumer of the join asks for.
                     kept_box = true;
                     self.emit_consumed_operand(boxed, code)
+                } else if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(
+                    &result_ty,
+                )) && self.emit_erased_suspension_result(
+                    body,
+                    Ty::obj("java/lang/Object"),
+                    code,
+                ) {
+                    // A join that erases to `Object` takes a suspension point's result as it
+                    // is: kotlinc narrows it only for a consumer that needs a narrower type.
+                    Ty::obj("java/lang/Object")
                 } else {
                     self.emit_value(body, code);
                     self.value_ty(body)

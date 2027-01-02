@@ -72,7 +72,7 @@ fn record_callable_ref_target_declarations(
     }
 }
 
-fn record_expr_lowering_declarations(
+pub(super) fn record_expr_lowering_declarations(
     lowering: &ExprLowering,
     record: &mut impl FnMut(DeclarationId),
 ) {
@@ -126,6 +126,11 @@ fn record_expr_lowering_declarations(
             }
             ImplicitPropertyWriteTarget::Extension { access, .. } => {
                 record_property_access_declarations(access, record);
+            }
+            ImplicitPropertyWriteTarget::MemberExtension { property, .. } => {
+                if let Some(declaration) = property.stable_declaration {
+                    record(declaration);
+                }
             }
         },
         ExprLowering::Invoke {
@@ -182,7 +187,7 @@ fn record_expr_lowering_declarations(
     }
 }
 
-fn record_stmt_lowering_declarations(
+pub(super) fn record_stmt_lowering_declarations(
     lowering: &StmtLowering,
     record: &mut impl FnMut(DeclarationId),
 ) {
@@ -202,6 +207,11 @@ fn record_stmt_lowering_declarations(
             }
             ImplicitPropertyWriteTarget::Extension { access, .. } => {
                 record_property_access_declarations(access, record);
+            }
+            ImplicitPropertyWriteTarget::MemberExtension { property, .. } => {
+                if let Some(declaration) = property.stable_declaration {
+                    record(declaration);
+                }
             }
         },
         StmtLowering::MemberPropertyWrite {

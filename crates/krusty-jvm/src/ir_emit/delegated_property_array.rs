@@ -79,6 +79,43 @@ impl Emitter<'_> {
     }
 }
 
+/// Give `class` a `<clinit>` that only fills its array, when it has one. A class with other static
+/// initialization fills the array from its own `<clinit>` instead.
+pub(super) fn add_initializer(
+    ir: &IrFile,
+    env: &EmitEnv<'_>,
+    class: &krusty::ir::IrClass,
+    internal: &str,
+    facade: &str,
+    cw: &mut ClassWriter,
+) {
+    if !exists(env, class.fq_name) {
+        return;
+    }
+    cw.seed_utf8("<clinit>");
+    cw.seed_utf8("()V");
+    let mut emitter = Emitter::new(
+        ir,
+        cw,
+        env,
+        EmitterOwner {
+            static_owner: Some(StaticOwner::Class(class.fq_name)),
+            owner: internal,
+            facade,
+        },
+        Ty::Unit,
+        std::iter::empty(),
+    );
+    emitter.enter_class_initializer(env.signature_symbols);
+    let mut code = CodeBuilder::new(0);
+    emitter.emit_delegated_property_array(env, class.fq_name, internal, &mut code);
+    emitter.cw.omit_method_lines("<clinit>", "()V");
+    code.ret_void();
+    let locals = emitter.frame.max();
+    env.run
+        .finish_code::<0x0008>(emitter.cw, "<clinit>", "()V", &mut code, locals);
+}
+
 impl<'a> EmitEnv<'a> {
     /// The local delegated properties each class's Kotlin metadata lists.
     pub(super) fn local_delegated(&self) -> &'a LocalDelegatedProperties {
