@@ -2304,7 +2304,6 @@ compiler/testData/diagnostics/tests/inference/coercionToUnit/lastStatementInNonU
 compiler/testData/diagnostics/tests/inference/coercionToUnit/noCoercion.kt
 compiler/testData/diagnostics/tests/inference/commonSuperTypeOfErrorTypes.kt
 compiler/testData/diagnostics/tests/inference/commonSuperTypeOfTypesWithErrorSupertypes.kt
-compiler/testData/diagnostics/tests/inference/commonSystem/castToSubtype.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/cstWithTypeContainingNonFixedVariable.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/lessSpecificTypeForArgumentCallWithExactAnnotation.kt
 compiler/testData/diagnostics/tests/inference/commonSystem/lessSpecificTypeForArgumentCallWithExactAnnotation_ni.kt
@@ -2680,7 +2679,6 @@ compiler/testData/diagnostics/tests/inference/unsoundness1.kt
 compiler/testData/diagnostics/tests/inference/unsoundness2.kt
 compiler/testData/diagnostics/tests/inference/upperBoundViolatedOnVariableDependentOnLambdaParameter.kt
 compiler/testData/diagnostics/tests/inference/upperBounds/flexibilityInCommonSuperTypeCalculation.kt
-compiler/testData/diagnostics/tests/inference/upperBounds/inferringVariableByMaterializeAndUpperBound.kt
 compiler/testData/diagnostics/tests/inference/upperBounds/intersectUpperBounds.kt
 compiler/testData/diagnostics/tests/inference/upperBounds/kt2856.kt
 compiler/testData/diagnostics/tests/inference/upperBounds/typeParameterAsUpperBound.kt
