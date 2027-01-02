@@ -4237,7 +4237,6 @@ compiler/testData/diagnostics/tests/resolve/priority/synthesizedMembersVsExtensi
 compiler/testData/diagnostics/tests/resolve/priority/synthesizedMembersVsExtensionOld.kt
 compiler/testData/diagnostics/tests/resolve/propertyInCompanionOfEnum.kt
 compiler/testData/diagnostics/tests/resolve/redCodeInOverloadByLambdaReturnTypeLambda.kt
-compiler/testData/diagnostics/tests/resolve/resolveAnnotatedLambdaArgument.kt
 compiler/testData/diagnostics/tests/resolve/resolveTypeArgsForUnresolvedCall.kt
 compiler/testData/diagnostics/tests/resolve/resolvingToClassMembersInHeader.kt
 compiler/testData/diagnostics/tests/resolve/specialConstructions/elvisAsCall.kt
