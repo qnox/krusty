@@ -495,8 +495,16 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                     c.fq_name_id(),
                     u32::try_from(secondary_ordinal).ok(),
                 );
+            let external_super_ctor = e.ir.external_secondary_super_constructors.get(&(
+                c.fq_name_id(),
+                u32::try_from(secondary_ordinal)
+                    .expect("too many secondary constructors for packed identity"),
+            ));
+            let dependency_marker = !delegates_to_this
+                && super::primary_super_call::uses_dependency_marker(external_super_ctor);
             let through_accessor = emitted_default_masks.is_empty()
                 && (takes_value_class
+                    || dependency_marker
                     || super::constructor_accessors::reached_through_accessor(
                         target,
                         Some(c.fq_name_id()),
@@ -508,13 +516,7 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             }
             let aw: i32 = target_jvm_tys.iter().map(|t| slot_words(*t) as i32).sum();
             let external_descriptor =
-                e.ir.external_secondary_super_constructors
-                    .get(&(
-                        c.fq_name_id(),
-                        u32::try_from(secondary_ordinal)
-                            .expect("too many secondary constructors for packed identity"),
-                    ))
-                    .and_then(|target| target.descriptor.as_deref());
+                external_super_ctor.and_then(|target| target.descriptor.as_deref());
             let delegate_descriptor = external_descriptor
                 .map(|descriptor| match through_accessor {
                     true => super::constructor_accessors::accessor_descriptor(descriptor),
