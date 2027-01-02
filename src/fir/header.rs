@@ -126,6 +126,9 @@ pub struct HeaderParameter {
     pub context_kind: crate::types::ContextParameterKind,
     pub flags: HeaderParameterFlags,
     pub span: Span,
+    /// The whole parameter as written (annotations, modifiers, name, type and default), which is
+    /// the range kotlinc gives the parameter's IR.
+    pub declaration_span: Span,
     /// Declaration annotations attached to the value parameter.
     pub annotations: HeaderTypeRange,
     /// Annotations written on the parameter's declared type.
@@ -1191,19 +1194,9 @@ fn extract_file_stub_inventory(
         // constructor properties and does not generate the trio, so a regular subclass keeps
         // `Any`'s identity members. A target realizes the trio of an unboxed class over its carrier.
         if class.is_data || (class.is_value && class.is_final()) {
-            for (ordinal, (name, parameter_count)) in
-                [("toString", 0), ("hashCode", 0), ("equals", 1)]
-                    .into_iter()
-                    .enumerate()
-            {
-                if class.methods.iter().any(|method| {
-                    method.receiver.is_none()
-                        && method.name == name
-                        && method.params.len() == parameter_count
-                        && method.is_override()
-                }) {
-                    continue;
-                }
+            // Syntax cannot tell whether a written member has `Any`'s signature, so every stub
+            // is recorded and signature finalization drops the ones the class replaces.
+            for (ordinal, name) in ["toString", "hashCode", "equals"].into_iter().enumerate() {
                 out.push(generated_function_stub(
                     &mut stub_build(source, ids, names),
                     class_id,
@@ -1768,6 +1761,7 @@ pub fn extract_file_header_syntax(
                 context_kind: parameter.context_kind,
                 flags: HeaderParameterFlags::of_value_parameter(parameter),
                 span: parameter.ty.span,
+                declaration_span: parameter.span,
                 annotations,
                 type_annotations,
                 annotation_class_literals,
@@ -1810,6 +1804,7 @@ pub fn extract_file_header_syntax(
                 } else {
                     parameter.span
                 },
+                declaration_span: parameter.span,
                 annotations,
                 type_annotations,
                 annotation_class_literals: HeaderParameterAnnotationClassLiteralRange::default(),
