@@ -29,8 +29,11 @@ pub(super) struct InlineAccessState {
     reported_super_qualifiers: HashSet<ExprId>,
     /// Calls already reported for the public-API access rule.
     reported_public_api_calls: HashSet<ExprId>,
+    /// What private inline bodies reach, and the calls that publish them.
+    pub(super) exposure: super::private_inline_exposure::PrivateInlineExposure,
     /// Inline-parameter reads already reported as illegal usages.
     reported_parameter_usages: HashSet<ExprId>,
+    reported_context_parameters: HashSet<u32>,
     /// Enclosing inline body depths set aside while checking a nested or anonymous class body.
     saved_class_body_depths: Vec<SavedClassBodyDepths>,
 }
@@ -53,6 +56,11 @@ impl InlineAccessState {
     /// Whether the illegal usage `read` of an inline parameter is reported for the first time.
     pub(super) fn first_parameter_usage_report(&mut self, read: ExprId) -> bool {
         self.reported_parameter_usages.insert(read)
+    }
+
+    /// Whether the inlined context parameter written at `start` is reported for the first time.
+    pub(super) fn first_context_parameter_report(&mut self, start: u32) -> bool {
+        self.reported_context_parameters.insert(start)
     }
 
     /// Save and reset `non_private_inline_depth` when entering a nested/anonymous class body.
@@ -102,6 +110,9 @@ impl Checker<'_> {
             let Some(class) = self.resolver().classifier(enclosing) else {
                 return false;
             };
+            if self.is_enum_entry_class(class.stable_declaration) {
+                return false;
+            }
             match class.access {
                 crate::libraries::ClassifierAccess::Public
                 | crate::libraries::ClassifierAccess::Protected => true,
@@ -118,14 +129,6 @@ impl Checker<'_> {
     /// Whether the class whose body is being checked is public API: not anonymous, not an enum
     /// entry body, and not private or package-private.
     fn innermost_class_is_public_api(&self) -> bool {
-        // An enum entry body is an anonymous subclass; its label sits above the enum's own.
-        if self
-            .this_labels
-            .last()
-            .is_some_and(|(_, ty, _, _)| self.enum_entry_supertype(*ty).is_some())
-        {
-            return false;
-        }
         let Some(internal) = self
             .this_labels
             .iter()
@@ -141,6 +144,9 @@ impl Checker<'_> {
         let Some(class) = self.resolver().classifier(internal) else {
             return false;
         };
+        if self.is_enum_entry_class(class.stable_declaration) {
+            return false;
+        }
         match class.access {
             crate::libraries::ClassifierAccess::Public
             | crate::libraries::ClassifierAccess::Protected => true,
@@ -151,6 +157,17 @@ impl Checker<'_> {
             crate::libraries::ClassifierAccess::Private
             | crate::libraries::ClassifierAccess::PackagePrivate => false,
         }
+    }
+
+    /// An enum entry body is an anonymous class, though it is declared under the entry's name.
+    fn is_enum_entry_class(&self, declaration: Option<crate::fir::DeclarationId>) -> bool {
+        declaration
+            .and_then(|declaration| self.resolved_index?.declaration_header(declaration))
+            .is_some_and(|header| {
+                header
+                    .flags
+                    .has(crate::fir::DeclarationFlags::ENUM_ENTRY_CLASS)
+            })
     }
 
     fn enter_inline_body_with(
@@ -229,7 +246,9 @@ impl Checker<'_> {
             )
             .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
             .collect::<Vec<_>>();
-        self.enter_inline_body_with(true, property.visibility, &annotations)
+        let frame = self.enter_inline_body_with(true, property.visibility, &annotations);
+        self.note_published_inline_body(&frame, property.span);
+        frame
     }
 
     pub(super) fn enter_inline_setter(
@@ -248,7 +267,17 @@ impl Checker<'_> {
             .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
             .collect::<Vec<_>>();
         let visibility = setter.visibility.unwrap_or(property.visibility);
-        self.enter_inline_body_with(true, visibility, &annotations)
+        let frame = self.enter_inline_body_with(true, visibility, &annotations);
+        self.note_published_inline_body(&frame, property.span);
+        frame
+    }
+
+    pub(super) fn note_published_inline_body(&mut self, frame: &InlineBodyFrame, body: Span) {
+        if frame.non_private_inline {
+            self.inline_access
+                .exposure
+                .note_published_body(body, &self.active_lexical_policies);
+        }
     }
 
     pub(super) fn leave_inline_body(&mut self, frame: InlineBodyFrame) {
@@ -275,7 +304,9 @@ impl Checker<'_> {
     /// kotlinc does not yet support a function declared inside an `inline` body. The report spans
     /// the `fun` keyword, which starts the declaration's span.
     pub(super) fn reject_local_function_in_inline_body(&mut self, function: &FunDecl) {
-        if !self.in_inline_body() {
+        if !self.in_inline_body()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
             return;
         }
         let keyword = Span {
@@ -286,6 +317,32 @@ impl Checker<'_> {
             keyword,
             crate::diagnostic_wording::local_function_in_inline(),
         );
+    }
+
+    /// kotlinc does not yet support a class declared inside an `inline` body, nor the member
+    /// functions of that class. Like kotlinc's `CLASS_KEYWORD` locator, a `class` spans its
+    /// `class` keyword while an `interface` (no `class` keyword) spans the whole declaration; each
+    /// member function is reported like a local function.
+    pub(super) fn reject_local_class_in_inline_body(&mut self, class: &ClassDecl) {
+        if !self.in_inline_body()
+            || class.is_singleton()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
+            return;
+        }
+        let span = match class.kind {
+            ClassKind::Class => Span {
+                lo: class.span.lo,
+                hi: class.span.lo + "class".len() as u32,
+            },
+            ClassKind::Interface => class.span,
+            ClassKind::Enum | ClassKind::Annotation => return,
+        };
+        self.diags
+            .report_error(span, crate::diagnostic_wording::local_class_in_inline());
+        for method in &class.methods {
+            self.reject_local_function_in_inline_body(method);
+        }
     }
 
     pub(super) fn in_effective_public_api_inline(&self) -> bool {

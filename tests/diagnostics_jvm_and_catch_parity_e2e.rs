@@ -437,6 +437,259 @@ fun use(other: Scope) {
         onPlain()
     }
 }
+
+context(scope: Scope) suspend fun shadowed(other: Scope) {
+    scope.member()
+    val scope = other
+    scope.member()
+}
+
+@RestrictsSuspension
+class Other {
+    suspend fun only() {}
+}
+
+context(outer: Scope) suspend fun nested() {
+    context(outer: Other) suspend fun inner() {
+        outer.only()
+        takesScope()
+    }
+}
+
+context(scope: Scope) suspend fun takesScope() {}
+
+suspend fun <T : Scope> T.bounded() {
+    member()
+    top()
+}
+
+@RestrictsSuspension
+class Holder {
+    suspend fun member() {}
+    suspend fun test() {
+        suspend fun local() {
+            member()
+        }
+        local()
+        member()
+    }
+}
+
+@RestrictsSuspension
+class Ops {
+    suspend operator fun invoke() {}
+    suspend operator fun plus(x: Int): Ops = this
+    suspend operator fun unaryMinus(): Ops = this
+    suspend operator fun not(): Ops = this
+    suspend operator fun get(x: Int): Int = x
+    suspend operator fun contains(x: Int): Boolean = true
+    suspend operator fun compareTo(x: Int): Int = 0
+    suspend operator fun rangeTo(x: Int): IntRange = 0..x
+    suspend operator fun inc(): Ops = this
+}
+
+suspend fun Ops.ownOperators() {
+    this()
+    val a = this + 1
+    val b = -this
+    val c = !this
+    val d = this[1]
+    val e = 1 in this
+    val f = this < 1
+    val g = this..2
+}
+
+suspend fun Ops.foreignOperators(o: Ops) {
+    o()
+    val a = o + 1
+    val b = -o
+    val c = !o
+    val d = o[1]
+    val e = 1 in o
+    val f = o < 1
+    val g = o..2
+    var h = o
+    val i = h++
+}
+
+// The statement forms of the operators, which have no expression of their own.
+@RestrictsSuspension
+class Steps {
+    suspend operator fun set(x: Int, v: Int) {}
+    suspend operator fun get(x: Int): Int = x
+    suspend operator fun timesAssign(x: Int) {}
+    suspend operator fun plus(x: Int): Steps = this
+    suspend operator fun inc(): Steps = this
+    suspend operator fun dec(): Steps = this
+    suspend operator fun iterator(): Walk = Walk()
+}
+
+class Walk {
+    operator fun hasNext(): Boolean = false
+    operator fun next(): Int = 0
+}
+
+@RestrictsSuspension
+class Quiet {
+    operator fun iterator(): Loud = Loud()
+}
+
+class Loud {
+    suspend operator fun hasNext(): Boolean = false
+    suspend operator fun next(): Int = 0
+}
+
+suspend fun Steps.ownStatements() {
+    this[1] = 2
+    this *= 2
+    this[1] += 3
+    this[1]++
+    val v = this[1]++
+    var h = this
+    h++
+    for (i in this) {}
+}
+
+suspend fun Steps.foreignStatements(o: Steps, q: Quiet) {
+    o[1] = 2
+    o *= 2
+    o[1] += 3
+    o[1]++
+    for (i in o) {}
+    var h = o
+    h++
+    ++h
+    h--
+    --h
+    h += 1
+    for (i in q) {}
+}
+
+// Membership and loops over a range make two calls or report at the range operator.
+@RestrictsSuspension
+class Spans {
+    suspend operator fun rangeTo(x: Int): Members = Members()
+    suspend operator fun rangeUntil(x: Int): Members = Members()
+}
+
+@RestrictsSuspension
+class Unsuspended {
+    operator fun rangeTo(x: Int): Members = Members()
+}
+
+class Members {
+    suspend operator fun contains(x: Int): Boolean = true
+}
+
+@RestrictsSuspension
+class Ranges {
+    suspend operator fun rangeTo(x: Int): IntRange = 0..x
+    operator fun rangeUntil(x: Int): Lazy = Lazy()
+}
+
+class Lazy {
+    suspend operator fun iterator(): Iterator<Int> = TODO()
+}
+
+suspend fun Spans.own() {
+    val a = 1 in this..2
+    val b = 1 !in this..<2
+}
+
+suspend fun Spans.foreign(o: Spans) {
+    val a = 1 in o..2
+    val b = 1 !in o..<2
+}
+
+suspend fun Unsuspended.ownQ() {
+    val a = 1 in this..2
+}
+
+suspend fun unrestrictedRange(q: Unsuspended) {
+    val a = 1 in q..2
+}
+
+suspend fun Ranges.loops(r: Ranges) {
+    for (i in r..2) {}
+    for (i in this..2) {}
+    for (i in r..<2) {}
+    for (i in this..<2) {}
+}
+
+suspend fun Ranges.tests(r: Ranges) {
+    val a = 1 in r..2
+    when (1) {
+        in r..2 -> {}
+        else -> {}
+    }
+}
+
+// A property read by its bare name is a value of its own, not the receiver it is read on.
+@RestrictsSuspension
+class Call {
+    suspend operator fun invoke(x: Int) {}
+    suspend operator fun times(x: Int): Call = this
+    suspend fun run() {}
+}
+
+class Shelf {
+    val inner: Call = Call()
+    val o: Call = Call()
+}
+
+val topCall: Call = Call()
+
+suspend fun Shelf.ext() {
+    inner(1)
+    inner.invoke(1)
+    inner * 1
+    inner.run()
+    o * 2
+    this.o * 2
+    this.inner(1)
+}
+
+suspend fun Call.scope(h: Shelf) {
+    topCall(1)
+    topCall.invoke(1)
+    topCall * 1
+    h.o * 1
+    h.inner(1)
+}
+
+class Crate {
+    val o: Call = Call()
+    suspend fun Call.go() {
+        o * 2
+        o.run()
+        o(3)
+    }
+}
+
+@RestrictsSuspension
+class Peer {
+    val peer: Peer get() = this
+    suspend operator fun times(x: Int): Peer = this
+    suspend fun run() {}
+}
+
+suspend fun Peer.use() {
+    peer * 1
+    peer.run()
+    this * 1
+}
+
+@RestrictsSuspension
+class EscapedThis {
+    val `this`: EscapedThis get() = this
+    suspend fun call() {}
+}
+
+suspend fun EscapedThis.useEscaped() {
+    `this`.call()
+    this.call()
+    this@useEscaped.call()
+}
 "#;
     let stdlib = common::stdlib_jar();
     let result =
@@ -445,5 +698,5 @@ fun use(other: Scope) {
     krusty_errors.extend(errors(&result.krusty_stdout));
     let kotlinc_errors = errors(&result.reference_stderr);
     assert_eq!(krusty_errors, kotlinc_errors);
-    assert_eq!(krusty_errors.len(), 13);
+    assert_eq!(krusty_errors.len(), 76);
 }

@@ -103,26 +103,25 @@ pub(super) fn same_capture(
     capture: &AnonymousObjectCapture,
     exact: &AnonymousObjectCapture,
 ) -> bool {
-    capture.enum_entry_storage == exact.enum_entry_storage
-        && match (capture.source, exact.source) {
-            (
-                AnonymousObjectCaptureSource::ClassStorage(left),
-                AnonymousObjectCaptureSource::ClassStorage(right),
-            ) => left.identity == right.identity,
-            (
-                AnonymousObjectCaptureSource::ImplicitReceiver { .. },
-                AnonymousObjectCaptureSource::ImplicitReceiver { .. },
-            )
-            | (
-                AnonymousObjectCaptureSource::EnclosingInstance { .. },
-                AnonymousObjectCaptureSource::EnclosingInstance { .. },
-            ) => capture.same_direct_receiver(exact),
-            (left, right) => {
-                capture.name == exact.name
-                    && left == right
-                    && capture.lexical_binding == exact.lexical_binding
-            }
+    match (capture.source, exact.source) {
+        (
+            AnonymousObjectCaptureSource::ClassStorage(left),
+            AnonymousObjectCaptureSource::ClassStorage(right),
+        ) => left.identity == right.identity,
+        (
+            AnonymousObjectCaptureSource::ImplicitReceiver { .. },
+            AnonymousObjectCaptureSource::ImplicitReceiver { .. },
+        )
+        | (
+            AnonymousObjectCaptureSource::EnclosingInstance { .. },
+            AnonymousObjectCaptureSource::EnclosingInstance { .. },
+        ) => capture.same_direct_receiver(exact),
+        (left, right) => {
+            capture.name == exact.name
+                && left == right
+                && capture.lexical_binding == exact.lexical_binding
         }
+    }
 }
 
 /// A capture keeps its established cell sharing, and its established type while the revisit knows
@@ -697,9 +696,6 @@ impl super::Checker<'_> {
     pub(super) fn record_class_storage_write(&mut self, statement: StmtId, target: Option<Local>) {
         let target = match target.map(|local| (local.origin, local.flow_identity)) {
             Some((ReceiverFnValueOrigin::ClassStorage(storage), _)) => StorageUse::Field(storage),
-            Some((ReceiverFnValueOrigin::EnumEntryPropertyStorage { owner, field, .. }, _)) => {
-                StorageUse::EnumEntryField { owner, field }
-            }
             Some((ReceiverFnValueOrigin::Local, identity)) => StorageUse::Binding(identity),
             _ => return,
         };
@@ -918,10 +914,6 @@ impl std::fmt::Display for UnorderedCapture {
 enum StorageUse {
     /// Capture storage of the innermost classifier.
     Field(super::ClassStorageSource),
-    EnumEntryField {
-        owner: crate::types::TypeName,
-        field: u32,
-    },
     /// A local's lexical binding, by flow identity.
     Binding(u32),
 }
@@ -972,7 +964,8 @@ fn stored_captures(
                 || (matches!(
                     capture.receiver,
                     Some(
-                        crate::fir::FirCapturedReceiver::Context { .. }
+                        crate::fir::FirCapturedReceiver::Enclosing { .. }
+                            | crate::fir::FirCapturedReceiver::Context { .. }
                             | crate::fir::FirCapturedReceiver::Callable { .. }
                             | crate::fir::FirCapturedReceiver::Lambda(_)
                     )
@@ -989,7 +982,6 @@ fn is_value_capture(capture: &AnonymousObjectCapture) -> bool {
             capture.source,
             AnonymousObjectCaptureSource::LexicalValue
                 | AnonymousObjectCaptureSource::ClassStorage(_)
-                | AnonymousObjectCaptureSource::EnumEntryPropertyStorage { .. }
         )
 }
 
@@ -1097,6 +1089,9 @@ struct FirstUses<'w, 'c> {
 /// declarations it holds that nothing included.
 struct ClosureUses<'w> {
     direct: Vec<u32>,
+    /// The captures an object constructed in constructor code carries. kotlinc lays them out after
+    /// every value the closure reads itself, in construction order.
+    constructed: Vec<u32>,
     nested: Vec<(u32, Closure<'w>)>,
     declared: Vec<Inclusion>,
 }
@@ -1243,6 +1238,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         let previous_namespace = self.read_namespace;
         let mut closure_uses = ClosureUses {
             direct: Vec::new(),
+            constructed: Vec::new(),
             nested: Vec::new(),
             declared: Vec::new(),
         };
@@ -1296,7 +1292,11 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             Closure::DelegateDispatch(field) => self.stored_use(field, &mut closure_uses),
         }
         closure_uses.nested.sort_by_key(|(position, _)| *position);
-        for field in closure_uses.direct {
+        for field in closure_uses
+            .direct
+            .into_iter()
+            .chain(closure_uses.constructed)
+        {
             if !self.fields.contains(&field) {
                 self.fields.push(field);
             }
@@ -1420,12 +1420,9 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 .declarations
                 .contains(&declaration)
         });
-        // Named-class delegates run in its constructor. Anonymous delegates are explicit
-        // construction operands, evaluated on the enclosing rung by `expression`.
-        if !anonymous {
-            for delegation in &class.interface_delegations {
-                self.expression(delegation.value, uses);
-            }
+        // The constructor evaluates the delegate expressions, ahead of its initializers.
+        for delegation in &class.interface_delegations {
+            self.expression(delegation.value, uses);
         }
         for step in &class.init_order {
             match step {
@@ -1680,7 +1677,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             self.construction_reads
                 .push(ConstructionRead::Expr(construction));
         }
-        uses.direct.extend(carried);
+        uses.constructed.extend(carried);
     }
 
     /// The fields of this class that an included classifier carries: an inner class's code reads
@@ -1803,26 +1800,6 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 self.logical_capture_field(storage.identity)
             }
             StorageUse::Field(_) => None,
-            StorageUse::EnumEntryField { owner, field }
-                if self.owner == Owner::Class
-                    && self.read_namespace == CaptureReadNamespace::ConstructionStorage =>
-            {
-                let mut selected = self.captures.iter().enumerate().filter(|(_, capture)| {
-                    capture.receiver.is_none()
-                        && capture.source
-                            == AnonymousObjectCaptureSource::EnumEntryPropertyStorage {
-                                owner,
-                                field,
-                            }
-                });
-                let (field, _) = selected.next()?;
-                selected
-                    .next()
-                    .is_none()
-                    .then(|| u32::try_from(field).ok())
-                    .flatten()
-            }
-            StorageUse::EnumEntryField { .. } => None,
             StorageUse::Binding(identity) => self
                 .lexical_reads
                 .iter()
@@ -1873,16 +1850,6 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                     ..
                 },
             ) => Some(StorageUse::Field(*storage)),
-            Some(
-                ExprLowering::EnumEntryStorageRead { owner, field }
-                | ExprLowering::ReceiverFnInvoke {
-                    origin: ReceiverFnValueOrigin::EnumEntryPropertyStorage { owner, field, .. },
-                    ..
-                },
-            ) => Some(StorageUse::EnumEntryField {
-                owner: *owner,
-                field: *field,
-            }),
             _ => match checker.read_flow_roots.get(&expression) {
                 Some(PathRoot::Value(identity)) => Some(StorageUse::Binding(*identity)),
                 _ => None,
@@ -1911,7 +1878,9 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         }
         let receivers = self.receiver_expression_uses.get(&expression).cloned();
         for capture in receivers.into_iter().flatten() {
-            if self.use_site == CaptureUseSite::Constructor {
+            // A lambda the constructor creates takes the receiver from the constructor parameter,
+            // as it takes a value.
+            if self.use_site != CaptureUseSite::Body {
                 uses.direct.push(capture);
             } else {
                 self.stored_use(capture, uses);
@@ -1988,12 +1957,17 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             }
             _ => {}
         }
-        if let Some(super::StmtLowering::SuperPropertyWrite { target }) =
-            checker.stmt_lowers.get(&statement)
-        {
-            if let Some(field) = target.receiver.classifier.and_then(|declaration| {
-                enclosing_class_capture_field(checker, self.captures, declaration)
-            }) {
+        // A write to `super.x` or to `field` reads the enclosing instance ahead of its value.
+        let written_on = match checker.stmt_lowers.get(&statement) {
+            Some(super::StmtLowering::SuperPropertyWrite { target }) => target.receiver.classifier,
+            Some(super::StmtLowering::BackingFieldWrite {
+                dispatch_receiver: Some(receiver),
+            }) => receiver.classifier,
+            _ => None,
+        };
+        if let Some(declaration) = written_on {
+            if let Some(field) = enclosing_class_capture_field(checker, self.captures, declaration)
+            {
                 if self.use_site == CaptureUseSite::Constructor {
                     uses.direct.push(field);
                 } else {

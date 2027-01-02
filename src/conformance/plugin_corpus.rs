@@ -17,6 +17,7 @@
 //! | `plugin-jar` | the reference compiler's plugin jar, an [artifact](Artifact) |
 //! | `native-plugin-jar` | the reference compiler's plugin jar on Kotlin/Native, an [artifact](Artifact), where `plugin-jar` does not load there: kotlinc-native runs on the relocated (`-embeddable`) compiler, so a plugin built against the unrelocated IntelliJ classes of the distribution fails to link. Defaults to `plugin-jar` |
 //! | `plugin-option` | `<plugin id>:<option>=<value>`, passed as `-P plugin:<id>:<option>`; repeatable |
+//! | `case-option` | `<DIRECTIVE> <plugin id>:<option>=<value>`: the option of a case that carries `// <DIRECTIVE>`, as the upstream test configurator turns its own directives into plugin options; repeatable |
 //! | `runtime` | a jar the case compiles and runs against, an [artifact](Artifact); repeatable |
 //! | `klib-runtime` | `[<repository>:]<group>:<artifact>:<version>`: the Native and Wasm KLIB form of the runtime. A repository publishes it per target as `<artifact>-linuxx64`, `<artifact>-wasm-js` and `<artifact>-wasm-wasi`; JVM and JS have none, and a library no repository publishes for a target (the Compose runtime has no `wasm-wasi` KLIB) is a target its cases name through `// TARGET_BACKEND:`. The repository is `maven` (Maven Central, the default) or `google` (Google's Maven repository). Repeatable |
 //! | `upstream` | a `JetBrains/kotlin` directory holding the plugin's cases, read at the tag `v<Kotlin version>`; repeatable |
@@ -44,6 +45,10 @@ const DESCRIPTORS: &[(&str, &str)] = &[
     (
         "src/plugins/compose/boxes",
         include_str!("../plugins/compose/boxes/corpus.txt"),
+    ),
+    (
+        "src/plugins/noarg/boxes",
+        include_str!("../plugins/noarg/boxes/corpus.txt"),
     ),
     (
         "src/plugins/parcelize/boxes",
@@ -214,6 +219,18 @@ pub struct PluginOption {
     pub option: String,
 }
 
+impl PluginOption {
+    fn parse(value: &str) -> Result<Self, String> {
+        let (plugin_id, option) = value
+            .split_once(':')
+            .ok_or_else(|| format!("plugin option `{value}` has no plugin id"))?;
+        Ok(Self {
+            plugin_id: plugin_id.to_string(),
+            option: option.to_string(),
+        })
+    }
+}
+
 /// The inclusive Kotlin release bracket a plugin's corpus covers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KotlinBracket {
@@ -354,6 +371,8 @@ pub struct PluginCorpus {
     pub plugin_jar: Option<Artifact>,
     pub native_plugin_jar: Option<Artifact>,
     pub options: Vec<PluginOption>,
+    /// The options a case's own directive adds, as (directive, option).
+    pub case_options: Vec<(String, PluginOption)>,
     pub runtime: Vec<Artifact>,
     pub klib_runtime: Vec<KlibRuntime>,
     pub upstream: Vec<String>,
@@ -370,6 +389,7 @@ impl PluginCorpus {
         let mut directive = None;
         let mut plugin_jar = None;
         let mut options = Vec::new();
+        let mut case_options = Vec::new();
         let mut runtime = Vec::new();
         let mut klib_runtime = Vec::new();
         let mut upstream = Vec::new();
@@ -407,14 +427,13 @@ impl PluginCorpus {
                 "stubs" => once(&mut stubs, key, value)?,
                 "check" => once(&mut check_text, key, value)?,
                 "support" => support.push(value.to_string()),
-                "plugin-option" => {
-                    let (plugin_id, option) = value
-                        .split_once(':')
-                        .ok_or_else(|| format!("plugin option `{value}` has no plugin id"))?;
-                    options.push(PluginOption {
-                        plugin_id: plugin_id.to_string(),
-                        option: option.to_string(),
-                    });
+                "plugin-option" => options.push(PluginOption::parse(value)?),
+                "case-option" => {
+                    let (directive, option) =
+                        value.split_once(char::is_whitespace).ok_or_else(|| {
+                            format!("case option `{value}` is not `<DIRECTIVE> <option>`")
+                        })?;
+                    case_options.push((directive.to_string(), PluginOption::parse(option.trim())?));
                 }
                 "runtime" => runtime.push(Artifact::parse(value)?),
                 "klib-runtime" => klib_runtime.push(KlibRuntime::parse(value)?),
@@ -443,7 +462,7 @@ impl PluginCorpus {
                 "plugin `{plugin}` has a `native-plugin-jar` but no `plugin-jar`"
             ));
         }
-        if plugin_jar.is_none() && !options.is_empty() {
+        if plugin_jar.is_none() && !(options.is_empty() && case_options.is_empty()) {
             return Err(format!("plugin `{plugin}` has options but no `plugin-jar`"));
         }
         Ok(Self {
@@ -453,6 +472,7 @@ impl PluginCorpus {
             plugin_jar,
             native_plugin_jar,
             options,
+            case_options,
             runtime,
             klib_runtime,
             upstream,
@@ -538,9 +558,11 @@ impl PluginCorpus {
             .or(self.plugin_jar.as_ref())
     }
 
-    /// The kotlinc arguments that load the plugin: `-Xplugin` and one `-P` per option.
+    /// The kotlinc arguments that load the plugin for the case `source`: `-Xplugin`, one `-P` per
+    /// option, and one per case option whose directive `source` carries.
     pub fn compiler_arguments(
         &self,
+        source: &str,
         compiler: KotlinVersion,
         target: crate::compilation_target::CompilationTarget,
     ) -> Result<Vec<String>, String> {
@@ -561,7 +583,12 @@ impl PluginCorpus {
             format!("box directive `// {directive}` needs the {name} compiler plugin jar: {reason}")
         })?;
         let mut arguments = vec![format!("-Xplugin={}", jar.display())];
-        for option in &self.options {
+        let case_options = self
+            .case_options
+            .iter()
+            .filter(|(directive, _)| super::directive(source, directive))
+            .map(|(_, option)| option);
+        for option in self.options.iter().chain(case_options) {
             arguments.extend([
                 "-P".to_string(),
                 format!("plugin:{}:{}", option.plugin_id, option.option),
@@ -631,6 +658,7 @@ mod tests {
             [
                 "atomicfu",
                 "compose",
+                "noarg",
                 "parcelize",
                 "powerassert",
                 "serialization",
@@ -661,6 +689,7 @@ mod tests {
                 native_plugin_jar: Some(Artifact {
                     sources: vec![ArtifactSource::Dist("demo-embeddable.jar".into())]
                 }),
+                case_options: Vec::new(),
                 options: vec![PluginOption {
                     plugin_id: "demo.id".into(),
                     option: "flag=true".into()
@@ -773,6 +802,39 @@ mod tests {
     }
 
     #[test]
+    fn a_case_option_is_passed_only_for_a_case_with_its_directive() {
+        let corpus = PluginCorpus::parse(
+            "plugin = demo\ndirective = WITH_DEMO\nplugin-jar = dist:demo.jar\n\
+             case-option = EAGER demo.id:eager=true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            corpus.case_options,
+            [(
+                "EAGER".to_string(),
+                PluginOption {
+                    plugin_id: "demo.id".to_string(),
+                    option: "eager=true".to_string(),
+                }
+            )]
+        );
+        let noarg = named("noarg");
+        let options = |source| {
+            noarg
+                .compiler_arguments(source, KotlinVersion::V2_4_21, CompilationTarget::Jvm)
+                .unwrap()
+                .into_iter()
+                .filter(|argument| argument.contains("invokeInitializers"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(options("// WITH_NOARG\n"), Vec::<String>::new());
+        assert_eq!(
+            options("// WITH_NOARG\n// INVOKE_INITIALIZERS\n"),
+            ["plugin:org.jetbrains.kotlin.noarg:invokeInitializers=true"]
+        );
+    }
+
+    #[test]
     fn a_bracket_is_inclusive_and_either_end_may_be_open() {
         let bracket = KotlinBracket::parse("2.4.0..2.4.20").unwrap();
         assert!(bracket.contains(KotlinVersion::new(2, 4, 0)));
@@ -792,7 +854,7 @@ mod tests {
         assert_eq!(corpus.directive.as_deref(), Some("WITH_KOTLINX_COROUTINES"));
         assert!(corpus.plugin_jar.is_none());
         assert_eq!(
-            corpus.compiler_arguments(KotlinVersion::V2_4_21, CompilationTarget::Native),
+            corpus.compiler_arguments("", KotlinVersion::V2_4_21, CompilationTarget::Native),
             Ok(Vec::new())
         );
         assert!(corpus.enabled_by("// WITH_KOTLINX_COROUTINES\nfun box() = \"OK\""));
@@ -897,7 +959,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            corpus.compiler_arguments(KotlinVersion::new(2, 4, 0), CompilationTarget::Jvm),
+            corpus.compiler_arguments("", KotlinVersion::new(2, 4, 0), CompilationTarget::Jvm),
             Err(
                 "box directive `// WITH_DEMO` is not available for kotlinc 2.4.0: the demo corpus \
                  covers Kotlin 2.4.20.."

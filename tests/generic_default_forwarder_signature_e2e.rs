@@ -6,7 +6,8 @@
 //! A type parameter bounded by the interface's own (`fun <T : E>` through `Picker<String>`) erases
 //! to the substituted bound, beside an erased bridge, and a local class bound keeps its emitted name.
 //! A value class signs each forwarder's `-impl` static the same way, with the carrier first by its
-//! erased JVM type.
+//! erased JVM type. An extension property's own type parameters are declared by each accessor's
+//! forwarder the same way, although the accessor itself declares none in source.
 
 use super::common;
 
@@ -164,4 +165,60 @@ fn a_member_formal_bounded_by_another_takes_its_substituted_bound() {
     .expect("reference kotlinc is provisioned")
     .unwrap_or_else(|diff| panic!("Applied differs from kotlinc: {diff}"));
     common::expect_box_ok_with_stdlib(DEPENDENT_BOUND, "DependentBoundForwarder");
+}
+
+const PROPERTY_LIBRARY: &str = "\
+package lib\n\
+\n\
+interface Ids {\n\
+    val <T> T.id: T get() = this\n\
+    var <T : Comparable<T>> List<T>.head: T\n\
+        get() = first()\n\
+        set(value) {}\n\
+}\n\
+";
+
+const PROPERTY_CONSUMER: &str = "\
+package app\n\
+\n\
+import lib.Ids\n\
+\n\
+object Held : Ids\n\
+";
+
+const PROPERTY_PROGRAM: &str =
+    include_str!("box_regressions/genericExtensionPropertyForwarders.kt");
+
+#[test]
+fn a_generic_extension_property_forwarder_declares_the_property_type_parameters() {
+    common::assert_classes_identical_to_kotlinc(
+        "genericExtensionPropertyForwarders",
+        PROPERTY_PROGRAM,
+        &[
+            "Held",
+            "Plain",
+            "Concrete",
+            "GenericExtensionPropertyForwardersKt$box$first$1",
+        ],
+    );
+}
+
+#[test]
+fn a_dependency_generic_extension_property_forwarder_declares_the_property_type_parameters() {
+    let library = common::compile_libs_build(
+        "DependencyGenericPropertyForwarderLibrary",
+        &[("Lib.kt", PROPERTY_LIBRARY)],
+    )
+    .expect("krusty builds the dependency");
+    let reference = library
+        .reference_out()
+        .expect("reference kotlinc builds the dependency")
+        .to_path_buf();
+    common::assert_classes_identical_to_kotlinc_over_own_libraries(
+        "DependencyGenericPropertyForwarder",
+        PROPERTY_CONSUMER,
+        &["app/Held"],
+        &[reference],
+        &[library.krusty_out().to_path_buf()],
+    );
 }

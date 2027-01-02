@@ -6,8 +6,8 @@
 //! declaration rather than reconstructing it from the primary or from a body expression.
 
 use super::{
-    ClassId, DeclarationAnnotations, ExprId, IrFile, IrGeneratedDeclarationDebug, IrParameterCheck,
-    Ty,
+    ClassId, DeclarationAnnotations, ExprId, IrExpr, IrFile, IrGeneratedDeclarationDebug,
+    IrParameterCheck, Ty,
 };
 use crate::types::TypeName;
 
@@ -228,10 +228,6 @@ pub enum IrCtorParameterProvenance {
     Value,
     /// A closure value carried ahead of the parameters the source wrote.
     Capture,
-    /// An anonymous classifier's constructor operand for one checked `Interface by value`.
-    /// Its explicit constructor initializer stores the operand at `field`; this is neither a
-    /// source property parameter nor a pre-super capture. The containing argument owns its slot.
-    InterfaceDelegate { interface: Ty, field: u32 },
     /// The enclosing instance of an inner class. A backend may format this as `this$0`.
     EnclosingInstance,
     /// The completion parameter of a generated continuation constructor.
@@ -304,7 +300,7 @@ pub enum IrCapturedReceiver {
     /// written in, or one further out when the capture is in a local class's member.
     Enclosing {
         classifier: TypeName,
-        owner: Option<crate::fir::EnclosingInstanceOwner>,
+        owner: Option<crate::fir::DeclarationId>,
     },
     /// The extension receiver of the named callable with this source name, and whether that
     /// callable is a local function or the declaration the capture is written in.
@@ -427,7 +423,9 @@ pub struct IrCustomSerializerConstruction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IrCustomSerializerConstructorTarget {
-    Module(IrConstructorTarget),
+    /// A constructor of this module, with the declaration the checker selected: a construction in
+    /// another file than the class's is linked to its constructor entry by that declaration.
+    Module(IrConstructorTarget, crate::fir::DeclarationId),
     External(super::IrExternalConstructorTarget),
 }
 
@@ -473,5 +471,66 @@ impl IrExternalConstructorTarget {
             default_entry: false,
             prefix: 0,
         }
+    }
+}
+
+impl IrFile {
+    pub fn new_external(
+        &mut self,
+        internal: &str,
+        ctor_desc: impl Into<String>,
+        args: Vec<ExprId>,
+    ) -> ExprId {
+        self.new_external_name(crate::types::type_name(internal), ctor_desc, args)
+    }
+
+    /// An external construction whose classifier is already resolved.
+    pub fn new_external_name(
+        &mut self,
+        internal: TypeName,
+        ctor_desc: impl Into<String>,
+        args: Vec<ExprId>,
+    ) -> ExprId {
+        self.add_expr(IrExpr::New {
+            internal,
+            args,
+            ctor_params: None,
+            declared_params: None,
+            ctor_desc: Some(ctor_desc.into().into_boxed_str()),
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        })
+    }
+
+    pub fn new_cross_file(&mut self, internal: &str, params: Vec<Ty>, args: Vec<ExprId>) -> ExprId {
+        let internal = crate::types::type_name(internal);
+        self.add_expr(IrExpr::New {
+            internal,
+            args,
+            ctor_params: Some(params),
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        })
+    }
+
+    /// The selected constructor declaration's own parameter types a construction carries; `None`
+    /// for a construction synthesized without a checked declaration, or for another node.
+    pub fn construction_declared_params(&self, construction: ExprId) -> Option<&[Ty]> {
+        match self.expr(construction) {
+            IrExpr::New {
+                declared_params, ..
+            } => declared_params.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The checker-selected constructor a source construction reaches; `None` for a construction
+    /// synthesized without a checked selection.
+    pub fn construction_target(&self, construction: ExprId) -> Option<IrConstructorTarget> {
+        self.construction_targets.get(&construction).copied()
     }
 }

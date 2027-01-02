@@ -145,6 +145,14 @@ fn enclosing_line(
     let mut child = lambda;
     let mut current = parents[lambda as usize]?;
     loop {
+        // The body an inline lambda argument keeps is a function of its own, as a lambda's body
+        // is: a lambda written inside it has no call above it.
+        if matches!(
+            ir.expr(current),
+            IrExpr::Lambda { inline_body: Some(body), .. } if *body == child
+        ) {
+            return None;
+        }
         if matches!(ir.expr(current), IrExpr::Variable { .. }) {
             // A real local variable, `when` subject, destructuring container, or omitted inline
             // parameter default stops the search: in kotlinc's pre-inlining pass the default lives
@@ -370,6 +378,7 @@ mod tests {
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
                 deep_copy: false,
             },

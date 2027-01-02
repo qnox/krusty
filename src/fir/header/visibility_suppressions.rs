@@ -137,24 +137,13 @@ impl HeaderVisibilitySuppressionArena {
                             &class.primary_ctor_annotation_args,
                         );
                     }
-                    for function in &class.methods {
-                        record(
-                            function.span,
-                            DeclarationKind::Function,
-                            &function.annotations,
-                            &function.annotation_args,
-                        );
-                    }
-                    for property in &class.body_props {
-                        record(
-                            property.span,
-                            DeclarationKind::Property,
-                            &property.annotations,
-                            &property.annotation_args,
-                        );
-                    }
-                    for entry in &class.enum_entries {
-                        for function in &entry.methods {
+                    // An entry's class body is not listed in `File::decls`.
+                    let entry_bodies = class
+                        .enum_entries
+                        .iter()
+                        .filter_map(|entry| file.enum_entry_body(entry));
+                    for owner in std::iter::once(class).chain(entry_bodies) {
+                        for function in &owner.methods {
                             record(
                                 function.span,
                                 DeclarationKind::Function,
@@ -162,7 +151,7 @@ impl HeaderVisibilitySuppressionArena {
                                 &function.annotation_args,
                             );
                         }
-                        for property in &entry.props {
+                        for property in &owner.body_props {
                             record(
                                 property.span,
                                 DeclarationKind::Property,

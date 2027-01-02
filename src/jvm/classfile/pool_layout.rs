@@ -39,7 +39,7 @@ mod ldc_width;
 use crate::fx_hash::HashMap;
 use std::ops::Range;
 
-use super::inner_classes::TiedInnerRows;
+use super::inner_classes::{lead_group, TiedInnerRows};
 use index_slots::{ClassSlots, Holder, Part, Unread};
 
 /// A method a bytecode rewrite changed, with the pool entries it interned.
@@ -113,6 +113,17 @@ fn relaid_class(
     rewrite(class, &read, &order, tied_rows).map(Some)
 }
 
+/// The constants one rewritten method's code names.
+struct Sequence {
+    /// The index the constants are placed before.
+    anchor: usize,
+    /// The method has no movable entry of its own, so `anchor` is the end of its range, where a
+    /// later method's entries start.
+    past_method: bool,
+    /// The entries the code names, in ASM's order.
+    entries: Vec<u16>,
+}
+
 /// What the class names, and where each rewritten method's constants go.
 struct Layout<'a> {
     read: &'a ClassSlots,
@@ -122,9 +133,8 @@ struct Layout<'a> {
     /// Kept entries that only rewritten code reaches and that a rewritten method interned: they
     /// are placed by the code that names them.
     movable: Vec<bool>,
-    /// Per rewritten method: the index its constants are placed before, and the entries its code
-    /// names in ASM's order.
-    sequences: Vec<(usize, Vec<u16>)>,
+    /// Where each rewritten method's constants go.
+    sequences: Vec<Sequence>,
     /// Entries a rewrite left only to code emitted as it was, with where each is placed (see
     /// [`orphan_anchors`]).
     anchored: Vec<Option<Anchor>>,
@@ -157,7 +167,7 @@ impl<'a> Layout<'a> {
             .enumerate()
             .map(|(at, method)| (method.index, at))
             .collect();
-        let mut parts: Vec<[Vec<u16>; 4]> = relaid.iter().map(|_| Default::default()).collect();
+        let mut parts: Vec<[Vec<u16>; 5]> = relaid.iter().map(|_| Default::default()).collect();
         // Another rewritten method naming an entry does not keep it at the position its owner
         // assigned when it interned the entry.
         let mut owner: Vec<Option<usize>> = vec![None; count];
@@ -176,6 +186,10 @@ impl<'a> Layout<'a> {
             let rewritten = match slot.holder {
                 Holder::Code(method, part) => by_method.get(&method).map(|&at| {
                     parts[at][part_order(part)].push(slot.index);
+                    method
+                }),
+                Holder::Annotation(method) => by_method.get(&method).map(|&at| {
+                    parts[at][0].push(slot.index);
                     method
                 }),
                 Holder::Class
@@ -264,10 +278,11 @@ impl<'a> Layout<'a> {
                     .iter()
                     .copied()
                     .filter(|&index| leading.get(usize::from(index)).copied().unwrap_or(false));
-                (
-                    first.unwrap_or(usize::from(method.added.end)),
-                    leading.chain(parts.concat()).collect(),
-                )
+                Sequence {
+                    anchor: first.unwrap_or(usize::from(method.added.end)),
+                    past_method: first.is_none(),
+                    entries: leading.chain(parts.concat()).collect(),
+                }
             })
             .collect();
         Layout {
@@ -284,8 +299,8 @@ impl<'a> Layout<'a> {
         let count = self.read.entries.len();
         let mut placed = vec![false; count];
         let mut order = Vec::new();
-        let mut anchors: Vec<&(usize, Vec<u16>)> = self.sequences.iter().collect();
-        anchors.sort_by_key(|(anchor, _)| *anchor);
+        let mut anchors: Vec<&Sequence> = self.sequences.iter().collect();
+        anchors.sort_by_key(|sequence| sequence.anchor);
         let mut anchors = anchors.into_iter().peekable();
         let orphans: Vec<(usize, bool, u16)> = {
             let mut anchored: Vec<(Anchor, u16)> = (0..count)
@@ -299,22 +314,25 @@ impl<'a> Layout<'a> {
         };
         let mut orphans = orphans.into_iter().peekable();
         // A sequence goes before an orphan with the same anchor, unless a method header named the
-        // orphan: that header precedes the code. An anchor past the last entry places its
+        // orphan: that header precedes the code. A sequence anchored past its method is the
+        // exception, as the header at that point is a later method's. An anchor past the last entry places its
         // sequence or orphan at the end, still in anchor order.
         for index in 1..=count {
             let bound = if index == count { usize::MAX } else { index };
             loop {
-                let sequence = anchors.peek().map(|(anchor, _)| *anchor);
+                let sequence = anchors
+                    .peek()
+                    .map(|sequence| (sequence.anchor, sequence.past_method));
                 let orphan = orphans.peek().map(|&(anchor, header, _)| (anchor, header));
                 match (sequence, orphan) {
-                    (Some(sequence), orphan)
+                    (Some((sequence, past_method)), orphan)
                         if sequence <= bound
                             && orphan.is_none_or(|(anchor, header)| {
-                                sequence < anchor || sequence == anchor && !header
+                                sequence < anchor || sequence == anchor && (past_method || !header)
                             }) =>
                     {
-                        let (_, sequence) = anchors.next().expect("a peeked sequence");
-                        for &entry in sequence {
+                        let sequence = anchors.next().expect("a peeked sequence");
+                        for &entry in &sequence.entries {
                             self.place(entry, &mut placed, &mut order);
                         }
                     }
@@ -378,6 +396,7 @@ fn method_code_starts(read: &ClassSlots) -> HashMap<usize, usize> {
             | Holder::EarlyClass
             | Holder::LateClass(_)
             | Holder::AttributeName
+            | Holder::Annotation(_)
             | Holder::Parameter(_) => {}
         }
     }
@@ -387,15 +406,15 @@ fn method_code_starts(read: &ClassSlots) -> HashMap<usize, usize> {
     body
 }
 
-/// Where each method's node is replayed into kotlinc's writer: its first `MethodParameters` name,
-/// else its code.
+/// Where each method's node is replayed into kotlinc's writer: its first `MethodParameters` name
+/// or annotation (ASM's `MethodNode.accept` visits parameters, then annotations), else its code.
 fn method_replay_starts(
     read: &ClassSlots,
     code_starts: &HashMap<usize, usize>,
 ) -> HashMap<usize, usize> {
     let mut starts = code_starts.clone();
     for (position, slot) in read.visit_order().enumerate() {
-        if let Holder::Parameter(method) = slot.holder {
+        if let Holder::Parameter(method) | Holder::Annotation(method) = slot.holder {
             let start = starts.entry(method).or_insert(position);
             *start = (*start).min(position);
         }
@@ -406,8 +425,9 @@ fn method_replay_starts(
 /// Where each `orphaned` entry goes: an entry a rewritten method interned that its rewritten
 /// code no longer names, first named (in kotlinc's visit order) by later code, a later header, or
 /// a class attribute, is placed before the first entry that visit names for the first time with or
-/// after it. When none follows, it goes right after the last entry that visit names: the method's
-/// last entry for its code, the header's last entry for a method header.
+/// after it. When none follows, it goes right after the last entry named so far for a method's code,
+/// since ASM appends it to what the methods before interned, and after the header's last entry for a
+/// method header.
 fn orphan_anchors(
     read: &ClassSlots,
     owner: &[Option<usize>],
@@ -431,7 +451,7 @@ fn orphan_anchors(
         })
         .collect();
     let mut method = None;
-    // The last entry the current method names: its header, then its code.
+    // The last entry the methods visited so far name.
     let mut named_max = 0;
     // The last entry the slots since the last code slot name: the next method's header.
     let mut header_max = 0;
@@ -525,7 +545,7 @@ fn orphan_anchors(
                 settle(&mut pending, header_max + 1, &mut anchored);
             }
             method = Some(at);
-            named_max = header_max;
+            named_max = named_max.max(header_max);
         }
         in_code = true;
         header_max = 0;
@@ -590,11 +610,13 @@ impl Reach {
     }
 }
 
+/// A part's place among a rewritten method's parts: its annotations (place 0) come first.
 fn part_order(part: Part) -> usize {
     Part::ASM_ORDER
         .iter()
         .position(|&at| at == part)
         .expect("every part has an ASM position")
+        + 1
 }
 
 /// Mark `index` and every entry it names as reached.
@@ -681,6 +703,8 @@ fn rewrite(
             let tied = TiedInnerRows {
                 rows: renumber(&tied.rows),
                 declarations: renumber(&tied.declarations),
+                continuations: renumber(&tied.continuations),
+                launcher: tied.launcher.map(|row| renumbered[usize::from(row)]),
             };
             order_tied_rows(&mut out[rows..], &tied);
         }
@@ -734,6 +758,11 @@ fn order_tied_rows(table: &mut [u8], tied: &TiedInnerRows) {
     for (place, row) in declaration_places.into_iter().zip(declarations) {
         tied_rows[place] = row;
     }
+    lead_group(
+        &mut tied_rows,
+        |row| tied.continuations.contains(&inner(row)),
+        |row| tied.launcher == Some(inner(row)),
+    );
     for (place, row) in places.into_iter().zip(tied_rows) {
         rows[place * ROW..][..ROW].copy_from_slice(&row);
     }

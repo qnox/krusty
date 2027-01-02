@@ -54,6 +54,59 @@ pub enum IrCheckedOperation {
         value: ExprId,
         substitutions: Vec<IrCheckedSubstitution>,
     },
+    /// A direct C call that passes or returns a struct by value (`CValue<S>`), selected by checked
+    /// FIR together with the stdlib functions that move a `CValue` to and from memory. The target
+    /// backend decides how the C ABI carries the struct; the checker has chosen the declarations
+    /// that convert it.
+    ForeignStructCall {
+        target: crate::fir::ExternalCallableId,
+        /// The address of the C function when the call goes through a `CPointer<CFunction<…>>`
+        /// (`kotlinx.cinterop.invoke`, which `target` then names); `None` for a direct C call.
+        pointer: Option<ExprId>,
+        arguments: Vec<ExprId>,
+        parameters: Vec<Ty>,
+        result: Ty,
+        /// The local that holds the address of the call's scratch memory, which the target
+        /// allocates for the struct bytes: an argument is written there before the call and a
+        /// result is read from there after it.
+        slot: u32,
+        /// The same address, held in a local typed as the struct class the result reads it as,
+        /// when the C function returns a `CValue`.
+        result_slot: Option<u32>,
+        /// Per argument, the call that writes a `CValue` argument to the scratch memory
+        /// (`CValue.write(location)`), or `None` for an argument that crosses as it is.
+        argument_writes: Vec<Option<ExprId>>,
+        /// The call that builds a `CValue` result from the scratch memory
+        /// (`CPointed.readValue(size, align)`), when the C function returns one.
+        result_read: Option<ExprId>,
+    },
+    /// `kotlinx.cinterop.staticCFunction(function)` over a function that takes or returns a struct
+    /// by value (`CValue<S>`). The target's C-callable entry receives each such parameter as the
+    /// bytes the C ABI passes, so `reads` builds the `CValue` the function takes from the memory
+    /// the entry holds them in, and `returned` writes the `CValue` it returns back to memory. Both
+    /// are ordinary stdlib calls selected by the checker's preparation, over the locals named here.
+    StaticCStructEntry {
+        target: crate::fir::ExternalCallableId,
+        function: ExprId,
+        result: Ty,
+        /// The function's value parameter types and its result type.
+        parameters: Vec<Ty>,
+        function_result: Ty,
+        /// Per parameter, how a `CValue` parameter is built from memory.
+        reads: Vec<Option<IrStructReceive>>,
+        /// How a `CValue` result is written to memory.
+        returned: Option<IrStructReturn>,
+    },
+    /// An indirect C call: `kotlinx.cinterop.invoke` of a `CPointer<CFunction<…>>`, whose C
+    /// signature is the type arguments checked FIR bound the function type's parameters and result
+    /// to. The target backend calls through the address `pointer` holds.
+    IndirectCCall {
+        target: crate::fir::ExternalCallableId,
+        pointer: ExprId,
+        arguments: Vec<ExprId>,
+        parameters: Vec<Ty>,
+        result: Ty,
+    },
     /// Read a dependency property selected by checked FIR. `target` is an opaque provider-owned
     /// declaration identity; common lowering deliberately does not interpret it as a method or a
     /// field. The target backend realizes that choice after common IR has been produced.
@@ -187,4 +240,21 @@ pub enum IrCheckedOperation {
         /// checker recorded for the unbound reference its delegate is handed.
         function_type: Option<Ty>,
     },
+}
+
+/// A `CValue` parameter of a `staticCFunction` entry: the local that holds the address of its
+/// bytes, typed as the struct class, and the call that builds the `CValue` from them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IrStructReceive {
+    pub local: u32,
+    pub read: ExprId,
+}
+
+/// A `CValue` result of a `staticCFunction` entry: the local that holds the returned `CValue`, the
+/// local that holds the address to write its bytes to, and the call that writes them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IrStructReturn {
+    pub object_local: u32,
+    pub pointer_local: u32,
+    pub write: ExprId,
 }

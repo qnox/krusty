@@ -525,3 +525,43 @@ fn misplaced_underscores_in_numeric_literals_match_kotlinc() {
         ]
     );
 }
+
+/// A typealias that reaches itself, directly, through other aliases or through a type argument or
+/// function type, is recursive. One that only names a recursive alias is not reported.
+#[test]
+fn a_recursive_typealias_is_reported_like_kotlinc() {
+    common::assert_errors_match_kotlinc(
+        &[(
+            "RecursiveAliases.kt",
+            "typealias R = R\n\
+             typealias L = List<L>\n\
+             typealias A = B\n\
+             typealias B = A\n\
+             typealias F1 = (Int) -> F2\n\
+             typealias F2 = (F1) -> Int\n\
+             typealias F3 = (F1) -> Int\n\
+             typealias Reaches = A\n\
+             fun use(a: A, reaches: Reaches) {}\n\
+             typealias Box<T> = List<T>\n\
+             typealias T = Box<String>\n\
+             typealias Twice<T> = Box<Box<T>>\n\
+             fun shadowed(t: T, twice: Twice<T>): Int = t.size + twice.size\n",
+        )],
+        &[],
+    );
+}
+
+/// A private member of an implicit receiver that fits the call is what the call names, ahead of a
+/// farther declaration that does not fit.
+#[test]
+fn a_fitting_hidden_member_outranks_a_farther_declaration_that_does_not_fit_like_kotlinc() {
+    common::assert_errors_match_kotlinc(
+        &[(
+            "HiddenFittingMember.kt",
+            "class A { private fun f(x: Int) = 1 }\n\
+         fun f(x: String) = 2\n\
+         fun a() = A().run { f(1) }\n",
+        )],
+        &[],
+    );
+}

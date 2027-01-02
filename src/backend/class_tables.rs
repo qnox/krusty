@@ -168,7 +168,13 @@ pub use crate::types::any_member::{AnyMember, ANY_SLOTS};
 pub fn any_member_of_declaration(fact: &super::BackendCallableFact) -> Option<AnyMember> {
     let any = crate::types::wk::any();
     AnyMember::of_signature(
-        fact.declaration_owner == Some(crate::types::SemanticCallableOwner::Classifier(any)),
+        // A member of a classifier with one of `Any`'s signatures always overrides `Any`'s, an
+        // interface that redeclares one (`KClass.hashCode`) included, even where a KLIB body
+        // records no override edge.
+        matches!(
+            fact.declaration_owner,
+            Some(crate::types::SemanticCallableOwner::Classifier(_))
+        ),
         fact.reflection_name.as_deref().unwrap_or(&fact.name),
         fact.source_receiver,
         fact.declared_params.as_deref().unwrap_or(&fact.params),
@@ -399,15 +405,53 @@ pub fn delegating_super_class(ir: &IrFile, owner: TypeName, declaring: ClassId) 
     (class != declaring && ir.classes[declaring as usize].is_interface).then_some(class)
 }
 
+/// What a table slot says about the method a class supplies for a member; see [`supplied_method`].
+pub enum SuppliedSlot {
+    /// The slot holds this method, or a bridge standing in for it.
+    Method(FunId),
+    /// The slot holds a bridge that forwards through another slot of the class.
+    Through(u32),
+    /// The slot holds no method of this file.
+    Other,
+}
+
+/// The method the class laid out as `vtable` and `slots` runs for the member `key` names: what a
+/// `super` access naming the class enters for a member it inherits from an interface without
+/// declaring it, such as an interface delegation's forwarder. A bridge stands in for the method it
+/// forwards to. `None` when the class supplies nothing, so the access enters the declaration it
+/// selected; an error when what the class supplies is no method of this file.
+pub fn supplied_method<S>(
+    vtable: &[S],
+    slots: &HashMap<SlotKey, u32>,
+    key: &SlotKey,
+    supplied: impl Fn(&S) -> SuppliedSlot,
+) -> Result<Option<FunId>, &'static str> {
+    let Some(mut slot) = slots.get(key).copied() else {
+        return Ok(None);
+    };
+    loop {
+        slot =
+            match vtable.get(slot as usize).map(&supplied) {
+                Some(SuppliedSlot::Method(method)) => return Ok(Some(method)),
+                Some(SuppliedSlot::Through(target)) if target != slot => target,
+                _ => return Err(
+                    "a `super` access to an interface member the named class implements without a \
+                     method of its own",
+                ),
+            };
+    }
+}
+
 impl ClassTable {
-    /// The method this class runs for the member `key` names, when a method fills that slot. It
-    /// is what a `super` access naming this class enters for a member it inherits from an
-    /// interface without declaring it, such as an interface delegation's forwarder.
-    pub fn method(&self, key: &SlotKey) -> Option<FunId> {
-        match self.vtable.get(*self.slots.get(key)? as usize)? {
-            Slot::Function(function) => Some(*function),
-            _ => None,
-        }
+    /// The method this class runs for the member `key` names; see [`supplied_method`].
+    pub fn method(&self, key: &SlotKey) -> Result<Option<FunId>, &'static str> {
+        supplied_method(&self.vtable, &self.slots, key, |slot| match slot {
+            Slot::Function(method)
+            | Slot::Bridge { target: method, .. }
+            | Slot::DeclaredBridge { target: method, .. } => SuppliedSlot::Method(*method),
+            Slot::AccessorBridge { target_slot, .. } => SuppliedSlot::Through(*target_slot),
+            _ => SuppliedSlot::Other,
+        })
     }
 }
 
@@ -586,6 +630,16 @@ pub fn is_declared_in_executable_code(ir: &IrFile, id: ClassId) -> bool {
         || ir.specialized_anonymous_classes.contains_key(&id)
 }
 
+/// Whether a class of `ir` extends a class that no unit has laid out yet and `ir` does not declare:
+/// its tables cannot be built until the unit that lays that class out has been lowered.
+pub fn extends_a_class_not_laid_out(
+    owns_base: &dyn Fn(TypeName) -> bool,
+    ir: &IrFile,
+    laid_out: &dyn Fn(TypeName) -> bool,
+) -> bool {
+    hierarchy::first_undeclared_superclass(owns_base, ir, laid_out).is_some()
+}
+
 /// The superclasses of `ir`'s classes that no class of `ir` declares and another file laid out.
 fn laid_out_superclasses(
     ir: &IrFile,
@@ -671,3 +725,6 @@ fn class_tables(
         .collect();
     Ok((tables, order, interfaces))
 }
+
+#[cfg(test)]
+mod inline_template_tests;

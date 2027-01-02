@@ -32,6 +32,9 @@ pub struct ResolvedSuperCall {
     /// provider that publishes none leaves this unset.
     pub declared_params: Option<Box<[Ty]>>,
     pub ret: Ty,
+    /// The result carries kotlinc's `EnhancedNullability`: a Java result that the selected
+    /// declaration's overrides fix not-null, which a not-null boundary checks.
+    pub enhanced_result: bool,
     pub physical_ret: Ty,
     /// Empty for a source signature whose descriptor is derived from the semantic parameter types.
     pub descriptor: String,
@@ -81,6 +84,13 @@ impl ResolvedSuperCall {
         let source_member = member.source_member;
         let external_property = member.external_property_identity;
         let suspend = member.suspend();
+        let enhanced_result = member
+            .enhanced_result
+            .marks
+            .with_head(
+                member.call_sig.result_enhancement == crate::libraries::ResultEnhancement::NotNull,
+            )
+            .head();
         let overridden_declarations = member.overridden_declarations.clone();
         let vararg_index = member.call_sig.vararg_index;
         let physical_owner = member.owner?;
@@ -116,6 +126,7 @@ impl ResolvedSuperCall {
             physical_params: member.physical_params,
             declared_params: member.declared_params,
             ret: member.ret,
+            enhanced_result,
             physical_ret: member.physical_ret,
             descriptor: member.descriptor,
             interface,
@@ -159,13 +170,14 @@ impl ResolvedSuperCall {
             qualifier: owner,
             owner: physical_owner,
             name: physical_name,
-            params: callable.params,
+            params: callable.params.to_vec(),
             vararg_index: None,
-            physical_params: callable.physical_params,
+            physical_params: callable.physical_params.to_vec(),
             declared_params: callable.declared_params,
             ret: callable.ret,
+            enhanced_result: callable.enhanced_result.marks.head(),
             physical_ret: callable.physical_ret,
-            descriptor: callable.descriptor,
+            descriptor: callable.descriptor.to_string(),
             interface,
             realization,
             stable_declaration: selected.stable_declaration,
@@ -197,16 +209,29 @@ impl Checker<'_> {
             // member extension, `scope.this_ty()` is the extension receiver (`fun D.foo()` sees
             // `D` as plain `this`), but `super<B>.m()` still dispatches through the containing
             // class. Use the same receiver-stack coordinate as an explicit `super@Class` spelling.
-            self.this_labels
+            // In the constructor arguments of an anonymous object that object does not exist
+            // yet: `super` there is the enclosing class's, as `this` is.
+            let mut classes = self
+                .this_labels
                 .iter()
-                .rposition(|(_, _, is_class, _)| *is_class)
-                .or_else(|| {
-                    scope.this_ty().and_then(|ty| {
-                        self.this_labels
-                            .iter()
-                            .rposition(|(_, candidate, _, _)| *candidate == ty)
-                    })
-                })?
+                .enumerate()
+                .rev()
+                .filter_map(|(index, (_, _, is_class, _))| is_class.then_some(index));
+            let nearest = classes.next();
+            // Each anonymous object under construction has its label pushed already: skip all of
+            // them, so nested constructor arguments reach the same enclosing class.
+            let constructing = self
+                .this_unavailable
+                .is_some()
+                .then(|| classes.nth(self.constructor_receiver_frames.len().max(1) - 1))
+                .flatten();
+            constructing.or(nearest).or_else(|| {
+                scope.this_ty().and_then(|ty| {
+                    self.this_labels
+                        .iter()
+                        .rposition(|(_, candidate, _, _)| *candidate == ty)
+                })
+            })?
         };
         Some(index)
     }
@@ -518,36 +543,31 @@ impl Checker<'_> {
         }
     }
 
-    /// Refuse a `super` call to a `suspend` member that dispatches on an ENCLOSING instance
-    /// (`super@Outer.f()` from a nested body), at its source position.
-    ///
-    /// Such a call crosses a physical class boundary through a nonvirtual bridge on the outer
-    /// class, and that bridge is not a suspend function: it would neither pass a continuation nor
-    /// name the member's CPS descriptor, so it would not link. A super call on the current
-    /// instance is an ordinary suspension point and is not refused. The project's rule for a
-    /// construct it does not model is to decline the source.
-    ///
-    /// The refusal belongs HERE, where the target and its receiver were selected and its suspend
-    /// shape is in hand; every spelling and every origin passes through this one selection.
-    ///
-    /// Returns whether the call was refused, so the caller stops rather than recording a target.
-    pub(super) fn reject_suspend_super_call(
+    /// The refusals every selected `super` member passes through before a target is recorded: a
+    /// JVM default member of a Java interface that a Kotlin interface may not call through `super`
+    /// (`INTERFACE_CANT_CALL_DEFAULT_METHOD_VIA_SUPER`, at the call) while neither the
+    /// `AllowSuperCallToJavaInterface` feature nor an enabled `-jvm-default` mode is on.
+    pub(super) fn reject_unsupported_super_call(
         &mut self,
-        suspend: bool,
+        member: &crate::libraries::LibraryMember,
         receiver: &ImplicitReceiverSelection,
-        span: Span,
-        name: &str,
+        call: ExprId,
     ) -> bool {
-        if !suspend || receiver.current {
+        if !member.call_sig.jvm_default_member
+            || !self.file.language.forbid_java_default_super_call
+            || !receiver
+                .ty
+                .obj_internal()
+                .is_some_and(|class| self.classifier_is_interface(class) == Some(true))
+        {
             return false;
         }
-        self.diags.error(
-            span,
-            format!("krusty: a super call to the suspend member '{name}' is not supported yet."),
+        self.diags.report_error(
+            self.call_callee_name_span(call),
+            crate::diagnostic_wording::interface_cant_call_default_method_via_super(),
         );
         true
     }
-
     /// A selected `super` member the subclass may call. Protected members of the supertype stay
     /// reachable: the dispatch receiver is the supertype, so the protected-receiver constraint does
     /// not apply. A private member of that supertype is not.

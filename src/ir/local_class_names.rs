@@ -1,5 +1,6 @@
 //! Backend-neutral local-class naming contracts retained by common IR.
 
+mod delegate_reference;
 mod reachable;
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -130,6 +131,11 @@ pub fn push_declaration_tail(
     parents: &[EnclosingDeclaration],
 ) {
     for parent in parents {
+        // Property initializers and `init` blocks are not named declarations: kotlinc lifts a
+        // class written there to the class itself.
+        if *parent == EnclosingDeclaration::MemberInitializer {
+            continue;
+        }
         path.push('.');
         push_declaration_name(path, parent);
     }
@@ -184,7 +190,9 @@ pub fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclarati
             path.push('>');
         }
         EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
-        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
+        EnclosingDeclaration::InstanceInitializer
+        | EnclosingDeclaration::MemberInitializer
+        | EnclosingDeclaration::SecondaryConstructor => path.push_str("<init>"),
         EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
     }
 }
@@ -568,6 +576,27 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             checked_arguments(arguments, names);
             substitutions
         }
+        IrCheckedOperation::StaticCStructEntry {
+            parameters,
+            result,
+            function_result,
+            ..
+        } => {
+            tys(parameters, names);
+            *result = ty(*result, names);
+            *function_result = ty(*function_result, names);
+            return;
+        }
+        IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        }
+        | IrCheckedOperation::IndirectCCall {
+            parameters, result, ..
+        } => {
+            tys(parameters, names);
+            *result = ty(*result, names);
+            return;
+        }
         IrCheckedOperation::ExternalPropertyRead {
             dispatch,
             parameters,
@@ -706,7 +735,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                 } => *classifier = ty(*classifier, names),
                 super::IrIntrinsic::Assert { .. }
                 | super::IrIntrinsic::ArrayGet { .. }
-                | super::IrIntrinsic::ArraySet
+                | super::IrIntrinsic::ArraySet { .. }
                 | super::IrIntrinsic::ArraySize
                 | super::IrIntrinsic::StringGet
                 | super::IrIntrinsic::StringLength
@@ -1021,6 +1050,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::GetStatic(_)
         | IrExpr::SetStatic { .. }
         | IrExpr::StaticInstance { .. }
+        | IrExpr::LocalClassDeclaration(_)
         | IrExpr::UnitInstance
         | IrExpr::NoResult
         | IrExpr::CurrentContinuation
@@ -1299,11 +1329,6 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
     for argument in &mut class.ctor_args {
         argument.ty = ty(argument.ty, names);
         argument.declared_ty = argument.declared_ty.map(|value| ty(value, names));
-        if let super::IrCtorParameterProvenance::InterfaceDelegate { interface, .. } =
-            &mut argument.provenance
-        {
-            *interface = ty(*interface, names);
-        }
         if let Some(receiver) = argument
             .capture
             .as_mut()
@@ -1680,6 +1705,9 @@ impl super::IrFile {
         for defaults in self.inherited_defaults.values_mut() {
             for default in defaults {
                 name(&mut default.declaring_interface, names);
+                if let Some(first) = &mut default.first_superinterface {
+                    name(first, names);
+                }
                 name(&mut default.dispatch_interface, names);
                 tys(&mut default.parameters, names);
                 default.result = ty(default.result, names);
@@ -2260,6 +2288,52 @@ mod tests {
         crate::fir::ResolvedTy::new(value).expect("test type is publishable")
     }
 
+    fn sample_remap_invoke_ir() -> (
+        super::super::IrFile,
+        FunId,
+        HashMap<TypeName, TypeName>,
+        TypeName,
+        TypeName,
+    ) {
+        let source = crate::types::type_name("sample/Source");
+        let target = crate::types::type_name("sample/Target");
+        let names = HashMap::from_iter([(source, target)]);
+        let mut ir = super::super::IrFile::default();
+        let implementation = ir.add_fun(IrFunction {
+            name: "invoke".to_string(),
+            params: vec![Ty::obj_name(source)],
+            ret: Ty::obj_name(source),
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        (ir, implementation, names, source, target)
+    }
+
+    fn insert_box_lambda_origin(ir: &mut super::super::IrFile, implementation: FunId) {
+        ir.lambda_origins.insert(
+            implementation,
+            crate::ir::IrLambdaOrigin {
+                identity: 0,
+                lexical_owner: None,
+                enclosing_name: "box".to_string(),
+                binding_name: None,
+                ordinal: 0,
+                implementation_name: "box".to_string(),
+                implementation_ordinal: 0,
+                receiver_parameter: None,
+                label: None,
+                form: crate::ir::IrLambdaForm::Literal,
+                explicit_suspend: false,
+                restricted_receiver: false,
+                result_spelling: Default::default(),
+                class_provenance: None,
+                deep_copy: false,
+            },
+        );
+    }
+
     #[test]
     fn classifier_remap_follows_a_specialization_chain_to_its_terminal_identity() {
         let declaration = crate::types::type_name("sample/Declaration");
@@ -2350,6 +2424,7 @@ mod tests {
         let names = HashMap::from_iter([(source, target)]);
 
         let mut callable = IrExpr::CallableReference(Box::new(IrCallableReference {
+            lifting: None,
             target: IrCallableReferenceTarget::FunctionValueConversion { ordinal: 0 },
             adapter: 0,
             captures: Vec::new(),
@@ -2736,19 +2811,7 @@ mod tests {
 
     #[test]
     fn reachable_remap_detaches_an_implementation_owned_by_the_remapped_class() {
-        let source = crate::types::type_name("sample/Source");
-        let target = crate::types::type_name("sample/Target");
-        let names = HashMap::from_iter([(source, target)]);
-        let mut ir = super::super::IrFile::default();
-        let implementation = ir.add_fun(IrFunction {
-            name: "invoke".to_string(),
-            params: vec![Ty::obj_name(source)],
-            ret: Ty::obj_name(source),
-            body: None,
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
+        let (mut ir, implementation, names, _source, target) = sample_remap_invoke_ir();
         let mut declaration = crate::plugins::synthetic_class("sample/Source");
         declaration.methods.push(implementation);
         let declaration = ir.add_class(declaration);
@@ -2784,38 +2847,8 @@ mod tests {
 
     #[test]
     fn reachable_remap_detaches_a_consumed_lambda_direct_call() {
-        let source = crate::types::type_name("sample/Source");
-        let target = crate::types::type_name("sample/Target");
-        let names = HashMap::from_iter([(source, target)]);
-        let mut ir = super::super::IrFile::default();
-        let implementation = ir.add_fun(IrFunction {
-            name: "invoke".to_string(),
-            params: vec![Ty::obj_name(source)],
-            ret: Ty::obj_name(source),
-            body: None,
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        ir.lambda_origins.insert(
-            implementation,
-            crate::ir::IrLambdaOrigin {
-                identity: 0,
-                lexical_owner: None,
-                enclosing_name: "box".to_string(),
-                binding_name: None,
-                ordinal: 0,
-                implementation_name: "box".to_string(),
-                implementation_ordinal: 0,
-                receiver_parameter: None,
-                label: None,
-                form: crate::ir::IrLambdaForm::Literal,
-                explicit_suspend: false,
-                restricted_receiver: false,
-                class_provenance: None,
-                deep_copy: false,
-            },
-        );
+        let (mut ir, implementation, names, _source, target) = sample_remap_invoke_ir();
+        insert_box_lambda_origin(&mut ir, implementation);
         let reachable = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
@@ -2858,38 +2891,8 @@ mod tests {
 
     #[test]
     fn reachable_remap_specializes_a_consumed_lambda_with_no_other_site() {
-        let source = crate::types::type_name("sample/Source");
-        let target = crate::types::type_name("sample/Target");
-        let names = HashMap::from_iter([(source, target)]);
-        let mut ir = super::super::IrFile::default();
-        let implementation = ir.add_fun(IrFunction {
-            name: "invoke".to_string(),
-            params: vec![Ty::obj_name(source)],
-            ret: Ty::obj_name(source),
-            body: None,
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        ir.lambda_origins.insert(
-            implementation,
-            crate::ir::IrLambdaOrigin {
-                identity: 0,
-                lexical_owner: None,
-                enclosing_name: "box".to_string(),
-                binding_name: None,
-                ordinal: 0,
-                implementation_name: "box".to_string(),
-                implementation_ordinal: 0,
-                receiver_parameter: None,
-                label: None,
-                form: crate::ir::IrLambdaForm::Literal,
-                explicit_suspend: false,
-                restricted_receiver: false,
-                class_provenance: None,
-                deep_copy: false,
-            },
-        );
+        let (mut ir, implementation, names, _source, target) = sample_remap_invoke_ir();
+        insert_box_lambda_origin(&mut ir, implementation);
         let reachable = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
@@ -2922,19 +2925,7 @@ mod tests {
 
     #[test]
     fn reachable_remap_does_not_take_ownership_of_a_substituted_caller_lambda() {
-        let source = crate::types::type_name("sample/Source");
-        let target = crate::types::type_name("sample/Target");
-        let names = HashMap::from_iter([(source, target)]);
-        let mut ir = super::super::IrFile::default();
-        let implementation = ir.add_fun(IrFunction {
-            name: "invoke".to_string(),
-            params: vec![Ty::obj_name(source)],
-            ret: Ty::obj_name(source),
-            body: None,
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
+        let (mut ir, implementation, names, source, _target) = sample_remap_invoke_ir();
         let caller_lambda = ir.add_expr(IrExpr::Lambda {
             impl_fn: implementation,
             arity: 0,

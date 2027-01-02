@@ -176,7 +176,8 @@ impl ProductionSignatureSemantics<'_> {
         // written arguments (a required parameter the call omits) must not join the family, or an
         // omitted slot makes it look as applicable as the overload that defaults it.
         let callables = {
-            let names = Self::probe_argument_names(arguments);
+            let names =
+                crate::resolve::signature_call_expectations::probe_argument_names(arguments);
             let (mut functions, properties) = callables.into_parts();
             functions.overloads = Self::structurally_applicable_call_candidates(
                 std::mem::take(&mut functions.overloads),
@@ -251,7 +252,7 @@ impl ProductionSignatureSemantics<'_> {
         }) {
             return None;
         }
-        let names = Self::probe_argument_names(arguments);
+        let names = crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };
@@ -482,6 +483,10 @@ impl ProductionSignatureSemantics<'_> {
                         parameter,
                         argument.type_for(parameter),
                     );
+                merge_active_constraints(&source, &mut bindings, constraints, &active);
+            }
+            use crate::resolve::postponed_constraints::declared_bound_constraints;
+            for constraints in declared_bound_constraints(&source, &signature, &bindings, &active) {
                 merge_active_constraints(&source, &mut bindings, constraints, &active);
             }
             if let Some(declared_receiver) = declared_receiver {

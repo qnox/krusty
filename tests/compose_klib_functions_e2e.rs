@@ -3,8 +3,8 @@
 //! against.
 
 use krusty::diag::DiagSink;
-use krusty::klib::backend::KlibBackend;
 use krusty::klib::write::KlibPlatform;
+use krusty::klib_writer::backend::KlibBackend;
 
 use crate::common;
 
@@ -58,7 +58,7 @@ fn compose_plugins(
         classpath: &[],
         module_name: "lib",
         codegen_host: false,
-        module_ir_host: true,
+        module_ir_host: krusty::plugins::registry::ModuleIrHost::Unsubstituted,
         reproduced_releases: &reproduced_releases,
     });
     let runtime = corpus
@@ -129,6 +129,7 @@ fn kotlinc_library(work: &std::path::Path, source: &str) -> std::path::PathBuf {
     options.extend(
         corpus
             .compiler_arguments(
+                source,
                 krusty::kotlin_version::environment_release(),
                 krusty::compilation_target::CompilationTarget::Native,
             )
@@ -255,6 +256,16 @@ import androidx.compose.runtime.Composable
 fun Greet(name: String = \"x\", count: Int = 1) {}
 ";
 
+const RETURNED_LAMBDA: &str = "package lib
+
+import androidx.compose.runtime.Composable
+
+@Composable
+fun Mark(text: String) {}
+
+fun makeContent(text: String): @Composable () -> Unit = { Mark(text) }
+";
+
 const MEMBER_DEFAULTS: &str = "package lib
 
 import androidx.compose.runtime.Composable
@@ -310,6 +321,11 @@ fn a_composable_member_of_a_class_named_with_a_dollar_keeps_the_class_name() {
 #[test]
 fn a_composable_interface_member_and_its_override_are_declared_as_kotlinc_declares_it() {
     assert_kotlinc_declarations(GENERIC_MEMBER, "compose-klib-generic-member");
+}
+
+#[test]
+fn a_function_returning_a_composable_lambda_is_declared_as_kotlinc_declares_it() {
+    assert_kotlinc_declarations(RETURNED_LAMBDA, "compose-klib-returned-lambda");
 }
 
 #[test]
@@ -483,6 +499,7 @@ fn kotlinc_native_composes_a_call_of_a_krusty_written_composable() {
     options.extend(
         corpus
             .compiler_arguments(
+                CONSUMER,
                 krusty::kotlin_version::environment_release(),
                 krusty::compilation_target::CompilationTarget::Native,
             )

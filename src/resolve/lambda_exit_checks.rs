@@ -13,10 +13,21 @@ impl Checker<'_> {
         expression: ExprId,
         lambda: ExprId,
     ) -> Ty {
+        self.lambda_returns.returned_values.insert(expression);
         let Some(expected) = self.lambda_returns.expected_type(lambda) else {
-            return self.expr(scope, expression);
+            let Some(hint) = self.lambda_returns.hint(lambda) else {
+                return self.expr(scope, expression);
+            };
+            self.expected_provenance.lower_bound = true;
+            return self.expr_expected(scope, expression, hint);
         };
-        let returned = self.expr_expected(scope, expression, expected);
+        let returned = if self.lambda_returns.result_is_bounded(lambda) {
+            self.with_bounded_literals(expression, |checker| {
+                checker.expr_expected(scope, expression, expected)
+            })
+        } else {
+            self.expr_expected(scope, expression, expected)
+        };
         let actual =
             self.recorded_expression_type_for_expected(scope, expression, returned, expected);
         self.narrow_platform_value(expected, expression, PlatformNarrowing::Declaration);

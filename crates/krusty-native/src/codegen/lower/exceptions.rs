@@ -83,7 +83,7 @@ impl BodyLowering<'_, '_, '_> {
     /// dispatch would be dead code reached once and abandoned. None of these three can throw:
     /// `kt_pending_exception` and `kt_clear_pending` touch one word, and `kt_is_instance` walks a
     /// descriptor chain.
-    fn runtime_call_unchecked(
+    pub(super) fn runtime_call_unchecked(
         &mut self,
         symbol: &str,
         params: &[Ty],
@@ -94,6 +94,29 @@ impl BodyLowering<'_, '_, '_> {
         let func_ref = self.func_ref(id);
         let call = self.builder.ins().call(func_ref, arguments);
         Ok(self.builder.inst_results(call).first().copied())
+    }
+
+    /// Write the base storage of a `Throwable` under construction, then capture the stack it was
+    /// made on, where Kotlin/Native's `Throwable` takes it. BOTH fields are written, the `null`
+    /// cause included: an unwritten field is whatever the allocation left there, and the
+    /// collector traces this one.
+    pub(super) fn write_throwable_base(
+        &mut self,
+        this: Value,
+        message: Value,
+        cause: Value,
+    ) -> Result<(), Unsupported> {
+        self.builder.ins().store(
+            trusted(),
+            message,
+            this,
+            model::EXTERNAL_BASE_FIELD_OFFSET as i32,
+        );
+        self.builder
+            .ins()
+            .store(trusted(), cause, this, model::THROWABLE_CAUSE_OFFSET as i32);
+        self.runtime_call_unchecked("kt_throwable_capture_stack", &[any()], Ty::Unit, &[this])?;
+        Ok(())
     }
 
     /// Wrap the original cause still pending on an initializer's exception path.
@@ -173,9 +196,12 @@ impl BodyLowering<'_, '_, '_> {
         if let Some(&handler) = self.handlers.last() {
             return handler;
         }
-        *self
-            .propagate
-            .get_or_insert_with(|| self.builder.create_block())
+        *self.propagate.get_or_insert_with(|| {
+            let block = self.builder.create_block();
+            // Leaving with an exception is the rare way out of a frame.
+            self.builder.set_cold_block(block);
+            block
+        })
     }
 
     /// The check after a call: if the callee left an exception pending, go where it goes.
@@ -192,9 +218,7 @@ impl BodyLowering<'_, '_, '_> {
         // across a call boundary — and the frames grow. The corpus priced that exactly: a
         // 100,000-deep recursion overflowed its stack when this was a call and does not when it is
         // a load. It is also what the design was costed at: one load, one predicted branch.
-        let slot = self.file.import_data("kt_pending")?;
-        let address = self.data_address(slot);
-        let pending = self.builder.ins().load(types::I64, trusted(), address, 0);
+        let pending = self.load_pending_exception()?;
         let target = self.unwind_target();
         let continuation = self.builder.create_block();
         self.builder
@@ -242,7 +266,7 @@ impl BodyLowering<'_, '_, '_> {
     /// Deliberately NOT through [`Self::runtime_call`]: the check that helper emits would branch
     /// on a slot this very call just set, which is the jump below written twice.
     pub(super) fn throw(&mut self, operand: u32) -> Result<Option<Value>, Unsupported> {
-        let thrown = self.expression(operand)?;
+        let thrown = self.coerce(operand, Ty::obj("kotlin/Throwable"))?;
         if self.terminated {
             return Ok(None);
         }

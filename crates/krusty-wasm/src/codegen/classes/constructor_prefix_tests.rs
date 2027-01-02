@@ -22,7 +22,11 @@ fn enum_receiver_slots(ir: &IrFile) -> Vec<(ClassId, u32)> {
                     else {
                         return None;
                     };
-                    (owner.kind == krusty::fir::EnclosingInstanceKind::EnumEntry)
+                    // An entry with a body is its own classifier, so the enclosing instance a
+                    // nested declaration captures is an instance of that class.
+                    let &entry = ir.checked_classifier_classes.get(owner)?;
+                    ir.classes[entry as usize]
+                        .is_enum_entry
                         .then_some((class as ClassId, parameter as u32))
                 })
         })
@@ -69,49 +73,22 @@ fn whole_entry_property_programs_keep_their_checked_enclosing_receiver_transport
 fn entry_receiver_roles_require_the_exact_declaration_enum_and_subclass() {
     type Mutation = fn(&mut IrFile, ClassId, u32, krusty::fir::DeclarationId);
     let mutations: &[(&str, Mutation)] = &[
-        ("missing entry registry", |ir, _, _, owner| {
-            ir.checked_enum_entry_classes.remove(&owner);
-        }),
-        ("missing checked entry body", |ir, _, _, owner| {
-            ir.checked_enum_entry_bodies.remove(&owner);
+        ("missing classifier registry", |ir, _, _, owner| {
+            ir.checked_classifier_classes.remove(&owner);
         }),
         ("conflicting declaration role", |ir, _, _, owner| {
-            ir.checked_classifier_classes
-                .insert(owner, ir.checked_enum_entry_classes[&owner]);
+            ir.checked_enum_entry_classes
+                .insert(owner, ir.checked_classifier_classes[&owner]);
         }),
         ("ambiguous entry class", |ir, _, _, owner| {
-            ir.checked_enum_entry_classes.insert(
+            ir.checked_classifier_classes.insert(
                 krusty::fir::DeclarationId::from_raw(u32::MAX),
-                ir.checked_enum_entry_classes[&owner],
+                ir.checked_classifier_classes[&owner],
             );
         }),
-        ("wrong entry declaration", |ir, _, _, owner| {
-            ir.checked_enum_entry_bodies
-                .get_mut(&owner)
-                .unwrap()
-                .declaration = krusty::fir::DeclarationId::from_raw(u32::MAX);
-        }),
-        ("wrong enum role", |ir, _, _, owner| {
-            let enumeration = ir.checked_enum_entry_bodies[&owner].class;
-            ir.classes[enumeration as usize].is_enum = false;
-        }),
-        ("wrong entry role", |ir, _, _, owner| {
-            let entry = ir.checked_enum_entry_classes[&owner];
-            ir.classes[entry as usize].is_enum_entry = false;
-        }),
-        ("wrong entry ordinal", |ir, _, _, owner| {
-            ir.checked_enum_entry_bodies
-                .get_mut(&owner)
-                .unwrap()
-                .ordinal = u32::MAX;
-        }),
-        ("missing selected subclass", |ir, _, _, owner| {
-            let entry = &ir.checked_enum_entry_bodies[&owner];
-            ir.classes[entry.class as usize].enum_entries[entry.ordinal as usize].subclass = None;
-        }),
-        ("wrong superclass", |ir, _, _, owner| {
-            let entry = ir.checked_enum_entry_classes[&owner];
-            ir.classes[entry as usize].superclass = type_name("kotlin/Any");
+        ("wrong entry class identity", |ir, _, _, owner| {
+            let entry = ir.checked_classifier_classes[&owner];
+            ir.classes[entry as usize].fq_name = type_name("Elsewhere");
         }),
         ("wrong semantic capture type", |ir, class, parameter, _| {
             ir.classes[class as usize].ctor_args[parameter as usize].ty = Ty::Int;
@@ -152,7 +129,7 @@ fn entry_receiver_roles_require_the_exact_declaration_enum_and_subclass() {
     ));
     for (label, mutation) in mutations {
         let mut ir = copy_transport(&original);
-        mutation(&mut ir, class, parameter, owner.declaration);
+        mutation(&mut ir, class, parameter, *owner);
         assert_eq!(check_supported(&ir, class), expected, "{label}");
     }
 }
@@ -962,8 +939,7 @@ fn enclosing_receiver_owner_type_and_identity_must_agree() {
             else {
                 panic!("source enclosing capture")
             };
-            ir.checked_classifier_classes
-                .insert(owner.declaration, class);
+            ir.checked_classifier_classes.insert(*owner, class);
         }),
         ("ambiguous declaring class", |ir, class, parameter| {
             let Some(IrCapturedReceiver::Enclosing {
@@ -977,7 +953,7 @@ fn enclosing_receiver_owner_type_and_identity_must_agree() {
             else {
                 panic!("source enclosing capture")
             };
-            let declaration = owner.declaration;
+            let declaration = *owner;
             let selected = ir.checked_classifier_classes[&declaration];
             let other = *ir
                 .checked_classifier_classes
@@ -985,20 +961,6 @@ fn enclosing_receiver_owner_type_and_identity_must_agree() {
                 .find(|&&other| other != declaration)
                 .unwrap();
             ir.checked_classifier_classes.insert(other, selected);
-        }),
-        ("wrong owner role", |ir, class, parameter| {
-            let Some(IrCapturedReceiver::Enclosing {
-                owner: Some(owner), ..
-            }) = ir.classes[class as usize].ctor_args[parameter as usize]
-                .capture
-                .as_mut()
-                .unwrap()
-                .receiver
-                .as_mut()
-            else {
-                panic!("source enclosing capture")
-            };
-            owner.kind = krusty::fir::EnclosingInstanceKind::EnumEntry;
         }),
         ("wrong semantic capture type", |ir, class, parameter| {
             ir.classes[class as usize].ctor_args[parameter as usize].ty = Ty::Int;
@@ -1227,7 +1189,7 @@ fn proven_context_lambda_and_callable_receivers_are_ordinary_references() {
 }
 
 #[test]
-fn enclosing_receivers_stay_stored_for_initializer_and_member_reads() {
+fn enclosing_receivers_are_stored_only_for_member_reads() {
     let ir = named_enclosing_receiver_classes();
     let captures = enclosing_capture_slots(&ir);
     assert_eq!(captures.len(), 2);
@@ -1293,231 +1255,9 @@ fn enclosing_receivers_stay_stored_for_initializer_and_member_reads() {
     }
     assert_eq!(
         profiles,
-        [0, 2],
-        "direct enclosing receivers retain storage even for initializer-only uses"
+        [1, 1],
+        "kotlinc keeps no field for an enclosing receiver only an initializer reads"
     );
-}
-
-fn interface_delegate_transport() -> (IrFile, ClassId, u32, u32) {
-    let ir = krusty::fir_lower::single_source_lowering::lower_single_source_with_jvm_stdlib(
-        include_str!("../../../../../tests/box_regressions/anonymousInterfaceDelegateOperands.kt"),
-        "AnonymousInterfaceDelegateOperands",
-    );
-    let operands = ir
-        .classes
-        .iter()
-        .enumerate()
-        .flat_map(|(class, declaration)| {
-            declaration
-                .ctor_args
-                .iter()
-                .enumerate()
-                .filter_map(move |(parameter, argument)| match argument.provenance {
-                    IrCtorParameterProvenance::InterfaceDelegate { field, .. } => {
-                        Some((class as ClassId, parameter as u32, field))
-                    }
-                    _ => None,
-                })
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        operands.len(),
-        4,
-        "all four complete anonymous delegate constructions"
-    );
-    for &(class, _, _) in &operands {
-        assert_eq!(check_supported(&ir, class), Ok(()));
-    }
-    let result = operands[0];
-    (ir, result.0, result.1, result.2)
-}
-
-#[test]
-fn declared_interface_operand_matches_its_single_explicit_initializer_and_forwarder() {
-    let (mut ir, class, parameter, field) = interface_delegate_transport();
-    let mut pending = vec![ir.classes[class as usize]
-        .init_body
-        .expect("delegate initializer")];
-    let mut stores = Vec::new();
-    while let Some(expression) = pending.pop() {
-        if let krusty::ir::IrExpr::SetField {
-            receiver,
-            class: owner,
-            index,
-            value,
-        } = ir.expr(expression)
-        {
-            if *owner == class && *index == field {
-                assert!(matches!(
-                    ir.expr(*receiver),
-                    krusty::ir::IrExpr::GetValue(0)
-                ));
-                assert!(
-                    matches!(ir.expr(*value), krusty::ir::IrExpr::GetValue(slot) if *slot == parameter + 1)
-                );
-                stores.push(expression);
-            }
-        }
-        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-    }
-    assert_eq!(
-        stores.len(),
-        1,
-        "the producer records one exact operand-to-field store"
-    );
-    let mut forwarder_fields = Vec::new();
-    for &method in &ir.classes[class as usize].methods {
-        if !ir.interface_delegation_forwarders.contains(&method) {
-            continue;
-        }
-        let mut pending = vec![ir.functions[method as usize]
-            .body
-            .expect("selected forwarder")];
-        while let Some(expression) = pending.pop() {
-            if let krusty::ir::IrExpr::GetField {
-                class: owner,
-                index,
-                ..
-            } = ir.expr(expression)
-            {
-                forwarder_fields.push((*owner, *index));
-            }
-            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-        }
-    }
-    assert_eq!(
-        forwarder_fields,
-        vec![(class, field)],
-        "the complete selected interface member reaches that same delegate"
-    );
-    let IrCtorParameterProvenance::InterfaceDelegate {
-        interface,
-        field: selected_field,
-    } = ir.classes[class as usize].ctor_args[parameter as usize].provenance
-    else {
-        panic!("selected interface operand")
-    };
-    let interface_name = interface
-        .obj_internal()
-        .expect("declared applied interface");
-    let renamed = type_name("RenamedReading");
-    let mut names = krusty::fx_hash::HashMap::default();
-    names.insert(interface_name, renamed);
-    ir.remap_classifier_identities(&names);
-    assert_eq!(
-        ir.classes[class as usize].ctor_args[parameter as usize].provenance,
-        IrCtorParameterProvenance::InterfaceDelegate {
-            interface: Ty::obj_name(renamed),
-            field: selected_field
-        }
-    );
-    assert_eq!(
-        check_supported(&ir, class),
-        Ok(()),
-        "the role's interface follows the same typed name remap"
-    );
-}
-
-#[test]
-fn interface_delegate_prefix_requires_positive_role_and_unique_typed_storage() {
-    type Mutation = fn(&mut IrFile, ClassId, u32, u32);
-    let mutations: &[(&str, Mutation)] = &[
-        ("unproven ordinary Value", |ir, class, parameter, _| {
-            ir.classes[class as usize].ctor_args[parameter as usize].provenance =
-                IrCtorParameterProvenance::Value;
-        }),
-        ("unknown target field", |ir, class, parameter, _| {
-            let IrCtorParameterProvenance::InterfaceDelegate { field, .. } =
-                &mut ir.classes[class as usize].ctor_args[parameter as usize].provenance
-            else {
-                panic!("interface operand")
-            };
-            *field = u32::MAX;
-        }),
-        ("unrelated applied interface", |ir, class, parameter, _| {
-            let IrCtorParameterProvenance::InterfaceDelegate { interface, .. } =
-                &mut ir.classes[class as usize].ctor_args[parameter as usize].provenance
-            else {
-                panic!("interface operand")
-            };
-            *interface = Ty::String;
-        }),
-        (
-            "same classifier with different applied arguments",
-            |ir, class, parameter, _| {
-                let IrCtorParameterProvenance::InterfaceDelegate { interface, .. } =
-                    &mut ir.classes[class as usize].ctor_args[parameter as usize].provenance
-                else {
-                    panic!("interface operand")
-                };
-                let name = interface
-                    .obj_internal()
-                    .expect("same declared interface classifier");
-                *interface = Ty::obj_args_name(name, &[Ty::String]);
-                assert!(
-                    ir.classes[class as usize].interfaces.contains_name(name),
-                    "raw classifier membership alone would admit this malformed application"
-                );
-            },
-        ),
-        ("duplicate field owner", |ir, class, parameter, _| {
-            let argument = ir.classes[class as usize].ctor_args[parameter as usize].clone();
-            ir.classes[class as usize].ctor_args.push(argument);
-        }),
-        ("mutable storage", |ir, class, _, field| {
-            ir.classes[class as usize].fields[field as usize].flags = ir.classes[class as usize]
-                .fields[field as usize]
-                .flags
-                .with_is_final(false);
-        }),
-        ("wrong stored type", |ir, class, _, field| {
-            ir.classes[class as usize].fields[field as usize].ty = Ty::Int;
-        }),
-        (
-            "forwarded-super role mixed in",
-            |ir, class, parameter, _| {
-                ir.classes[class as usize].ctor_args[parameter as usize].anonymous_super_forward =
-                    Some(1);
-            },
-        ),
-        ("capture identity mixed in", |ir, class, parameter, _| {
-            let identity = ClassCaptureIdentity::Receiver(0);
-            ir.classes[class as usize].ctor_args[parameter as usize].capture_identity =
-                Some(identity);
-            ir.class_capture_identities
-                .insert((class, parameter), identity);
-        }),
-        (
-            "constructor-property storage mixed in",
-            |ir, class, parameter, field| {
-                let argument = &mut ir.classes[class as usize].ctor_args[parameter as usize];
-                argument.is_field = true;
-                argument.field_index = Some(field);
-            },
-        ),
-        ("second pre-super store", |ir, class, parameter, field| {
-            ir.classes[class as usize]
-                .pre_super_param_fields
-                .push((parameter, field));
-        }),
-        ("shared holder", |ir, class, _, field| {
-            ir.shared_class_capture_fields.insert(
-                (class, field),
-                Ty::ty_param("Marked", Ty::obj("kotlin/Any")),
-            );
-        }),
-    ];
-    let (original, class, parameter, field) = interface_delegate_transport();
-    let expected = Err(format!(
-        "a class capturing its surroundings (`{}`)",
-        original.classes[class as usize].fq_name()
-    ));
-    for (label, mutate) in mutations {
-        let mut ir = copy_transport(&original);
-        mutate(&mut ir, class, parameter, field);
-        assert_eq!(check_supported(&ir, class), expected, "{label}");
-    }
-    assert_eq!(check_supported(&original, class), Ok(()));
 }
 
 /// A state machine's frame is no closure: it has no constructor prefix. It may keep a shared

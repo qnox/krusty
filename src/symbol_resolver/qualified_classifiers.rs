@@ -34,6 +34,12 @@ pub(crate) enum ClassifierMiss {
     Ambiguous(Vec<ScopedClassifier>),
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ClassifierRootMode {
+    Type,
+    ExpressionQualifier,
+}
+
 impl ClassifierMiss {
     /// The segment a miss stopped at; a path that failed without naming one stopped at its first
     /// segment.
@@ -79,6 +85,25 @@ fn alias_on_selected_classifier(
     (binding.target == classifier).then(|| binding.clone())
 }
 
+/// The record a written path's segment binds as a classifier nested in `owner`.
+///
+/// An enum entry's body is the entry's own class, and the entry's name binds the entry, a value: no
+/// written path names a classifier by it.
+pub(crate) fn written_nested_classifier<S: SymbolSource + ?Sized>(
+    src: &S,
+    owner: TypeName,
+    segment: &str,
+) -> Option<std::sync::Arc<crate::libraries::ClassifierFacet>> {
+    if src
+        .classifier(owner)
+        .is_some_and(|owner| owner.is_enum_entry(segment))
+    {
+        return None;
+    }
+    let record = src.classifier_symbols(SymbolNamespace::Classifier(owner), segment);
+    record.classifier_name.is_some().then_some(record)
+}
+
 /// Advance `classifier` through direct nested-classifier `segments`, returning the first missing
 /// segment without consulting inherited classifiers or retrying alternate roots.
 pub(crate) fn direct_nested_classifier_suffix<'a>(
@@ -88,9 +113,8 @@ pub(crate) fn direct_nested_classifier_suffix<'a>(
     segments: impl IntoIterator<Item = &'a str>,
 ) -> Result<TypeName, UnresolvedSegment> {
     for (offset, segment) in (first_index..).zip(segments) {
-        let Some(nested) = src
-            .classifier_symbols(SymbolNamespace::Classifier(classifier), segment)
-            .classifier_name
+        let Some(nested) = written_nested_classifier(src, classifier, segment)
+            .and_then(|record| record.classifier_name)
         else {
             return Err(UnresolvedSegment::new(segment, offset));
         };
@@ -137,13 +161,17 @@ impl SymbolResolver<'_> {
                     }
                 }
                 ClassifierPathPrefix::Classifier(owner) => {
-                    let symbols = self
-                        .src
-                        .classifier_symbols(SymbolNamespace::Classifier(owner), segment);
-                    let Some(classifier) = symbols.classifier_name else {
+                    let selected =
+                        written_nested_classifier(&self.src, owner, segment).and_then(|record| {
+                            Some((
+                                record.classifier_name?,
+                                record.classifier_declaration.clone(),
+                            ))
+                        });
+                    let Some(selected) = selected else {
                         return Err(UnresolvedSegment::new(*segment, written));
                     };
-                    (classifier, symbols.classifier_declaration.clone())
+                    selected
                 }
             };
             alias = alias_on_selected_classifier(classifier, declaration.as_ref());
@@ -237,6 +265,7 @@ impl SymbolResolver<'_> {
     pub(crate) fn qualified_scoped_classifier_binding_in_scope(
         &self,
         spelling: &str,
+        mode: ClassifierRootMode,
     ) -> (
         CandidateSelection<ScopedClassifier>,
         Option<UnresolvedSegment>,
@@ -253,7 +282,13 @@ impl SymbolResolver<'_> {
         };
         // Expression qualification commits the first segment once. A missing later segment never
         // reinterprets that root as a lower-priority classifier or package.
-        match self.scoped_classifier_in_scope(first) {
+        let root_selection = match mode {
+            ClassifierRootMode::Type => self.scoped_classifier_in_scope(first),
+            ClassifierRootMode::ExpressionQualifier => {
+                self.scoped_expression_qualifier_in_scope(first)
+            }
+        };
+        match root_selection {
             CandidateSelection::Selected(root) if segments.len() == 1 => {
                 return (CandidateSelection::Selected(root), None);
             }

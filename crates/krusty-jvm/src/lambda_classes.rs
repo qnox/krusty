@@ -712,7 +712,7 @@ fn default_expression_lambda(ir: &IrFile, expression: ExprId) -> Option<FunId> {
 
 /// Whether `node` is an argument of a call to an inline declaration, whose splice consumes the
 /// lambda's body in place of its value.
-fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
+pub(crate) fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
     ir.compiled_inline_calls().any(|(call, _)| {
         let takes_body = |parameter| {
             crate::inline_parameters::is_inline_parameter(ir, call, parameter) == Some(true)
@@ -1949,16 +1949,17 @@ fn become_invoke(
     }
     ir.detach_class_method(fid);
     unlift(ir, fid);
-    let function = &mut ir.functions[fid as usize];
-    function.params.drain(..captured);
-    function.param_checks = function
+    ir.functions[fid as usize].params.drain(..captured);
+    let checks = ir.functions[fid as usize]
         .params
         .iter()
         .map(|ty| {
-            super::parameter_assertions::requires_reference_guard(*ty)
+            super::parameter_assertions::requires_reference_guard(ir, *ty)
                 .then_some(krusty::ir::IrParameterCheck::NonNull)
         })
         .collect();
+    let function = &mut ir.functions[fid as usize];
+    function.param_checks = checks;
     function.name = method;
     function.ret = result;
     function.is_static = false;
@@ -2014,6 +2015,7 @@ mod method_domain_tests {
                     sequence.clone(),
                     FirLiftingSite {
                         owner: sequence.owner.clone(),
+                        owner_is_local: false,
                         container: sequence.container.clone(),
                         path: path.into_boxed_slice(),
                         lifted: true,

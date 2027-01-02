@@ -645,48 +645,66 @@ impl Checker<'_> {
         ty.source_name_with_classifier_in(
             context,
             &|parameter| self.diagnostic_type_parameter_name(parameter, numbering, false),
-            &|classifier| {
-                if let Some(written) =
-                    crate::jvm::java_stub::unresolved_evidence_spelling(classifier)
-                {
-                    return Some(written);
+            &|classifier| self.diagnostic_classifier_name(classifier, true),
+            &|lower| self.diagnostic_platform_upper_bound(lower),
+        )
+    }
+
+    pub(super) fn internal_diagnostic_type_name(&self, ty: Ty) -> String {
+        let numbering = TypeParameterNumbering::default();
+        ty.internal_diagnostic_name_with_classifier(
+            &|parameter| self.diagnostic_type_parameter_name(parameter, &numbering, false),
+            &|classifier| self.diagnostic_classifier_name(classifier, false),
+            &|lower| self.diagnostic_platform_upper_bound(lower),
+        )
+    }
+
+    fn diagnostic_classifier_name(
+        &self,
+        classifier: TypeName,
+        simplify_visible: bool,
+    ) -> Option<String> {
+        if let Some(written) = crate::jvm::java_stub::unresolved_evidence_spelling(classifier) {
+            return Some(written);
+        }
+        if let Some(index) = self.resolved_index {
+            if let Some(declaration) = index.classifier_declaration(classifier) {
+                let provenance = index.local_class_name_provenance(declaration)?;
+                if index.declaration_header(declaration).is_some_and(|header| {
+                    header
+                        .flags
+                        .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
+                }) {
+                    let package = index.source_package(provenance.source)?;
+                    return Some(if package == TypeName::ROOT {
+                        "<root>.<anonymous>".to_string()
+                    } else {
+                        format!("{}.<anonymous>", package.render().replace('/', "."))
+                    });
                 }
-                if let Some(index) = self.resolved_index {
-                    if let Some(declaration) = index.classifier_declaration(classifier) {
-                        let provenance = index.local_class_name_provenance(declaration)?;
-                        if index.declaration_header(declaration).is_some_and(|header| {
-                            header
-                                .flags
-                                .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
-                        }) {
-                            let package = index.source_package(provenance.source)?;
-                            return Some(if package == TypeName::ROOT {
-                                "<root>.<anonymous>".to_string()
-                            } else {
-                                format!("{}.<anonymous>", package.render().replace('/', "."))
-                            });
-                        }
-                        return provenance.segments.last().cloned();
-                    }
-                }
-                // A class the compile can see keeps its simple name. One nothing declares keeps
-                // the qualified name its signature recorded; a root-package spelling stays the
-                // segment.
-                if self.fed_source().classifier(classifier).is_some()
-                    || crate::types::builtin_semantic(classifier).is_some()
-                {
-                    return None;
-                }
-                let qualified = classifier
-                    .parent()
-                    .is_some_and(|parent| parent != crate::types::TypeName::ROOT);
-                qualified.then(|| classifier.render().replace(['/', '$'], "."))
-            },
-            &|lower| {
-                crate::assignable::platform_shape_upper_bound(
-                    crate::assignable::TypeOracle::platform_flexible_upper_bound(self, lower),
-                )
-            },
+                return provenance.segments.last().cloned();
+            }
+        }
+        if !simplify_visible {
+            return None;
+        }
+        // A class the compile can see keeps its simple name. One nothing declares keeps
+        // the qualified name its signature recorded; a root-package spelling stays the
+        // segment.
+        if self.fed_source().classifier(classifier).is_some()
+            || crate::types::builtin_semantic(classifier).is_some()
+        {
+            return None;
+        }
+        let qualified = classifier
+            .parent()
+            .is_some_and(|parent| parent != crate::types::TypeName::ROOT);
+        qualified.then(|| classifier.render().replace(['/', '$'], "."))
+    }
+
+    fn diagnostic_platform_upper_bound(&self, lower: Ty) -> Ty {
+        crate::assignable::platform_shape_upper_bound(
+            crate::assignable::TypeOracle::platform_flexible_upper_bound(self, lower),
         )
     }
 

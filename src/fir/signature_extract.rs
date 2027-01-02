@@ -76,6 +76,9 @@ pub struct SignatureConstraintExtractor {
     captured_local_classifier_headers: HashSet<DeclarationId>,
     extracting_local_effects: HashSet<DeclarationId>,
     lambda_returns: Vec<CompactLambdaReturnScope>,
+    /// Literals a call argument yields, with the callee's implicit label: their parameter
+    /// supplies their shape.
+    argument_literals: HashMap<ExprId, Option<Box<str>>>,
     /// Nesting of the active `expression` calls; see [`expression_stack`].
     expression_depth: u32,
 }
@@ -921,7 +924,12 @@ impl SignatureConstraintExtractor {
             Expr::Elvis { lhs, rhs } => {
                 let lhs = self.expression(file, *lhs, scope, origin)?;
                 let lhs = self.graph.add_expr(Self::not_null_operator(file, lhs));
-                let rhs = self.expression(file, *rhs, scope, origin)?;
+                // A fallback lambda takes its function type, suspend flag included, from the left
+                // operand's: it is contextual even when it writes every parameter.
+                let rhs = match file.expr(*rhs) {
+                    Expr::Lambda { .. } => self.lambda(file, *rhs, scope, origin, true, None)?,
+                    _ => self.expression(file, *rhs, scope, origin)?,
+                };
                 // A callable reference has no type of its own: it takes the left side's type as
                 // its expectation, as kotlinc's synthetic `ELVIS(K?, K)` call does.
                 if matches!(
@@ -1419,7 +1427,17 @@ impl SignatureConstraintExtractor {
                     }
                 }
             }
-            Expr::Lambda { .. } => self.lambda(file, expression, scope, origin, false, None)?,
+            Expr::Lambda { .. } => {
+                let parameter_shaped = self.argument_literals.get(&expression).cloned();
+                self.lambda(
+                    file,
+                    expression,
+                    scope,
+                    origin,
+                    parameter_shaped.is_some(),
+                    parameter_shaped.flatten().as_deref(),
+                )?
+            }
             Expr::If {
                 cond,
                 then_branch,
@@ -2478,11 +2496,17 @@ impl SignatureConstraintExtractor {
         };
         let mut compact = Vec::with_capacity(arguments.len());
         for (index, argument) in arguments.iter().copied().enumerate() {
-            let value = if matches!(file.expr(argument), Expr::Lambda { .. }) {
-                self.lambda(file, argument, scope, origin, true, implicit_lambda_label)?
-            } else {
-                self.expression(file, argument, scope, origin)?
-            };
+            // Every literal the argument yields, directly or through a conditional, takes its
+            // shape from the parameter.
+            let mut yielded = Vec::new();
+            crate::ast::terminal_value_expressions(file, argument, &|_| true, &mut yielded);
+            for value in yielded {
+                if matches!(file.expr(value), Expr::Lambda { .. }) {
+                    self.argument_literals
+                        .insert(value, implicit_lambda_label.map(Box::from));
+                }
+            }
+            let value = self.expression(file, argument, scope, origin)?;
             let name = names
                 .and_then(|names| names.get(index))
                 .and_then(Option::as_deref)

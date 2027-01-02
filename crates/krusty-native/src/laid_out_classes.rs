@@ -13,6 +13,7 @@
 //! before using that layout.
 
 use cranelift_codegen::ir::Signature;
+use krusty::backend::class_tables::module_slots::PublishedClassSlots;
 use krusty::backend::class_tables::LaidOutSuperclass;
 use krusty::fir::CallableId;
 use krusty::fx_hash::HashMap;
@@ -35,6 +36,10 @@ pub(crate) fn producer_class_identity(
         krusty::backend::CheckedIrUnitKind::DependencySupport => classifier.cloned(),
     })
 }
+
+/// The default body of an interface member: its function, the parameters it carries after the
+/// receiver, and its result.
+pub(crate) type InterfaceDefault = (ObjectFunction, Vec<Ty>, Ty);
 
 /// A function an earlier file's object defines or imports, as a later file names it.
 #[derive(Clone, Debug)]
@@ -157,6 +162,9 @@ pub(crate) enum BridgeEntry {
     Slot(u32),
     /// A final method of the class that holds no slot.
     Function(krusty::ir::FunId),
+    /// The receiver's interface table, at this module-wide member number: a body an interface
+    /// of another file declares.
+    Interface(u32),
 }
 
 /// The symbols of the entry point boxing a value class's value and of the one reading it back,
@@ -183,7 +191,15 @@ pub(crate) struct LaidOutClasses {
     /// identity, so another source module boxes one without its layout. Conflicting producers
     /// poison the identity, as for descriptors.
     published_value_boxes: HashMap<krusty::backend::KlibClassIdentity, Option<ValueBoxEntries>>,
+    /// The slots each exported class numbers its members at, by exact identity, as planned before
+    /// the object defining the class exists: a unit lowered earlier calls through them. A second,
+    /// different plan of one identity poisons it.
+    planned_slots: HashMap<krusty::backend::KlibClassIdentity, Option<PublishedClassSlots>>,
     classes: HashMap<TypeName, LaidOutClass>,
+    /// The default bodies of the interfaces earlier files of the source module declare, by the
+    /// interface and the member's checked identity: what a `super` call of a later file's class
+    /// enters. An interface has no layout, so it has no [`LaidOutClass`].
+    interface_defaults: HashMap<TypeName, HashMap<CallableId, InterfaceDefault>>,
     /// The exact KLIB layouts currently rebound to this module's TypeNames and interface numbers.
     /// These views are disposable; only `published_layouts` survives a module transition.
     published_by_name: HashMap<TypeName, LaidOutClass>,
@@ -209,6 +225,7 @@ impl LaidOutClasses {
         if self.source_module.as_deref() != Some(module_name) {
             self.source_module = Some(module_name.to_owned());
             self.classes.clear();
+            self.interface_defaults.clear();
             self.published_by_name.clear();
         }
     }
@@ -429,6 +446,32 @@ impl LaidOutClasses {
         }
     }
 
+    pub(crate) fn publish_planned_slots(
+        &mut self,
+        identity: krusty::backend::KlibClassIdentity,
+        slots: PublishedClassSlots,
+    ) {
+        match self.planned_slots.get_mut(&identity) {
+            None => {
+                self.planned_slots.insert(identity, Some(slots));
+            }
+            Some(known) if known.as_ref() == Some(&slots) => {}
+            Some(known) => *known = None,
+        }
+    }
+
+    /// The slots the class `identity` numbers its members at, once any unit planned it.
+    pub(crate) fn planned_slots(
+        &self,
+        identity: &krusty::backend::KlibClassIdentity,
+    ) -> Result<Option<&PublishedClassSlots>, String> {
+        match self.planned_slots.get(identity) {
+            None => Ok(None),
+            Some(Some(slots)) => Ok(Some(slots)),
+            Some(None) => Err("a KLIB class planned with conflicting Native slots".into()),
+        }
+    }
+
     fn publish_layout(&mut self, layout: PublishedNativeClassLayout) {
         self.published_layouts
             .entry(layout.identity.clone())
@@ -474,6 +517,26 @@ impl LaidOutClasses {
             .get(&class)
             .or_else(|| self.published_by_name.get(&class))
             .or_else(|| self.dependencies.get(&class))
+    }
+
+    /// The default body of `member`, which the earlier file declaring `interface` left.
+    pub(crate) fn interface_default(
+        &self,
+        interface: TypeName,
+        member: CallableId,
+    ) -> Option<&InterfaceDefault> {
+        self.interface_defaults.get(&interface)?.get(&member)
+    }
+
+    /// Record the default bodies of `interface`, as its declaring file defined them.
+    pub(crate) fn insert_interface_defaults(
+        &mut self,
+        interface: TypeName,
+        defaults: HashMap<CallableId, InterfaceDefault>,
+    ) {
+        if !self.support {
+            self.interface_defaults.insert(interface, defaults);
+        }
     }
 
     /// Record `class` as its declaring file laid it out.
@@ -608,6 +671,33 @@ mod descriptor_tests {
             },
             dependency_implementations: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_class_planned_before_its_object_exists_answers_its_slots_and_a_second_plan_must_agree() {
+        use krusty::backend::class_tables::module_slots::PublishedClassSlots;
+        let slots = |slot: u32| PublishedClassSlots {
+            count: 4,
+            declarations: [(vec![1u8], slot)].into_iter().collect(),
+            function_invokes: Vec::new(),
+        };
+        let mut classes = LaidOutClasses::default();
+        assert_eq!(classes.planned_slots(&identity("a")), Ok(None));
+        classes.publish_planned_slots(identity("a"), slots(2));
+        classes.publish_planned_slots(identity("a"), slots(2));
+        assert_eq!(
+            classes
+                .planned_slots(&identity("a"))
+                .unwrap()
+                .map(|known| known.declarations[&vec![1u8]]),
+            Some(2)
+        );
+        classes.publish_planned_slots(identity("a"), slots(3));
+        assert_eq!(
+            classes.planned_slots(&identity("a")),
+            Err("a KLIB class planned with conflicting Native slots".to_owned())
+        );
+        assert_eq!(classes.planned_slots(&identity("b")), Ok(None));
     }
 
     #[test]

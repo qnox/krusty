@@ -62,10 +62,26 @@ pub(super) fn reached_through_accessor(
     }
 }
 
-/// Whether a sealed class hides its secondary constructor `ordinal`. The serialization plugin's
-/// constructor is public, so kotlinc leaves it callable.
+/// A dependency constructor's descriptor as a delegation that goes through its marker accessor
+/// calls it: the realization describes the hidden declaration, which the accessor extends by the
+/// marker.
+pub(super) fn accessor_descriptor(declaration: &str) -> String {
+    const MARKER: &str = "Lkotlin/jvm/internal/DefaultConstructorMarker;)V";
+    match declaration.strip_suffix(")V") {
+        Some(parameters) if !declaration.ends_with(MARKER) => format!("{parameters}{MARKER}"),
+        _ => declaration.to_string(),
+    }
+}
+
+/// Whether a sealed class hides its secondary constructor `ordinal`. kotlinc leaves the
+/// plugin-generated public ones callable: the serialization plugin's deserialization constructor
+/// and the no-arg plugin's platform-visible one.
 pub(super) fn hides_secondary(ir: &IrFile, class: &IrClass, ordinal: usize) -> bool {
     class.is_sealed
+        && !class
+            .secondary_ctors
+            .get(ordinal)
+            .is_some_and(|constructor| constructor.platform_visible)
         && ir
             .generated_secondary_constructor_by_owner(
                 class.fq_name_id(),
@@ -149,10 +165,20 @@ pub(super) fn emit_accessor(
         .collect::<Vec<_>>();
     let identities =
         secondary_constructor_identities(ir, class, constructor, &owner_prefix, &parameters);
+    // The accessor annotates every physical parameter, so the synthetic ones ahead of the source
+    // parameters take an empty entry each.
+    let annotated = if constructor.parameter_annotations.is_empty() {
+        Vec::new()
+    } else {
+        std::iter::repeat_with(Default::default)
+            .take(parameters.len() - constructor.params.len())
+            .chain(constructor.parameter_annotations.iter().cloned())
+            .collect::<Vec<_>>()
+    };
     let attributes = secondary_annotations_ride_accessor(class, constructor).then_some(
         MarkerAccessorAttributes {
             annotations: &constructor.annotations,
-            parameters: &[],
+            parameters: &annotated,
         },
     );
     emit_ctor_marker_accessor(owner, &parameters, &identities, attributes, cw);
@@ -196,7 +222,8 @@ pub(super) fn secondary_annotations_ride_accessor(
 
 /// Private constructor `target` of a non-sealed class, as `(class, ordinal)`, when code outside
 /// that class calls it through an accessor. A constructor taking a value class already has its
-/// marker accessor, the only way in.
+/// marker accessor, the only way in, except on an enum: there kotlinc writes it only for a
+/// constant's own class that calls it, so that call asks for it like any other private one.
 fn private_target(
     ir: &IrFile,
     owner: TypeName,
@@ -207,10 +234,11 @@ fn private_target(
     }
     let class_id = ir.class_id_by_name(owner)?;
     let class = &ir.classes[class_id as usize];
-    let hidden_by_value_class = match target.ordinal.checked_sub(1) {
-        None => ir.has_value_param_ctor_of(class.fq_name_id()),
-        Some(secondary) => class.secondary_ctors[secondary as usize].vc_params,
-    };
+    let hidden_by_value_class = !class.is_enum
+        && match target.ordinal.checked_sub(1) {
+            None => ir.has_value_param_ctor_of(class.fq_name_id()),
+            Some(secondary) => class.secondary_ctors[secondary as usize].vc_params,
+        };
     (!class.is_sealed && !hidden_by_value_class).then_some((class_id, target.ordinal))
 }
 

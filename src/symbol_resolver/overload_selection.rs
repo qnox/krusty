@@ -24,7 +24,7 @@ pub(crate) enum CandidateSelectionWithTies<T> {
 
 pub(crate) enum ReceiverFunctionSelection {
     None,
-    Selected(SelectedReceiverFunction),
+    Selected(Box<SelectedReceiverFunction>),
     Ambiguous(Vec<FunctionInfo>),
 }
 
@@ -118,7 +118,7 @@ pub(crate) fn hides_members(callable: &crate::libraries::LibraryCallable) -> boo
 /// inherited `h(Int)` is not hidden by a subclass's `h(Long)`). A classifier's static namespace is
 /// ranked by the class that declares it: a subclass's statics come before an inherited one's.
 pub(crate) fn tower_receiver_rank(overload: &FunctionInfo) -> u32 {
-    if overload.kind == FnKind::Member && !overload.classifier_static {
+    if (overload.kind == FnKind::Member && !overload.classifier_static) || overload.is_extension() {
         0
     } else {
         overload.receiver_rank
@@ -130,7 +130,7 @@ pub(crate) fn callable_tower_rank(overload: &FunctionInfo) -> OverloadTowerRank 
     if overload.kind == FnKind::Member {
         (MEMBER_PRIORITY, (0, 0), tower_receiver_rank(overload))
     } else {
-        extension_tower_rank(overload.receiver_rank, overload)
+        extension_tower_rank(overload)
     }
 }
 
@@ -146,18 +146,17 @@ pub(crate) fn site_tower_rank(rank: OverloadTowerRank, visible: bool) -> Overloa
     }
 }
 
-/// The [`OverloadTowerRank`] of an extension candidate at `receiver_rank` from its receiver.
-pub(crate) fn extension_tower_rank(
-    receiver_rank: u32,
-    overload: &FunctionInfo,
-) -> OverloadTowerRank {
+/// The [`OverloadTowerRank`] of an extension candidate. Extensions of one scope rung compete on
+/// declaration specificity, whatever their receiver's distance from the call's receiver: kotlinc
+/// does not prefer an extension on a nearer supertype over a more specific one.
+pub(crate) fn extension_tower_rank(overload: &FunctionInfo) -> OverloadTowerRank {
     if overload.is_extension() && hides_members(&overload.callable) {
-        (HIDES_MEMBERS_PRIORITY, (0, 0), receiver_rank)
+        (HIDES_MEMBERS_PRIORITY, (0, 0), 0)
     } else {
         (
             EXTENSION_PRIORITY,
             overload.scope_rung.selection_key(overload.scope_rank),
-            receiver_rank,
+            0,
         )
     }
 }
@@ -234,7 +233,15 @@ pub(super) fn select_recorded_exact<'a>(
                     && parameter.has_receiver == lambda.has_receiver
                     && parameter.suspend == lambda.suspend
             }
-            _ => *parameter == argument.ty(),
+            _ => {
+                // A platform type is the same exact fit as its base: kotlinc has no exact pass
+                // that a flexible `String!` instantiation could fail.
+                let base = |ty: Ty| match ty.kind() {
+                    TyKind::PlatformNullable(inner) => inner,
+                    _ => ty,
+                };
+                base(*parameter) == base(argument.ty())
+            }
         };
     let mut applicable = candidates
         .iter()
@@ -651,6 +658,7 @@ pub(super) fn select_receiver_overload_from_functions_tracking(
 
 /// A receiver call's candidates, nearest tower rank first, each with the receiver it binds.
 fn ranked_receiver_candidates<'f>(
+    arguments: &[CallArgKind],
     recv: Ty,
     mode: SelectionMode,
     ext: ExtCtx<'_>,
@@ -682,9 +690,9 @@ fn ranked_receiver_candidates<'f>(
                     .filter(|o| pre_scoped || fn_in_scope(o, ext.fn_scope)),
             )
             .into_iter()
-            .map(|(rank, receiver, overload)| {
+            .map(|(_, receiver, overload)| {
                 (
-                    site_rank(extension_tower_rank(rank, overload), overload),
+                    site_rank(extension_tower_rank(overload), overload),
                     receiver,
                     overload,
                 )
@@ -704,6 +712,7 @@ fn ranked_receiver_candidates<'f>(
                 .map(|o| (site_rank(callable_tower_rank(o), o), recv, o)),
         );
     }
+    CallArgKind::retain_spread_candidates(arguments, &mut ranked, |(_, _, o)| o.call_sig.vararg);
     ranked.sort_by_key(|(rank, _, _)| *rank);
     ranked
 }
@@ -786,7 +795,7 @@ fn select_separately_mapped_among(
     let mut by_rank: std::collections::BTreeMap<OverloadTowerRank, Vec<(usize, Vec<Ty>)>> =
         std::collections::BTreeMap::new();
     for (tower_rank, binding_receiver, o) in
-        ranked_receiver_candidates(recv, SelectionMode::Receiver, ext, overloads)
+        ranked_receiver_candidates(source, recv, SelectionMode::Receiver, ext, overloads)
     {
         let index = functions
             .iter()
@@ -962,7 +971,7 @@ fn select_among_overloads(
     }
     let mut by_rank: std::collections::BTreeMap<OverloadTowerRank, Vec<(&FunctionInfo, Vec<Ty>)>> =
         std::collections::BTreeMap::new();
-    let ranked = ranked_receiver_candidates(recv, mode, ext, overloads);
+    let ranked = ranked_receiver_candidates(args, recv, mode, ext, overloads);
     for (tower_rank, binding_receiver, o) in ranked {
         let lp = if indexed != IndexedConvention::Ordinary && o.call_sig.vararg_index.is_some() {
             let Some((params, _, _)) = indexed_call_shape(
@@ -1295,9 +1304,23 @@ pub(crate) fn generic_call_admission(
         return CallAdmission::OnlyInputTypes(formal);
     }
     let subtype = |actual: Ty, bound: Ty| resolution_subtype(src, actual, bound);
+    let witnesses = signature
+        .receiver
+        .zip(receiver)
+        .into_iter()
+        .map(|(declared, actual)| (declared, actual, None))
+        .chain(actuals.iter().map(|&(parameter, actual, _)| {
+            (
+                signature.params[parameter],
+                actual,
+                arguments.get(parameter - value_start),
+            )
+        }))
+        .collect::<Vec<_>>();
     if apply_only_input_type_bindings(call, formals, type_args, &mut bindings)
         && (generic_bindings_satisfy_bounds(&signature, &bindings, subtype)
             || generic_bound_failures_wait_on(&signature, &bindings, enclosing, subtype))
+        && generic_witnesses_satisfy_bounds(&signature, &bindings, witnesses, subtype)
     {
         CallAdmission::Admitted
     } else {
@@ -1871,7 +1894,11 @@ fn by_declaration_specificity<'a>(
         arguments,
     ) {
         Some(selected) => CandidateSelectionWithTies::Selected(selected),
-        None => CandidateSelectionWithTies::Ambiguous(tied),
+        // kotlinc's second pass: a non-generic declaration is more specific than a generic one.
+        None => super::declaration_specificity::discriminate_generics(
+            CandidateSelectionWithTies::Ambiguous(tied),
+            |candidate| !candidate.semantic_signature().formals.is_empty(),
+        ),
     }
 }
 
@@ -2200,7 +2227,12 @@ pub(super) fn fun_arg_matches(
     arg: &Ty,
     lambda_literal: bool,
 ) -> bool {
-    let Some(arg_arity) = arg.fun_arity() else {
+    // A nullable function value fits only a parameter that admits `null`, and is then matched
+    // like the function type under it.
+    if arg.is_nullable() && !param.admits_null() {
+        return false;
+    }
+    let Some(arg_arity) = arg.non_null().fun_arity() else {
         return false;
     };
     let param = param.non_null();

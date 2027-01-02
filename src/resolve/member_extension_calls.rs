@@ -160,6 +160,11 @@ impl Checker<'_> {
                 ) {
                     return Some(Ty::Error);
                 }
+                self.constrain_postponed_receiver(
+                    candidate.extension_receiver,
+                    extension_receiver,
+                    self.call_callee_name_span(call),
+                );
                 // Dispatch opcode is a fact of the selected OWNER, not of where its declaration was
                 // loaded from. Query the same federated type shape used during selection so a member
                 // extension inherited from a dependency interface cannot silently become invokevirtual.
@@ -266,11 +271,15 @@ impl Checker<'_> {
                     },
                     &rejections.call_candidates,
                 ),
-            MemberExtensionFunctionSelection::Ambiguous(_) => {
-                self.diags.error(
-                    self.call_callee_name_span(call),
-                    format!("overload resolution ambiguity for member '{name}'"),
+            MemberExtensionFunctionSelection::Ambiguous(candidates) => {
+                let message = Self::ambiguous_candidates_message(
+                    name,
+                    candidates
+                        .iter()
+                        .map(|candidate| &candidate.diagnostic_candidate),
                 );
+                self.diags
+                    .report_error(self.call_callee_name_span(call), message);
                 Some(Ty::Error)
             }
         }
