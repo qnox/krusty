@@ -30,9 +30,6 @@ pub(super) struct SafeCallChainState {
     /// kotlinc declares it before the selector is evaluated, so the selector's own temporaries sit
     /// above it.
     selector_result_holds: HashMap<u32, (u32, Ty)>,
-    /// The declarations of the temporaries of the later links of folded elvis chains, found on
-    /// first use.
-    elvis_chain_links: std::cell::OnceCell<HashSet<u32>>,
     /// Safe-call guards that share one null exit (`a?.b?.c`), by guard `When`: the label, and whether
     /// this guard is the chain's outermost one, which binds it and yields the null result.
     pub(super) safe_call_null_exits: HashMap<u32, (Label, bool)>,
@@ -86,10 +83,6 @@ impl SafeCallChainState {
 
     pub(super) fn take_selector_result_hold(&mut self, guard: u32) -> Option<(u32, Ty)> {
         self.selector_result_holds.remove(&guard)
-    }
-
-    pub(super) fn elvis_chain_links(&self, find: impl FnOnce() -> HashSet<u32>) -> &HashSet<u32> {
-        self.elvis_chain_links.get_or_init(find)
     }
 
     /// Enter a safe-call chain headed by `head` with trailing `members`, returning `None` if a

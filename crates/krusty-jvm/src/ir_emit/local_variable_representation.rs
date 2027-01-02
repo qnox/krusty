@@ -556,10 +556,6 @@ impl Emitter<'_> {
                 IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
             )
         });
-        // The later link of an elvis chain keeps no temporary for its safe-call value while the
-        // call is evaluated.
-        let delayed_chain_link =
-            over_safe_call && is_elvis_temporary && self.is_elvis_chain_link_temporary(declaration);
         let enter_slot = |emitter: &mut Self| {
             if holds_operand {
                 emitter
@@ -582,10 +578,7 @@ impl Emitter<'_> {
         let above_lambda =
             spliced_lambda.is_some_and(|lambda| !self.spliced_lambda_offers_slot(lambda, slot_ty));
         let entered = reused.or_else(|| {
-            (!chained_receiver
-                && !delayed_chain_link
-                && !after_initializer
-                && (!holds_operand || holds_evaluation))
+            (!chained_receiver && !after_initializer && (!holds_operand || holds_evaluation))
                 .then(|| enter_slot(self))
         });
 
@@ -605,7 +598,7 @@ impl Emitter<'_> {
             // mark to do it.
             // An elvis over a safe call shares that call's null test and declares no temporary of
             // its own.
-            let inside_condition = guard.is_some() || is_elvis_temporary && !over_safe_call;
+            let inside_condition = guard.is_some() || is_elvis_temporary;
             let materialize = |emitter: &mut Self, code: &mut CodeBuilder| {
                 emitter.materialize_initializer(
                     declaration,
@@ -616,7 +609,7 @@ impl Emitter<'_> {
                     code,
                 );
             };
-            if over_safe_call && (chained_receiver || is_elvis_temporary) && !delayed_chain_link {
+            if over_safe_call && (chained_receiver || is_elvis_temporary) {
                 if let IrExpr::Block {
                     value: Some(guard), ..
                 } = self.ir.expr(initializer)
@@ -628,10 +621,6 @@ impl Emitter<'_> {
             let enclosing_peak = above_lambda.then(|| self.frame.begin_peak());
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
-            } else if over_safe_call && is_elvis_temporary {
-                let outer = std::mem::replace(&mut self.inside_folded_elvis_safe_call, true);
-                materialize(self, code);
-                self.inside_folded_elvis_safe_call = outer;
             } else {
                 let ahead = self.receivers_reserved_ahead.contains(&declaration);
                 self.receivers_ahead_evaluating += u32::from(ahead);
@@ -755,30 +744,6 @@ impl Emitter<'_> {
             }
             _ => {}
         }
-    }
-
-    /// Whether `index` is the temporary of a later link of an elvis chain: kotlinc's fold appends
-    /// that link's branches to the chain's `when` and keeps no temporary for its safe-call value.
-    fn is_elvis_chain_link_temporary(&self, declaration: ExprId) -> bool {
-        self.safe_call_chains
-            .elvis_chain_links(|| {
-                let mut temporaries = HashSet::default();
-                for expression in 0..self.ir.exprs.len() as u32 {
-                    let IrExpr::Block {
-                        stmts,
-                        value: Some(value),
-                    } = self.ir.expr(expression)
-                    else {
-                        continue;
-                    };
-                    if !self.ir.whens.elvis_chain_links.contains(value) {
-                        continue;
-                    }
-                    temporaries.extend(stmts.first().copied());
-                }
-                temporaries
-            })
-            .contains(&declaration)
     }
 
     /// Whether `index` is the receiver temporary of a later link of a folded safe-call chain.
