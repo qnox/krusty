@@ -956,6 +956,7 @@ impl BodyLowering<'_> {
                     params: parameters,
                     ret: expression.ty.get(),
                     owner: *owner,
+                    captured_callee: false,
                 });
                 if *suspend {
                     self.ir.suspend_calls.insert(invoke, result.get());
@@ -1894,64 +1895,19 @@ impl BodyLowering<'_> {
                         Some(IrExpr::Lambda { .. })
                     )
                 {
-                    let class_realization = conversion.intersection_argument
-                        || self.ir.sam_projection_is_class(&conversion);
+                    // A functional interface method is never inlined, so its captures are not
+                    // values an inlined lambda took.
+                    if conversion.suspend {
+                        super::captured_invocations::unmark_suspend_lambda(
+                            &mut self.ir,
+                            expression,
+                        );
+                    }
+                    let target = super::sam_conversions::direct_lambda_target(&self.ir, conversion);
                     let IrExpr::Lambda { impl_fn, sam, .. } =
                         &mut self.ir.exprs[expression as usize]
                     else {
                         unreachable!("the operand was just matched as a lambda");
-                    };
-                    let target = crate::ir::IrSamTarget {
-                        classifier: conversion.classifier,
-                        method: conversion.method.into(),
-                        method_target: super::sam_conversions::ir_sam_method(
-                            conversion.method_target,
-                        ),
-                        parameters: conversion.parameters.iter().map(|ty| ty.get()).collect(),
-                        contravariant_parameters: conversion.contravariant_parameters.to_vec(),
-                        result: conversion.result.get(),
-                        declared_parameters: conversion
-                            .declared_parameters
-                            .iter()
-                            .map(|ty| ty.get())
-                            .collect(),
-                        declared_result: conversion.declared_result.get(),
-                        interface_parameters: conversion
-                            .interface_parameters
-                            .iter()
-                            .map(|ty| ty.get())
-                            .collect(),
-                        interface_result: conversion.interface_result.get(),
-                        context_count: conversion.context_count,
-                        has_receiver: conversion.has_receiver,
-                        suspend: conversion.suspend,
-                        source_suspend: conversion.source_suspend,
-                        requires_object_dispatch: conversion.requires_object_dispatch,
-                        class_realization,
-                        overridden_results: conversion
-                            .overridden_results
-                            .iter()
-                            .map(|ty| ty.get())
-                            .collect(),
-                        dispatch_methods: super::sam_conversions::ir_sam_frames(
-                            &conversion.dispatch_methods,
-                        ),
-                        default_methods: super::sam_conversions::ir_sam_frames(
-                            &conversion.default_methods,
-                        ),
-                        function_adapter: false,
-                        wraps_function_value: false,
-                        // The lambda object is created here. A null check applies to a captured
-                        // function value, not to this literal.
-                        nullable: false,
-                        kotlin_interface: conversion.kotlin_interface,
-                        parameter_identities: conversion.parameter_identities.to_vec(),
-                        type_parameters: conversion
-                            .type_parameters
-                            .iter()
-                            .map(crate::ir::IrSamTypeParameter::lowered)
-                            .collect(),
-                        placement: crate::ir::IrSamPlacement::ThisFile,
                     };
                     let (impl_id, result, declared) =
                         (*impl_fn, target.result, target.declared_result);

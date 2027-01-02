@@ -292,6 +292,7 @@ mod tests {
             params: Vec::new(),
             ret: Ty::Nothing,
             owner: None,
+            captured_callee: false,
         });
 
         let completed = complete_bottom_value(&mut ir, invocation, Ty::Nothing);

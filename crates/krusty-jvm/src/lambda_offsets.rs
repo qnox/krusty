@@ -429,6 +429,7 @@ mod tests {
             params: vec![Ty::obj("kotlin/Any")],
             ret: Ty::Int,
             owner: None,
+            captured_callee: false,
         });
         ir.set_source_line(call, line);
         call

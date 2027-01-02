@@ -30,6 +30,22 @@ impl IrFile {
             .has(crate::kotlin_version::Quirk::SerializationMetadataIncludesSealedPropertyOrder)
     }
 
+    /// Every function with its exact source declaration name, in declaration order.
+    pub fn source_named_functions(&self) -> impl Iterator<Item = (crate::ir::FunId, &String)> {
+        self.function_facts
+            .iter()
+            .filter_map(|(function, facts)| Some((function, facts.source_name.as_ref()?)))
+    }
+
+    /// Every function whose declared types spell a `typealias`, in declaration order.
+    pub fn declared_spelling_functions(
+        &self,
+    ) -> impl Iterator<Item = (crate::ir::FunId, &crate::spelling::DeclaredSpellings)> {
+        self.function_facts
+            .iter()
+            .filter_map(|(function, facts)| Some((function, facts.declared_spellings.as_ref()?)))
+    }
+
     /// Whether atomicfu rejects atomic function and constructor parameter types.
     pub fn atomicfu_checks_value_parameters(&self) -> bool {
         !self

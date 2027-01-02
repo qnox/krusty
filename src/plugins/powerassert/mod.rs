@@ -608,6 +608,7 @@ impl Message {
             params: Vec::new(),
             ret,
             owner: None,
+            captured_callee: false,
         }))
     }
 }
