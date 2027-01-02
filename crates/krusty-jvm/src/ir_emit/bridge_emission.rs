@@ -1063,8 +1063,12 @@ fn bridge_debug_tables(
         .iter()
         .map(|parameter| (parameter.identity.clone(), parameter.semantic))
         .unzip();
-    let parameter_names =
-        crate::parameter_names::bridge_local_variables(&identities, &semantic_types, &bridge.name);
+    let parameter_names = crate::parameter_names::bridge_local_variables(
+        &identities,
+        &semantic_types,
+        &bridge.name,
+        bridge.overridden_is_external,
+    );
     for (parameter, spelling) in jvm_tys(&bridge.erased_params).iter().zip(parameter_names) {
         let descriptor = local_variable_desc(*parameter);
         if let Some(spelling) = spelling {

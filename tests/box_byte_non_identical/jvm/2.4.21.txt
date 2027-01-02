@@ -218,7 +218,6 @@ extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
 extensionFunctions/extensionReceiverIsNotInlined.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithInline.kt
-extensionProperties/genericContextOverride.kt
 finally/returnNullFromInlined.kt
 finally/someStuff.kt
 fp/remainderMixedIntFp.kt
