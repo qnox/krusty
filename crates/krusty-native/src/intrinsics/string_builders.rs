@@ -1,7 +1,39 @@
 //! `kotlin.text.StringBuilder` runtime member mappings whose operands cross unboxed.
 
 use super::DeclarationOwner;
-use krusty::types::Ty;
+use krusty::types::{Ty, TyKind};
+
+/// Whether `param` is `CharSequence` or `CharSequence?`, which a builder reads unit by unit rather
+/// than through the value's `toString`.
+pub(super) fn is_char_sequence(param: Ty) -> bool {
+    matches!(param.non_null().kind(), TyKind::Obj(owner, _)
+        if super::classifier_matches(owner, "kotlin/CharSequence"))
+}
+
+/// The runtime function realizing `append` or, with `newline`, `appendLine` of one operand.
+pub(super) fn append_symbol(newline: bool, param: Ty) -> Option<&'static str> {
+    if is_char_sequence(param) {
+        Some(if newline {
+            "kt_string_builder_append_line_sequence"
+        } else {
+            "kt_string_builder_append_sequence"
+        })
+    } else if param == Ty::array(Ty::Char) {
+        Some(if newline {
+            "kt_string_builder_append_line_chars"
+        } else {
+            "kt_string_builder_append_chars"
+        })
+    } else if param.is_array() {
+        None
+    } else {
+        Some(if newline {
+            "kt_string_builder_append_line"
+        } else {
+            "kt_string_builder_append"
+        })
+    }
+}
 
 pub(super) fn scalar_member(
     owner: DeclarationOwner,
@@ -30,6 +62,7 @@ pub(super) fn scalar_member(
             let symbol = match value.array_elem() {
                 Some(Ty::Char) => "kt_string_builder_insert_chars",
                 Some(_) => return None,
+                None if is_char_sequence(*value) => "kt_string_builder_insert_sequence",
                 None => "kt_string_builder_insert",
             };
             Some((symbol, vec![reference, Ty::Int, reference], reference))

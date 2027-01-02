@@ -58,6 +58,7 @@ const SOURCES: &[&str] = &[
     "krusty_rt.c",
     "krusty_string_search.c",
     "krusty_string_builder_insert.c",
+    "krusty_string_builder_sequence.c",
     "krusty_unsigned_arrays.c",
     "krusty_collections.c",
     "krusty_maps.c",
