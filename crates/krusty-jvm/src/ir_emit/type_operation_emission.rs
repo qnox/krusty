@@ -1150,6 +1150,11 @@ impl Emitter<'_> {
         })
     }
 
+    pub(super) fn returns_erased_generic_unit(&self, call: ExprId) -> bool {
+        self.default_call_operands
+            .returns_erased_generic_unit(self.ir, call)
+    }
+
     /// Whether `expression` is a call's or property read's result: the call, or the coercion from
     /// the declared result of either to its use-site type.
     fn is_call_result(&self, expression: ExprId) -> bool {
@@ -1175,12 +1180,16 @@ impl Emitter<'_> {
             "value_classes",
             "coerce at={physical_arg:?} target={target:?} type_operand={type_operand:?}"
         );
-        if physical_arg == Ty::Unit && target.is_reference() {
+        if physical_arg == Ty::Unit
+            && target.is_reference()
+            && !self.returns_erased_generic_unit(arg)
+        {
             let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
             code.getstatic(unit, 1);
         } else if type_operand == Ty::Unit
             && physical_arg.is_reference()
             && self.is_call_result(arg)
+            && !self.returns_erased_generic_unit(arg)
         {
             // A `Unit` call's value is `V` to kotlinc whatever its callee returns: the erased
             // result is popped and `Unit.INSTANCE` read in its place (`StackValue.coerce` to
