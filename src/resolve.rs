@@ -7005,16 +7005,8 @@ impl<'a> Checker<'a> {
                         let extension_declaration = receiver.extension_receiver;
                         let extension_uses_before = extension_declaration
                             .map(|declaration| self.extension_receiver_use_count(declaration));
-                        let captured_field = self
-                            .anonymous_lexical_scope
-                            .owners
-                            .get(&declaration)
-                            .and_then(|owner| {
-                                self.anonymous_receiver_capture_fields
-                                    .get(owner)
-                                    .and_then(|fields| fields.get(&identity))
-                                    .map(|field| (*owner, *field))
-                            });
+                        let captured_field =
+                            self.owner_receiver_capture_field(declaration, identity);
                         let captured_field = match captured_field {
                             Some((declaration, field)) => {
                                 let Some(owner) = self.body_class_storage_owner(declaration) else {
@@ -22569,7 +22561,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         dsl_scope_violations: HashSet::default(),
         unavailable_instance_uses: HashSet::default(),
         implicit_receiver_identities: HashMap::default(),
-        constructor_receiver_frames: Vec::new(),
+        constructor_receiver_frames: Default::default(),
         read_flow_roots: HashMap::default(),
         receiver_captures: receiver_capture::ReceiverCaptures::default(),
         local_properties: Default::default(),
@@ -24455,7 +24447,7 @@ struct Checker<'a> {
     /// Receiver-tower coordinate of each implicit receiver selected above; checker-only, it keys
     /// the smart-cast paths of member reads through that receiver.
     implicit_receiver_identities: HashMap<ExprId, (usize, usize)>,
-    constructor_receiver_frames: Vec<constructor_receiver_frames::ConstructorReceiverFrame>,
+    constructor_receiver_frames: constructor_receiver_frames::ConstructorReceiverFrames,
     /// The flow root each checked lexical-value or `this` read resolved to.
     read_flow_roots: HashMap<ExprId, scope::PathRoot>,
     /// The captures made for member-access receivers; see [`receiver_capture`].
@@ -31668,6 +31660,7 @@ impl<'a> Checker<'a> {
                             declaration: d,
                             owner: current_owner,
                             anonymous: is_anonymous_object,
+                            enclosing_label_depth,
                         },
                     );
                 }

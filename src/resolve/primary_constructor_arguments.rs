@@ -10,6 +10,7 @@ pub(super) struct PrimaryConstructorSite<'a> {
     pub(super) declaration: DeclId,
     pub(super) owner: Option<TypeName>,
     pub(super) anonymous: bool,
+    pub(super) enclosing_label_depth: usize,
 }
 
 impl Checker<'_> {
@@ -24,6 +25,7 @@ impl Checker<'_> {
             declaration: d,
             owner: current_owner,
             anonymous: is_anonymous_object,
+            enclosing_label_depth,
         } = site;
         let capture_scope = scope;
         // An anonymous constructor header sees lexical values without its instance-property
@@ -75,11 +77,15 @@ impl Checker<'_> {
             );
             let header_scope = &header_scope;
             if is_anonymous_object {
+                let header_receivers = self.declared_implicit_receivers(header_scope);
+                let anonymous_labels = self.this_labels.split_off(enclosing_label_depth);
+                let construction_receivers = self.declared_implicit_receivers(lexical_scope);
+                self.this_labels.extend(anonymous_labels);
                 self.constructor_receiver_frames.push(
-                    super::constructor_receiver_frames::ConstructorReceiverFrame::new(
+                    super::constructor_receiver_frames::ConstructorReceiverFrame::from_receivers(
                         d,
-                        header_scope,
-                        lexical_scope,
+                        &header_receivers,
+                        &construction_receivers,
                     ),
                 );
             }
