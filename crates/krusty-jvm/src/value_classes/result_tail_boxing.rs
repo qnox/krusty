@@ -141,3 +141,28 @@ pub(super) fn sam_declares_vc_return(
         .get(&impl_fn)
         .is_some_and(|(_, ret)| ret.non_null().obj_internal() == Some(x))
 }
+
+/// The lifted lambda implementations whose result leaves `FunctionN.invoke` as `Object` and
+/// therefore needs tail boxing when returning a value class.
+pub(super) fn lambda_tails_to_box(
+    ir: &IrFile,
+    orig_rets: &[Ty],
+    callable_under: &Under,
+) -> Vec<(u32, ExprId)> {
+    let mut lambda_impls = Vec::new();
+    for e in &ir.exprs {
+        if let IrExpr::Lambda { impl_fn, .. } = e {
+            // A lambda SAM-converted to a method that DECLARES this very value class as its return is
+            // exempt from ALL of the tail boxing below. A spliced inline body is never boxed here:
+            // it keeps the representation its own type gives it, and the consumer of its value
+            // adapts it.
+            if sam_declares_vc_return(ir, orig_rets, *impl_fn, callable_under) {
+                continue;
+            }
+            if let Some(body) = ir.functions.get(*impl_fn as usize).and_then(|f| f.body) {
+                lambda_impls.push((*impl_fn, body));
+            }
+        }
+    }
+    lambda_impls
+}

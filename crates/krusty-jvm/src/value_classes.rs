@@ -1086,6 +1086,7 @@ pub(crate) fn lower_value_classes(
     }
     function_references::realize(
         ir,
+        &orig_params,
         &under,
         &callable_under,
         &renamed_functions,
@@ -3365,24 +3366,8 @@ pub(crate) fn lower_value_classes(
 
     // 7. A lambda used as `() -> T` (a `FunctionN`) erases its result to `Object`, so a value-class
     //    result must be boxed at the lambda body's tail (`call { X(..) }` hands back a boxed `X`).
-    let mut lambda_impls: Vec<(u32, ExprId)> = Vec::new();
-    for e in &ir.exprs {
-        if let IrExpr::Lambda { impl_fn, .. } = e {
-            // A lambda SAM-converted to a method that DECLARES this very value class as its return is
-            // exempt from ALL of the tail boxing below — see the note on the loop. A spliced inline
-            // body is never boxed here: it keeps the representation its own type gives it, and the
-            // consumer of its value adapts it (the byte splice coerces it to `invoke`'s `Object`
-            // after the lambda's locals end, as kotlinc does).
-            if result_tail_boxing::sam_declares_vc_return(ir, &orig_rets, *impl_fn, &callable_under)
-            {
-                continue;
-            }
-            if let Some(body) = ir.functions.get(*impl_fn as usize).and_then(|f| f.body) {
-                lambda_impls.push((*impl_fn, body));
-            }
-        }
-    }
-    for (impl_fn, body) in lambda_impls {
+    for (impl_fn, body) in result_tail_boxing::lambda_tails_to_box(ir, &orig_rets, &callable_under)
+    {
         // A lambda's `invoke` returns `Object` (the SAM erases its result), so a value-class result
         // occupies a REFERENCE slot and must use the boxed `X` form (leaving `null` untouched when the
         // lambda's declared return is nullable `X?`).
