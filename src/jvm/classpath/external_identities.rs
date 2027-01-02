@@ -12,6 +12,7 @@ use crate::fx_hash::HashMap;
 use crate::jvm::physical_type::declared_slot_ty;
 use crate::libraries::LibraryCallable;
 use crate::types::{SemanticCallableOwner, Ty, TypeName};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ExternalPropertyKey {
@@ -42,17 +43,33 @@ pub(super) struct JavaMemberParameterNames {
 /// `callable` with physical types that name the slots its descriptor declares. A descriptor spells
 /// the box of an unsigned scalar as a class (`Lkotlin/ULong;` for `ULong?`), which the declaration
 /// parse reads as the scalar itself.
-fn with_physical_slots(callable: &LibraryCallable) -> LibraryCallable {
-    let mut callable = callable.clone();
-    if let Some((params, ret)) = crate::jvm::names::parse_method_descriptor(&callable.descriptor) {
-        callable.physical_ret = declared_slot_ty(ret, callable.physical_ret);
-        if params.len() == callable.physical_params.len() {
-            for (descriptor, ty) in params.into_iter().zip(&mut callable.physical_params) {
-                *ty = declared_slot_ty(descriptor, *ty);
-            }
-        }
+fn with_physical_slots(callable: &LibraryCallable) -> Cow<'_, LibraryCallable> {
+    let Some((params, ret)) = crate::jvm::names::parse_method_descriptor(&callable.descriptor)
+    else {
+        return Cow::Borrowed(callable);
+    };
+    let physical_ret = declared_slot_ty(ret, callable.physical_ret);
+    // Parameters the descriptor does not pair with stay as they are.
+    let params = if params.len() == callable.physical_params.len() {
+        params
+    } else {
+        Vec::new()
+    };
+    // Nearly every callable already names its declared slots, and is passed on as it came.
+    if physical_ret == callable.physical_ret
+        && params
+            .iter()
+            .zip(&callable.physical_params)
+            .all(|(descriptor, ty)| declared_slot_ty(descriptor, *ty) == *ty)
+    {
+        return Cow::Borrowed(callable);
     }
-    callable
+    let mut callable = callable.clone();
+    callable.physical_ret = physical_ret;
+    for (descriptor, ty) in params.iter().zip(&mut callable.physical_params) {
+        *ty = declared_slot_ty(descriptor, *ty);
+    }
+    Cow::Owned(callable)
 }
 
 impl Classpath {
@@ -111,12 +128,13 @@ impl Classpath {
         kind: ExternalCallableKind,
         declaration_owner: Option<SemanticCallableOwner>,
     ) -> crate::fir::ExternalCallableId {
-        let callable = &with_physical_slots(callable);
+        let callable = with_physical_slots(callable);
+        let callable = callable.as_ref();
         let key = ExternalCallableKey {
             owner: callable.owner,
             name: callable.physical_name().to_string(),
-            descriptor: callable.descriptor.clone(),
-            physical_params: callable.physical_params.clone(),
+            descriptor: callable.descriptor.to_string(),
+            physical_params: callable.physical_params.to_vec(),
             physical_ret: callable.physical_ret,
             default_call: callable.default_call,
             kind,
@@ -176,6 +194,7 @@ impl Classpath {
             synthetic_parameters: Default::default(),
             klib_compiled_function_parameters: None,
             target_scheme: None,
+            companion_extension: false,
         });
         self.records()
             .external_callable_ids
@@ -426,6 +445,20 @@ impl Classpath {
             .target_scheme = Some(scheme);
     }
 
+    /// Record that the interned callable `identity` is a dependency's written
+    /// `companion fun/val/var C.name`.
+    pub(crate) fn publish_external_callable_companion_extension(
+        &self,
+        identity: crate::fir::ExternalCallableId,
+    ) {
+        self.records()
+            .external_callables
+            .borrow_mut()
+            .get_mut(identity.raw() as usize)
+            .expect("a companion extension names an interned external callable")
+            .companion_extension = true;
+    }
+
     pub(crate) fn publish_external_callable_parameter_identities(
         &self,
         identity: crate::fir::ExternalCallableId,
@@ -464,7 +497,7 @@ mod tests {
             Ty::obj("review/Answer"),
             "()Lreview/Answer;",
         );
-        first.physical_name = Some("physicalOperation".to_string());
+        first.physical_name = Some("physicalOperation".to_string().into());
         first.overridden_call_realizations = vec![crate::libraries::OverriddenCallRealization {
             kind: crate::libraries::OverriddenCallKind::Function,
             declaration_owner: type_name("review/FunctionDeclaration"),
@@ -532,7 +565,7 @@ mod tests {
             ret: Ty::String,
             return_policy: crate::libraries::GenericReturnPolicy::Exact,
         };
-        declared.generic_sig = Some(Box::new(signature.clone()));
+        declared.generic_sig = Some(crate::shared::Shared::from(signature.clone()));
 
         assert_eq!(
             cp.intern_external_callable(&declared, ExternalCallableKind::Member, None),
@@ -616,8 +649,15 @@ mod tests {
 /// `source` parameters are the declaration's own, and what follows is the tail a compiler plugin
 /// appended. Empty when the entry has none, or does not begin with the source parameters.
 fn compiled_synthetic_parameters(descriptor: &str, source: usize) -> Box<[crate::types::Ty]> {
-    crate::jvm::jvm_libraries::parse_method_desc(descriptor)
-        .map(|(entry, _)| entry.into_iter().skip(source).collect())
+    // Only the tail is typed: nearly every entry ends with its source parameters.
+    crate::jvm::names::parse_method_descriptor(descriptor)
+        .map(|(entry, _)| {
+            entry
+                .into_iter()
+                .skip(source)
+                .map(crate::jvm::jvm_libraries::declared_desc_to_ty)
+                .collect()
+        })
         .unwrap_or_default()
 }
 

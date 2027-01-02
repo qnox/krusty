@@ -26,6 +26,9 @@ enum ForwarderDispatch {
 /// One inherited interface member the class realizes with a forwarder, with the parameter
 /// identities its declaration publishes.
 struct InheritedForwarder {
+    /// The first declared direct superinterface whose hierarchy carries this override slot, or
+    /// `None` when the superclass's member scope already carries it.
+    first_superinterface: Option<TypeName>,
     /// The kotlinc profile the compilation reproduces.
     /// The interface the forwarder's target belongs to: the holder's interface, or the direct
     /// superinterface an `invokespecial` names.
@@ -122,15 +125,15 @@ impl InheritedForwarder {
         )
     }
 
-    fn result_annotation(&self) -> Option<&'static str> {
-        forwarder_nullability(self.semantic_ret)
+    fn result_annotation(&self, ir: &IrFile) -> Option<&'static str> {
+        forwarder_nullability(ir, self.semantic_ret)
     }
 
-    fn parameter_annotations(&self) -> Vec<Option<&'static str>> {
+    fn parameter_annotations(&self, ir: &IrFile) -> Vec<Option<&'static str>> {
         self.semantic_params
             .iter()
             .copied()
-            .map(forwarder_nullability)
+            .map(|ty| forwarder_nullability(ir, ty))
             .collect()
     }
 }
@@ -148,8 +151,8 @@ enum ForwarderSite {
 
 /// `@NotNull`/`@Nullable` for one semantic type of a forwarder, as kotlinc annotates any declared
 /// position: reference types only, and a bare type variable only when its bound excludes null.
-fn forwarder_nullability(ty: Ty) -> Option<&'static str> {
-    crate::declared_type_nullability::declared_annotation(ty, ir_ty_to_jvm(&ty))
+fn forwarder_nullability(ir: &IrFile, ty: Ty) -> Option<&'static str> {
+    crate::declared_type_nullability::declared_annotation(ir, ty, ir_ty_to_jvm(&ty))
 }
 
 /// Emit an ordinary class's forwarders. A value class writes its own, each beside its `-impl`
@@ -160,11 +163,48 @@ pub(super) fn emit_default_impls_forwarders(
     cw: &mut ClassWriter,
     env: &EmitEnv,
 ) {
+    emit_default_impls_forwarders_matching(ir, c, cw, env, |_| true);
+}
+
+/// The position of the first declared direct superinterface whose hierarchy carries each
+/// forwarder (`None` for superclass-scope defaults sorts at `0`, listed direct superinterfaces at
+/// `index + 1`), which orders forwarders against interface-delegation members: kotlinc writes both
+/// as the fake overrides of one supertype, in supertype order. An interface the class does not list
+/// directly sorts last.
+pub(super) fn forwarder_supertype_positions(
+    ir: &IrFile,
+    c: &krusty::ir::IrClass,
+    env: &EmitEnv,
+) -> Vec<usize> {
+    let supertypes: Vec<TypeName> = c.interfaces.iter().collect();
+    forwarders(ir, c, env)
+        .iter()
+        .map(|forwarder| match forwarder.first_superinterface {
+            None => 0,
+            Some(interface) => supertypes
+                .iter()
+                .position(|&supertype| supertype == interface)
+                .map_or(usize::MAX, |index| index + 1),
+        })
+        .collect()
+}
+
+/// [`emit_default_impls_forwarders`] for the forwarders (by index into [`forwarders`]) `take`
+/// accepts, in order.
+pub(super) fn emit_default_impls_forwarders_matching(
+    ir: &IrFile,
+    c: &krusty::ir::IrClass,
+    cw: &mut ClassWriter,
+    env: &EmitEnv,
+    mut take: impl FnMut(usize) -> bool,
+) {
     if c.is_value {
         return;
     }
-    for forwarder in forwarders(ir, c, env) {
-        write_forwarder(c, cw, &forwarder, env.java_parameters);
+    for (index, forwarder) in forwarders(ir, c, env).iter().enumerate() {
+        if take(index) {
+            write_forwarder(ir, c, cw, forwarder, env.java_parameters);
+        }
     }
 }
 
@@ -182,7 +222,7 @@ pub(super) fn emit_value_class_inherited_defaults(
     let formatter = JvmSignatureFormatter::new(ir, env);
     for forwarder in forwarders(ir, c, env) {
         write_value_class_static(ir, c, cw, &formatter, &forwarder, env.java_parameters);
-        write_forwarder(c, cw, &forwarder, env.java_parameters);
+        write_forwarder(ir, c, cw, &forwarder, env.java_parameters);
     }
 }
 
@@ -320,13 +360,46 @@ fn forwarder(
     let signed = default
         .suspend
         .then(|| crate::value_classes::specialized_member_types(ir, callables, default));
+    let (params, result) = match &signed {
+        Some(applied) => (&applied.semantic_params, applied.semantic_ret),
+        None => (&semantic_params, semantic_ret),
+    };
+    // A value class carried unboxed is signed from the type the class applies, which the
+    // formatter expands with its arguments: the carrier alone still names the value class's own
+    // type parameters. One still typed as a value class (a boxed collection element) stays.
+    let written = |applied: Option<&Ty>, carried: Ty| match applied {
+        Some(applied) if is_value_class(ir, *applied) && !is_value_class(ir, carried) => *applied,
+        _ => carried,
+    };
+    let params = params
+        .iter()
+        .enumerate()
+        .map(|(index, carried)| written(default.applied_parameters.get(index), *carried))
+        .collect::<Vec<_>>();
+    let result = written(
+        (!default.suspend).then_some(&default.applied_result),
+        result,
+    );
+    // The forwarder overrides what the inherited member does, under the same signature policy.
+    let mut params = params;
+    let mut wildcards = Wildcards::Declared;
+    if let Some(policy) = override_results
+        .collection_signatures
+        .inherited_policy(default)
+    {
+        policy.shape_parameters(&mut params, param_tys == jvm_tys(&default.parameters));
+        if policy.writes_declaration_site_wildcards() {
+            wildcards = Wildcards::Generic;
+        }
+    }
     let signature = forwarder_signature(
         formatter,
         class_type_params,
         &default.type_parameters,
-        match &signed {
-            Some(applied) => (&applied.semantic_params, applied.semantic_ret),
-            None => (&semantic_params, semantic_ret),
+        SignedShape {
+            params: &params,
+            result,
+            wildcards,
         },
         (&param_tys, ret),
         default.suspend,
@@ -383,6 +456,7 @@ fn forwarder(
         0
     };
     Some(InheritedForwarder {
+        first_superinterface: default.first_superinterface,
         target_interface,
         property_name: match &default.name {
             krusty::fir::InheritedMemberName::Function(_) => None,
@@ -416,6 +490,19 @@ fn forwarder(
     })
 }
 
+fn is_value_class(ir: &IrFile, ty: Ty) -> bool {
+    ty.non_null().obj_internal().is_some_and(|classifier| {
+        ir.is_value_class_name(classifier) || ir.external_value_class_name(classifier).is_some()
+    })
+}
+
+/// The semantic types a forwarder's signature names, and how their variance is written.
+pub(super) struct SignedShape<'a> {
+    pub(super) params: &'a [Ty],
+    pub(super) result: Ty,
+    pub(super) wildcards: Wildcards,
+}
+
 /// The generic `Signature` of a forwarder whose types have generic structure (`List<String>`, a
 /// class type parameter, a type parameter of its own), or `None` when it would only repeat the
 /// descriptor. A `suspend` member signs its CPS shape, as the member itself does: the declared
@@ -427,11 +514,16 @@ pub(super) fn forwarder_signature(
     formatter: &JvmSignatureFormatter<'_>,
     class_type_params: &[String],
     type_parameters: &[krusty::fir::InheritedTypeParameter],
-    (semantic_params, semantic_ret): (&[Ty], Ty),
+    signed: SignedShape<'_>,
     (param_tys, ret): (&[Ty], Ty),
     suspend: bool,
     vararg: bool,
 ) -> Option<ForwarderSignature> {
+    let SignedShape {
+        params: semantic_params,
+        result: semantic_ret,
+        wildcards,
+    } = signed;
     let known = class_type_params
         .iter()
         .cloned()
@@ -479,7 +571,7 @@ pub(super) fn forwarder_signature(
         let formatted = if vararg_index == Some(index) {
             formatter.vararg_element_ty(parameter, Wildcards::Declared)?
         } else {
-            formatter.method_ty(parameter, Wildcards::Declared)?
+            formatter.method_ty(parameter, wildcards)?
         };
         parameters.push_str(&formatted);
     }
@@ -562,6 +654,7 @@ fn class_start_line(c: &krusty::ir::IrClass) -> u32 {
 /// Write one forwarder: `ACC_PUBLIC | ACC_BRIDGE` (plus `ACC_VARARGS` when the inherited
 /// default ends in a non-suspend `vararg`), its arguments passed through unchanged.
 fn write_forwarder(
+    ir: &IrFile,
     c: &krusty::ir::IrClass,
     cw: &mut ClassWriter,
     forwarder: &InheritedForwarder,
@@ -594,7 +687,7 @@ fn write_forwarder(
         .signature
         .as_ref()
         .map(|signature| signature.render(None));
-    let parameter_annotations = forwarder.parameter_annotations();
+    let parameter_annotations = forwarder.parameter_annotations(ir);
     // The forwarder is an instance method again, so an extension receiver is an ordinary,
     // unflagged parameter.
     let reflected = if java_parameters {
@@ -609,7 +702,7 @@ fn write_forwarder(
     // The header — name, descriptor, the `MethodParameters` names, then the return's and
     // parameters' nullability types — interns before the body, as ASM's `visitMethod`,
     // `visitParameter` and annotation visits precede the code.
-    let header_annotations = std::iter::once(forwarder.result_annotation())
+    let header_annotations = std::iter::once(forwarder.result_annotation(ir))
         .chain(parameter_annotations.iter().copied())
         .flatten()
         .collect::<Vec<_>>();
@@ -679,7 +772,7 @@ fn write_forwarder(
     cw.set_method_nullability(
         name,
         &desc,
-        forwarder.result_annotation(),
+        forwarder.result_annotation(ir),
         &parameter_annotations,
     );
     // Only a holder call makes the class REFERENCE the nested holder; an `invokespecial`
@@ -766,8 +859,8 @@ fn write_value_class_static(
         Vec::new()
     };
     let mut parameter_annotations = vec![None];
-    parameter_annotations.extend(forwarder.parameter_annotations());
-    let header_annotations = std::iter::once(forwarder.result_annotation())
+    parameter_annotations.extend(forwarder.parameter_annotations(ir));
+    let header_annotations = std::iter::once(forwarder.result_annotation(ir))
         .chain(parameter_annotations.iter().copied())
         .flatten()
         .collect::<Vec<_>>();
@@ -857,7 +950,7 @@ fn write_value_class_static(
     cw.set_method_nullability(
         &name,
         &desc,
-        forwarder.result_annotation(),
+        forwarder.result_annotation(ir),
         &parameter_annotations,
     );
 }

@@ -9,7 +9,9 @@
 //! declaration signature of its callee.
 
 use super::*;
-use krusty::backend::throwable_storage::{suppression_list_type, SuppressionAccessor};
+use krusty::backend::throwable_storage::{
+    suppression_list_type, StackAccessor, SuppressionAccessor,
+};
 
 impl<'a> BodyLowering<'a, '_, '_> {
     /// The provider's bit reinterpretation of `operand`, a `from` scalar, as the equal-width `to`.
@@ -153,6 +155,33 @@ impl<'a> BodyLowering<'a, '_, '_> {
         }))
     }
 
+    /// `KClass<*>.findAssociatedObject(keyClass)` of the platform stdlib: the object the rows of
+    /// the link associate with the receiver's class under the key's class, or `null`.
+    fn associated_object_lookup(
+        &mut self,
+        dispatch_receiver: Option<u32>,
+        args: &[u32],
+        extension_receiver_parameter: Option<u32>,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some((receiver, key)) =
+            exact_extension_pair(dispatch_receiver, args, extension_receiver_parameter)
+        else {
+            return Err("an associated-object lookup with malformed operands".into());
+        };
+        let klass = self.reference(receiver)?;
+        let key = self.reference(key)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.runtime_call(
+            "kt_find_associated_object",
+            &[any(), any()],
+            ret,
+            &[klass, key],
+        )
+    }
+
     /// A builtin scalar's own `hashCode()`, by the rule Kotlin fixes for the receiver's type.
     fn primitive_hash_code(&mut self, operand: u32) -> Result<Option<Value>, Unsupported> {
         let Some(ty) = self.checked_type(operand) else {
@@ -204,6 +233,17 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 ret,
             ));
         }
+        if let Some(accessor) = realization
+            .declared_signature()
+            .and_then(StackAccessor::from_declaration)
+        {
+            return Some(self.throwable_stack_access(
+                dispatch_receiver,
+                args,
+                extension_receiver_parameter,
+                accessor,
+            ));
+        }
         if let Some(operand) = realization
             .declared_signature()
             .and_then(krusty::backend::DependencyCallableSignature::native_c_integer_conversion)
@@ -237,6 +277,28 @@ impl<'a> BodyLowering<'a, '_, '_> {
         {
             return Some(self.static_c_function(args));
         }
+        if realization
+            .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_associated_object_lookup)
+        {
+            return Some(self.associated_object_lookup(
+                dispatch_receiver,
+                args,
+                extension_receiver_parameter,
+                ret,
+            ));
+        }
+        if realization
+            .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_native_cpointer_raw_value)
+        {
+            let Some(receiver) =
+                exact_extension_operand(dispatch_receiver, args, extension_receiver_parameter)
+            else {
+                return Some(Err("a `getRawValue` with malformed operands".into()));
+            };
+            return Some(self.address_value_read(receiver, ret));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())
@@ -256,9 +318,10 @@ impl<'a> BodyLowering<'a, '_, '_> {
             dispatch_receiver,
             args,
             DeclaredOperands {
-                operation: super::super::dependency_intrinsics::declaration_operation(
+                operation: super::super::dependency_intrinsics::called_operation(
                     intrinsic,
                     realization.semantic_role,
+                    self.file.ir.reference,
                 ),
                 receiver: match realization.declaration_owner {
                     Some(krusty::types::SemanticCallableOwner::Classifier(owner)) => {
@@ -285,14 +348,22 @@ impl<'a> BodyLowering<'a, '_, '_> {
             .declared_signature()
             .and_then(SuppressionAccessor::from_declaration)
             == Some(SuppressionAccessor::Getter)
+            || getter
+                .declared_signature()
+                .and_then(StackAccessor::from_declaration)
+                .is_some()
         {
             return Some(getter);
         }
         let intrinsic = getter
             .compiler_intrinsic
             .or(getter.member_realization.compiler_intrinsic());
-        super::super::dependency_intrinsics::declaration_operation(intrinsic, getter.semantic_role)
-            .map(|_| getter)
+        super::super::dependency_intrinsics::called_operation(
+            intrinsic,
+            getter.semantic_role,
+            self.file.ir.reference,
+        )
+        .map(|_| getter)
     }
 
     pub(super) fn throwable_suppression_setter(
@@ -306,6 +377,44 @@ impl<'a> BodyLowering<'a, '_, '_> {
             .and_then(SuppressionAccessor::from_declaration)
             == Some(SuppressionAccessor::Setter))
         .then_some(setter)
+    }
+
+    /// The stack a `Throwable` carries: the addresses its construction captured, and the frames
+    /// they decode to, which the runtime builds on first read as Kotlin/Native's `by lazy` does.
+    fn throwable_stack_access(
+        &mut self,
+        receiver: Option<u32>,
+        args: &[u32],
+        extension: Option<u32>,
+        accessor: StackAccessor,
+    ) -> Result<Option<Value>, Unsupported> {
+        let (Some(receiver), None, []) = (receiver, extension, args) else {
+            return Err("a Throwable stack accessor with malformed operands".into());
+        };
+        let object = self.reference(receiver)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.null_check(object)?;
+        match accessor {
+            StackAccessor::Addresses => {
+                let pointer =
+                    self.carrier(krusty::backend::throwable_storage::stack_addresses_type());
+                let pointer = pointer.clif().expect("a native array is a reference");
+                Ok(Some(self.builder.ins().load(
+                    pointer,
+                    trusted(),
+                    object,
+                    crate::classes::THROWABLE_STACK_TRACE_OFFSET as i32,
+                )))
+            }
+            StackAccessor::Frames => self.runtime_call_unchecked(
+                "kt_throwable_stack_frames",
+                &[any()],
+                krusty::backend::throwable_storage::stack_frames_type(),
+                &[object],
+            ),
+        }
     }
 
     fn throwable_suppression_access(
@@ -378,6 +487,19 @@ impl<'a> BodyLowering<'a, '_, '_> {
                         ));
                     }
                     self.list_storage_construction(plan, args)
+                }
+                DependencyOperation::IterableToList => {
+                    let iterable = match (receiver, args, extension_receiver_parameter) {
+                        (Some(iterable), [], None) => iterable,
+                        (None, [iterable], Some(0)) => *iterable,
+                        _ => return Some(Err("a malformed `Iterable.toList`".into())),
+                    };
+                    if !ret.is_reference() {
+                        return Some(Err(
+                            "an `Iterable.toList` with a non-reference result".into()
+                        ));
+                    }
+                    self.iterable_to_list(iterable)
                 }
                 DependencyOperation::StringPlus => {
                     let Some((left, right)) =
@@ -608,6 +730,23 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     self.runtime_call(symbol, &params, ret, &arguments)
                 })());
             }
+            Some(krusty::backend::BackendCompilerIntrinsic::SteadyTime(unit)) => {
+                let (None, []) = (receiver, args) else {
+                    return Some(Err("a clock read with operands".into()));
+                };
+                let symbol = match unit {
+                    krusty::libraries::SteadyTimeUnit::Millis => "kt_steady_time_millis",
+                    krusty::libraries::SteadyTimeUnit::Micros => "kt_steady_time_micros",
+                    krusty::libraries::SteadyTimeUnit::Nanos => "kt_steady_time_nanos",
+                };
+                return Some(self.runtime_call(symbol, &[], ret, &[]));
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::WallClockNanos) => {
+                let (None, []) = (receiver, args) else {
+                    return Some(Err("a clock read with operands".into()));
+                };
+                return Some(self.runtime_call("kt_wall_clock_nanos", &[], ret, &[]));
+            }
             Some(krusty::backend::BackendCompilerIntrinsic::StringRangeEquals) => {
                 let operands = match (receiver, args, extension_receiver_parameter) {
                     (Some(this), [this_offset, other, other_offset, length], None) => {
@@ -635,6 +774,27 @@ impl<'a> BodyLowering<'a, '_, '_> {
                         return Ok(None);
                     }
                     self.runtime_call("kt_string_range_equals", &params, ret, &arguments)
+                })());
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::StringReplaceChar) => {
+                let operands = match (receiver, args, extension_receiver_parameter) {
+                    (Some(this), [old_char, new_char], None) => [this, *old_char, *new_char],
+                    (None, &[this, old_char, new_char], Some(0)) => [this, old_char, new_char],
+                    _ => {
+                        return Some(Err("a String replacement with malformed operands".into()));
+                    }
+                };
+                let string = Ty::obj("kotlin/String");
+                if ret != string {
+                    return Some(Err("a String replacement with a non-String result".into()));
+                }
+                let params = [string, Ty::Char, Ty::Char];
+                return Some((|| {
+                    let arguments = self.arguments(&operands, &params)?;
+                    if self.terminated {
+                        return Ok(None);
+                    }
+                    self.runtime_call("kt_string_replace_char", &params, ret, &arguments)
                 })());
             }
             Some(krusty::backend::BackendCompilerIntrinsic::StringIndexOf { sought, last }) => {
@@ -674,7 +834,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                         "an unchecked array read of an array of another type".into()
                     ));
                 }
-                return Some(self.array_get(*source, *index, ret, IndexCheck::Unchecked));
+                return Some(self.array_get(*source, *index, ret, IrIndexCheck::Proven));
             }
             Some(krusty::backend::BackendCompilerIntrinsic::UncheckedArraySet { array }) => {
                 let (None, [target, index, value]) = (receiver, args) else {
@@ -687,7 +847,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                         "an unchecked array store into an array of another type".into(),
                     ));
                 }
-                return Some(self.array_set(*target, *index, *value, IndexCheck::Unchecked));
+                return Some(self.array_set(*target, *index, *value, IrIndexCheck::Proven));
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArrayCopy { array }) => {
                 let (None, [source, from, destination, to, count]) = (receiver, args) else {
@@ -829,7 +989,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 Some(IrIntrinsic::array_get())
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArraySet) => {
-                Some(IrIntrinsic::ArraySet)
+                Some(IrIntrinsic::array_set())
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArraySize) => {
                 Some(IrIntrinsic::ArraySize)

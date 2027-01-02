@@ -202,6 +202,16 @@ impl Checker<'_> {
         if expected.mentions_pending() || actual.mentions_pending() {
             return None;
         }
+        // No value is typed by a bare projection: an expected type that is one stands for the
+        // capture of the projected argument it was solved from.
+        let expected = match expected.kind() {
+            TyKind::InProjection(_) | TyKind::OutProjection(_) => Ty::captured(
+                crate::types::CaptureId(u32::MAX),
+                expected,
+                Ty::nullable(Ty::obj("kotlin/Any")),
+            ),
+            _ => expected,
+        };
         // The written value comes first in the message, so its captures are numbered first.
         let context = [actual, expected];
         let actual_name = match actual.kind() {
@@ -359,7 +369,11 @@ impl Checker<'_> {
             ..
         } = mapped_candidate;
         if let Some(missing) = missing_context {
-            self.report_missing_context_parameter(call, *missing, &candidate.call_sig.param_names);
+            self.report_missing_context_parameter(
+                call,
+                missing.clone(),
+                &candidate.call_sig.param_names,
+            );
         }
         if self.report_dnn_null_inference(
             call,
@@ -1058,9 +1072,12 @@ impl Checker<'_> {
         {
             return;
         }
+        let span = self.member_name_span(call, name);
+        if self.defer_postponed_member_error(receiver_ty, Some(call), span, name) {
+            return;
+        }
         let message = self.unresolved_member_diagnostic(scope, Some(receiver), name, receiver_ty);
-        self.diags
-            .report_error(self.member_name_span(call, name), message);
+        self.diags.report_error(span, message);
     }
 
     /// The one candidate more specific than every other rejected one, a non-generic declaration

@@ -49,7 +49,7 @@ impl Checker<'_> {
     /// (`check(this is B); field = x`).
     fn receiver_view_with_proof(&self, declared: Ty, narrowed: Ty) -> Ty {
         match self.declared_constituent_beside_proof(declared, narrowed) {
-            Some(kept) => Ty::intersection(&[narrowed, kept]),
+            Some(kept) => self.intersection_of(&[narrowed, kept]),
             None => narrowed,
         }
     }
@@ -93,6 +93,47 @@ impl Checker<'_> {
                 .bound_receiver_view(scope, receiver, rt, name)
                 .unwrap_or(rt),
         }
+    }
+
+    /// The receiver of a subscript `receiver[…]` read at `read`: the intersection the flow proved
+    /// for it, whose every constituent contributes its `get` members and whose extensions apply
+    /// to any of them. Instantiations of one classifier are not a class intersection: the latest
+    /// proof, which is the read type, selects whenever its own `get` takes the indices, and the
+    /// intersection only when it does not.
+    pub(super) fn indexed_receiver(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        read: Ty,
+        indices: &[crate::symbol_resolver::CallArgKind],
+    ) -> Ty {
+        let Some(view) = self.receiver_intersection_view(scope, receiver) else {
+            return read;
+        };
+        if same_classifier_intersection(view) && self.own_get_takes(read, indices) {
+            return read;
+        }
+        view
+    }
+
+    /// Whether a member `get` of `receiver` is applicable to `indices`.
+    fn own_get_takes(&self, receiver: Ty, indices: &[crate::symbol_resolver::CallArgKind]) -> bool {
+        let (mut members, properties) =
+            self.stable_receiver_callables(receiver, "get").into_parts();
+        members.overloads.retain(|candidate| {
+            candidate.kind == crate::libraries::FnKind::Member && candidate.context_count == 0
+        });
+        !matches!(
+            self.resolver()
+                .select_receiver_indexed_get_function_with_params(
+                    receiver,
+                    indices,
+                    &[],
+                    &crate::libraries::Callables::from_parts(members, properties),
+                    None,
+                ),
+            crate::symbol_resolver::CandidateSelection::None
+        )
     }
 
     /// The view a property access `receiver.name` selects through: a flow intersection's
@@ -249,6 +290,7 @@ impl Checker<'_> {
         }
         // `this@label` names its receiver explicitly, so `@DslMarker` scope control never applies.
         receiver.dsl_shadowed = false;
+        self.note_labelled_lambda_receiver(scope, read, receiver);
         self.mark_implicit_receiver_selection(read, receiver);
         narrowed
     }
@@ -523,7 +565,7 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let path = self.flow_read_path(argument)?;
         let constituents = self.lookup_intersection_narrowing(scope, &path);
-        (constituents.len() > 1).then(|| Ty::intersection(&constituents))
+        (constituents.len() > 1).then(|| self.intersection_of(&constituents))
     }
 }
 
@@ -1010,4 +1052,16 @@ impl Checker<'_> {
             ty: runtime_tt,
         })
     }
+}
+
+/// Whether every constituent of the intersection `view` is an instantiation of one classifier.
+fn same_classifier_intersection(view: Ty) -> bool {
+    let TyKind::Intersection(bounds) = view.kind() else {
+        return false;
+    };
+    let mut owners = bounds.iter().map(|bound| bound.non_null().obj_internal());
+    owners
+        .next()
+        .flatten()
+        .is_some_and(|first| owners.all(|owner| owner == Some(first)))
 }

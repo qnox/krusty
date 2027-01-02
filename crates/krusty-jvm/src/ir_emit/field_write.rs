@@ -1,12 +1,15 @@
 //! JVM realization of checked instance-field writes.
 
+use super::property_access::{accessor_receiver_ty, accessor_takes_receiver, AccessorInvoke};
 use super::{
-    emit_num_conv, field_in_static_storage, instance_field_jvm_name, jvm_value_ty, slot_words,
-    type_descriptor, Emitter,
+    box_prim_free, descriptor_ret_words, emit_num_conv, field_in_static_storage,
+    instance_field_jvm_name, jvm_value_ty, load, property_access, semantic_scalar_adapter,
+    slot_words, type_descriptor, unbox_prim_from, Emitter, PropertyOperation,
 };
 use crate::constructor_debug::property_store_line;
-use krusty::ir::{ClassId, IrBinOp, IrExpr};
+use krusty::ir::{ClassId, ExprId, IrBinOp, IrExpr};
 use krusty::jvm::classfile::CodeBuilder;
+use krusty::jvm::inline::PropertyAccess;
 use krusty::types::Ty;
 
 struct StoredConstructorProperty {
@@ -67,6 +70,183 @@ impl Emitter<'_> {
         })
     }
 
+    /// kotlinc's `visitFieldAccess` marks a field store's line before its receiver and value.
+    fn mark_field_store_start(&mut self, statement: u32, code: &mut CodeBuilder) {
+        self.mark_expression_start(statement, code);
+    }
+
+    /// Emit a resolved property write after accessor lookup and override planning.
+    pub(super) fn emit_realized_property_write(
+        &mut self,
+        operation: &PropertyOperation<'_>,
+        access: PropertyAccess,
+        value: ExprId,
+        code: &mut CodeBuilder,
+    ) {
+        let access_owner = match &access {
+            PropertyAccess::Field { owner, .. }
+            | PropertyAccess::Accessor { owner, .. }
+            | PropertyAccess::AccessBridge { owner, .. } => *owner,
+        };
+        let takes_receiver = accessor_takes_receiver(&access);
+        let writes_static_field = matches!(
+            &access,
+            PropertyAccess::Field {
+                is_static: true,
+                ..
+            }
+        );
+        let target = property_access::property_store_slot(&access, *operation.ty);
+        let value = self.stored_operand(value, target);
+        let plan =
+            self.plan_property_write_operands(operation.receiver, takes_receiver, value, code);
+        let spilled = plan.spilled;
+        if writes_static_field {
+            self.mark_field_store_start(operation.expression, code);
+        }
+        if let Some(temps) = &spilled {
+            let (slot, receiver_ty, _) = temps[0];
+            load(receiver_ty, slot, code);
+            self.narrow_on_stack(
+                receiver_ty,
+                accessor_receiver_ty(&access, access_owner),
+                code,
+            );
+        } else if let Some(receiver) = operation.receiver {
+            if writes_static_field {
+                let rule = self.static_field_receiver_rule(operation, true);
+                self.emit_static_field_receiver(receiver, access_owner, rule, code);
+            } else {
+                let receiver_ty = accessor_receiver_ty(&access, access_owner);
+                self.emit_property_receiver(
+                    receiver,
+                    property_access::PropertyOwners {
+                        lookup: operation.owner,
+                        access: access_owner,
+                    },
+                    takes_receiver,
+                    &receiver_ty,
+                    property_access::PropertyReceiverUse::Write,
+                    code,
+                );
+            }
+        } else if takes_receiver {
+            self.run.set_emit_error(format!(
+                "receiver-less property realization requires an instance receiver: {}",
+                access_owner.render()
+            ));
+            return;
+        }
+        if let Some(temps) = &spilled {
+            if let Some(scalar) = plan.erased_scalar {
+                self.load_unboxed_invoke_result(*operation.ty, temps[1], scalar, code);
+            } else {
+                let (slot, value_ty, _) = temps[1];
+                load(value_ty, slot, code);
+            }
+            self.release_operand_spills(temps);
+        } else {
+            if plan.receiver_below {
+                self.operand_base = vec![accessor_receiver_ty(&access, access_owner)];
+            }
+            self.emit_value(value, code);
+            self.operand_base.clear();
+        }
+        let source = self.value_ty(value);
+        if source.is_jvm_scalar() && !target.is_jvm_scalar() && target.is_reference() {
+            // The property operation retains the substituted Kotlin type even when the selected
+            // field/accessor descriptor is erased. Use it to choose the wrapper before the carrier
+            // loses unsigned identity (`UInt` must enter an `Object` slot as `kotlin/UInt`).
+            box_prim_free(
+                self.cw,
+                code,
+                semantic_scalar_adapter(*operation.ty, source),
+            );
+        } else if !source.is_jvm_scalar() && target.is_jvm_scalar() {
+            unbox_prim_from(
+                self.cw,
+                code,
+                source,
+                semantic_scalar_adapter(*operation.ty, target),
+            );
+        } else {
+            self.coerce_reference_on_stack(source, target, code);
+        }
+        match access {
+            PropertyAccess::Field {
+                owner,
+                name,
+                descriptor,
+                is_static,
+            } => self.emit_realized_field_store(
+                operation.expression,
+                owner,
+                &name,
+                &descriptor,
+                is_static,
+                code,
+            ),
+            PropertyAccess::Accessor {
+                owner,
+                name,
+                descriptor,
+                is_static,
+                is_interface,
+                static_receiver: _,
+                is_private,
+            } => {
+                let owner = owner.render();
+                let words = krusty::jvm::names::parse_method_descriptor(&descriptor)
+                    .map(|(params, _)| {
+                        params
+                            .iter()
+                            .map(|parameter| {
+                                krusty::jvm::physical_type::field_slot(parameter).words()
+                            })
+                            .sum()
+                    })
+                    .unwrap_or_else(|| slot_words(target) as i32);
+                // A property assignment is `Unit`. A Java bean setter may return the receiver or
+                // any other value; that result is discarded, the same way a statement-position
+                // call drops its value. Kotlin setters are `void`, so they leave nothing to pop.
+                let ret_words = descriptor_ret_words(&descriptor);
+                let m = if is_interface {
+                    self.cw.interface_methodref(&owner, &name, &descriptor)
+                } else {
+                    self.cw.methodref(&owner, &name, &descriptor)
+                };
+                // The write through an ACCESSOR is a dispatch, so the assignment's own line returns
+                // here, after the value expression has marked its.
+                self.mark_dispatch_line(operation.expression, code);
+                AccessorInvoke::of(is_static, is_private, is_interface)
+                    .emit(code, m, words, ret_words);
+                if ret_words == 2 {
+                    code.pop2();
+                } else if ret_words == 1 {
+                    code.pop();
+                }
+            }
+            PropertyAccess::AccessBridge {
+                owner,
+                name,
+                descriptor,
+                ..
+            } => {
+                // The bridge's arguments are already on the stack.
+                let (parameters, _) = krusty::jvm::names::parse_method_descriptor(&descriptor)
+                    .expect("a planned property access bridge has a valid JVM descriptor");
+                let words = parameters
+                    .iter()
+                    .map(|parameter| krusty::jvm::physical_type::field_slot(parameter).words())
+                    .sum();
+                let owner = owner.render();
+                let m = self.cw.methodref(&owner, &name, &descriptor);
+                self.mark_dispatch_line(operation.expression, code);
+                code.invokestatic(m, words, 0);
+            }
+        }
+    }
+
     pub(super) fn emit_set_field(
         &mut self,
         statement: u32,
@@ -76,8 +256,7 @@ impl Emitter<'_> {
         value: u32,
         code: &mut CodeBuilder,
     ) {
-        // kotlinc's `visitFieldAccess` marks a field store's line before its receiver.
-        self.mark_expression_start(statement, code);
+        self.mark_field_store_start(statement, code);
         if self.diverges(receiver) {
             self.emit_value(receiver, code);
             return;
@@ -97,21 +276,15 @@ impl Emitter<'_> {
         let name = instance_field_jvm_name(self.ir, self.run, class_decl, index as usize);
         let field_ty = jvm_value_ty(&field.ty);
         let owner = class_decl.fq_name();
-        if field_in_static_storage(self.ir, class_decl, index as usize) {
-            let store = (statement, receiver, value);
-            self.emit_static_storage_field(store, class, &owner, &name, field_ty, code);
-            return;
-        }
+        let value = self.stored_operand(value, field_ty);
         let reader = (!self.export_private_calls)
             .then_some(self.static_owner)
             .flatten();
-        let cross_class_method = {
+        let cross_class_accessor = {
             let planned = self.run.static_accessor_plan.borrow();
-            super::static_accessors::cross_class_backing_field_method(
-                self.cw,
+            super::static_accessors::cross_class_backing_field_accessor_shape(
                 self.ir,
                 self.run,
-                &self.facade,
                 &planned,
                 reader,
                 super::static_accessors::BackingFieldAccess {
@@ -121,7 +294,19 @@ impl Emitter<'_> {
                 },
             )
         };
-        if cross_class_method.is_none()
+        if field_in_static_storage(self.ir, class_decl, index as usize) {
+            let store = (statement, receiver, value);
+            let target = StaticFieldTarget {
+                class,
+                owner,
+                name,
+                field_ty,
+                accessor: cross_class_accessor,
+            };
+            self.emit_static_storage_field(store, target, code);
+            return;
+        }
+        if cross_class_accessor.is_none()
             && self.emit_int_self_sub(receiver, class, index, value, code)
         {
             return;
@@ -162,7 +347,16 @@ impl Emitter<'_> {
         }
         // ... and again before the `putfield`, after a value that marked lines of its own.
         self.mark_expression_start(statement, code);
-        if let Some(method) = cross_class_method {
+        if let Some((accessor_owner, shape)) = cross_class_accessor {
+            // Named where it is invoked, as kotlinc names it after the value's own constants.
+            let method = super::static_accessors::static_methodref(
+                self.cw,
+                self.ir,
+                &self.facade,
+                accessor_owner,
+                &shape.name,
+                &shape.descriptor,
+            );
             code.invokestatic(method, (1 + slot_words(field_ty)) as i32, 0);
         } else {
             let field_ref = self.cw.fieldref(&owner, &name, &type_descriptor(field_ty));
@@ -173,10 +367,13 @@ impl Emitter<'_> {
     fn emit_static_storage_field(
         &mut self,
         (statement, receiver, value): (u32, u32, u32),
-        class: ClassId,
-        owner: &str,
-        name: &str,
-        field_ty: Ty,
+        StaticFieldTarget {
+            class,
+            owner,
+            name,
+            field_ty,
+            accessor,
+        }: StaticFieldTarget,
         code: &mut CodeBuilder,
     ) {
         // A static-storage object field has no instance operand. Evaluate a non-trivial receiver only
@@ -202,7 +399,19 @@ impl Emitter<'_> {
             return;
         }
         self.coerce_reference_on_stack(self.value_ty(value), field_ty, code);
-        let field_ref = self.cw.fieldref(owner, name, &type_descriptor(field_ty));
+        if let Some((accessor_owner, shape)) = accessor {
+            let method = super::static_accessors::static_methodref(
+                self.cw,
+                self.ir,
+                &self.facade,
+                accessor_owner,
+                &shape.name,
+                &shape.descriptor,
+            );
+            code.invokestatic(method, slot_words(field_ty) as i32, 0);
+            return;
+        }
+        let field_ref = self.cw.fieldref(&owner, &name, &type_descriptor(field_ty));
         if self.ir.property_initializer_stores.contains(&statement) {
             super::debug_lines::restore_initializer_store_line(
                 self.ir.statement_line(statement),
@@ -266,6 +475,18 @@ impl Emitter<'_> {
         code.putfield(field_ref, 1);
         true
     }
+}
+
+/// A field in static storage and the bridge another class writes it through.
+struct StaticFieldTarget {
+    class: ClassId,
+    owner: String,
+    name: String,
+    field_ty: Ty,
+    accessor: Option<(
+        crate::private_static_access::StaticOwner,
+        super::static_accessors::FieldAccessorShape,
+    )>,
 }
 
 /// Source lowering binds an effectful field-write receiver to a temporary before the write, so a

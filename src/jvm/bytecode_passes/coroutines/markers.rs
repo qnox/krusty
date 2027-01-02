@@ -33,9 +33,9 @@ pub(crate) fn mark(marker: SuspendMarker) -> Vec<Node> {
         Node::Insn(int_constant_insn(marker as i32)),
         Node::Insn(Insn::Method {
             op: INVOKESTATIC,
-            owner: INLINE_MARKER_CLASS.to_string(),
-            name: "mark".to_string(),
-            desc: "(I)V".to_string(),
+            owner: INLINE_MARKER_CLASS.to_string().into(),
+            name: "mark".to_string().into(),
+            desc: "(I)V".to_string().into(),
             interface: false,
         }),
     ]
@@ -45,14 +45,15 @@ pub(crate) fn mark(marker: SuspendMarker) -> Vec<Node> {
 pub(crate) fn inline_call_marker(before: bool) -> Node {
     Node::Insn(Insn::Method {
         op: INVOKESTATIC,
-        owner: INLINE_MARKER_CLASS.to_string(),
+        owner: INLINE_MARKER_CLASS.to_string().into(),
         name: if before {
             "beforeInlineCall"
         } else {
             "afterInlineCall"
         }
-        .to_string(),
-        desc: "()V".to_string(),
+        .to_string()
+        .into(),
+        desc: "()V".to_string().into(),
         interface: false,
     })
 }
@@ -165,7 +166,6 @@ pub fn is_inline_marker(node: &Node, name: Option<&str>) -> bool {
             let expected = match called.as_str() {
                 "mark" => "(I)V",
                 "beforeInlineCall"
-                | "beforeInlineCallWithReservedLocals"
                 | "afterInlineCall"
                 | "saveStackBeforeTry"
                 | "restoreStackInTryCatch" => "()V",
@@ -174,11 +174,7 @@ pub fn is_inline_marker(node: &Node, name: Option<&str>) -> bool {
             desc == expected
                 && match name {
                     Some(name) => called == name,
-                    None => {
-                        called == "beforeInlineCall"
-                            || called == "beforeInlineCallWithReservedLocals"
-                            || called == "afterInlineCall"
-                    }
+                    None => called == "beforeInlineCall" || called == "afterInlineCall",
                 }
         }
         _ => false,
@@ -187,12 +183,6 @@ pub fn is_inline_marker(node: &Node, name: Option<&str>) -> bool {
 
 pub fn is_before_inline_marker(node: &Node) -> bool {
     is_inline_marker(node, Some("beforeInlineCall"))
-        || is_inline_marker(node, Some("beforeInlineCallWithReservedLocals"))
-}
-
-/// An opening marker whose stack spill words were reserved before the next inline-frame local.
-pub(crate) fn has_reserved_inline_locals(node: &Node) -> bool {
-    is_inline_marker(node, Some("beforeInlineCallWithReservedLocals"))
 }
 
 pub fn is_after_inline_marker(node: &Node) -> bool {
@@ -388,7 +378,7 @@ mod tests {
                 op,
                 owner: owner.clone(),
                 name: name.clone(),
-                desc: desc.to_string(),
+                desc: desc.to_string().into(),
                 interface,
             })
         };

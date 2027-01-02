@@ -62,7 +62,7 @@ impl CoreRegistry {
         let key = CoreCallableKey {
             owner: callable.owner,
             name: callable.physical_name().to_string(),
-            physical_params: callable.physical_params.clone(),
+            physical_params: callable.physical_params.to_vec(),
             physical_ret: callable.physical_ret,
             kind,
             declaration_owner,
@@ -99,6 +99,7 @@ impl CoreRegistry {
             synthetic_parameters: Default::default(),
             klib_compiled_function_parameters: None,
             target_scheme: None,
+            companion_extension: false,
         });
         self.callable_ids.insert(key, identity);
         identity

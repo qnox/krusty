@@ -6,7 +6,7 @@ use super::super::{FunctionInvoke, ANY_SLOTS};
 use super::*;
 
 /// Ty-free producer evidence. Unknown consumer declarations retain their physical inherited slots.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishedClassSlots {
     pub count: u32,
     pub declarations: HashMap<Vec<u8>, u32>,

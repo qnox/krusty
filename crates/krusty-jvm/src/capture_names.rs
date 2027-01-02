@@ -85,19 +85,38 @@ fn class_captures_with_prefix(
     class: &IrClass,
     prefix_local_capture: bool,
 ) -> Vec<Option<CaptureNames>> {
-    let mut names = class
-        .ctor_args
+    // Receivers are spelled in the constructor's physical order, so that several enclosing
+    // instances number `this$0`, `this$1` among themselves.
+    let physical =
+        super::ir_emit::capture_order::physical(ir, class, (0..class.ctor_args.len()).collect());
+    let receivers = physical
         .iter()
-        .map(|argument| {
-            let capture = argument.capture.as_ref()?;
-            let (names, uses_receiver_lvt) =
-                class_capture(ir, class, capture, prefix_local_capture);
-            let field = names.field.clone();
-            let numbers_field = argument.field_index.is_some() || capture.receiver.is_some();
-            Some((names, numbers_field, field, uses_receiver_lvt))
-        })
+        .filter_map(|&identity| class.ctor_args[identity].capture.as_ref()?.receiver.clone())
         .collect::<Vec<_>>();
-    let physical = super::ir_emit::capture_order::physical(ir, class, (0..names.len()).collect());
+    let mut receiver_ordinals = 0..;
+    let mut names = class.ctor_args.iter().map(|_| None).collect::<Vec<_>>();
+    for &identity in &physical {
+        let argument = &class.ctor_args[identity];
+        let Some(capture) = argument.capture.as_ref() else {
+            continue;
+        };
+        let ordinal = capture
+            .receiver
+            .is_some()
+            .then(|| receiver_ordinals.next())
+            .flatten();
+        let (spelled, uses_receiver_lvt) = class_capture(
+            ir,
+            class,
+            capture,
+            &receivers,
+            ordinal,
+            prefix_local_capture,
+        );
+        let field = spelled.field.clone();
+        let numbers_field = argument.field_index.is_some() || capture.receiver.is_some();
+        names[identity] = Some((spelled, numbers_field, field, uses_receiver_lvt));
+    }
     let mut parameter_taken = HashSet::default();
     let mut field_taken = HashSet::default();
     for identity in physical {
@@ -138,9 +157,11 @@ fn class_capture(
     ir: &IrFile,
     class: &IrClass,
     capture: &IrConstructorCapture,
+    receivers: &[IrCapturedReceiver],
+    ordinal: Option<usize>,
     prefix_local_capture: bool,
 ) -> (CaptureNames, bool) {
-    let Some(receiver) = &capture.receiver else {
+    let Some(ordinal) = ordinal else {
         return (CaptureNames::value(&capture.source_name, false), false);
     };
     let container = class
@@ -148,10 +169,13 @@ fn class_capture(
         .and_then(|enclosure| super::lifted_names::enclosure_root(ir, enclosure));
     receiver_capture_entry(
         ir,
-        std::slice::from_ref(receiver),
-        0,
-        container,
-        prefix_local_capture,
+        receivers,
+        ordinal,
+        ReceiverSite {
+            container,
+            written_in: None,
+            prefix_local_capture,
+        },
     )
 }
 
@@ -224,8 +248,11 @@ fn lifted_receiver_with_prefix(
         ir,
         receivers,
         ordinal,
-        container,
-        prefix_local_capture,
+        ReceiverSite {
+            container,
+            written_in: Some(function),
+            prefix_local_capture,
+        },
     ))
 }
 
@@ -251,7 +278,16 @@ pub(super) fn lambda_class_capture(
                 .lifting_root
                 .as_ref()
                 .and_then(|root| super::lifted_names::root_container_at(ir, root));
-            receiver_capture(ir, &lambda.captured_receivers, ordinal as usize, container)
+            receiver_capture(
+                ir,
+                &lambda.captured_receivers,
+                ordinal as usize,
+                ReceiverSite {
+                    container,
+                    written_in: Some(lambda.invoke),
+                    prefix_local_capture: true,
+                },
+            )
         }
     })
 }
@@ -285,7 +321,11 @@ pub(super) fn suspend_lambda_capture(
                 ir,
                 &parameters.captured_receivers,
                 ordinal as usize,
-                container,
+                ReceiverSite {
+                    container,
+                    written_in: None,
+                    prefix_local_capture: true,
+                },
             )
         }
         role => panic!("a suspend lambda's constructor captures no {role:?}"),
@@ -317,20 +357,18 @@ fn receiver_capture(
     ir: &IrFile,
     receivers: &[IrCapturedReceiver],
     ordinal: usize,
-    container: Option<FunId>,
+    site: ReceiverSite,
 ) -> CaptureNames {
-    receiver_capture_entry(ir, receivers, ordinal, container, true).0
+    receiver_capture_entry(ir, receivers, ordinal, site).0
 }
 
 fn receiver_capture_entry(
     ir: &IrFile,
     receivers: &[IrCapturedReceiver],
     ordinal: usize,
-    container: Option<FunId>,
-    prefix_local_capture: bool,
+    site: ReceiverSite,
 ) -> (CaptureNames, bool) {
-    let (field, receiver) =
-        realized_receiver(ir, receivers, ordinal, container, prefix_local_capture);
+    let (field, receiver) = realized_receiver(ir, receivers, ordinal, site);
     (
         CaptureNames {
             parameter: if receiver {
@@ -368,9 +406,13 @@ fn realized_receiver(
     ir: &IrFile,
     receivers: &[IrCapturedReceiver],
     ordinal: usize,
-    container: Option<FunId>,
-    prefix_local_capture: bool,
+    site: ReceiverSite,
 ) -> (String, bool) {
+    let ReceiverSite {
+        container,
+        written_in,
+        prefix_local_capture,
+    } = site;
     let receiver = &receivers[ordinal];
     if let Some(value) = realized_instance(ir, receiver, container) {
         let name = match value {
@@ -391,7 +433,20 @@ fn realized_receiver(
         .filter(|receiver| matches!(receiver, IrCapturedReceiver::Enclosing { .. }))
         .filter(|receiver| realized_instance(ir, receiver, container).is_none())
         .count();
-    let name = receiver_name(receiver, dispatch);
+    // A suspend lambda passed to an inline parameter is no suspend lambda class where it is
+    // written, so its receiver is captured as any lambda's receiver is.
+    let inlined_suspend_lambda = match (receiver, written_in) {
+        (IrCapturedReceiver::SuspendLambda(Some(label)), Some(function))
+            if receiver_lambda_is_inlined(ir, function, label) =>
+        {
+            Some(IrCapturedReceiver::Lambda(Some(label.clone())))
+        }
+        _ => None,
+    };
+    let name = receiver_name(
+        inlined_suspend_lambda.as_ref().unwrap_or(receiver),
+        dispatch,
+    );
     match receiver {
         IrCapturedReceiver::Callable {
             owner: CapturedCallableOwner::Declaration,
@@ -403,6 +458,37 @@ fn realized_receiver(
         }
         _ => (name, uses_receiver_constructor_parameter(receiver)),
     }
+}
+
+/// Where a captured receiver is stored: the function its class is lifted out of, and the callable
+/// whose body writes the class, when that is known.
+#[derive(Clone, Copy)]
+struct ReceiverSite {
+    container: Option<FunId>,
+    written_in: Option<FunId>,
+    /// Whether `LocalDeclarationsLowering` `$`-prefixes a captured local of a value-class static.
+    prefix_local_capture: bool,
+}
+
+/// Whether the suspend lambda labelled `label`, the nearest one enclosing `function`, is passed to
+/// an inline parameter.
+fn receiver_lambda_is_inlined(ir: &IrFile, function: FunId, label: &str) -> bool {
+    let mut current = function;
+    while let Some(
+        krusty::ir::IrEnclosure::Lambda(enclosing) | krusty::ir::IrEnclosure::Function(enclosing),
+    ) = ir.lambda_written_in(current)
+    {
+        let labelled = ir
+            .lambda_origins
+            .get(&enclosing)
+            .is_some_and(|origin| origin.label.as_deref() == Some(label));
+        if labelled {
+            return crate::inline_parameters::inlined_lambda_implementations(ir)
+                .contains(&enclosing);
+        }
+        current = enclosing;
+    }
+    false
 }
 
 /// The value a value-class static realizes the enclosing instance `receiver` as, when a callable

@@ -62,6 +62,32 @@ pub(super) struct ContinuationOwner<'a> {
     pub(super) params: &'a [Ty],
 }
 
+/// The self type of a realized lambda class over a generic functional interface: the class
+/// applied to the interface's own type parameters it declares, as its `this$0` field and
+/// constructor sign it. The class records only its bare identity as a declaration.
+fn lambda_class_self_type(ir: &IrFile, owner: TypeName) -> Option<Ty> {
+    let class = ir.class_id_by_name(owner)?;
+    let target = ir.classes[class as usize].lambda.as_ref()?.sam.as_ref()?;
+    (!target.type_parameters.is_empty()).then(|| {
+        Ty::obj_args_name(
+            owner,
+            &target
+                .type_parameters
+                .iter()
+                .map(|parameter| {
+                    Ty::ty_param(
+                        &parameter.name,
+                        parameter
+                            .bounds
+                            .first()
+                            .map_or(Ty::nullable(Ty::obj("kotlin/Any")), |(bound, _)| *bound),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+    })
+}
+
 pub(super) fn build_continuation_class(
     ir: &mut IrFile,
     internal: &str,
@@ -88,7 +114,10 @@ pub(super) fn build_continuation_class(
                 );
                 return None;
             };
-            Some((owner, self_type))
+            Some((
+                owner,
+                lambda_class_self_type(ir, owner).unwrap_or(self_type),
+            ))
         }
         None => None,
     };
@@ -355,6 +384,7 @@ pub(super) fn build_continuation_class(
         is_fun_interface: false,
         is_annotation: false,
         annotation_impl_of: None,
+        annotation_impl_is_member: false,
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,
@@ -429,13 +459,14 @@ pub(super) fn adopt_cps_signature(ir: &mut IrFile, fid: u32) -> u32 {
     // Preserve the synthesized continuation's ROLE in the physical parameter contract. The JVM
     // debug boundary formats it `$completion`; Kotlin metadata describes the declared function
     // and therefore reads only the leading declaration identities.
-    if let Some(info) = ir.function_facts.get_mut(fid).params.as_mut() {
-        info.identities
-            .push(krusty::ir::IrParameterIdentity::generated(
-                krusty::ir::IrGeneratedParameterRole::Continuation,
-                None,
-            ));
-    }
+    ir.append_parameter_identity(
+        fid,
+        krusty::ir::IrParameterIdentity::generated(
+            krusty::ir::IrGeneratedParameterRole::Continuation,
+            None,
+        ),
+    );
+    let f = &mut ir.functions[fid as usize];
     // kotlinc emits NO `checkNotNullParameter` on a suspend fn: the state-machine RE-ENTRY call
     // (`foo(null, continuation)`) passes null for every value parameter (the real values live in
     // the continuation's spill fields), so an entry null-check would throw on resume.

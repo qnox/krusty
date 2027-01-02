@@ -31,6 +31,64 @@ pub(super) struct ClassifierPlan<'a> {
     pub(super) superclass_interfaces: &'a [TypeName],
     pub(super) functions: &'a [ResolvedFunctionOverride],
     pub(super) properties: &'a [ResolvedPropertyOverride],
+    /// The plans of every classifier planned with this one, not yet published in the index.
+    pub(super) planned: &'a [PlannedOverrides],
+}
+
+/// One classifier's override edges, before the index publishes them.
+pub(super) type PlannedOverrides = (
+    DeclarationId,
+    Vec<ResolvedPropertyOverride>,
+    Vec<ResolvedFunctionOverride>,
+);
+
+impl ClassifierPlan<'_> {
+    /// `classifier` as the planned classifier's supertypes apply it.
+    fn applied(&self, source: &dyn SymbolSource, classifier: TypeName) -> Ty {
+        self.hierarchy
+            .iter()
+            .find(|entry| actualized(source, entry.classifier) == classifier)
+            .map_or_else(|| Ty::obj_name(classifier), |entry| entry.applied.get())
+    }
+
+    /// The results the members `accessor` overrides declare, by the edges the module interface
+    /// `declaring` has for its own declaration.
+    fn overridden_results(
+        &self,
+        index: &ResolvedModuleIndex,
+        declaring: TypeName,
+        accessor: &SurfaceAccessor,
+    ) -> Box<[Ty]> {
+        let Some(declaring) = index.classifier_declaration(declaring) else {
+            return Box::default();
+        };
+        let (properties, functions) = self
+            .planned
+            .iter()
+            .find(|(classifier, _, _)| *classifier == declaring)
+            .map_or_else(
+                || {
+                    (
+                        index.property_overrides(declaring),
+                        index.function_overrides(declaring),
+                    )
+                },
+                |(_, properties, functions)| (properties.as_slice(), functions.as_slice()),
+            );
+        match (&accessor.name, accessor.function, accessor.target) {
+            (InheritedMemberName::Function(_), Some(target), _) => functions
+                .iter()
+                .filter(|edge| edge.implementation == target)
+                .map(|edge| edge.declared_result.get())
+                .collect(),
+            (InheritedMemberName::PropertyGetter(_), _, Some(target)) => properties
+                .iter()
+                .filter(|edge| edge.implementation == target)
+                .map(|edge| edge.declared_type.get())
+                .collect(),
+            _ => Box::default(),
+        }
+    }
 }
 
 /// The interface defaults `plan.classifier` inherits without overriding, in closure order.
@@ -53,12 +111,7 @@ pub(super) fn inherited_defaults(
     if closure.is_empty() {
         return Vec::new();
     }
-    let applied = |classifier: TypeName| {
-        plan.hierarchy
-            .iter()
-            .find(|entry| actualized(source, entry.classifier) == classifier)
-            .map_or_else(|| Ty::obj_name(classifier), |entry| entry.applied.get())
-    };
+    let applied = |classifier: TypeName| plan.applied(source, classifier);
     // The classifier's own declarations occupy their slots first.
     let mut selected = Vec::new();
     if let Some(own) = source.classifier(owner) {
@@ -113,18 +166,53 @@ pub(super) fn inherited_defaults(
             )
         })
         .collect::<Vec<_>>();
-    // kotlinc builds a class's fake overrides from its superclass's member scope first, then from
-    // the interfaces' own members: a default the superclass's scope already carries a slot for
-    // precedes one only an interface contributes.
-    let superclass_slots = plan
-        .superclass_interfaces
-        .iter()
-        .flat_map(|&inherited| {
-            let inherited = actualized(source, inherited);
-            interface_surface(index, source, inherited, applied(inherited))
-        })
-        .map(|member| member.slot)
-        .collect::<Vec<_>>();
+    // Record every override slot's first position in kotlinc's fake-override walk: superclass
+    // member scope first (`supertype_rank = 0`, `first_superinterface = None`), then each declared
+    // direct superinterface's hierarchy in supertype order (`supertype_rank = index + 1`). When a
+    // later supertype overrides a member body, its forwarder still belongs at the first supertype
+    // that carried the slot.
+    struct SlotPosition {
+        supertype_rank: usize,
+        first_superinterface: Option<TypeName>,
+        member_ordinal: usize,
+        slot: Slot,
+    }
+    let mut slot_positions: Vec<SlotPosition> = Vec::new();
+    for &inherited in plan.superclass_interfaces {
+        let inherited = actualized(source, inherited);
+        for member in interface_surface(index, source, inherited, applied(inherited)) {
+            if !slot_positions
+                .iter()
+                .any(|entry| entry.slot.same_slot(source, &member.slot))
+            {
+                let member_ordinal = slot_positions.len();
+                slot_positions.push(SlotPosition {
+                    supertype_rank: 0,
+                    first_superinterface: None,
+                    member_ordinal,
+                    slot: member.slot,
+                });
+            }
+        }
+    }
+    for (direct_index, &direct_interface) in direct.iter().enumerate() {
+        for ancestor in sorted_closure(source, &[direct_interface]) {
+            for member in interface_surface(index, source, ancestor, applied(ancestor)) {
+                if !slot_positions
+                    .iter()
+                    .any(|entry| entry.slot.same_slot(source, &member.slot))
+                {
+                    let member_ordinal = slot_positions.len();
+                    slot_positions.push(SlotPosition {
+                        supertype_rank: direct_index + 1,
+                        first_superinterface: Some(direct_interface),
+                        member_ordinal,
+                        slot: member.slot,
+                    });
+                }
+            }
+        }
+    }
     let mut defaults = Vec::new();
     for interface in closure {
         let receiver = applied(interface);
@@ -174,9 +262,19 @@ pub(super) fn inherited_defaults(
                 selected.push(slot);
                 continue;
             }
-            let in_superclass_scope = superclass_slots
+            let (supertype_rank, first_superinterface, member_ordinal) = slot_positions
                 .iter()
-                .any(|inherited| inherited.same_slot(source, &slot));
+                .find(|entry| entry.slot.same_slot(source, &slot))
+                .map(|entry| {
+                    (
+                        entry.supertype_rank,
+                        entry.first_superinterface,
+                        entry.member_ordinal,
+                    )
+                })
+                .expect(
+                    "a selected interface slot appears in superclass or superinterface closure",
+                );
             let annotation_origins = accessors
                 .iter()
                 .map(|accessor| {
@@ -189,6 +287,7 @@ pub(super) fn inherited_defaults(
                     )
                 })
                 .collect::<Vec<_>>();
+            let collection_barrier = collection_barrier(index, source, plan, interface, &slot);
             selected.push(slot);
             let dispatch_interface = ancestors
                 .iter()
@@ -211,18 +310,22 @@ pub(super) fn inherited_defaults(
                     applied_parameters,
                     applied_result,
                 );
+                let overridden_results = plan.overridden_results(index, interface, &accessor);
                 defaults.push((
-                    !in_superclass_scope,
+                    (supertype_rank, member_ordinal),
                     ResolvedInheritedDefault {
                         name: accessor.name,
                         function: accessor.function,
                         accessor: accessor.target,
                         annotation_origin,
                         declaring_interface: interface,
+                        first_superinterface,
                         dispatch_interface,
                         parameters: accessor.parameters,
                         parameter_identities: accessor.parameter_identities,
                         result: accessor.result,
+                        overridden_results,
+                        collection_barrier,
                         applied_parameters,
                         applied_result,
                         type_parameters: accessor.type_parameters,
@@ -234,9 +337,33 @@ pub(super) fn inherited_defaults(
             }
         }
     }
-    // The sort is stable: each group keeps its closure order.
-    defaults.sort_by_key(|(after_superclass_scope, _)| *after_superclass_scope);
+    defaults.sort_by_key(|(order, _)| *order);
     defaults.into_iter().map(|(_, default)| default).collect()
+}
+
+/// The type-safe role `slot`, declared by `declaring`, takes from the collection declaration it
+/// overrides: the first one an interface of `declaring`'s closure declares for the same slot.
+fn collection_barrier(
+    index: &ResolvedModuleIndex,
+    source: &dyn SymbolSource,
+    plan: &ClassifierPlan<'_>,
+    declaring: TypeName,
+    slot: &Slot,
+) -> Option<crate::libraries::CollectionBarrier> {
+    if !matches!(slot, Slot::Function(_)) {
+        return None;
+    }
+    sorted_closure(source, &[declaring])
+        .into_iter()
+        .flat_map(|interface| {
+            interface_surface(index, source, interface, plan.applied(source, interface))
+        })
+        .find_map(|member| match &member.slot {
+            Slot::Function(function) if slot.same_slot(source, &member.slot) => {
+                function.callable.collection_barrier
+            }
+            _ => None,
+        })
 }
 
 /// Resolve metadata inheritance in the superclass's existing semantic member scope, independently
@@ -452,7 +579,7 @@ impl Slot {
             )],
             Slot::Property(property) => std::iter::once(&property.getter)
                 .chain(property.setter.as_deref())
-                .map(|accessor| (accessor.params.clone().into_boxed_slice(), accessor.ret))
+                .map(|accessor| (accessor.params.as_slice().into(), accessor.ret))
                 .collect(),
         }
     }
@@ -548,7 +675,8 @@ struct SurfaceAccessor {
     parameters: Box<[Ty]>,
     parameter_identities: Box<[ResolvedParameterIdentity]>,
     result: Ty,
-    /// A function's own type parameters as the applied view bounds them; an accessor has none.
+    /// The declaration's own type parameters as the applied view bounds them: a function's, or for
+    /// an accessor its property's.
     type_parameters: Box<[crate::fir::InheritedTypeParameter]>,
     suspend: bool,
     /// The declaration's last physical parameter is its declared `vararg`.
@@ -730,6 +858,7 @@ fn module_surface(
                     .into_iter()
                     .find(|property| property.stable_declaration == Some(child))
                     .expect("a module interface property is visible through its provider");
+                let type_parameters = property_type_parameters(source, receiver, &applied);
                 let mut parameters = signature
                     .parameters
                     .iter()
@@ -755,7 +884,7 @@ fn module_surface(
                     parameters: parameters.clone().into_boxed_slice(),
                     parameter_identities: getter_identities.clone().into_boxed_slice(),
                     result: signature.result.get(),
-                    type_parameters: Box::default(),
+                    type_parameters: type_parameters.clone(),
                     suspend: false,
                     vararg: false,
                     is_abstract,
@@ -784,7 +913,7 @@ fn module_surface(
                         parameters: parameters.into_boxed_slice(),
                         parameter_identities: setter_identities.into_boxed_slice(),
                         result: Ty::Unit,
-                        type_parameters: Box::default(),
+                        type_parameters,
                         suspend: false,
                         vararg: false,
                         is_abstract,
@@ -862,6 +991,7 @@ fn dependency_surface(
                         .is_some_and(|getter| functions.contains(&getter))
             })
         {
+            let type_parameters = property_type_parameters(source, receiver, &applied);
             let mut accessors = vec![dependency_accessor(
                 &property.getter,
                 property.visibility,
@@ -869,6 +999,7 @@ fn dependency_surface(
                 None,
                 property.receiver.is_some(),
                 InheritedMemberName::PropertyGetter(property.name.as_str().into()),
+                type_parameters.clone(),
             )];
             if let Some(setter) = &property.setter {
                 accessors.push(dependency_accessor(
@@ -878,6 +1009,7 @@ fn dependency_surface(
                     property.setter_parameter_name.as_deref(),
                     property.receiver.is_some(),
                     InheritedMemberName::PropertySetter(property.name.as_str().into()),
+                    type_parameters,
                 ));
             }
             surface.push(SurfaceMember {
@@ -910,24 +1042,81 @@ fn type_parameters(
         .formals
         .iter()
         .enumerate()
-        .map(|(ordinal, name)| crate::fir::InheritedTypeParameter {
-            semantic_name: name.as_str().into(),
-            bounds: signature
-                .formal_bounds
-                .get(ordinal)
-                .into_iter()
-                .flatten()
-                .map(|&bound| crate::fir::ResolvedTypeParameterBound {
-                    ty: crate::fir::ResolvedTy::new(bound)
-                        .expect("an applied member's formal bound is a published type"),
-                    is_interface: crate::fir::ResolvedTypeParameterBound::is_interface_type(
-                        bound,
-                        |owner| is_interface(source, owner),
-                    ),
-                })
-                .collect(),
+        .map(|(ordinal, name)| {
+            inherited_type_parameter(
+                source,
+                name.as_str(),
+                signature
+                    .formal_bounds
+                    .get(ordinal)
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            )
         })
         .collect()
+}
+
+/// The type parameters `property` declares, bounded as its applied view substitutes them. A single
+/// bound travels on each occurrence; several are recorded by their declaration's provider.
+fn property_type_parameters(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    property: &PropertyInfo,
+) -> Box<[crate::fir::InheritedTypeParameter]> {
+    let bindings = receiver
+        .obj_internal()
+        .and_then(|owner| source.classifier(owner))
+        .map(|classifier| crate::libraries::classifier_bindings(&classifier, receiver))
+        .unwrap_or_default();
+    property
+        .formals
+        .iter()
+        .map(|name| {
+            let bounds: Vec<Ty> = source
+                .type_variable_bounds(name.as_str())
+                .map(|bounds| {
+                    // Declared bounds name the interface's own parameters; the applied view
+                    // states them for its arguments.
+                    bounds
+                        .into_iter()
+                        .map(|bound| crate::types::ty_subst_keep_unbound_closed(bound, &bindings))
+                        .collect()
+                })
+                .unwrap_or_else(|| {
+                    property
+                        .receiver
+                        .iter()
+                        .chain(&property.getter.params)
+                        .chain(std::iter::once(&property.ty))
+                        .find_map(|ty| occurrence_bound(*ty, name.as_str()))
+                        .into_iter()
+                        .collect()
+                });
+            inherited_type_parameter(source, name.as_str(), bounds)
+        })
+        .collect()
+}
+
+fn inherited_type_parameter(
+    source: &dyn SymbolSource,
+    name: &str,
+    bounds: impl IntoIterator<Item = Ty>,
+) -> crate::fir::InheritedTypeParameter {
+    crate::fir::InheritedTypeParameter {
+        semantic_name: name.into(),
+        bounds: bounds
+            .into_iter()
+            .map(|bound| crate::fir::ResolvedTypeParameterBound {
+                ty: crate::fir::ResolvedTy::new(bound)
+                    .expect("an applied member's formal bound is a published type"),
+                is_interface: crate::fir::ResolvedTypeParameterBound::is_interface_type(
+                    bound,
+                    |owner| is_interface(source, owner),
+                ),
+            })
+            .collect(),
+    }
 }
 
 fn dependency_function(
@@ -945,7 +1134,7 @@ fn dependency_function(
             .external_identity
             .map(crate::fir::ResolvedFunctionOverrideTarget::External),
         target: None,
-        parameters: callable.params.clone().into_boxed_slice(),
+        parameters: callable.params.as_slice().into(),
         parameter_identities: function
             .call_sig
             .physical_parameter_identities(
@@ -973,6 +1162,7 @@ fn dependency_accessor(
     setter_parameter_name: Option<&str>,
     extension_receiver: bool,
     name: InheritedMemberName,
+    type_parameters: Box<[crate::fir::InheritedTypeParameter]>,
 ) -> SurfaceAccessor {
     let mut identities = context_parameter_identities.to_vec();
     if matches!(name, InheritedMemberName::PropertySetter(_)) {
@@ -1001,10 +1191,10 @@ fn dependency_accessor(
         target: callable
             .external_identity
             .map(crate::fir::ResolvedPropertyOverrideTarget::External),
-        parameters: callable.params.clone().into_boxed_slice(),
+        parameters: callable.params.as_slice().into(),
         parameter_identities: identities.into_boxed_slice(),
         result: callable.ret,
-        type_parameters: Box::default(),
+        type_parameters,
         suspend: callable.suspend,
         // A property accessor never declares a `vararg`.
         vararg: false,

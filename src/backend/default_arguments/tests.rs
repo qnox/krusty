@@ -1332,6 +1332,7 @@ fn shapes_this_lowering_cannot_realize_keep_their_checked_form() {
             realization: crate::libraries::MemberRealization::Dispatch,
             descriptor: String::new(),
             declaration: Some(ResolvedFunctionOverrideTarget::Module(provider)),
+            delegated_results: None,
             defaults: vec![0],
             source_member: None,
         }),
@@ -1425,6 +1426,7 @@ impl crate::symbol_source::SymbolSource for SingletonMember {
             synthetic_parameters: Default::default(),
             klib_compiled_function_parameters: None,
             target_scheme: None,
+            companion_extension: false,
         })
     }
 }

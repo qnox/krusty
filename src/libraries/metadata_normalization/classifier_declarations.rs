@@ -252,6 +252,7 @@ pub(crate) fn classifier_shape(
         supertype_templates,
         constructors: Vec::new(),
         hidden_member_properties: Default::default(),
+        hidden_constructors: Vec::new(),
         hidden_deprecated_callables: Default::default(),
         declared_callables: Default::default(),
         declared_callable_order: Vec::new(),
@@ -347,7 +348,7 @@ pub(crate) fn declared_constructor(
         constructor.param_defaults.clone(),
         constructor.vararg,
     );
-    member.call_sig.parameter_identities = parameters.to_vec();
+    member.call_sig.parameter_identities = parameters.to_vec().into();
     member.generic_sig = constructor_generic_signature(identity, shape, &member);
     member
 }
@@ -364,7 +365,7 @@ pub(crate) fn constructor_parameter_list(constructor: &LibraryMember) -> ParamLi
     };
     ParamList {
         visibility: constructor.visibility,
-        names: names.clone(),
+        names: names.to_vec(),
         defaults,
         types: constructor.params.clone(),
         recv_fun: constructor.call_sig.lambda_receiver_params,

@@ -43,7 +43,7 @@ pub const ACC_SYNTHETIC: u16 = 0x1000;
 pub const ACC_VARARGS: u16 = 0x0080;
 pub const ACC_ENUM: u16 = 0x4000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub struct MethodSig {
     pub access: u16,
     pub name: String,
@@ -162,7 +162,7 @@ impl MethodSig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq)]
 pub struct FieldSig {
     pub access: u16,
     pub name: String,
@@ -197,7 +197,7 @@ impl FieldSig {
 
 /// A field's compile-time constant value (from the `ConstantValue` attribute). Its `Debug` form
 /// distinguishes every floating value, NaN payloads included.
-#[derive(Clone, PartialEq)]
+#[derive(krusty_core::canonical::Canonical, Clone, PartialEq)]
 pub enum ConstVal {
     Int(i32),
     Long(i64),
@@ -354,7 +354,7 @@ impl DeprecationAttributes {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug)]
 pub struct ClassInfo {
     pub major: u16,
     /// class access flags (`ACC_PUBLIC`, …)
@@ -408,7 +408,7 @@ pub struct ClassInfo {
     pub inner_metadata: Option<std::sync::Arc<crate::jvm::metadata::RawMetadata>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(krusty_core::canonical::Canonical, Clone, Debug, PartialEq, Eq)]
 pub struct InnerClassRef {
     pub inner: String,
     pub outer: Option<String>,
@@ -1197,7 +1197,7 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
 
     let read_members = |r: &mut Reader| -> Result<Vec<RawMember>, ReadError> {
         let n = r.u2()?;
-        let mut v = Vec::new();
+        let mut v = Vec::with_capacity(usize::from(n));
         for _ in 0..n {
             let access = r.u2()?;
             let name = utf8(r.u2()?);
@@ -1259,39 +1259,48 @@ pub fn parse_class(bytes: &[u8]) -> Result<ClassInfo, ReadError> {
         .and_then(|entry| entry.outer.as_deref())
         .map(|outer| intern_classfile_name(outer, &attrs.inner_classes));
     for member in &mut raw_methods {
+        let attributes = &mut member.attributes;
+        // Most methods state nothing about their parameters, and such a method has nothing to
+        // align: its descriptor is not parsed.
+        if attributes.parameter_nullability.is_empty()
+            && attributes.parameter_annotations.is_empty()
+            && attributes.type_argument_nullability.parameters.is_empty()
+        {
+            continue;
+        }
+        let Some((parameters, _)) = crate::jvm::names::parse_method_descriptor(&member.descriptor)
+        else {
+            continue;
+        };
         let enclosing_instance_prefix = usize::from(
             member.name == "<init>"
                 && constructor_outer.is_some_and(|outer| {
-                    crate::jvm::names::parse_method_descriptor(&member.descriptor)
-                        .and_then(|(parameters, _)| parameters.first().copied())
-                        .is_some_and(|parameter| {
-                            crate::jvm::names::descriptor_is_classifier(parameter, outer)
-                        })
+                    parameters.first().is_some_and(|parameter| {
+                        crate::jvm::names::descriptor_is_classifier(parameter, outer)
+                    })
                 }),
         );
+        let parameter_count = parameters.len();
         align_parameter_nullability(
-            &member.descriptor,
-            &mut member.attributes.parameter_nullability,
-            &member.attributes.parameter_access,
+            parameter_count,
+            &mut attributes.parameter_nullability,
+            &attributes.parameter_access,
             enclosing_instance_prefix,
         );
         align_parameter_nullability(
-            &member.descriptor,
-            &mut member.attributes.parameter_annotations,
-            &member.attributes.parameter_access,
+            parameter_count,
+            &mut attributes.parameter_annotations,
+            &attributes.parameter_access,
             enclosing_instance_prefix,
         );
         align_parameter_nullability(
-            &member.descriptor,
-            &mut member.attributes.type_argument_nullability.parameters,
-            &member.attributes.parameter_access,
+            parameter_count,
+            &mut attributes.type_argument_nullability.parameters,
+            &attributes.parameter_access,
             enclosing_instance_prefix,
         );
         if member.access & ACC_VARARGS != 0 {
-            drop_vararg_array_nullability(
-                &member.descriptor,
-                &mut member.attributes.parameter_nullability,
-            );
+            drop_vararg_array_nullability(parameter_count, &mut attributes.parameter_nullability);
         }
     }
     let annotation_element_defaults = raw_methods
@@ -2206,12 +2215,11 @@ fn read_declaration_annotations(
 /// Java array itself (`Object @Nullable ... values`) does not make the parameter nullable: kotlinc
 /// still accepts element arguments and no argument at all. The qualifier on its elements is
 /// unaffected, since it addresses a type below the array.
-fn drop_vararg_array_nullability(descriptor: &str, nullability: &mut [Option<JavaNullability>]) {
-    let Some((parameters, _)) = crate::jvm::names::parse_method_descriptor(descriptor) else {
-        return;
-    };
-    if let Some(slot) = parameters
-        .len()
+fn drop_vararg_array_nullability(
+    parameter_count: usize,
+    nullability: &mut [Option<JavaNullability>],
+) {
+    if let Some(slot) = parameter_count
         .checked_sub(1)
         .and_then(|last| nullability.get_mut(last))
     {
@@ -2219,22 +2227,21 @@ fn drop_vararg_array_nullability(descriptor: &str, nullability: &mut [Option<Jav
     }
 }
 
+/// Spreads what a method states about its source parameters over the `parameter_count` parameters
+/// of its descriptor.
 fn align_parameter_nullability<T: Clone + Default>(
-    descriptor: &str,
+    parameter_count: usize,
     nullability: &mut Vec<T>,
     parameter_access: &[u16],
     enclosing_instance_prefix: usize,
 ) {
     const SYNTHETIC_OR_MANDATED: u16 = 0x1000 | 0x8000;
 
-    let Some((parameters, _)) = crate::jvm::names::parse_method_descriptor(descriptor) else {
-        return;
-    };
-    if nullability.is_empty() || nullability.len() == parameters.len() {
+    if nullability.is_empty() || nullability.len() == parameter_count {
         return;
     }
 
-    if parameter_access.len() == parameters.len() {
+    if parameter_access.len() == parameter_count {
         let source_parameters = parameter_access
             .iter()
             .enumerate()
@@ -2244,7 +2251,7 @@ fn align_parameter_nullability<T: Clone + Default>(
             return;
         }
         let source_nullability = std::mem::take(nullability);
-        nullability.resize(parameters.len(), T::default());
+        nullability.resize(parameter_count, T::default());
         for (index, value) in source_parameters.into_iter().zip(source_nullability) {
             nullability[index] = value;
         }
@@ -2256,10 +2263,10 @@ fn align_parameter_nullability<T: Clone + Default>(
     // `formal_parameter_index` and Runtime*ParameterAnnotations index only the source formals.
     if parameter_access.is_empty()
         && enclosing_instance_prefix > 0
-        && nullability.len() <= parameters.len().saturating_sub(enclosing_instance_prefix)
+        && nullability.len() <= parameter_count.saturating_sub(enclosing_instance_prefix)
     {
         let source_nullability = std::mem::take(nullability);
-        nullability.resize(parameters.len(), T::default());
+        nullability.resize(parameter_count, T::default());
         for (slot, value) in nullability
             .iter_mut()
             .skip(enclosing_instance_prefix)
@@ -2402,15 +2409,14 @@ mod tests {
 
     #[test]
     fn inner_constructor_nullability_uses_an_authenticated_descriptor_prefix() {
-        let descriptor = "(Ldemo/Outer;Ljava/lang/String;Ljava/lang/String;)V";
         let source = vec![Some(JavaNullability::NotNull), None];
 
         let mut aligned = source.clone();
-        align_parameter_nullability(descriptor, &mut aligned, &[], 1);
+        align_parameter_nullability(3, &mut aligned, &[], 1);
         assert_eq!(aligned, vec![None, Some(JavaNullability::NotNull), None]);
 
         let mut unproven = source.clone();
-        align_parameter_nullability(descriptor, &mut unproven, &[], 0);
+        align_parameter_nullability(3, &mut unproven, &[], 0);
         assert_eq!(unproven, source);
     }
 

@@ -64,7 +64,8 @@ fn extension_receiver_function_supertype() {
     // `Recv.() -> R` folds the receiver into the first `FunctionN` parameter (`Function1<Recv, R>`),
     // so the class implements `Function1` with an `invoke(Recv)` (calling it via receiver syntax
     // `5.h()` is a separate function-value-invoke path — here the interface method is called directly).
-    const SRC: &str = "class Ext : Int.() -> Int {\n\
+    const SRC: &str = "// LANGUAGE: +FunctionalTypeWithExtensionAsSupertype\n\
+        class Ext : Int.() -> Int {\n\
         \x20 override fun invoke(x: Int): Int = x + 1\n\
         }\n\
         fun box(): String {\n\
@@ -385,5 +386,43 @@ fn assert_same_method(sources: &[(&str, &str)], class: &str, method: &str) {
     assert_eq!(
         krusty, kotlinc,
         "{class}.{method} instructions differ\n--- kotlinc ---\n{kotlinc}--- krusty ---\n{krusty}"
+    );
+}
+
+#[test]
+fn a_parenthesized_function_supertype() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/parenthesizedFunctionSupertype.kt"),
+        "parenthesized-function-supertype",
+    );
+}
+
+#[test]
+fn grouping_parentheses_around_a_supertype() {
+    common::expect_box_same_as_kotlinc(
+        include_str!("box_regressions/groupedSupertypes.kt"),
+        "grouped-supertypes",
+    );
+}
+
+#[test]
+fn a_parenthesized_supertype_is_reported_at_its_parenthesis() {
+    const SOURCE: &str = "class B\n\
+        class Final : (B)()\n\
+        class Cycle : (Cycle)\n\
+        class Nested : ((B))()\n";
+    let result = common::compiler_diagnostics(&[("Grouped.kt", SOURCE)], &[common::stdlib_jar()]);
+    assert_eq!(
+        (
+            result.krusty_code,
+            common::rendered_error_blocks(&result.krusty_stderr, true)
+        ),
+        (
+            result.reference_code,
+            common::rendered_error_blocks(&result.reference_stderr, true)
+        ),
+        "krusty:\n{}\n\nkotlinc:\n{}",
+        result.krusty_stderr,
+        result.reference_stderr
     );
 }
