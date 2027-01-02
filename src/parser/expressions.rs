@@ -6,6 +6,7 @@ use super::*;
 /// the type parser's own guard.
 const TYPE_LOOKAHEAD_DEPTH_LIMIT: u32 = 64;
 
+mod trailing_lambda_prefix;
 mod value_use;
 
 impl Parser<'_> {

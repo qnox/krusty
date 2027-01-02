@@ -51,7 +51,6 @@ mod statement_separators;
 mod statements;
 mod superclass_references;
 mod syntax_features;
-mod trailing_lambda_prefix;
 pub(crate) mod type_alias_expansion;
 mod type_aliases;
 mod type_annotations;
