@@ -9409,10 +9409,10 @@ impl<'a> Checker<'a> {
                             &mut sig,
                             local_call_applicability::LexicalCallArguments {
                                 args,
-                                names: arg_names.as_deref(),
                                 candidate_tys: candidate_arg_tys.as_ref(),
                                 callee: &fname,
                                 declaration: callable.declaration,
+                                expected,
                             },
                         );
                     let stmt_id = callable.declaration;
@@ -23752,9 +23752,9 @@ struct SelectedCallable {
     /// Position in the exact family passed to `select_callable_candidate`. A postponed call can
     /// therefore finish against the same declaration instead of selecting the overload again.
     candidate_index: Option<usize>,
-    /// Collection-literal arguments (by argument position) passed for a type variable, with the
-    /// bounds of that variable, in bound order, one per classifier that constructs literals.
+    /// Collection-literal arguments (by position) for a type variable, with its bounds in order.
     ambiguous_literals: Vec<(usize, Vec<Ty>)>,
+    context_sources: Vec<Option<context_argument_selection::ResolvedContextArgument>>,
 }
 
 impl std::ops::Deref for SelectedCallable {
