@@ -513,6 +513,19 @@ pub(super) fn module_plan(
     )
 }
 
+/// The numbering of the dependency classes `ir`'s body-local classes extend, which the module-wide
+/// plan lacks because Pass 1 cannot see a local class's superclass.
+pub(super) fn local_dependency_plan(
+    ir: &IrFile,
+    values: &ValueClassInventory,
+    declarations: &krusty::backend::CheckedBackendCallables,
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
+    laid_out: &LaidOutClasses,
+) -> Option<ModuleSlotPlan> {
+    class_tables::local_dependency_classes(ir)
+        .map(|classes| module_plan(&classes, values, declarations, classifiers, laid_out))
+}
+
 /// Whether the runtime owns `superclass`, a base no file lays out.
 fn runtime_owns_base(superclass: TypeName) -> bool {
     superclass == krusty::types::wk::kotlin_enum() || external_base(superclass).is_some()
@@ -732,6 +745,7 @@ pub(super) fn build(
     extended: &mut class_tables::module_interfaces::ExtendedNumbers,
     laid_out: &LaidOutClasses,
     callables: &krusty::backend::CheckedBackendCallables,
+    local_plan: Option<&ModuleSlotPlan>,
 ) -> Result<ClassModel, Unsupported> {
     for class in &ir.classes {
         check_supported(class)?;
@@ -740,6 +754,7 @@ pub(super) fn build(
         &NativeRepresentation { values, callables },
         ir,
         plan,
+        local_plan,
         extended,
         &|superclass| laid_out.get(superclass).map(|record| record.table.clone()),
     )?;
@@ -931,6 +946,7 @@ mod tests {
             &mut Default::default(),
             &LaidOutClasses::default(),
             &krusty::backend::CheckedBackendCallables::default(),
+            None,
         )
     }
 
@@ -1449,6 +1465,7 @@ mod tests {
             &mut Default::default(),
             &LaidOutClasses::default(),
             &krusty::backend::CheckedBackendCallables::default(),
+            None,
         )
         .expect("layout");
         let foo_slot = model.slot(b, &SlotKey::Function(foo)).expect("foo's slot");
@@ -1637,5 +1654,105 @@ mod tests {
         assert_eq!(layout.fields.len(), 1);
         assert_eq!(layout.fields[0].kind, CKind::Ref);
         assert_eq!(layout.reference_offsets, vec![layout.fields[0].offset]);
+    }
+
+    #[test]
+    fn a_laid_out_char_iterator_override_returning_nothing_preserves_char_slot_with_declared_bridge(
+    ) {
+        use krusty::backend::class_tables::module_slots::PlanKey;
+        use krusty::backend::class_tables::LaidOutSuperclass;
+        use krusty::fir::ExternalCallableId;
+
+        let mut ir = IrFile::default();
+        let custom = class(
+            &mut ir,
+            "CustomCharIterator",
+            "kotlin/collections/CharIterator",
+            1,
+        );
+        let owner = ir.classes[custom as usize].fq_name_id();
+        let next_char = add_method(
+            &mut ir,
+            custom,
+            function("nextChar", "CustomCharIterator", vec![], Ty::Nothing, false),
+        );
+        let base_next_char = ExternalCallableId::from_raw(88);
+        ir.function_overrides
+            .entry(owner)
+            .or_default()
+            .push(krusty::ir::IrFunctionOverride {
+                implementation: ResolvedFunctionOverrideTarget::Module(
+                    krusty::fir::CallableId::from_raw(1088),
+                ),
+                implementation_function: Some(next_char),
+                implementation_owner: owner,
+                overridden: ResolvedFunctionOverrideTarget::External(base_next_char),
+                overridden_owner: krusty::types::type_name("kotlin/collections/CharIterator"),
+                overridden_semantic_role: None,
+                collection_barrier: None,
+                overridden_is_interface: false,
+                name: "nextChar".to_string(),
+                declared_parameters: Vec::new(),
+                declared_result: Ty::Char,
+                applied_parameters: Vec::new(),
+                applied_result: Ty::Char,
+                implementation_parameters: Vec::new(),
+                implementation_parameter_identities: Vec::new(),
+                overridden_parameter_identities: Vec::new(),
+                implementation_result: Ty::Nothing,
+                suspend: false,
+                has_kotlin_superclass_override: false,
+                depth: 1,
+            });
+        let mut members = HashMap::default();
+        members.insert(PlanKey::DependencyCallable(base_next_char), FIRST);
+        let mut laid_out = LaidOutClasses::default();
+        laid_out.insert(
+            krusty::types::type_name("kotlin/collections/CharIterator"),
+            crate::laid_out_classes::LaidOutClass {
+                class_identity: None,
+                published_layout: None,
+                table: LaidOutSuperclass {
+                    slots: FIRST + 1,
+                    members,
+                    ..Default::default()
+                },
+                descriptor: "kt_type_CharIterator".to_string(),
+                fields_end: HEADER_SIZE,
+                reference_offsets: Vec::new(),
+                vtable: Vec::new(),
+                interface_bodies: HashMap::default(),
+                constructors: Vec::new(),
+                methods: HashMap::default(),
+                activation: crate::laid_out_classes::ObjectFunction::Local(String::new()),
+                dependency_implementations: Vec::new(),
+                published_constructors: HashMap::default(),
+                published_constructor_defaults: HashMap::default(),
+                published_methods: HashMap::default(),
+            },
+        );
+        let model = super::build(
+            &ir,
+            &ValueClassInventory::default(),
+            &ModuleSlotPlan::empty(),
+            &mut Default::default(),
+            &laid_out,
+            &krusty::backend::CheckedBackendCallables::default(),
+            None,
+        )
+        .expect("layout");
+        assert_eq!(
+            model.layout(custom).vtable[FIRST as usize],
+            Slot::DeclaredBridge {
+                parameters: Box::new([]),
+                result: Ty::Char,
+                target_slot: Some(FIRST + 1),
+                target: next_char,
+            }
+        );
+        assert_eq!(
+            model.layout(custom).vtable[(FIRST + 1) as usize],
+            Slot::Function(next_char)
+        );
     }
 }

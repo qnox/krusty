@@ -39,7 +39,6 @@ delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/valByMapDelegatedProperty.kt
 delegation/kt30102_comparable.kt
 enum/enumEntriesNameClashes.kt
-fakeOverride/intersectionInLocal.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
 function/eqeq.kt
@@ -73,7 +72,6 @@ properties/accessorForProtectedPropertyWithPrivateSetterViaSuper.kt
 properties/eagerInitializationGlobal2.kt
 properties/kt4383.kt
 properties/lateinit/overrideException.kt
-ranges/forInCharSequenceWithCustomIterator.kt
 reflection/typeOf/ktype1_anonymousObject.kt
 reflection/typeOf/localClass.kt
 reflection/typeOf/multiModuleNullCheck.kt

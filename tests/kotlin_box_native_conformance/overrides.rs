@@ -26,6 +26,18 @@ fn native_generic_member_extension_var_override_stores_the_unboxed_value() {
     expect_native_klib_box(source, "nativeMemberExtensionVarGenericOverride");
 }
 
+// PLATFORM-SPECIFIC: official Kotlin/Native KLIB production and linking. The complete portable
+// Kotlin input is the shared multi-module regression.
+//
+/// An object literal and a local class extend a library class and override its members.
+#[test]
+fn native_official_dependency_local_class_extends_a_library_class_runs() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/LocalClassExtendsDependencyClass.kt"),
+        "LocalClassExtendsDependencyClass",
+    );
+}
+
 /// A program class calls the implementation of an open library class's method through `super`.
 #[test]
 fn native_official_dependency_super_call_enters_the_library_class_method() {
