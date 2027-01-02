@@ -217,7 +217,8 @@ impl BodyLowering<'_, '_, '_> {
         match (&symbol, function_address) {
             (Some(symbol), _) => {
                 let id = self.file.import_signature(symbol, signature)?;
-                self.foreign_call(&mut |body| {
+                let waits = !self.file.non_blocking_c_functions.contains(symbol.as_str());
+                self.foreign_call(waits, &mut |body| {
                     let func_ref = body.func_ref(id);
                     let call = body.builder.ins().call(func_ref, &values);
                     registers = body.builder.inst_results(call).to_vec();
@@ -225,7 +226,7 @@ impl BodyLowering<'_, '_, '_> {
                 })?;
             }
             (None, Some(address)) => {
-                self.foreign_call(&mut |body| {
+                self.foreign_call(true, &mut |body| {
                     let signature = body.builder.import_signature(signature.clone());
                     let call = body
                         .builder

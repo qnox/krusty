@@ -17,6 +17,7 @@
 //! - A float-to-integer conversion SATURATES with `NaN` to zero, which is what `fcvt_to_sint_sat`
 //!   gives and what the machine's plain conversion does not.
 
+use super::constant_divisor::is_total_constant_divisor;
 use super::*;
 use krusty::types::TyKind;
 
@@ -498,44 +499,6 @@ impl BodyLowering<'_, '_, '_> {
         Ok(Some(Some(value)))
     }
 
-    /// The scalars two locals' boxes hold, when the identity test of the boxes is the test of the
-    /// scalars. kotlinc-native 2.4.21 folds `a === b` that way where both operands are locals
-    /// holding a box it knows the scalar of (a box made from one, or unboxed into one), and a box
-    /// that came out of a call, a field or a cast is not folded; 2.5.0 does not fold
-    /// (`Quirk::NativeBoxedLocalsAreIdenticalByValue`). A floating-point scalar is folded only
-    /// when both boxes hold the same value of this body, which has no NaN or signed-zero question.
-    fn boxed_locals_payloads(
-        &mut self,
-        lhs: u32,
-        rhs: u32,
-        left: Value,
-        right: Value,
-    ) -> Option<(Value, Value)> {
-        if !self
-            .file
-            .ir
-            .reference
-            .has(krusty::kotlin_version::Quirk::NativeBoxedLocalsAreIdenticalByValue)
-            || !self.reads_a_local(lhs)
-            || !self.reads_a_local(rhs)
-        {
-            return None;
-        }
-        let &(left_scalar, left_ty) = self.box_payload.get(&self.object_root(left))?;
-        let &(right_scalar, right_ty) = self.box_payload.get(&self.object_root(right))?;
-        if left_ty != right_ty {
-            return None;
-        }
-        if matches!(left_ty, Ty::Float | Ty::Double) {
-            if left_scalar != right_scalar {
-                return None;
-            }
-            let same = self.builder.ins().iconst(types::I8, 0);
-            return Some((same, same));
-        }
-        Some((left_scalar, right_scalar))
-    }
-
     /// Whether `expr` is a read of a local, under the representation coercions a smart cast adds.
     fn reads_a_local(&self, mut expr: u32) -> bool {
         while let IrExpr::TypeOp {
@@ -714,11 +677,14 @@ impl BodyLowering<'_, '_, '_> {
             }
             let left = self.reference(lhs)?;
             let right = self.reference(rhs)?;
-            let condition = comparison(op, true).expect("identity");
-            if let Some((left, right)) = self.boxed_locals_payloads(lhs, rhs, left, right) {
-                return Ok(Some(self.builder.ins().icmp(condition, left, right)));
-            }
-            return Ok(Some(self.builder.ins().icmp(condition, left, right)));
+            let record_boxed_locals = self.reads_a_local(lhs) && self.reads_a_local(rhs);
+            let same = self.same_reference(left, right, record_boxed_locals)?;
+            return Ok(Some(if op == IrBinOp::RefNe {
+                let one = self.builder.ins().iconst(types::I8, 1);
+                self.builder.ins().bxor(same, one)
+            } else {
+                same
+            }));
         }
 
         let Some(left) = self.expression(lhs)? else {
@@ -836,6 +802,12 @@ impl BodyLowering<'_, '_, '_> {
             IrBinOp::Add => self.builder.ins().iadd(left, right),
             IrBinOp::Sub => self.builder.ins().isub(left, right),
             IrBinOp::Mul => self.builder.ins().imul(left, right),
+            IrBinOp::Div if is_total_constant_divisor(self.builder.func, right) => {
+                self.builder.ins().sdiv(left, right)
+            }
+            IrBinOp::Rem if is_total_constant_divisor(self.builder.func, right) => {
+                self.builder.ins().srem(left, right)
+            }
             // The recorded divisor guard handles the exception. The representation helper
             // handles `MIN_VALUE / -1` without reaching C's undefined overflow.
             IrBinOp::Div | IrBinOp::Rem => {

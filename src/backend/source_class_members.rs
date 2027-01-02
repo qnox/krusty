@@ -60,6 +60,8 @@ pub struct SourcePropertyReceivers {
 pub struct SourceMemberFunction {
     pub name: Box<str>,
     pub visibility: Visibility,
+    pub is_abstract: bool,
+    pub is_suspend: bool,
     /// The checked declaration shape, `None` when its header did not complete (a module that
     /// recovered from a frontend error). A consumer that needs it must refuse, not skip it.
     pub signature: Option<SourceFunctionSignature>,
@@ -96,16 +98,18 @@ pub(super) fn from_resolved_index(
             (header.kind == DeclarationKind::Function
                 && !header.flags.has(DeclarationFlags::COMPANION)
                 && !index.is_suppressed_generated_callable(member))
-            .then_some((member, header.visibility))
+            .then_some((member, header.visibility, header.flags))
         })
         .collect::<Vec<_>>();
-    owned.sort_by_key(|(member, _)| index.source_order(*member));
+    owned.sort_by_key(|(member, _, _)| index.source_order(*member));
     let functions = owned
         .into_iter()
-        .filter_map(|(member, visibility)| {
+        .filter_map(|(member, visibility, flags)| {
             Some(SourceMemberFunction {
                 name: index.declaration_name(member)?.into(),
                 visibility,
+                is_abstract: flags.has(DeclarationFlags::ABSTRACT),
+                is_suspend: flags.has(DeclarationFlags::SUSPEND),
                 signature: signature(index, member),
             })
         })

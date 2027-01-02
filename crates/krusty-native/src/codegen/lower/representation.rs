@@ -47,8 +47,26 @@ pub(super) fn runtime_value_box(
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// Store `value` in the declaration `variable` stands for. Under `-Xkotlinc-native-runtime`, a
+    /// scalar a primitive-typed declaration holds no longer remembers the box it was read out of,
+    /// so storing it into a generic position boxes it again as kotlinc-native does
+    /// (`Quirk::NativeUnboxedScalarIsReboxed`). A generic result handed straight to a generic
+    /// position never reaches a declaration and keeps its box.
+    pub(super) fn bind_declaration(&mut self, variable: Variable, value: Value) {
+        if self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
+        {
+            self.unboxed_from.remove(&value);
+        }
+        self.builder.def_var(variable, value);
+    }
+
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
+        let holding = self.conversion_holding(arg, target);
         let arg = self.smart_cast_operand(arg, target).unwrap_or(arg);
         let arg = self.scalar_operand(arg, target);
         let Some(value) = self.expression(arg)? else {
@@ -63,14 +81,19 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(Some(value));
         }
+        let value = self.checked_library_result(arg, value, target)?;
         let source = self.physical_type(arg);
-        let Some(boxed) = self.held_box_type(arg, source, target) else {
-            return self.convert(value, source, target);
+        let converted = match self.held_box_type(arg, source, target) {
+            None => self.convert(value, source, target)?,
+            Some(boxed) => match self.convert(value, source, boxed)? {
+                Some(unboxed) if !self.terminated => self.convert(unboxed, Some(boxed), target)?,
+                unboxed => unboxed,
+            },
         };
-        match self.convert(value, source, boxed)? {
-            Some(unboxed) if !self.terminated => self.convert(unboxed, Some(boxed), target),
-            unboxed => Ok(unboxed),
+        if let Some(answered) = converted {
+            self.note_conversion(value, answered, holding);
         }
+        Ok(converted)
     }
 
     /// The primitive or unsigned type whose box `arg`'s reference is, where `target` reads it at
@@ -115,7 +138,7 @@ impl BodyLowering<'_, '_, '_> {
     /// primitive again would answer a new box with another identity, which `===` can tell apart
     /// outside the range the runtime caches. A coercion that converts a declaration's erased
     /// result to its use-site type keeps its own conversion semantics.
-    fn smart_cast_operand(&self, arg: u32, target: Ty) -> Option<u32> {
+    pub(super) fn smart_cast_operand(&self, arg: u32, target: Ty) -> Option<u32> {
         if self.carrier(target) != Carrier::Ref {
             return None;
         }
@@ -179,11 +202,20 @@ impl BodyLowering<'_, '_, '_> {
         .is_some()
     }
 
+    /// Learn what the slots of the body rooted at `root` hold, before any read of one is lowered.
+    pub(super) fn record_root_slots(&mut self, root: u32) {
+        self.declared_value_types
+            .extend(self.file.ir.declared_value_slot_types(root));
+        self.erased_value_types
+            .extend(self.file.ir.erased_inline_value_slot_types(root));
+        self.record_guarded_inline_primitive_slots(root);
+    }
+
     /// Inventory scalar inline call-operand bindings initialized directly or transitively from a
     /// guarded reference smart cast so Native keeps the guarded box under
     /// `Quirk::NativeSmartCastReusesGuardedPrimitiveBox` before any downstream consumer queries
     /// `physical_type`.
-    pub(super) fn record_guarded_inline_primitive_slots(&mut self, root: u32) {
+    fn record_guarded_inline_primitive_slots(&mut self, root: u32) {
         if !self
             .file
             .ir
@@ -253,7 +285,6 @@ impl BodyLowering<'_, '_, '_> {
         }
     }
 
-    /// An expression in a position that requires a reference, boxing a scalar if necessary.
     /// The value a checked cast of an object answers is that object again: every value naming it
     /// has the same root, so what is known of one is known of the others.
     pub(super) fn object_root(&self, mut value: Value) -> Value {
@@ -263,6 +294,7 @@ impl BodyLowering<'_, '_, '_> {
         value
     }
 
+    /// An expression in a position that requires a reference, boxing a scalar if necessary.
     pub(super) fn reference(&mut self, id: u32) -> Result<Value, Unsupported> {
         match self.coerce(id, any())? {
             Some(value) => Ok(value),
@@ -760,12 +792,12 @@ impl BodyLowering<'_, '_, '_> {
                 // Kotlin promises no identity for a box, so the box a scalar was read out of is
                 // handed back rather than a second one allocated. `-Xjvm-platform-behavior` asks
                 // for the JVM's answers (`Quirk::NativeSmartCastReusesGuardedPrimitiveBox`) and
-                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again
-                // (`Quirk::NativeUnboxedScalarIsReboxed`).
+                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again a scalar a
+                // primitive-typed declaration held (`Quirk::NativeUnboxedScalarIsReboxed`, see
+                // `bind_declaration`).
                 let reference = self.file.ir.reference;
                 if reference
                     .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
-                    && !reference.has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
                 {
                     if let Some(&(boxed, unboxed_ty)) = self.unboxed_from.get(&value) {
                         if unboxed_ty == ty {
@@ -780,7 +812,7 @@ impl BodyLowering<'_, '_, '_> {
                     &[value],
                 )?;
                 if let Some(boxed) = boxed {
-                    self.box_payload.insert(boxed, (value, ty));
+                    self.note_box_payload(boxed, value, ty);
                 }
                 Ok(boxed)
             }
@@ -818,7 +850,7 @@ impl BodyLowering<'_, '_, '_> {
                 if let Some(scalar) = unboxed {
                     self.unboxed_from.insert(scalar, (value, ty));
                     let object = self.object_root(value);
-                    self.box_payload.entry(object).or_insert((scalar, ty));
+                    self.note_box_payload(object, scalar, ty);
                 }
                 match (converts_from, unboxed) {
                     (Some(bound), Some(unboxed)) if !self.terminated => {
@@ -871,6 +903,15 @@ mod tests {
     }
 
     fn emits_symbol(source: &str, fixes: QuirkFixes, symbol_name: &str) -> bool {
+        emits_symbol_for_release(source, KotlinVersion::V2_5_0, fixes, symbol_name)
+    }
+
+    fn emits_symbol_for_release(
+        source: &str,
+        release: KotlinVersion,
+        fixes: QuirkFixes,
+        symbol_name: &str,
+    ) -> bool {
         let target = crate::NativeTarget::new(crate::Arch::Aarch64, crate::Os::Linux);
         let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
             .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
@@ -879,9 +920,8 @@ mod tests {
             KlibStdlibSemantics::Native,
         )])
         .expect("open Native stdlib");
-        let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
-        let features =
-            LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang).with_fixes(fixes);
+        let lang = LanguageVersion::default_for(release);
+        let features = LangFeatures::for_release(release, lang, lang).with_fixes(fixes);
         let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
         let platform = PlatformProvider::new(CompilationTarget::Native, Box::new(libraries));
         let mut diags = DiagSink::new();
@@ -1035,6 +1075,60 @@ fun main() { loopGuarded(null) }
         assert!(
             emits_symbol(bool_loop, QuirkFixes::NONE, "kt_unbox_boolean"),
             "loop condition on guarded inline Boolean must unbox before brif"
+        );
+    }
+
+    #[test]
+    fn boxed_locals_identity_checks_dominance_across_try_if_and_loop() {
+        let fixes = QuirkFixes::all(QuirkKind::NativeRuntime);
+        let non_dominating = r#"
+fun sameTry(original: Any): Boolean {
+    val number = try {
+        original as Int
+    } catch (e: Exception) {
+        -1
+    }
+    val again: Any = number
+    return again === original
+}
+fun sameIf(original: Any, take: Boolean): Boolean {
+    val number = if (take) original as Int else -1
+    val again: Any = number
+    return again === original
+}
+fun sameLoop(original: Any, count: Int): Boolean {
+    var number = -1
+    for (i in 0 until count) {
+        number = original as Int
+    }
+    val again: Any = number
+    return again === original
+}
+fun main() {
+    sameTry(1000)
+    sameIf(1000, true)
+    sameLoop(1000, 1)
+}
+"#;
+        assert!(
+            !emits_symbol_for_release(non_dominating, KotlinVersion::V2_4_21, fixes, "kt_equals"),
+            "non-dominating unboxing in try/if/loop must not fold identity after merge"
+        );
+
+        let dominating = r#"
+fun insideIf(original: Any, take: Boolean): Boolean {
+    if (take) {
+        val number: Int = original as Int
+        val again: Any = number
+        return again === original
+    }
+    return false
+}
+fun main() { insideIf(1000, true) }
+"#;
+        assert!(
+            emits_symbol_for_release(dominating, KotlinVersion::V2_4_21, fixes, "kt_equals"),
+            "dominating unboxing inside branch must fold boxed local identity on 2.4.21"
         );
     }
 }

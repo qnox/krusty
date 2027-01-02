@@ -26,7 +26,7 @@ pub(super) fn realize(ir: &mut IrFile, callables: &CheckedBackendCallables) {
                     .and_then(|callable| callable.compiler_operation())
                 {
                     Some(BackendCompilerIntrinsic::ArrayGet) => Some(IrIntrinsic::array_get()),
-                    Some(BackendCompilerIntrinsic::ArraySet) => Some(IrIntrinsic::ArraySet),
+                    Some(BackendCompilerIntrinsic::ArraySet) => Some(IrIntrinsic::array_set()),
                     Some(BackendCompilerIntrinsic::StringGet) => Some(IrIntrinsic::StringGet),
                     _ => None,
                 };

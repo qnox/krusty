@@ -178,6 +178,7 @@ pub fn package_alias(alias: &crate::ir::IrTypeAlias) -> TypeAliasMeta {
         expansion_spelling: alias.expansion_spelling.clone(),
         decl_order: alias.source_order as usize,
         nested: false,
+        annotations: crate::metadata::MetadataAnnotations::of(&alias.annotations),
     }
 }
 
