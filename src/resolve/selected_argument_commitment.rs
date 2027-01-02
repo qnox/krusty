@@ -885,6 +885,32 @@ impl Checker<'_> {
         true
     }
 
+    /// Check the operands of a selected indexed operator against its declared parameter shape and
+    /// return its value-parameter `vararg` index on success.
+    pub(super) fn expect_selected_indexed_operator_params(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        selected: &crate::libraries::FunctionInfo,
+        params: &[Ty],
+        set: bool,
+        args: &[ExprId],
+        arg_tys: &[Ty],
+    ) -> Option<Option<usize>> {
+        let vararg = selected
+            .call_sig
+            .vararg_index
+            .and_then(|index| index.checked_sub(selected.context_count));
+        let signature = selected.semantic_signature();
+        let parameters = IndexedOperatorParameters {
+            params,
+            vararg,
+            signature: Some(&*signature),
+            erased: selected.call_sig.erased_params,
+        };
+        self.expect_indexed_operator_params(scope, parameters, set, args, arg_tys)
+            .then_some(vararg)
+    }
+
     pub(super) fn expect_indexed_operator_params(
         &mut self,
         scope: &CheckerScope<'_>,

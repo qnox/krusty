@@ -35487,20 +35487,11 @@ impl<'a> Checker<'a> {
                     Some(_) => IndexedGetThroughIntersection::selected(selected, at, ret),
                 };
                 let (selected, at, ret) = (through.selected, through.receiver, through.ret);
-                let vararg = selected
-                    .call_sig
-                    .vararg_index
-                    .and_then(|index| index.checked_sub(selected.context_count));
-                let signature = Some(selected.semantic_signature());
-                let parameters = IndexedOperatorParameters {
-                    params: &params,
-                    vararg,
-                    signature: signature.as_deref(),
-                    erased: selected.call_sig.erased_params,
-                };
-                if !self.expect_indexed_operator_params(scope, parameters, false, &indices, &its) {
+                let Some(vararg) = self.expect_selected_indexed_operator_params(
+                    scope, &selected, &params, false, &indices, &its,
+                ) else {
                     return self.set(e, Ty::Error);
-                }
+                };
                 if !self.commit_indexed_operator_arguments(
                     e, &selected, &bindings, &params, vararg, &indices,
                 ) {
