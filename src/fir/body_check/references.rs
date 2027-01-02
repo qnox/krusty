@@ -27,6 +27,19 @@ impl BodyFirChecker<'_> {
         reflective
     }
 
+    /// Carry the place the file's lifting walk gave the `::` reference `source` onto its node.
+    pub(super) fn record_reference_lifting_site(&mut self, source: ExprId, expression: FirExprId) {
+        if !matches!(self.file.expr(source), Expr::CallableRef { .. }) {
+            return;
+        }
+        if let Some(site) = self.file.expression_lifting_sites.get(&source.0) {
+            self.body.add_reference_lifting_site(
+                expression,
+                crate::fir::FirLiftingSite::from_source(site, false),
+            );
+        }
+    }
+
     pub(super) fn callable_reference(
         &mut self,
         expression: ExprId,

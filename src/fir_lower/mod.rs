@@ -48,6 +48,7 @@ mod erased_parameters;
 mod error;
 mod expect_realization;
 mod expression;
+mod expression_settlement;
 mod external_delegate_calls;
 mod external_references;
 #[cfg(test)]
@@ -63,8 +64,11 @@ mod inline_body;
 mod inline_catch_tests;
 mod inline_returns;
 mod inlining;
+#[cfg(test)]
+pub(crate) use inlining::owned_substituted_lambda_capture_edges;
 mod interface_delegation;
 mod local_callables;
+mod module_delegate_calls;
 pub(crate) use local_callables::{
     captured_value_parameter_identity, create_lambda_expression, finalize_lambda_bodies,
     record_lambda_origin, record_lambda_provenance, LambdaBodySpec, LambdaExprSpec,
@@ -106,6 +110,7 @@ mod tailrec;
 mod type_operations;
 mod version_wrappers;
 mod when_expressions;
+use inlining::default_enclosure;
 use when_expressions::CheckedWhen;
 #[cfg(test)]
 mod when_result_type_tests;
@@ -662,18 +667,6 @@ pub(super) fn root_enclosure(
         }
         _ => None,
     })
-}
-
-fn default_enclosure(enclosure: Option<crate::ir::IrEnclosure>) -> Option<crate::ir::IrEnclosure> {
-    match enclosure {
-        Some(crate::ir::IrEnclosure::Function(function)) => {
-            Some(crate::ir::IrEnclosure::DefaultFunction(function))
-        }
-        Some(crate::ir::IrEnclosure::Constructor { class, ordinal }) => {
-            Some(crate::ir::IrEnclosure::DefaultConstructor { class, ordinal })
-        }
-        other => other,
-    }
 }
 
 /// The class whose initialization runs `declaration`: the nearest classifier declaring it, or the

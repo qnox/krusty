@@ -48,6 +48,12 @@ pub(in super::super) fn splice_immediate_lambda(
         return Ok(false);
     }
     spliceable.ok_or(FirLoweringFailure::ImmediateLambdaExpansionDeclined { origin })?;
+    // A reference invoked where it is written is no argument, so it takes no place among the
+    // lifted callables.
+    let func = *func;
+    if let IrExpr::CallableReference(reference) = &mut lowering.ir.exprs[func as usize] {
+        reference.lifting = None;
+    }
     let first_expanded = lowering.ir.exprs.len();
     lowering
         .splice_inline_lambda(

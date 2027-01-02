@@ -166,6 +166,9 @@ struct ExternalInlineLambdaLayout {
     /// `apply` returns the callee receiver, and a `finally` keeps that local outside the
     /// protected region, so those expansions store it separately from the lambda `$this$`.
     distinct_callee_receiver: bool,
+    /// The call's checked type arguments, which the frame marker keeps for the caller's
+    /// `InnerClasses` as the reference compiler's inliner does.
+    type_arguments: Vec<(String, Ty)>,
 }
 
 impl BodyLowering<'_> {
@@ -434,6 +437,10 @@ impl BodyLowering<'_> {
                     returned_value,
                     Some(crate::fir::FirInlineValue::Receiver)
                 ) || !cleanup.is_empty(),
+                type_arguments: substitutions
+                    .iter()
+                    .map(|substitution| (String::new(), substitution.value.get()))
+                    .collect(),
             },
         )?;
         // The distinct callee receiver holds the declaration's type-parameter value.
@@ -1865,6 +1872,11 @@ impl BodyLowering<'_> {
                 default_entry: false,
             },
         );
+        if !layout.type_arguments.is_empty() {
+            self.ir
+                .inline_call_type_arguments
+                .insert(marker, layout.type_arguments.clone());
+        }
         if let Some(line) = call_line {
             self.ir.set_statement_line(marker, line);
             if frame.inline_only

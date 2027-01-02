@@ -6,17 +6,22 @@ use crate::concatenated_to_string::AnyToStringCalls;
 use krusty::backend::CheckedBackendCallables;
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
-use krusty::types::{Ty, TypeName};
+use krusty::types::{Ty, TyKind, TypeName};
 
 /// Whether this value class's declared property crosses a generic JVM slot. The declaration's
 /// underlying type owns that fact; the recursively erased carrier alone cannot distinguish
-/// `R<T>.value: T` from `Outer.inner: Inner` when both ultimately erase to `Object`.
+/// `R<T>.value: T` from `Outer.inner: Inner` when both ultimately erase to `Object`. An applied
+/// `Outer<T>.inner: Inner<T>` holds the bare value of `Inner` too, although its type names `T`.
 pub(super) fn property_has_erased_generic_slot(
     class: TypeName,
     declared: Ty,
     under: &Under,
 ) -> bool {
-    declared.mentions_ty_param()
+    let occurrence = match declared.non_null().kind() {
+        TyKind::DefinitelyNotNull(parameter) => parameter,
+        _ => declared.non_null(),
+    };
+    occurrence.is_ty_param()
         && under
             .get(&class)
             .is_some_and(|carrier| erase(carrier, under).is_erased_top())
@@ -247,5 +252,38 @@ mod tests {
             Some(Ty::obj_name(s_vc))
         );
         assert_eq!(ir.logical_type(coerced_nested_vc), Some(Ty::obj_name(s_vc)));
+    }
+
+    #[test]
+    fn only_a_declared_type_parameter_marks_a_generic_property_slot() {
+        let generic = type_name("fixture/Generic");
+        let nullable_generic = type_name("fixture/NullableGeneric");
+        let inner = type_name("fixture/Inner");
+        let outer = type_name("fixture/Outer");
+        let any = Ty::obj("kotlin/Any");
+        let parameter = Ty::ty_param("T", any);
+        let under = Under::from_iter([
+            (generic, parameter),
+            (nullable_generic, Ty::nullable(parameter)),
+            (inner, any),
+            (outer, Ty::obj_name(inner)),
+        ]);
+
+        assert!(property_has_erased_generic_slot(generic, parameter, &under));
+        assert!(property_has_erased_generic_slot(
+            nullable_generic,
+            Ty::nullable(parameter),
+            &under
+        ));
+        assert!(!property_has_erased_generic_slot(
+            outer,
+            Ty::obj_name(inner),
+            &under
+        ));
+        assert!(!property_has_erased_generic_slot(
+            outer,
+            Ty::obj_args_name(inner, &[parameter]),
+            &under
+        ));
     }
 }

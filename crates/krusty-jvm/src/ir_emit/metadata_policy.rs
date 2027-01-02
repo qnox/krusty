@@ -267,6 +267,7 @@ mod tests {
                 sequence.clone(),
                 FirLiftingSite {
                     owner: sequence.owner.clone(),
+                    owner_is_local: false,
                     container: sequence.container.clone(),
                     path: vec![FirLiftingStep {
                         kind: LiftingCallableKind::LocalFunction,

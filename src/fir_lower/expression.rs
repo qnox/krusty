@@ -394,42 +394,8 @@ impl BodyLowering<'_> {
                         .delegated_function(forwarder_id)
                         .map(|function| function.call.result.get())
                 } else {
-                    match call.target {
-                        crate::fir::FirCallTarget::Module(target) => self
-                            .index
-                            .callable(super::expect_realization::realized_callable(
-                                self.index, target,
-                            ))
-                            .and_then(|callable| self.index.signature(callable.declaration))
-                            .map(|signature| signature.result.get()),
-                        // Only a declaration that returns a bare type parameter hands the call an
-                        // erased reference to read at the substituted type. An expanded inline body
-                        // leaves its result at the call-site type: no erased slot remains.
-                        crate::fir::FirCallTarget::External {
-                            result,
-                            declared_result,
-                            inline,
-                            ..
-                        } => Some(
-                            declared_result
-                                .filter(|declared| {
-                                    !inline.can_inline() && declared.get().non_null().is_ty_param()
-                                })
-                                .unwrap_or(result)
-                                .get(),
-                        ),
-                        crate::fir::FirCallTarget::Intrinsic { result, .. }
-                        | crate::fir::FirCallTarget::Classifier { result, .. } => {
-                            Some(result.get())
-                        }
-                        // The PHYSICAL result is what the emitted call leaves on the stack; a generic
-                        // supertype declaration returns its erasure, so the coercion to the logical
-                        // result has to be an explicit IR node.
-                        crate::fir::FirCallTarget::Super {
-                            ref physical_result,
-                            ..
-                        } => Some(physical_result.get()),
-                    }
+                    self.declared_call_result(&call.target)
+                        .map(|declared| declared.get())
                 };
                 let result = self.declaration_result(
                     lowered,
@@ -1039,7 +1005,6 @@ impl BodyLowering<'_> {
                         reference_parameters,
                         reference_result: *reference_result,
                         suspend: *suspend,
-                        reflective: *reflective,
                     },
                 )?;
                 if *reflective {
@@ -1514,102 +1479,22 @@ impl BodyLowering<'_> {
         self.ir.set_logical_type(lowered, effective_ty);
         let lowered = crate::ir::complete_bottom_value(self.ir, lowered, effective_ty);
         self.ir.set_logical_type(lowered, effective_ty);
-        // A lambda's own provenance went to its node above; the references in its body carry
-        // theirs.
-        if !matches!(expression.kind, FirExprKind::Lambda { .. }) {
-            self.record_callable_reference_provenance(expression_id, first_generated);
-        }
-        let call_line = self.body.expression_debug_lines(expression_id).source;
-        let debug = self.expression_position(expression_id, &expression.kind);
-        // The array instructions take the first element's line. The factory call's own line stays
-        // on the vararg: the JVM lambda-offset pass still moves a lambda argument onto that call,
-        // which ran while the factory was a call. An empty factory (`arrayOf()`) keeps its own
-        // position too, and the line says its array is a factory's vararg, which `emptyArray()`'s
-        // is not.
-        let factory_line = match &expression.kind {
-            FirExprKind::ArrayLiteral {
-                vararg_factory: true,
-                ..
-            } if call_line != 0 => Some(call_line),
-            _ => None,
-        };
-        // The builtin call this node realizes, when lowering made a node of its own for it.
-        if debug.source != 0 {
-            if let Some(call) = builtin_call.filter(|_| lowered as usize >= first_generated) {
-                self.ir.builtin_calls.insert(lowered, call);
-            }
-        }
-        if immediate_splice {
-            let empty_unit_block = self.ir.is_unit_only_scaffolding(lowered);
-            self.ir.clear_position(lowered);
-            if empty_unit_block && debug.source != 0 {
-                self.ir.set_source_line(lowered, debug.source);
-            }
-            if debug.end != 0 {
-                self.ir.set_end_line(lowered, debug.end);
-            }
-            self.settle_inline_expansion_positions(first_generated);
-        } else {
-            self.stamp_expression(debug, lowered, first_generated);
-        }
-        if let Some(line) = factory_line {
-            self.ir.set_factory_line(lowered, line);
-        }
-        self.record_expression_origins(first_generated, lowered, origin);
-        if immediate_splice {
-            self.ir.fir_origins.insert(
-                lowered,
-                crate::ir::IrNodeOrigin::Synthetic {
-                    cause: origin,
-                    kind: crate::fir::SyntheticOriginKind::DirectInvokeBlock,
-                },
-            );
-        } else if ends_inlined_call {
-            self.ir.fir_origins.insert(
-                lowered,
-                crate::ir::IrNodeOrigin::Synthetic {
-                    cause: origin,
-                    kind: crate::fir::SyntheticOriginKind::InlinedCall,
-                },
-            );
-        }
-        self.set_expression_state(expression_id, LoweringState::Lowered(lowered));
-        Ok(lowered)
-    }
-
-    /// Attach the naming provenance of a source callable reference to the one reference node its
-    /// lowering produced. A reference whose owner has no common-IR class keeps no provenance.
-    fn record_callable_reference_provenance(
-        &mut self,
-        expression_id: crate::fir::FirExprId,
-        first_generated: usize,
-    ) {
-        // A receiver that is itself a reference (`create2(create("D")::test)::test`) is lowered
-        // first and already owns its node. This expression owns the reference that is still unnamed.
-        let mut references = (first_generated..self.ir.exprs.len()).filter(|&raw| {
-            let unnamed = !self
-                .ir
-                .callable_reference_provenance
-                .contains_key(&(raw as u32));
-            unnamed
-                && (matches!(
-                    self.ir.exprs[raw],
-                    crate::ir::IrExpr::CallableReference(_)
-                ) || matches!(
-                    &self.ir.exprs[raw],
-                    crate::ir::IrExpr::Checked(checked_op)
-                        if matches!(&**checked_op, crate::ir::IrCheckedOperation::PropertyReference { .. })
-                ))
+        self.finish_lowered_expression(super::expression_settlement::LoweredExpressionOutcome {
+            expression_id,
+            kind: &expression.kind,
+            origin,
+            lowered,
+            first_generated,
+            builtin_call,
+            immediate_splice,
+            ends_inlined_call,
         });
-        let (Some(reference), None) = (references.next(), references.next()) else {
-            return;
-        };
-        self.record_generated_class_provenance(expression_id, reference);
+        Ok(lowered)
     }
 
     /// Attach the naming provenance and enclosure of a node a target may realize as a class of its
     /// own (a callable reference, a suspend lambda) to the IR node `node` lowered from it.
-    fn record_generated_class_provenance(
+    pub(super) fn record_generated_class_provenance(
         &mut self,
         expression_id: crate::fir::FirExprId,
         node: usize,
