@@ -1328,7 +1328,6 @@ compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPha
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase1_warning.kt
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase1_wrongAnnotationTarget.kt
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase2_inlineFun.kt
-compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase2_internalConstructor.kt
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase2_protectedConstructor.kt
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase3_optOut.kt
 compiler/testData/diagnostics/tests/dataClassWithInheritedComponent.kt
@@ -3171,7 +3170,6 @@ compiler/testData/diagnostics/tests/jvm/kt59590.kt
 compiler/testData/diagnostics/tests/jvm/modules/dependOnManyModules.kt
 compiler/testData/diagnostics/tests/jvm/modules/internalJdkPackageUsage.kt
 compiler/testData/diagnostics/tests/jvm/modules/jdkModulesFromNamed.kt
-compiler/testData/diagnostics/tests/jvm/modules/jdkModulesFromUnnamed.kt
 compiler/testData/diagnostics/tests/jvm/modules/jdkReleaseFlag/jdk11.kt
 compiler/testData/diagnostics/tests/jvm/modules/jdkReleaseFlag/jdk17.kt
 compiler/testData/diagnostics/tests/jvm/modules/nonTransitiveDoesNotAffectExplicitDependency.kt
@@ -3568,7 +3566,6 @@ compiler/testData/diagnostics/tests/multiplatform/noImplicitDefaultConstructorOn
 compiler/testData/diagnostics/tests/multiplatform/optionalExpectationDiagnostics.kt
 compiler/testData/diagnostics/tests/multiplatform/packageConflictsWithClassifierInMultiplatform.kt
 compiler/testData/diagnostics/tests/multiplatform/privateTopLevelDeclarations.kt
-compiler/testData/diagnostics/tests/multiplatform/referenceWithVararg.kt
 compiler/testData/diagnostics/tests/multiplatform/scopes/actualFakeOverride_defaultParamsIncompatibility.kt
 compiler/testData/diagnostics/tests/multiplatform/scopes/actualFakeOverride_substitutionFakeOverride.kt
 compiler/testData/diagnostics/tests/multiplatform/scopes/actualFakeOverride_transitiveFakeOverrides_incompatible.kt
@@ -4253,7 +4250,6 @@ compiler/testData/diagnostics/tests/samConstructors/missingDependencySuperclass.
 compiler/testData/diagnostics/tests/samConstructors/missingDependencySuperclassKotlin.kt
 compiler/testData/diagnostics/tests/samConversions/arrayAsVarargAfterSamArgumentProhibited.kt
 compiler/testData/diagnostics/tests/samConversions/kotlinSam.kt
-compiler/testData/diagnostics/tests/samConversions/kt60983.kt
 compiler/testData/diagnostics/tests/samConversions/notSamBecauseOfSupertype.kt
 compiler/testData/diagnostics/tests/samConversions/samConversionToGeneric.kt
 compiler/testData/diagnostics/tests/samConversions/samConversionToGenericWrongNullabilityForbidden.kt
@@ -4407,7 +4403,6 @@ compiler/testData/diagnostics/tests/shadowing/ShadowLambdaParameterOld.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowParameterInNestedBlockInFor.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowVariableInNestedBlock.kt
 compiler/testData/diagnostics/tests/shadowing/ShadowVariableInNestedClosure.kt
-compiler/testData/diagnostics/tests/signatureEnhancementCycleTypeBound.kt
 compiler/testData/diagnostics/tests/simpleClass.kt
 compiler/testData/diagnostics/tests/smartCasts/NullableFunctionTypeAsMemberMutableProperty.kt
 compiler/testData/diagnostics/tests/smartCasts/NullableFunctionTypeAsMemberMutablePropertyFromConstructor.kt
