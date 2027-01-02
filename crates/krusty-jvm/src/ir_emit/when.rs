@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod erased_branch_tail;
 mod integer_bucket_order;
 #[cfg(test)]
 mod result_tests;
@@ -859,6 +860,24 @@ impl Emitter<'_> {
                 );
             }
             diverges
+        } else if let Some((target, tail, slot)) = branch_cast.and_then(|target| {
+            self.statement_block_erased_tail(body, target)
+                .map(|(tail, slot)| (target, tail, slot))
+        }) {
+            // The consumer's conversion is applied here, from the slot the call leaves.
+            self.emit_statement_block_erased_tail(body, tail, code);
+            let diverges = self.diverges(body);
+            if !diverges {
+                implicit_reference_coercion::emit(
+                    self.ir.expr(body),
+                    slot,
+                    target,
+                    None,
+                    self.cw,
+                    code,
+                );
+            }
+            diverges
         } else if let Some(target) = branch_cast.filter(|target| {
             matches!(
                 self.erased_reference_result(body),
@@ -973,6 +992,16 @@ impl Emitter<'_> {
                     // type the consumer of the join asks for.
                     kept_box = true;
                     self.emit_consumed_operand(boxed, code)
+                } else if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(
+                    &result_ty,
+                )) && self.emit_erased_suspension_result(
+                    body,
+                    Ty::obj("java/lang/Object"),
+                    code,
+                ) {
+                    // A join that erases to `Object` takes a suspension point's result as it
+                    // is: kotlinc narrows it only for a consumer that needs a narrower type.
+                    Ty::obj("java/lang/Object")
                 } else {
                     self.emit_value(body, code);
                     self.value_ty(body)
@@ -1031,18 +1060,34 @@ impl Emitter<'_> {
         else {
             return None;
         };
-        let own = self.value_ty(arg);
+        let raw_own = self.value_ty(arg);
+        let own = ir_ty_to_jvm(&raw_own);
         let coerced = ir_ty_to_jvm(&stored_value_ty(type_operand));
-        (self.plain_coercion(body)
-            && !self.is_carried_value(type_operand)
-            && !self.is_carried_value(own)
-            && own.is_reference()
-            && own != Ty::Null
-            && coerced.is_reference()
-            && !krusty::jvm::names::same_type_descriptor(own, coerced)
-            && self.erased_reference_result(arg).is_none()
-            && !self.erased_results.contains(&arg))
-        .then_some((arg, own))
+        if !self.plain_coercion(body)
+            || self.is_carried_value(type_operand)
+            || self.is_carried_value(raw_own)
+            || !own.is_reference()
+            || own == Ty::Null
+            || !coerced.is_reference()
+            || krusty::jvm::names::same_type_descriptor(own, coerced)
+            || self.erased_reference_result(arg).is_some()
+            || self.erased_results.contains(&arg)
+        {
+            return None;
+        }
+        let upcast = crate::ir_emit::declaration_types::jvm_is_erased_top(coerced)
+            || own
+                .obj_internal()
+                .zip(coerced.obj_internal())
+                .is_some_and(|(class, ancestor)| {
+                    crate::member_dispatch::inherits(
+                        self.dispatch_classifiers.as_ref(),
+                        class,
+                        ancestor,
+                    )
+                    .unwrap_or(false)
+                });
+        upcast.then_some((arg, raw_own))
     }
 
     /// An elvis as kotlinc's `JvmSafeCallChainFoldingLowering.foldElvis` rebuilds it: the left

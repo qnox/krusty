@@ -527,6 +527,10 @@ fn realize_adapter_reference(
     // The name a module callable is signed under when `@JvmName` renames it; `fn_name` stays the
     // Kotlin name `getName` reports.
     let mut physical_name = None;
+    let module_target = match reference.target {
+        krusty::ir::IrCallableReferenceTarget::Module(target) => Some(target),
+        _ => None,
+    };
     let (owner_class, name, top_level, reflection_signature) = match reference.target {
         krusty::ir::IrCallableReferenceTarget::Module(target) => {
             let declaration = ir
@@ -690,7 +694,7 @@ fn realize_adapter_reference(
             arity,
             is_suspend: function_type.suspend,
             declaration_suspend: reference.declaration_suspend,
-            module_target: None,
+            module_target,
             local_target: Some(reference.adapter),
             owner_class,
             fn_name: name,
@@ -1894,6 +1898,52 @@ fn reads_adapter_parameter(ir: &IrFile, operand: ExprId) -> bool {
     }
 }
 
+/// The name of the declaration `reference` denotes, `None` for a constructor: what kotlinc calls
+/// the local function it makes of a reference it lowers to one.
+pub(crate) fn referenced_declaration_name(
+    ir: &IrFile,
+    callables: &krusty::backend::CheckedBackendCallables,
+    reference: &krusty::ir::IrCallableReference,
+) -> Option<Box<str>> {
+    use krusty::fir::FirPropertyReferenceTarget as Property;
+    use krusty::ir::IrCallableReferenceTarget;
+    match &reference.target {
+        IrCallableReferenceTarget::Module(callable) => ir
+            .referenced_module_callables
+            .get(callable)
+            .map(|declaration| declaration.name.clone()),
+        IrCallableReferenceTarget::External { declaration, .. } => callables
+            .callable(*declaration)
+            .map(|callable| callable.name.as_str().into()),
+        IrCallableReferenceTarget::Local { name, .. } => Some(name.clone()),
+        IrCallableReferenceTarget::FunctionInvoke
+        | IrCallableReferenceTarget::FunctionValueConversion { .. } => Some("invoke".into()),
+        IrCallableReferenceTarget::Classifier {
+            operation: krusty::ir::IrClassifierCallable::EnumValueOf,
+            ..
+        } => Some("valueOf".into()),
+        IrCallableReferenceTarget::Classifier { .. }
+        | IrCallableReferenceTarget::Constructor { .. } => None,
+        IrCallableReferenceTarget::Property(property) => match &property.target {
+            Property::Module(id) | Property::SpecializedModule { property: id, .. } => ir
+                .referenced_module_properties
+                .get(id)
+                .map(|declaration| declaration.name.as_str().into()),
+            Property::External { getter, .. } => match getter.as_ref() {
+                krusty::fir::FirPropertyTarget::External { property, .. } => {
+                    callables.property(*property).map(|fact| fact.name.clone())
+                }
+                _ => None,
+            },
+            Property::Classifier {
+                property: krusty::fir::FirClassifierProperty::EnumEntries,
+                ..
+            } => Some("entries".into()),
+            Property::Emitted { name, .. } => Some(name.clone()),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1949,6 +1999,7 @@ mod tests {
             vec![ir.add_expr(IrExpr::UnitInstance)]
         };
         let reference = krusty::ir::IrCallableReference {
+            lifting: None,
             target: krusty::ir::IrCallableReferenceTarget::Local {
                 owner: None,
                 name: "selected".into(),

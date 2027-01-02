@@ -107,7 +107,7 @@ impl BodyFirChecker<'_> {
                 .copied()
                 .unwrap_or(0),
         );
-        if let Some(site) = self.file.lambda_lifting_sites.get(&expression.0) {
+        if let Some(site) = self.file.expression_lifting_sites.get(&expression.0) {
             // A suspend lambda becomes a class of its own rather than a lifted method.
             body.set_lifting_site(crate::fir::FirLiftingSite::from_source(
                 site,

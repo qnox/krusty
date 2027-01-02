@@ -135,7 +135,11 @@ impl Emitter<'_> {
             // A `nop` stays on the resumed line of a method the transformer does not take: after
             // a `Unit` lambda kotlinc's `getstatic Unit.INSTANCE; pop` leaves one where its
             // pop-backward step removes the pair, and this frame never materializes that result.
-            if !self.transformer_owns_method() {
+            // Where only local returns reach the join, that `nop` is the one kotlinc's inliner
+            // writes for the lambda's final return: it has the resumed line to itself.
+            let joined_by_jumps =
+                std::mem::take(&mut self.operand_lines.frame_joined_only_by_jumps);
+            if !self.transformer_owns_method() || joined_by_jumps {
                 code.nop();
             }
         }
