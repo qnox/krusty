@@ -17,6 +17,8 @@ pub(crate) use common_supertype::{
     common_super_types, published_declaration_type, reified_runtime_type, ReifiedDeclarations,
 };
 mod conditional_result;
+mod expected_result;
+pub(crate) use expected_result::ExpectedResult;
 mod declaration_comparison;
 pub(crate) use declaration_comparison::generic_declaration_accepts_parameters_of;
 mod expected_result_bounds;
@@ -2368,19 +2370,6 @@ fn platform_flexible_upper_bound(source: Option<&dyn SymbolSource>, ty: Ty) -> O
     (upper != lower).then(|| wrap(upper))
 }
 
-/// What a call's expected result asks of its formals: the bindings the expected type spells for
-/// them, and that type.
-pub(crate) struct ExpectedResult<'a> {
-    bindings: &'a GSigBinds,
-    ty: Ty,
-}
-
-impl<'a> ExpectedResult<'a> {
-    pub(crate) fn new(bindings: &'a GSigBinds, ty: Ty) -> Self {
-        Self { bindings, ty }
-    }
-}
-
 /// Widen argument-derived bindings that an expected result fixes invariantly. Value arguments only
 /// contribute lower bounds — `reply("s")` infers `T = String` — but an invariant occurrence of the
 /// formal in the declared return admits exactly one solution, so `Reply<Any>` in return position
@@ -2404,7 +2393,8 @@ pub(crate) fn widen_invariant_expected_bindings(
     // Declaration order, not map order: a widening is accepted against the bindings the earlier
     // formals already settled, so the outcome must not depend on iteration order.
     for (index, formal) in signature.formals.iter().enumerate() {
-        if explicit_type_arguments.fixes(index) {
+        if explicit_type_arguments.fixes(index) || expected.argument_fixed.contains(formal.as_str())
+        {
             continue;
         }
         let Some((&expected_argument, &inferred)) = expected
