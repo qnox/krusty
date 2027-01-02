@@ -285,6 +285,15 @@ impl BodyLowering<'_, '_, '_> {
         }
     }
 
+    /// The value a checked cast of an object answers is that object again: every value naming it
+    /// has the same root, so what is known of one is known of the others.
+    pub(super) fn object_root(&self, mut value: Value) -> Value {
+        while let Some(&checked_from) = self.same_object.get(&value) {
+            value = checked_from;
+        }
+        value
+    }
+
     /// An expression in a position that requires a reference, boxing a scalar if necessary.
     pub(super) fn reference(&mut self, id: u32) -> Result<Value, Unsupported> {
         match self.coerce(id, any())? {
@@ -796,12 +805,16 @@ impl BodyLowering<'_, '_, '_> {
                         }
                     }
                 }
-                self.runtime_call(
+                let boxed = self.runtime_call(
                     &format!("kt_box_{suffix}"),
                     &[ty],
                     Ty::obj("kotlin/Any"),
                     &[value],
-                )
+                )?;
+                if let Some(boxed) = boxed {
+                    self.note_box_payload(boxed, value, ty);
+                }
+                Ok(boxed)
             }
             (Some(Carrier::Ref), Carrier::Scalar(_, _)) => {
                 // The TARGET's own type, not one recovered from its carrier: a carrier cannot tell
@@ -836,6 +849,8 @@ impl BodyLowering<'_, '_, '_> {
                 };
                 if let Some(scalar) = unboxed {
                     self.unboxed_from.insert(scalar, (value, ty));
+                    let object = self.object_root(value);
+                    self.note_box_payload(object, scalar, ty);
                 }
                 match (converts_from, unboxed) {
                     (Some(bound), Some(unboxed)) if !self.terminated => {
@@ -888,6 +903,15 @@ mod tests {
     }
 
     fn emits_symbol(source: &str, fixes: QuirkFixes, symbol_name: &str) -> bool {
+        emits_symbol_for_release(source, KotlinVersion::V2_5_0, fixes, symbol_name)
+    }
+
+    fn emits_symbol_for_release(
+        source: &str,
+        release: KotlinVersion,
+        fixes: QuirkFixes,
+        symbol_name: &str,
+    ) -> bool {
         let target = crate::NativeTarget::new(crate::Arch::Aarch64, crate::Os::Linux);
         let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
             .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
@@ -896,9 +920,8 @@ mod tests {
             KlibStdlibSemantics::Native,
         )])
         .expect("open Native stdlib");
-        let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
-        let features =
-            LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang).with_fixes(fixes);
+        let lang = LanguageVersion::default_for(release);
+        let features = LangFeatures::for_release(release, lang, lang).with_fixes(fixes);
         let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
         let platform = PlatformProvider::new(CompilationTarget::Native, Box::new(libraries));
         let mut diags = DiagSink::new();
@@ -1052,6 +1075,60 @@ fun main() { loopGuarded(null) }
         assert!(
             emits_symbol(bool_loop, QuirkFixes::NONE, "kt_unbox_boolean"),
             "loop condition on guarded inline Boolean must unbox before brif"
+        );
+    }
+
+    #[test]
+    fn boxed_locals_identity_checks_dominance_across_try_if_and_loop() {
+        let fixes = QuirkFixes::all(QuirkKind::NativeRuntime);
+        let non_dominating = r#"
+fun sameTry(original: Any): Boolean {
+    val number = try {
+        original as Int
+    } catch (e: Exception) {
+        -1
+    }
+    val again: Any = number
+    return again === original
+}
+fun sameIf(original: Any, take: Boolean): Boolean {
+    val number = if (take) original as Int else -1
+    val again: Any = number
+    return again === original
+}
+fun sameLoop(original: Any, count: Int): Boolean {
+    var number = -1
+    for (i in 0 until count) {
+        number = original as Int
+    }
+    val again: Any = number
+    return again === original
+}
+fun main() {
+    sameTry(1000)
+    sameIf(1000, true)
+    sameLoop(1000, 1)
+}
+"#;
+        assert!(
+            !emits_symbol_for_release(non_dominating, KotlinVersion::V2_4_21, fixes, "kt_equals"),
+            "non-dominating unboxing in try/if/loop must not fold identity after merge"
+        );
+
+        let dominating = r#"
+fun insideIf(original: Any, take: Boolean): Boolean {
+    if (take) {
+        val number: Int = original as Int
+        val again: Any = number
+        return again === original
+    }
+    return false
+}
+fun main() { insideIf(1000, true) }
+"#;
+        assert!(
+            emits_symbol_for_release(dominating, KotlinVersion::V2_4_21, fixes, "kt_equals"),
+            "dominating unboxing inside branch must fold boxed local identity on 2.4.21"
         );
     }
 }

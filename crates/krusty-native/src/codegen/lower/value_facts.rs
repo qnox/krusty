@@ -11,17 +11,26 @@ use cranelift_codegen::ir::Function;
 
 use super::*;
 
+mod boxed_locals;
 mod held_scalars;
 
 /// The notes of one function.
 #[derive(Default)]
 pub(super) struct ValueFacts {
     held_scalars: held_scalars::HeldScalars,
+    boxed_locals: boxed_locals::BoxedLocals,
 }
 
 impl ValueFacts {
     /// Settle every note in the finished `function`.
     pub(super) fn settle(self, function: &mut Function) {
-        self.held_scalars.compare_by_value(function);
+        if self.held_scalars.is_empty() && self.boxed_locals.is_empty() {
+            return;
+        }
+        let cfg = ControlFlowGraph::with_function(function);
+        let dominators = DominatorTree::with_function(function, &cfg);
+        self.held_scalars
+            .compare_by_value(function, &cfg, &dominators);
+        self.boxed_locals.compare_by_value(function, &dominators);
     }
 }

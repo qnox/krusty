@@ -788,6 +788,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     if self.terminated {
                         return Ok(None);
                     }
+                    if checked != object {
+                        self.same_object.insert(checked, object);
+                    }
                     return self.convert_checked_reference(
                         checked,
                         Some(Ty::nullable(target)),
@@ -836,6 +839,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 };
                 let cast_to = erased.unwrap_or(type_operand);
                 let checked = self.cast_call(helper, object, cast_to, descriptor)?;
+                if let Some(checked) = checked {
+                    if checked != object {
+                        self.same_object.insert(checked, object);
+                    }
+                }
                 // What passed the check is an OBJECT; where the target is a value class carried
                 // as its value, the value is read out of it.
                 self.checked_object(checked, type_operand)

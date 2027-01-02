@@ -76,8 +76,8 @@ struct Reaching {
 /// The finished function, with what is asked of its control flow.
 struct Finished<'f> {
     function: &'f Function,
-    cfg: ControlFlowGraph,
-    dominators: DominatorTree,
+    cfg: &'f ControlFlowGraph,
+    dominators: &'f DominatorTree,
     held: HashMap<Value, Vec<Held>>,
     null_excluded: krusty::fx_hash::HashSet<Value>,
     converted_from: HashMap<Value, Value>,
@@ -85,13 +85,20 @@ struct Finished<'f> {
 }
 
 impl HeldScalars {
+    pub(super) fn is_empty(&self) -> bool {
+        self.identities.is_empty()
+    }
+
     /// Make each `===` whose two operands hold scalars compare them by value.
-    pub(super) fn compare_by_value(self, function: &mut Function) {
+    pub(super) fn compare_by_value(
+        self,
+        function: &mut Function,
+        cfg: &ControlFlowGraph,
+        dominators: &DominatorTree,
+    ) {
         if self.identities.is_empty() || self.held.is_empty() {
             return;
         }
-        let cfg = ControlFlowGraph::with_function(function);
-        let dominators = DominatorTree::with_function(function, &cfg);
         // A value read through a local the builder has since resolved is an alias of its
         // definition.
         let resolve = |values: krusty::fx_hash::HashSet<Value>| {
@@ -372,8 +379,11 @@ impl BodyLowering<'_, '_, '_> {
         &mut self,
         left: Value,
         right: Value,
+        record_boxed_locals: bool,
     ) -> Result<Value, Unsupported> {
-        if !self.compares_held_scalars_by_value() {
+        let record_held = self.compares_held_scalars_by_value();
+        let record_boxed = record_boxed_locals && self.folds_boxed_locals_by_value();
+        if !record_held && !record_boxed {
             return Ok(self.builder.ins().icmp(IntCC::Equal, left, right));
         }
         let by_value = self.builder.ins().iconst(types::I8, 0);
@@ -402,11 +412,20 @@ impl BodyLowering<'_, '_, '_> {
             .jump(compared, &[BlockArg::Value(identical)]);
         self.continue_in(compared);
         self.builder.seal_block(compared);
-        self.value_facts.held_scalars.identities.push(Identity {
-            by_value: constant,
-            left,
-            right,
-        });
+        if record_held {
+            self.value_facts.held_scalars.identities.push(Identity {
+                by_value: constant,
+                left,
+                right,
+            });
+        }
+        if record_boxed {
+            let left_root = self.object_root(left);
+            let right_root = self.object_root(right);
+            self.value_facts
+                .boxed_locals
+                .record_identity(constant, left_root, right_root);
+        }
         Ok(same)
     }
 }

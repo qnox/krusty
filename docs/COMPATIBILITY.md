@@ -57,6 +57,10 @@ element and not for two.
   (`NativeUnboxedScalarIsReboxed`) where kotlinc-native allocates a second one once a variable of a
   primitive type has held the scalar. A program that
   depends on such a detail compiles unchanged with the key.
+- `NativeBoxedLocalsAreIdenticalByValue`: kotlinc-native 2.4.21 tests `a === b` between two locals
+  that hold boxes of a scalar by the scalars, so a number read out of a box and boxed again is
+  identical to it; 2.5.0 tests the boxes. The key reproduces the fold for the releases that have it. A
+  box that came out of a call, a field or a cast expression is tested as it is.
 - `NativeListKeepsBoxedInts`: a runtime `ArrayList<Int>` keeps its numbers in a primitive array, so a
   box added to it is not the box a read answers (`===`). Kotlin promises nothing about the identity
   of a boxed number; the key restores kotlinc-native's, with the list keeping the boxes.

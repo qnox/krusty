@@ -499,6 +499,19 @@ impl BodyLowering<'_, '_, '_> {
         Ok(Some(Some(value)))
     }
 
+    /// Whether `expr` is a read of a local, under the representation coercions a smart cast adds.
+    fn reads_a_local(&self, mut expr: u32) -> bool {
+        while let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.file.ir.expr(expr)
+        {
+            expr = *arg;
+        }
+        matches!(self.file.ir.expr(expr), IrExpr::GetValue(_))
+    }
+
     /// A built-in binary operator, with Kotlin's semantics where the machine's differ.
     pub(super) fn binary(
         &mut self,
@@ -664,7 +677,8 @@ impl BodyLowering<'_, '_, '_> {
             }
             let left = self.reference(lhs)?;
             let right = self.reference(rhs)?;
-            let same = self.same_reference(left, right)?;
+            let record_boxed_locals = self.reads_a_local(lhs) && self.reads_a_local(rhs);
+            let same = self.same_reference(left, right, record_boxed_locals)?;
             return Ok(Some(if op == IrBinOp::RefNe {
                 let one = self.builder.ins().iconst(types::I8, 1);
                 self.builder.ins().bxor(same, one)
