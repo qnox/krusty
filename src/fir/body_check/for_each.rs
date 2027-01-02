@@ -73,7 +73,11 @@ impl BodyFirChecker<'_> {
         let variable_ty = self.loop_variable_type(ty, element_ty)?;
         let variable = self.loop_variable(statement, name);
         // The iterable runs before the body, and a counted loop's header is known from it alone.
-        let iterable_expression = self.expression(iterable)?;
+        let mut iterable_expression = self.expression(iterable)?;
+        if self.info.platform_narrowings.contains_key(&iterable) {
+            iterable_expression =
+                self.checked_loop_source(span, iterable, iterable_expression, iteration_ty)?;
+        }
         let indexes_char_sequence = self.info.indexes_char_sequence(iterable);
         let progression = if iteration_ty.array_elem().is_some()
             || iteration_ty == Ty::String
@@ -164,5 +168,23 @@ impl BodyFirChecker<'_> {
             header,
             body,
         })
+    }
+
+    /// The loop source `value` behind the not-null check the checker recorded for it.
+    fn checked_loop_source(
+        &mut self,
+        span: Span,
+        source: ExprId,
+        value: FirExprId,
+        ty: Ty,
+    ) -> Result<FirExprId, BodyCheckFailure> {
+        let target = self.resolved_type(span, ty)?;
+        let cause = self.expression_origin(source)?;
+        let conversion = self.platform_producer_conversion(source, value, cause, target);
+        Ok(self.body.add_expr(FirExpr {
+            origin: cause,
+            ty: target,
+            kind: FirExprKind::ImplicitConversion { value, conversion },
+        }))
     }
 }

@@ -202,14 +202,27 @@ pub(super) fn planned_class_table(
                 arity,
                 target_slot,
                 target,
-            } => match lowered(target) {
-                None if elsewhere(slot) => Slot::Inherited { slot: slot as u32 },
-                _ => Slot::FunctionBridge {
-                    arity,
-                    target_slot,
-                    target: function(target)?,
-                },
-            },
+            } => {
+                let implementation = match target {
+                    PlanKey::Callable(callable) => lowered(callable),
+                    PlanKey::Forwarder { class, ordinal } => forwarder(ir, class, ordinal),
+                    _ => None,
+                };
+                match implementation {
+                    Some(target) => Slot::FunctionBridge {
+                        arity,
+                        target_slot,
+                        target,
+                    },
+                    None if elsewhere(slot) => Slot::Inherited { slot: slot as u32 },
+                    None => {
+                        return Err(format!(
+                            "a function-type bridge to a member this file did not lower \
+                             (`{qualified}`)"
+                        ))
+                    }
+                }
+            }
             PlannedSlot::AccessorBridge {
                 declared,
                 implemented,

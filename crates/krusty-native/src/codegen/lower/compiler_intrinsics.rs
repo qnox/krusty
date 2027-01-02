@@ -288,6 +288,17 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 ret,
             ));
         }
+        if realization
+            .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_native_cpointer_raw_value)
+        {
+            let Some(receiver) =
+                exact_extension_operand(dispatch_receiver, args, extension_receiver_parameter)
+            else {
+                return Some(Err("a `getRawValue` with malformed operands".into()));
+            };
+            return Some(self.address_value_read(receiver, ret));
+        }
         let intrinsic = realization
             .compiler_intrinsic
             .or(realization.member_realization.compiler_intrinsic())
@@ -719,6 +730,23 @@ impl<'a> BodyLowering<'a, '_, '_> {
                     self.runtime_call(symbol, &params, ret, &arguments)
                 })());
             }
+            Some(krusty::backend::BackendCompilerIntrinsic::SteadyTime(unit)) => {
+                let (None, []) = (receiver, args) else {
+                    return Some(Err("a clock read with operands".into()));
+                };
+                let symbol = match unit {
+                    krusty::libraries::SteadyTimeUnit::Millis => "kt_steady_time_millis",
+                    krusty::libraries::SteadyTimeUnit::Micros => "kt_steady_time_micros",
+                    krusty::libraries::SteadyTimeUnit::Nanos => "kt_steady_time_nanos",
+                };
+                return Some(self.runtime_call(symbol, &[], ret, &[]));
+            }
+            Some(krusty::backend::BackendCompilerIntrinsic::WallClockNanos) => {
+                let (None, []) = (receiver, args) else {
+                    return Some(Err("a clock read with operands".into()));
+                };
+                return Some(self.runtime_call("kt_wall_clock_nanos", &[], ret, &[]));
+            }
             Some(krusty::backend::BackendCompilerIntrinsic::StringRangeEquals) => {
                 let operands = match (receiver, args, extension_receiver_parameter) {
                     (Some(this), [this_offset, other, other_offset, length], None) => {
@@ -806,7 +834,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                         "an unchecked array read of an array of another type".into()
                     ));
                 }
-                return Some(self.array_get(*source, *index, ret, IndexCheck::Unchecked));
+                return Some(self.array_get(*source, *index, ret, IrIndexCheck::Proven));
             }
             Some(krusty::backend::BackendCompilerIntrinsic::UncheckedArraySet { array }) => {
                 let (None, [target, index, value]) = (receiver, args) else {
@@ -819,7 +847,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                         "an unchecked array store into an array of another type".into(),
                     ));
                 }
-                return Some(self.array_set(*target, *index, *value, IndexCheck::Unchecked));
+                return Some(self.array_set(*target, *index, *value, IrIndexCheck::Proven));
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArrayCopy { array }) => {
                 let (None, [source, from, destination, to, count]) = (receiver, args) else {
@@ -961,7 +989,7 @@ impl<'a> BodyLowering<'a, '_, '_> {
                 Some(IrIntrinsic::array_get())
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArraySet) => {
-                Some(IrIntrinsic::ArraySet)
+                Some(IrIntrinsic::array_set())
             }
             Some(krusty::backend::BackendCompilerIntrinsic::ArraySize) => {
                 Some(IrIntrinsic::ArraySize)

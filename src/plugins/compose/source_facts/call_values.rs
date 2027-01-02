@@ -170,6 +170,9 @@ pub(super) fn argument_state(
     argument: ExprId,
     values: CallValues<'_>,
 ) -> Option<ArgumentState> {
+    if is_static_under(ir, argument, values) {
+        return Some(ArgumentState::Static);
+    }
     // An implicit coercion changes the value's static type, not whether it is static.
     let mut argument = argument;
     while let IrExpr::TypeOp {
@@ -181,22 +184,39 @@ pub(super) fn argument_state(
         argument = arg;
     }
     match ir.exprs[argument as usize] {
-        _ if is_static_value(ir, argument) => Some(ArgumentState::Static),
         // The array a call packs its trailing arguments into is a new value every time.
         IrExpr::Vararg { .. } => Some(ArgumentState::Uncertain),
-        // A captured value is not a parameter: its callee compares it itself.
-        IrExpr::GetValue(index)
-            if matches!(values, CallValues::Captures(kinds, _)
-                if kinds.get(index as usize) == Some(&CaptureKind::Static)) =>
-        {
-            Some(ArgumentState::Static)
-        }
         IrExpr::GetValue(index) if index < values.count() => Some(
             values
                 .tracked(index)
                 .map_or(ArgumentState::Uncertain, ArgumentState::Forwarded),
         ),
         _ => Some(ArgumentState::Uncertain),
+    }
+}
+
+fn is_static_under(ir: &IrFile, expression: ExprId, values: CallValues<'_>) -> bool {
+    let mut expression = expression;
+    while let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = ir.exprs[expression as usize]
+    {
+        expression = arg;
+    }
+    match &ir.exprs[expression as usize] {
+        _ if is_static_value(ir, expression) => true,
+        // A captured value is not a parameter: its callee compares it itself.
+        IrExpr::GetValue(index) => matches!(
+            values,
+            CallValues::Captures(kinds, _)
+                if kinds.get(*index as usize) == Some(&CaptureKind::Static)
+        ),
+        IrExpr::StringConcat(parts, ..) => {
+            parts.iter().all(|&part| is_static_under(ir, part, values))
+        }
+        _ => false,
     }
 }
 

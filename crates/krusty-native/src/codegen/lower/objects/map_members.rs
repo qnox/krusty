@@ -1,10 +1,10 @@
-//! The `Map` members a class of the program publishes in its descriptor, for the runtime's map
-//! entry points to answer for an object they did not make.
+//! The `Map` and `Map.Entry` members a class of the program publishes in its descriptor, for the
+//! runtime's map entry points to answer for an object they did not make.
 //!
 //! A call through a `Map`-typed receiver reaches the runtime whichever unit made the object, and
 //! only the object's own class knows its members. Like the walk thunks, each member is a thunk
-//! with a fixed signature (`KMapMembers` in `krusty_rt.h`) that dispatches to the class's override
-//! virtually, so one table serves the class and every subclass that inherits it.
+//! with a fixed signature (`KMapMembers` and `KEntryMembers` in `krusty_rt.h`) that dispatches to
+//! the class's override virtually, so one table serves the class and every subclass that inherits it.
 
 use super::*;
 use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
@@ -45,6 +45,17 @@ fn table() -> [MapMember; 8] {
     ]
 }
 
+/// `KEntryMembers`, in the table's order.
+fn entry_table() -> [MapMember; 2] {
+    let property = |name| MapMember {
+        name,
+        kind: MemberKind::Property,
+        operands: 0,
+        answer: any(),
+    };
+    [property("key"), property("value")]
+}
+
 /// Where a class keeps one member: its slot, and the types the slot's entry takes and answers
 /// beside the ones the `Map` declaration states.
 struct MemberSlot {
@@ -65,12 +76,36 @@ impl FileLowering<'_> {
         class: ClassId,
         base: &str,
     ) -> Result<Option<DataId>, Unsupported> {
+        let name = format!("kt_map_members_{base}");
+        self.define_member_table(class, base, name, CollectionKind::Map, &table())
+    }
+
+    /// The `Map.Entry` member table of `class`'s descriptor, as [`Self::define_map_members`] is a
+    /// map's.
+    pub(super) fn define_entry_members(
+        &mut self,
+        class: ClassId,
+        base: &str,
+    ) -> Result<Option<DataId>, Unsupported> {
+        let name = format!("kt_entry_members_{base}");
+        self.define_member_table(class, base, name, CollectionKind::MapEntry, &entry_table())
+    }
+
+    /// The table `name` of the thunks of `members`, the members `class` has as an implementor of
+    /// the `kind` interface.
+    fn define_member_table(
+        &mut self,
+        class: ClassId,
+        base: &str,
+        name: String,
+        kind: CollectionKind,
+        members: &[MapMember],
+    ) -> Result<Option<DataId>, Unsupported> {
         let declaration = &self.ir.classes[class as usize];
         if declaration.is_interface {
             return Ok(None);
         }
-        let members = table();
-        let thunks = if let Some(slots) = self.map_member_slots(class, &members)? {
+        let thunks = if let Some(slots) = self.map_member_slots(class, kind, members)? {
             if declaration.is_abstract {
                 return Ok(None);
             }
@@ -80,8 +115,8 @@ impl FileLowering<'_> {
             }
             thunks
         } else if let Some(identities) = self
-            .stands_behind_map(declaration.fq_name)
-            .then(|| self.map_interface_identities(&members))
+            .stands_behind(declaration.fq_name, kind)
+            .then(|| self.map_interface_identities(kind, members))
             .flatten()
         {
             let mut thunks = Vec::with_capacity(members.len());
@@ -92,7 +127,6 @@ impl FileLowering<'_> {
         } else {
             return Ok(None);
         };
-        let name = format!("kt_map_members_{base}");
         let id = self.declare_local_data(&name, false)?;
         let mut description = DataDescription::new();
         description.define(vec![0; thunks.len() * 8].into_boxed_slice());
@@ -188,9 +222,10 @@ impl FileLowering<'_> {
         let mut at = Some(class);
         let mut root = class;
         while let Some(owner) = at {
-            if matches!(self.map_member_slots(owner, &members), Ok(Some(_)))
-                || (self.stands_behind_map(self.ir.classes[owner as usize].fq_name)
-                    && self.map_interface_identities(&members).is_some())
+            let kind = CollectionKind::Map;
+            if matches!(self.map_member_slots(owner, kind, &members), Ok(Some(_)))
+                || (self.stands_behind(self.ir.classes[owner as usize].fq_name, kind)
+                    && self.map_interface_identities(kind, &members).is_some())
             {
                 return true;
             }
@@ -205,11 +240,12 @@ impl FileLowering<'_> {
     fn map_member_slots(
         &self,
         class: ClassId,
+        kind: CollectionKind,
         members: &[MapMember],
     ) -> Result<Option<Vec<MemberSlot>>, Unsupported> {
         let mut slots = Vec::with_capacity(members.len());
         for member in members {
-            let Some(slot) = self.map_member_slot(class, member)? else {
+            let Some(slot) = self.map_member_slot(class, kind, member)? else {
                 return Ok(None);
             };
             slots.push(slot);
@@ -217,19 +253,21 @@ impl FileLowering<'_> {
         Ok(Some(slots))
     }
 
-    /// The KLIB identity of each of `table()`'s members as `kotlin.collections.Map` declares it,
+    /// The KLIB identity of each of `members` as the `kind` interface declares it,
     /// from the declarations this file holds, or `None` when this file holds no declaration of one
     /// of them: its table cannot call the member through the interface then.
-    fn map_interface_identities(&self, members: &[MapMember]) -> Option<Vec<Vec<u8>>> {
+    fn map_interface_identities(
+        &self,
+        kind: CollectionKind,
+        members: &[MapMember],
+    ) -> Option<Vec<Vec<u8>>> {
         // `Map`'s own declaration of a member first; `MutableMap` redeclares some of them, and a
         // unit that names only those has its table call the redeclaration.
         let mut owners: Vec<(bool, krusty::types::TypeName)> = self
             .callables
             .declaring_classifiers()
             .filter_map(|owner| match self.classifiers.classifier(owner)?.role? {
-                ClassifierRole::MappedCollection(collection)
-                    if collection.kind == CollectionKind::Map =>
-                {
+                ClassifierRole::MappedCollection(collection) if collection.kind == kind => {
                     Some((collection.mutable, owner))
                 }
                 _ => None,
@@ -300,16 +338,19 @@ impl FileLowering<'_> {
     fn map_member_slot(
         &self,
         class: ClassId,
+        kind: CollectionKind,
         member: &MapMember,
     ) -> Result<Option<MemberSlot>, Unsupported> {
         let mut at = Some(class);
         while let Some(owner) = at {
             let found = match member.kind {
-                MemberKind::Property => match self.map_property_slot(class, owner, member)? {
-                    Some(found) => Some(found),
-                    None => self.map_function_slot(class, owner, member)?,
-                },
-                MemberKind::Function => self.map_function_slot(class, owner, member)?,
+                MemberKind::Property => {
+                    match self.map_property_slot(class, owner, kind, member)? {
+                        Some(found) => Some(found),
+                        None => self.map_function_slot(class, owner, kind, member)?,
+                    }
+                }
+                MemberKind::Function => self.map_function_slot(class, owner, kind, member)?,
             };
             if found.is_some() {
                 return Ok(found);
@@ -319,22 +360,21 @@ impl FileLowering<'_> {
         Ok(None)
     }
 
-    /// Whether `owner` is `Map` or `MutableMap`, by its classifier role.
-    fn is_map_declaration(&self, owner: krusty::types::TypeName) -> bool {
+    /// Whether `owner` is the read-only or mutable `kind` interface, by its classifier role.
+    fn declares_kind(&self, owner: krusty::types::TypeName, kind: CollectionKind) -> bool {
         matches!(
             self.classifiers.classifier(owner).and_then(|fact| fact.role),
-            Some(ClassifierRole::MappedCollection(collection))
-                if collection.kind == CollectionKind::Map
+            Some(ClassifierRole::MappedCollection(collection)) if collection.kind == kind
         )
     }
 
-    /// Whether `owner` is `Map`, `MutableMap`, or has one among its supertypes, by the hierarchy
-    /// the declarations froze.
-    fn stands_behind_map(&self, owner: krusty::types::TypeName) -> bool {
+    /// Whether `owner` is such an interface, or has one among its supertypes, by the hierarchy the
+    /// declarations froze.
+    fn stands_behind(&self, owner: krusty::types::TypeName, kind: CollectionKind) -> bool {
         let mut pending = vec![owner];
         let mut visited = krusty::fx_hash::HashSet::default();
         while let Some(classifier) = pending.pop() {
-            if self.is_map_declaration(classifier) {
+            if self.declares_kind(classifier, kind) {
                 return true;
             }
             if !visited.insert(classifier) {
@@ -351,6 +391,7 @@ impl FileLowering<'_> {
         &self,
         class: ClassId,
         owner: ClassId,
+        kind: CollectionKind,
         member: &MapMember,
     ) -> Result<Option<MemberSlot>, Unsupported> {
         let mut selected: Option<MemberSlot> = None;
@@ -365,7 +406,7 @@ impl FileLowering<'_> {
                 edge.overridden,
                 krusty::fir::ResolvedPropertyOverrideTarget::External(_)
             ) || &*edge.name != member.name
-                || !self.is_map_declaration(edge.overridden_owner)
+                || !self.declares_kind(edge.overridden_owner, kind)
             {
                 continue;
             }
@@ -418,6 +459,7 @@ impl FileLowering<'_> {
         &self,
         class: ClassId,
         owner: ClassId,
+        kind: CollectionKind,
         member: &MapMember,
     ) -> Result<Option<MemberSlot>, Unsupported> {
         let ir = self.ir;
@@ -432,7 +474,7 @@ impl FileLowering<'_> {
             else {
                 continue;
             };
-            if !self.is_map_declaration(edge.overridden_owner)
+            if !self.declares_kind(edge.overridden_owner, kind)
                 || edge.declared_parameters.len() != member.operands
                 || !self.overrides_map_member(overridden, &edge.name, member)
             {

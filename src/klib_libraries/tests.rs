@@ -197,6 +197,8 @@ fn a_package_type_alias_is_published_from_its_metadata_declaration() {
                 expansion_spelling: Default::default(),
                 decl_order: 0,
                 nested: false,
+
+                annotations: Default::default(),
             }],
         },
         &[],
@@ -1365,6 +1367,7 @@ fn same_spelled_function_and_property_type_parameters_keep_distinct_identities()
         }],
     }));
     let property = KotlinProperty {
+        deprecated_hidden: false,
         name: "last".to_owned(),
         receiver: Some(KotlinType::Class {
             internal: "kotlin/collections/List".to_owned(),
