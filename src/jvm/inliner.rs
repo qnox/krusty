@@ -52,6 +52,7 @@ use crate::jvm::{
     bytecode_passes::fix_stack::{fix_stack, FixStackError},
     bytecode_passes::insn_list::EditableMethod,
     bytecode_passes::local_slots,
+    bytecode_passes::spliced_locals,
     bytecode_passes::temporaries,
 };
 
@@ -245,12 +246,29 @@ fn preprocess_node_before_inline(
     node: MethodNode,
     parameters: &Parameters,
 ) -> Result<MethodNode, InlineError> {
+    let mut node = node;
+    spliced_locals::preprocess_spliced_bodies_before_inline(&mut node);
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
-    crate::jvm::bytecode_passes::coroutines::process_uninitialized_stores(&mut editable)
-        .map_err(|error| InlineError::Analysis(format!("{error:?}")))?;
     let mut node = editable.finish();
     temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
+    Ok(node)
+}
+
+/// [`preprocess_node_before_inline`] for a lambda written in the caller. kotlinc saves a stacked
+/// `new`/`dup` around the lambda's inline calls there too, but regenerates the construction only in
+/// the caller's own normalization, after a suspension's stack was saved, so those temporaries take
+/// slots above it.
+fn preprocess_lambda_before_inline(
+    node: MethodNode,
+    parameters: &Parameters,
+) -> Result<MethodNode, InlineError> {
+    let mut node = node;
+    spliced_locals::preprocess_spliced_bodies_before_inline(&mut node);
+    let mut editable = EditableMethod::new(node);
+    fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
+    let mut node = editable.finish();
+    temporaries::eliminate_lambda_before_inlining(&mut node, &parameters.captured_slots());
     Ok(node)
 }
 

@@ -6,14 +6,22 @@
 //! calls in serialized dependency bodies both expand through these operations.
 
 mod body_splice;
+mod enclosure;
+mod escaping_lambda;
 mod lambda_template;
 mod result_frame;
 mod specialization;
 mod value_numbering;
 
 pub(crate) use body_splice::{
-    fresh_value_base, splice_inline_body, InlineBodySplice, InlineBodySpliceFailure, InlineOperand,
-    SplicedResult,
+    fresh_value_base, splice_inline_body, spliced_continuation_binding, InlineBodySplice,
+    InlineBodySpliceFailure, InlineOperand, SplicedResult,
+};
+pub(crate) use enclosure::default_enclosure;
+pub(crate) use escaping_lambda::{
+    apply as apply_escaping_lambda_plan, expression_facts_use_binding, node_uses_binding,
+    plan as plan_escaping_lambdas, specialize_dependency_lambdas, EscapingInlineTemplate,
+    EscapingLambdaCaller,
 };
 pub(crate) use lambda_template::{prepare_inline_template, reachable_checked_returns};
 pub(crate) use result_frame::{

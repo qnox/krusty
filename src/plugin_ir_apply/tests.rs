@@ -411,6 +411,7 @@ fn verify_class_header_refuses_mutated_header_or_method_count() {
         modality: Modality::Final,
         is_operator: false,
         is_infix: false,
+        generated_by: None,
         parameters: Vec::new(),
         return_type: TypeIdentity {
             classifier: Classifier::Class {

@@ -11,4 +11,8 @@ pub enum LiftingCallableKind {
     SamReference,
     LocalFunction,
     LocalDelegatedPropertyAccessor,
+    /// A `::` reference. It takes a place only where a target inlines it as a literal argument,
+    /// which kotlinc does by first making it a local function named after the referenced
+    /// declaration (unnamed for a constructor).
+    CallableReference,
 }

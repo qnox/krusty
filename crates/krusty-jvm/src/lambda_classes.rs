@@ -712,7 +712,7 @@ fn default_expression_lambda(ir: &IrFile, expression: ExprId) -> Option<FunId> {
 
 /// Whether `node` is an argument of a call to an inline declaration, whose splice consumes the
 /// lambda's body in place of its value.
-fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
+pub(crate) fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
     ir.compiled_inline_calls().any(|(call, _)| {
         let takes_body = |parameter| {
             crate::inline_parameters::is_inline_parameter(ir, call, parameter) == Some(true)
@@ -1485,7 +1485,6 @@ fn realize_class(
         .get(&fid)
         .is_some_and(|specialization| specialization.consumed_inline_capture);
     let sam = role.sam.clone();
-    super::shared_captures::realize_lambda_capture_parameters(ir, fid, captures.len());
     let class = declare_class(ir, fid, site, signature, captures, role);
     adopt_lifted_declarations(ir, fid, class);
     // `invoke` takes `this` and the lambda's own parameters; each captured value is read from its
@@ -1892,7 +1891,8 @@ fn specialized_lambda_placeholder(facade: &str, function: FunId) -> TypeName {
     krusty::types::type_name(&format!("{facade};specialized-lambda#{function}"))
 }
 
-/// Name each specialized lambda class from the caller's final placement.
+/// Name each specialized lambda class from the caller's final placement, including any
+/// continuation class generated for its suspend SAM method.
 ///
 /// Realization runs before lifted names exist, so the class is born under
 /// [`specialized_lambda_placeholder`]. Suspend copies are named by their own pass.
@@ -1900,18 +1900,25 @@ pub(super) fn rename_specialized_lambda_classes(
     ir: &mut IrFile,
     facade: &str,
     modes: crate::ir_emit::LambdaModes,
+    continuations: crate::reified_anonymous::Continuations<'_>,
 ) -> krusty::fx_hash::HashMap<TypeName, TypeName> {
     let pending = ir
         .classes
         .iter()
-        .filter_map(|class| {
+        .enumerate()
+        .filter_map(|(class_id, class)| {
             let invoke = class.lambda.as_ref()?.invoke;
             let from = class.fq_name_id();
-            (from == specialized_lambda_placeholder(facade, invoke)).then_some((invoke, from))
+            (from == specialized_lambda_placeholder(facade, invoke)).then_some((
+                class_id as krusty::ir::ClassId,
+                invoke,
+                from,
+            ))
         })
         .collect::<Vec<_>>();
     let mut all_names = krusty::fx_hash::HashMap::default();
-    for (function, from) in pending {
+    let mut renamed_continuations = Vec::new();
+    for (class_id, function, from) in pending {
         let name = crate::ir_emit::lambda_class_names::specialized_name(
             ir,
             function,
@@ -1919,9 +1926,39 @@ pub(super) fn rename_specialized_lambda_classes(
             crate::ir_emit::LambdaClassLookup::Lowering(modes),
         )
         .expect("a specialized reified lambda retains complete caller provenance");
-        let names = krusty::fx_hash::HashMap::from_iter([(from, krusty::types::type_name(&name))]);
-        ir.remap_classifier_identities(&names);
-        all_names.extend(names);
+        let from_str = from.render();
+        let to = krusty::types::type_name(&name);
+        for (continuation, method_fn) in crate::reified_anonymous::copy_continuations(ir, class_id)
+        {
+            let placeholder = ir.classes[continuation as usize].fq_name;
+            let placeholder_str = placeholder.render();
+            let suffix = placeholder_str
+                .strip_prefix(&from_str)
+                .expect("a specialized lambda's continuation is nested under its placeholder");
+            let cont_to = krusty::types::type_name(&format!("{name}{suffix}"));
+            all_names.insert(placeholder, cont_to);
+            renamed_continuations.push((method_fn, placeholder, cont_to, from, to));
+        }
+        all_names.insert(from, to);
+    }
+    ir.remap_classifier_identities(&all_names);
+    for (method_fn, from_cont, to_cont, from_host, to_host) in renamed_continuations {
+        continuations
+            .machines
+            .rename_continuation(method_fn, to_cont);
+        if let Some(mut metadata) = continuations.metadata.remove(&from_cont) {
+            let host = to_host.render();
+            metadata.c = host.replace('/', ".");
+            metadata.enclosing_class = host;
+            continuations.metadata.insert(to_cont, metadata);
+        }
+        if let Some(path) = ir.declaration_paths.get_mut(&to_cont) {
+            let old_prefix = format!("{}.", crate::local_class_names::qualified_name(from_host));
+            let new_prefix = format!("{}.", crate::local_class_names::qualified_name(to_host));
+            if let Some(rest) = path.strip_prefix(&old_prefix) {
+                *path = format!("{new_prefix}{rest}");
+            }
+        }
     }
     all_names
 }
@@ -2024,6 +2061,7 @@ mod method_domain_tests {
                     sequence.clone(),
                     FirLiftingSite {
                         owner: sequence.owner.clone(),
+                        owner_is_local: false,
                         container: sequence.container.clone(),
                         path: path.into_boxed_slice(),
                         lifted: true,

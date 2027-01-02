@@ -26,7 +26,7 @@ use crate::symbol_source::SymbolSource as _;
 use crate::types::{Ty, TyKind, TypeName};
 
 mod annotation_aliases;
-mod typealias_exposure;
+pub(super) mod typealias_exposure;
 
 #[cfg(test)]
 mod tests;
@@ -107,6 +107,7 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
                 &syntax.annotations,
                 &syntax.annotation_args,
             );
+            checker.check_type_alias_annotation_applications(&CheckerScope::root(), syntax);
             let directly_names_target = header.expansion_spelling.alias.is_none();
             let actual_alias = !header.expansion.get().mentions_error()
                 && index
@@ -447,9 +448,12 @@ impl Checker<'_> {
                 return;
             };
             let components = shape.params.iter().zip(signature.params.iter().copied());
-            let ret = shape.ret.map(|ret| (ret, signature.ret));
-            for (index, (component, resolved)) in components.chain(ret).enumerate() {
+            for (index, (component, resolved)) in components.enumerate() {
                 self.check_finalized_type_bounds_inner(component, resolved, spelled.arg(index));
+            }
+            if let Some(ret) = shape.ret {
+                let spelled = spelled.function_result(signature.params.len(), signature.suspend);
+                self.check_finalized_type_bounds_inner(ret, signature.ret, spelled);
             }
             return;
         }

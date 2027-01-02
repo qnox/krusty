@@ -45,6 +45,7 @@ pub use annotation_targets::{
 mod equality_mode;
 mod substitute;
 mod type_parameter_identity;
+mod visibility;
 pub use equality_mode::EqualityMode;
 
 pub use substitute::{
@@ -75,8 +76,8 @@ pub use crate::{
     existing_type_name_nested_child, insert_type_name_in, same, type_name, type_name_child,
     type_name_from, type_name_from_multifile_facade, type_name_nested_child, InternalName,
     TypeName, KOTLIN_ARRAY, KOTLIN_BOOLEAN, KOTLIN_BYTE, KOTLIN_CHAR, KOTLIN_DOUBLE, KOTLIN_FLOAT,
-    KOTLIN_INT, KOTLIN_LONG, KOTLIN_NOTHING, KOTLIN_SHORT, KOTLIN_STRING, KOTLIN_UBYTE,
-    KOTLIN_UINT, KOTLIN_ULONG, KOTLIN_UNIT, KOTLIN_USHORT,
+    KOTLIN_FUNCTION, KOTLIN_INT, KOTLIN_LONG, KOTLIN_NOTHING, KOTLIN_SHORT, KOTLIN_STRING,
+    KOTLIN_UBYTE, KOTLIN_UINT, KOTLIN_ULONG, KOTLIN_UNIT, KOTLIN_USHORT,
 };
 pub use primitive_arrays::{prim_array_element, prim_array_name, primitive_array_creator_element};
 use std::fmt;
@@ -1062,7 +1063,7 @@ impl Ty {
 
     /// The containment walk all three questions share: the type itself, a nullability/projection wrapper's
     /// inner type, a reference type's arguments, and a function type's parameters and return.
-    fn mentions_marker(self, marker: &dyn Fn(Ty) -> bool) -> bool {
+    pub fn mentions_marker(self, marker: &dyn Fn(Ty) -> bool) -> bool {
         if marker(self) {
             return true;
         }
@@ -1590,25 +1591,13 @@ impl Ty {
                 .map(|part| render(*part))
                 .collect::<Vec<_>>()
                 .join(" & "),
-            // kotlinc words a capture by its projection alone; the identity stays in `name`.
-            // Captures of one projection that a single diagnostic tells apart are numbered in
-            // order of appearance across `context`, as kotlinc numbers them.
-            TyKind::Captured(id, bounds) => {
-                let mut mentioned = Vec::new();
-                for ty in context {
-                    ty.captures_in_order(&mut mentioned);
-                }
-                let same = mentioned
-                    .iter()
-                    .filter(|(_, projection)| *projection == bounds.projection)
-                    .map(|(known, _)| *known)
-                    .collect::<Vec<_>>();
-                let name = format!("CapturedType({})", render(bounds.projection));
-                match same.iter().position(|known| *known == id) {
-                    Some(position) if same.len() > 1 => format!("{name}#{}", position + 1),
-                    _ => name,
-                }
-            }
+            TyKind::Captured(id, bounds) => diagnostic_rendering::captured_type(
+                id,
+                bounds.projection,
+                context,
+                classifier,
+                platform_upper_bound,
+            ),
             // A call's variable is never published; a diagnostic about one is worded by the formal
             // it stands for.
             TyKind::TyParam(n, _) | TyKind::Var(n, _) => type_parameter(n.as_str()),
@@ -1704,8 +1693,8 @@ impl Ty {
     pub fn obj_internal(self) -> Option<TypeName> {
         match self.kind() {
             TyKind::Obj(n, _) => Some(n),
-            // A type parameter follows its bound for object identity queries.
-            TyKind::DefinitelyNotNull(inner) => inner.obj_internal(),
+            // A type parameter follows its bound, and `T & Any` also past the bound's `?`.
+            TyKind::DefinitelyNotNull(inner) => inner.kotlin_class_internal(),
             TyKind::TyParam(_, b)
             | TyKind::Var(_, b)
             | TyKind::PlatformNullable(b)
@@ -1785,6 +1774,8 @@ impl Ty {
         match self.kind() {
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => bound.range_operand_bound(),
             TyKind::Captured(_, bounds) => bounds.upper.range_operand_bound(),
+            // `T & Any` is `T`'s bound without its `?`.
+            TyKind::DefinitelyNotNull(inner) => inner.range_operand_bound().non_null(),
             TyKind::PlatformNullable(inner) | TyKind::MutabilityFlexible(inner) => {
                 inner.range_operand_bound()
             }
@@ -2164,18 +2155,6 @@ pub enum Visibility {
     Private,
     /// A Java class-file declaration with no access modifier.
     PackagePrivate,
-}
-
-impl Visibility {
-    /// The visibility of a constructor declared with `self` in a class that is or is not sealed:
-    /// a sealed class's constructors are protected unless declared private.
-    pub fn constructor_of(self, class_is_sealed: bool) -> Self {
-        match self {
-            Self::Private => Self::Private,
-            _ if class_is_sealed => Self::Protected,
-            declared => declared,
-        }
-    }
 }
 
 /// Kotlin annotation retention after frontend resolution. `Default` is runtime retention without

@@ -1,8 +1,8 @@
 //! Declaration-publication handoff for one callable already selected by signature semantics.
 
 use super::{
-    DiagnosticId, OriginId, ResolvedTy, ResolvedTypeAbbreviation, ResolvedTypeAbbreviations,
-    SignatureScope,
+    DeclarationId, DiagnosticId, OriginId, ResolvedTy, ResolvedTypeAbbreviation,
+    ResolvedTypeAbbreviations, SignatureScope,
 };
 
 /// One operand a selected call was applied to: its published type and the typealias abbreviations
@@ -33,6 +33,17 @@ pub struct CallResultSite {
 /// ordinary and recursively published operand types; implementations must consume selection facts
 /// recorded at `origin`, never repeat lookup or overload selection.
 pub trait SelectedResultPublicationSemantics {
+    /// The abbreviations a read of value parameter `index` of `declaration` carries from the
+    /// parameter's declared type.
+    fn declared_parameter_abbreviations(
+        &self,
+        declaration: DeclarationId,
+        index: u32,
+    ) -> Option<ResolvedTypeAbbreviations> {
+        let _ = (declaration, index);
+        None
+    }
+
     /// The abbreviations the result of the call selected at `origin` carries: the typealias the
     /// call constructs, each alias in `written` (the call's written type arguments, in the
     /// declaration's formal order) at every place the declaration's result mentions that
@@ -44,6 +55,16 @@ pub trait SelectedResultPublicationSemantics {
         _site: &CallResultSite,
     ) -> Option<ResolvedTypeAbbreviations> {
         None
+    }
+
+    /// Whether the value of the call selected at `origin` is open, given how each source
+    /// argument's type is settled.
+    fn call_is_open(
+        &self,
+        _origin: OriginId,
+        _arguments: &[crate::resolve::result_settling::Settling],
+    ) -> bool {
+        false
     }
 
     /// The expectation under which the call selected at `origin` is checked again as a conditional

@@ -101,7 +101,8 @@ impl Emitter<'_> {
                 point_after_statements: point,
                 ty: self.value_ty(value),
                 caller_line,
-                object_consumer: self.erased_results.contains(&block),
+                object_consumer: self.erased_results.contains(&block)
+                    || self.erased_results.contains(&value),
             });
         }
         let tail = self.copied_frame_tail(block, value)?;

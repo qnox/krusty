@@ -11,7 +11,7 @@
 //! declines where it would inherit it rather than name a symbol no object defines.
 
 use super::super::super::super::laid_out_classes::{
-    DependencyImplementation, LaidOutClass, ObjectFunction,
+    DependencyImplementation, InterfaceDefault, LaidOutClass, ObjectFunction,
 };
 use super::super::objects::{constructor_parameters, secondary_constructor_parameters};
 use super::super::*;
@@ -343,6 +343,47 @@ impl FileLowering<'_> {
         Ok(id)
     }
 
+    /// The default bodies of every interface this file declares, which a later file's class
+    /// enters through a `super` call. An interface has no layout, only the members it defines.
+    pub(in super::super) fn interface_default_records(
+        &self,
+    ) -> Vec<(TypeName, HashMap<krusty::fir::CallableId, InterfaceDefault>)> {
+        let mut callables: HashMap<krusty::ir::FunId, krusty::fir::CallableId> = HashMap::default();
+        for (&callable, &function) in &self.ir.checked_callable_functions {
+            callables.insert(function, callable);
+        }
+        let mut records = Vec::new();
+        for (index, class) in self.ir.classes.iter().enumerate() {
+            if !class.is_interface
+                || class.ownership == krusty::ir::ClassOwnership::EarlierUnit
+                || class.is_local_class
+                || class.is_anonymous_object
+                || krusty::backend::is_declared_in_executable_code(self.ir, index as ClassId)
+            {
+                continue;
+            }
+            let mut defaults = HashMap::default();
+            for &function in &class.methods {
+                let (Some(&callable), Some(id)) =
+                    (callables.get(&function), self.functions[function as usize])
+                else {
+                    continue;
+                };
+                if self.ir.functions[function as usize].body.is_none() {
+                    continue;
+                }
+                let parameters =
+                    super::super::super::super::captures::carried_parameters(self.ir, function);
+                let result = self.ir.functions[function as usize].ret;
+                defaults.insert(callable, (self.object_function(id), parameters, result));
+            }
+            if !defaults.is_empty() {
+                records.push((class.fq_name, defaults));
+            }
+        }
+        records
+    }
+
     /// The record of every class a later file extends, as this file laid it out.
     pub(in super::super) fn laid_out_records(
         &mut self,
@@ -633,22 +674,18 @@ impl FileLowering<'_> {
             constructor_defaults.insert(declaration.clone(), function);
         }
 
+        // The methods the class itself declares, each under the declaration identity a `super`
+        // call from a subclass in another module names. A function of a support unit has no
+        // checked callable id, so the identity is the function's own.
         let mut methods = krusty::fx_hash::HashMap::default();
-        for (&callable, (function, _, _)) in &record.methods {
-            let Some(fun_id) =
-                self.ir
-                    .checked_callable_functions
-                    .iter()
-                    .find_map(|(candidate, &function_id)| {
-                        (*candidate == callable).then_some(function_id)
-                    })
-            else {
+        for &function in &self.ir.classes[class as usize].methods {
+            let Some(identity) = self.dependency_signatures.member_declaration(function) else {
                 continue;
             };
-            let Some(identity) = self.dependency_signatures.member_declaration(fun_id) else {
+            let Some(id) = self.functions[function as usize] else {
                 continue;
             };
-            if let Some(function) = linked(function) {
+            if let Some(function) = linked(&self.object_function(id)) {
                 methods.insert(identity.clone(), function);
             }
         }

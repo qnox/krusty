@@ -11,9 +11,12 @@ mod dependency_body_emission;
 mod dependency_inline_serialization;
 mod dependency_inline_templates;
 mod emission_session;
+mod exact_receivers;
 mod lowering_failure;
 mod metadata_handoff;
 mod module_transform;
+#[cfg(test)]
+mod signature_recovery_tests;
 #[cfg(test)]
 mod streaming_tests;
 mod target_emission;
@@ -26,8 +29,8 @@ use crate::frontend::StreamingSourceSetAnalysis;
 pub use crate::frontend::{check_frontend_only, FrontendCensus, FrontendFailure, FrontendStage};
 pub use artifact_origin::ArtifactOrigin;
 pub(crate) use checked_body_observer::{
-    CheckedBodyObserver, NoObserver, ObservedBody, ObservedDeclarationUnit, ObservedModule,
-    ObservedSource,
+    observe_retained_defaults, CheckedBodyObserver, NoObserver, ObservedBody,
+    ObservedDeclarationUnit, ObservedModule, ObservedSource,
 };
 pub use emission_session::{EmissionSession, EmittedDependencyModule};
 pub use module_transform::{
@@ -479,6 +482,14 @@ fn emit_analyzed_into<B: Backend>(
         let source = &reparse_sources[raw_source];
         let source_id = crate::fir::SourceFileId::from_raw(raw_source as u32);
         let diags = &mut report.checked;
+        // Lowering consumes the checked defaults, so an observer's are copied before it does.
+        let observed_defaults: Vec<crate::fir::FirBody> = match checked_bodies {
+            Some(_) => default_arguments
+                .retained_bodies_for_source(&module_index, source_id)
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
         let mut unobserved = NoObserver;
         let checked_bodies = checked_bodies.unwrap_or(&mut unobserved);
         let mut index = module_index.fork();
@@ -591,12 +602,20 @@ fn emit_analyzed_into<B: Backend>(
                     return;
                 }
             };
-            checked_bodies.observe_declaration_unit(ObservedDeclarationUnit {
+            let unit = || ObservedDeclarationUnit {
                 index: &index,
                 file: &active_file,
                 declarations: &active,
                 source: source_id,
-            });
+            };
+            checked_bodies.observe_declaration_unit(unit());
+            observe_retained_defaults(
+                &mut *checked_bodies,
+                unit(),
+                &symbols,
+                &source_map,
+                &observed_defaults,
+            );
             metadata_handoff::accept_active_debug_metadata(
                 &index,
                 &active_file,
@@ -759,6 +778,7 @@ fn emit_analyzed_into<B: Backend>(
                     .and_then(|preparation| preparation.target_calls)
                     .and_then(|calls| calls.added_constructors),
                 appends_char_sequences_by_index: backend.appends_char_sequences_by_index(),
+                calls_members_of_exact_receivers: backend.calls_members_of_exact_receivers(),
                 klib_first_stage_inlining: features
                     .has("IrIntraModuleInlinerBeforeKlibSerialization"),
             },
@@ -1129,7 +1149,8 @@ fn consume_body_group(
     checked_parameters.extend(info.checked_parameter_types(active_file));
     if let Err(identity) = sink
         .ir_mut()
-        .record_external_builtin_implementations(&info.builtin_implementations)
+        .external_member_facts
+        .merge(&info.external_member_facts)
     {
         diags.internal_error(
             Span::new(0, 0),

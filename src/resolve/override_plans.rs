@@ -540,10 +540,10 @@ fn inherited_superclass_interfaces(
 fn classifier_inherited_defaults(
     index: &ResolvedModuleIndex,
     source: &dyn SymbolSource,
-    classifier: DeclarationId,
-    properties: &[ResolvedPropertyOverride],
-    functions: &[ResolvedFunctionOverride],
+    (classifier, properties, functions): &inherited_defaults::PlannedOverrides,
+    planned: &[inherited_defaults::PlannedOverrides],
 ) -> (DeclarationId, Vec<crate::fir::ResolvedInheritedDefault>) {
+    let classifier = *classifier;
     let hierarchy = with_function_supertypes(
         source,
         index.classifier_hierarchy(classifier).unwrap_or_default(),
@@ -558,6 +558,7 @@ fn classifier_inherited_defaults(
             superclass_interfaces: &superclass_interfaces,
             functions,
             properties,
+            planned,
         },
     );
     (classifier, defaults)
@@ -664,7 +665,10 @@ fn publish_inherited_interface_function_plans(
                     overridden,
                     overridden_owner: supertype.classifier,
                     overridden_semantic_role: declared.callable.semantic_role,
-                    collection_barrier: declared.callable.collection_barrier,
+                    collection_barrier: declared
+                        .callable
+                        .collection_barrier
+                        .filter(|barrier| !barrier.inherited),
                     overridden_is_interface: true,
                     name: name.clone().into_boxed_str(),
                     declared_parameters,
@@ -1321,7 +1325,10 @@ fn append_function_override_edges(
                 overridden,
                 overridden_owner: supertype.classifier,
                 overridden_semantic_role: declared.callable.semantic_role,
-                collection_barrier: declared.callable.collection_barrier,
+                collection_barrier: declared
+                    .callable
+                    .collection_barrier
+                    .filter(|barrier| !barrier.inherited),
                 overridden_is_interface,
                 name: name.into(),
                 declared_parameters,
@@ -1746,9 +1753,7 @@ pub(crate) fn publish_checked_local_override_plans(
         let inherited_defaults = plans
             .iter()
             .filter(|(classifier, _, _)| index.inherited_defaults(*classifier).is_none())
-            .map(|(classifier, properties, functions)| {
-                classifier_inherited_defaults(index, &source, *classifier, properties, functions)
-            })
+            .map(|plan| classifier_inherited_defaults(index, &source, plan, &plans))
             .collect::<Vec<_>>();
         (plans, preorders, inherited_defaults)
     };
@@ -2167,9 +2172,7 @@ pub(crate) fn publish_override_plans(index: &mut ResolvedModuleIndex, table: &mu
         let inherited_defaults = plans
             .iter()
             .filter(|(classifier, _, _)| index.classifier_header(*classifier).is_some())
-            .map(|(classifier, properties, functions)| {
-                classifier_inherited_defaults(index, &source, *classifier, properties, functions)
-            })
+            .map(|plan| classifier_inherited_defaults(index, &source, plan, &plans))
             .collect::<Vec<_>>();
         let module_classes = plans
             .iter()

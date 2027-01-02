@@ -620,7 +620,7 @@ pub(super) fn splice_lifted_body(
     if suspends {
         // A suspend lambda's invoke takes the caller's continuation last; the splice binds it to a
         // continuation parameter of the lambda's own, as an ordinary splice does.
-        declarations.push(spliced_continuation_binding(
+        declarations.push(crate::inline_expansion::spliced_continuation_binding(
             ir,
             invocation,
             continuation_slot,
@@ -639,31 +639,6 @@ pub(super) fn splice_lifted_body(
     ir.suspend_calls.remove(&invocation);
     ir.suspend_call_overridden_results.remove(&invocation);
     Ok(())
-}
-
-pub(in crate::fir_lower::inlining) fn spliced_continuation_binding(
-    ir: &mut crate::ir::IrFile,
-    invocation: ExprId,
-    slot: u32,
-) -> ExprId {
-    let continuation = ir.add_expr(IrExpr::CurrentContinuation);
-    ir.copy_position(invocation, continuation);
-    ir.copy_inline_copy_mark(invocation, continuation);
-    let ty = Ty::obj("kotlin/coroutines/Continuation");
-    ir.set_logical_type(continuation, ty);
-    let declaration = ir.add_expr(IrExpr::Variable {
-        index: slot,
-        ty,
-        init: Some(continuation),
-        named: true,
-    });
-    ir.set_debug_local_provenance(
-        declaration,
-        crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 0 },
-    );
-    ir.copy_position(invocation, declaration);
-    ir.copy_inline_copy_mark(invocation, declaration);
-    declaration
 }
 
 /// A lambda body spliced into a regenerated object opens its own inline frame, as an inlined
