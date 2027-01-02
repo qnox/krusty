@@ -159,6 +159,7 @@ fn declaration_maxima(
                     .flat_map(|parameters| parameters.iter()),
             )
             .any(takes_lambda);
+    let has_generic = generic.iter().any(|generic| *generic);
     let specificity_shapes = receivers
         .iter()
         .zip(parameter_shapes)
@@ -166,7 +167,7 @@ fn declaration_maxima(
             if full_types {
                 specificity_shape(*receiver, parameters)
             } else {
-                classifier_shape(*receiver, parameters)
+                classifier_shape(*receiver, parameters, has_generic)
             }
         })
         .collect::<Vec<_>>();
@@ -194,13 +195,46 @@ fn specificity_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
         .collect()
 }
 
-/// A declaration's receiver and value parameters as the classifiers specificity compares.
-fn classifier_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
+/// A declaration's receiver and value parameters as the classifiers specificity compares. A
+/// function type is its classifier too (arity, receiver and suspend flags) when `erase_functions`:
+/// a generic declaration's type variables arrive read as their bounds, and a function type's
+/// parameters are contravariant, so comparing them would rank `(T) -> Unit` over `(X) -> Unit`
+/// although `T` is a variable that accepts `X`. Each erased input preserves its own nullability
+/// (`Any?` vs `Any`) so opposing nullable constraints (`A<T>.foo((T?) -> Unit)` against
+/// `B<T>.foo((T) -> Unit)`) stay incomparable for the generic signature steps that follow.
+/// Nullability stays on an erased function type.
+fn classifier_shape(receiver: Option<Ty>, parameters: &[Ty], erase_functions: bool) -> Vec<Ty> {
+    let top = Ty::nullable(Ty::obj("kotlin/Any"));
+    let non_null_top = Ty::obj("kotlin/Any");
     receiver
         .iter()
         .chain(parameters.iter())
         .map(|parameter| {
+            let nullable = parameter.is_nullable();
             let parameter = parameter.non_null();
+            if erase_functions {
+                if let TyKind::Fun(signature) = parameter.kind() {
+                    let shape = Ty::fun_with_shape(
+                        signature
+                            .params
+                            .iter()
+                            .map(|&input| {
+                                if input.is_nullable() {
+                                    top
+                                } else {
+                                    non_null_top
+                                }
+                            })
+                            .collect(),
+                        top,
+                        signature.context_count,
+                        signature.has_receiver,
+                        signature.suspend,
+                    );
+                    // A nullable function type is no subtype of a type variable bounded by `Any`.
+                    return if nullable { Ty::nullable(shape) } else { shape };
+                }
+            }
             parameter
                 .kotlin_class_internal()
                 .map_or(parameter, Ty::obj_name)
@@ -419,8 +453,8 @@ pub(crate) fn retain_not_outranked<T, R: Ord + Copy>(
                     let (other_receiver, other_parameters, ..) = shape(other);
                     equally_specific(
                         src,
-                        &classifier_shape(receiver, parameters),
-                        &classifier_shape(other_receiver, other_parameters),
+                        &classifier_shape(receiver, parameters, false),
+                        &classifier_shape(other_receiver, other_parameters, false),
                     )
                 })
         })

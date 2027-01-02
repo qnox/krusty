@@ -51,12 +51,20 @@ pub(crate) fn generic_declaration_accepts_parameters_of(
     // or one of the specific side's rigid parameters stays itself, so a binding the collector made
     // for it never stands in for the rigid type when the inputs are checked.
     let substituted = call.signature();
-    let solved: GSigBinds = inferred
+    let mut solved: GSigBinds = inferred
         .bindings
         .iter()
         .filter(|(name, _)| substituted.formals.iter().any(|formal| formal == *name))
         .map(|(name, ty)| (*name, *ty))
         .collect();
+    // A variable the specific side reaches only through a contravariant position (`(Throwable) -> A`
+    // against `(T) -> A`) has upper constraints and no lower one; kotlinc fixes it to its tightest
+    // upper bound, so the general declaration still accepts the call.
+    for (name, ty) in inferred.tightest_upper_bindings(source) {
+        if substituted.formals.contains(&name) && !solved.contains_key(&name) {
+            solved.insert(name, ty);
+        }
+    }
     // A variable of the shape the specific side is matched against that no constraint reached
     // stays open, and the open variable would admit anything: the specific side's rigid type
     // parameter `A` is no `Pair<X, Y>`, so the shape rejects it instead of leaving `X` and `Y`
