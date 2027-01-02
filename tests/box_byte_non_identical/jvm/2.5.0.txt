@@ -314,9 +314,7 @@ inlineClasses/kt27096Generic.kt
 inlineClasses/kt27096_enum.kt
 inlineClasses/kt27096_enumGeneric.kt
 inlineClasses/kt27096_functional.kt
-inlineClasses/kt27096_functionalGeneric.kt
 inlineClasses/kt27096_innerClass.kt
-inlineClasses/kt27096_referenceGeneric.kt
 inlineClasses/kt27132Generic.kt
 inlineClasses/kt44141.kt
 inlineClasses/kt44867.kt
@@ -325,8 +323,6 @@ inlineClasses/kt47762.kt
 inlineClasses/kt47762Generic.kt
 inlineClasses/kt47823.kt
 inlineClasses/kt71649.kt
-inlineClasses/nullableWrapperEqualityGeneric.kt
-inlineClasses/nullableWrapperEqualityGeneric2.kt
 inlineClasses/privateConstructorFunInterfaceMultiModuleGeneric.kt
 inlineClasses/resultRunCatchingOrElse.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
