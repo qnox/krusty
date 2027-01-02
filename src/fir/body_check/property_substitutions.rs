@@ -92,7 +92,7 @@ impl BodyFirChecker<'_> {
         selected: Option<&crate::resolve::SelectedGenericCall>,
     ) -> Vec<Ty> {
         let (Some(generic), Some(selected)) = (getter.generic_sig.as_deref(), selected) else {
-            return getter.params.clone();
+            return getter.params.to_vec();
         };
         let bindings = selected
             .materialized_arguments()

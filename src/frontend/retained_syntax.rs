@@ -340,13 +340,6 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
                 for property in &class.body_props {
                     retain_pass_one_property(&mut retained, file, property);
                 }
-                for entry in &class.enum_entries {
-                    for step in file.enum_entry_init_order(entry) {
-                        if let ClassInit::Block(body) = step {
-                            retained.span_only_expressions.insert(*body);
-                        }
-                    }
-                }
                 for step in &class.init_order {
                     if let ClassInit::Block(body) = step {
                         retained.span_only_expressions.insert(*body);
@@ -1120,6 +1113,10 @@ pub(super) fn compact(file: &mut File) {
     );
     file.operator_token_spans =
         remap_u32_map(std::mem::take(&mut file.operator_token_spans), &expressions);
+    file.membership_token_spans = remap_u32_map(
+        std::mem::take(&mut file.membership_token_spans),
+        &expressions,
+    );
     file.nullable_callable_ref_receivers = remap_u32_set(
         std::mem::take(&mut file.nullable_callable_ref_receivers),
         &expressions,
@@ -1188,6 +1185,8 @@ pub(super) fn compact(file: &mut File) {
     file.lambda_call_labels =
         remap_u32_map(std::mem::take(&mut file.lambda_call_labels), &expressions);
     file.base_arg_names = remap_u32_map(std::mem::take(&mut file.base_arg_names), &expressions);
+    file.base_arg_name_spans =
+        remap_u32_map(std::mem::take(&mut file.base_arg_name_spans), &expressions);
     file.anon_fun_ret = remap_u32_map(std::mem::take(&mut file.anon_fun_ret), &expressions);
     file.spread_arg_stars = remap_u32_map(std::mem::take(&mut file.spread_arg_stars), &expressions);
 

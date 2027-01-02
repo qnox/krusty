@@ -4,9 +4,9 @@
 use super::checkers::{
     self, ClassSubject, FunctionHost, FunctionSubject, MemberSubject, Reporter, SourceSpans,
 };
-use super::{Checker, CheckerScope};
+use super::{class_declaration_label, Checker, CheckerScope};
 use crate::ast::{ClassDecl, Decl, DeclId, FunDecl, ModifierKeyword};
-use crate::diag::Span;
+use crate::diag::{names, Span};
 use crate::libraries::SourceMember;
 use crate::symbol_source::SymbolSource;
 use crate::types::any_member::AnyMember;
@@ -20,21 +20,42 @@ impl Checker<'_> {
         class: &ClassDecl,
         owner: Option<TypeName>,
         anonymous: bool,
+        is_local: bool,
     ) {
+        let local_header_span = if class.name_span.hi > class.span.lo {
+            Span::new(class.span.lo, class.name_span.hi)
+        } else {
+            class.span
+        };
+        if is_local && class.is_singleton() && !anonymous {
+            self.diags.error_named(
+                local_header_span,
+                names::LOCAL_OBJECT_NOT_ALLOWED,
+                format!(
+                    "Named object '{}' cannot be local. Try to use an anonymous object instead.",
+                    class_declaration_label(&class.name)
+                ),
+            );
+        }
+        if is_local && class.is_interface() {
+            self.diags.error_named(
+                local_header_span,
+                names::LOCAL_INTERFACE_NOT_ALLOWED,
+                format!(
+                    "Interface '{}' cannot be local. Try to use an anonymous object or abstract class instead.",
+                    class_declaration_label(&class.name)
+                ),
+            );
+        }
+        if !anonymous {
+            self.reject_local_class_in_inline_body(class);
+        }
         self.report_local_enum(class);
         self.check_inherited_equality_implementation(class, owner);
         self.check_class_declaration(class);
         let host = self.function_host(class, owner, anonymous);
         for method in &class.methods {
             self.check_function_declaration(scope, method, host);
-        }
-        // An enum entry's body is an anonymous subclass, which no `@JvmStatic` member fits.
-        for method in class
-            .enum_entries
-            .iter()
-            .flat_map(|entry| self.file.enum_entry_methods(entry))
-        {
-            self.check_function_declaration(scope, method, FunctionHost::Elsewhere);
         }
     }
 

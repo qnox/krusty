@@ -23,8 +23,17 @@ import org.jetbrains.kotlin.ir.declarations.IrOverridableDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
+import org.jetbrains.kotlin.ir.declarations.IrValueParameter
+import org.jetbrains.kotlin.ir.declarations.IrFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrVariable
+import org.jetbrains.kotlin.ir.expressions.impl.IrClassReferenceImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrGetEnumValueImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrVarargImpl
+import org.jetbrains.kotlin.ir.declarations.IrEnumEntry
+import org.jetbrains.kotlin.ir.util.getArrayElementType
+import org.jetbrains.kotlin.ir.types.typeWith
+import org.jetbrains.kotlin.ir.util.render
 import org.jetbrains.kotlin.ir.expressions.IrAnnotation
 import org.jetbrains.kotlin.ir.expressions.impl.IrAnnotationImpl
 import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
@@ -108,6 +117,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
 
     /** The module's member functions, by file, class, and position in that class. */
     private val memberFunctions = mutableListOf<List<List<IrSimpleFunction>>>()
+    private val defaults = mutableListOf<PendingDefault>()
 
     /** The module's top-level properties, by file and then by position in it. */
     private val properties = mutableListOf<List<IrProperty>>()
@@ -184,6 +194,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             function.body = body.build(function)
         }
         for (initializer in initializers) initializer.build()
+        for (default in defaults) default.build()
         return pendingFiles.associate { pending -> pending.file to texts.getValue(pending.file) }
     }
 
@@ -197,7 +208,8 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             endOffset = pending.end
             name = Name.identifier(pending.name)
             visibility = pending.visibility
-            origin = IrDeclarationOrigin.DEFINED
+            origin = pending.generatedBy?.let { IrDeclarationOrigin.GeneratedByPlugin(DeclarationKeys.key(it)) }
+                ?: IrDeclarationOrigin.DEFINED
             modality = pending.modality
             isOperator = pending.isOperator
             isInfix = pending.isInfix
@@ -213,12 +225,14 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             }
         }
         for (parameter in pending.parameters) {
-            function.addValueParameter {
+            val declared = function.addValueParameter {
                 startOffset = parameter.start
                 endOffset = parameter.end
                 name = Name.identifier(parameter.name)
                 type = parameter.type(function)
-            }.annotations = parameter.annotations.map { it() }
+            }
+            declared.annotations = parameter.annotations.map { it() }
+            parameter.default?.let { defaults += PendingDefault(function, declared, null, it) }
         }
         function.returnType = pending.returnType(function)
         return function
@@ -237,12 +251,14 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         constructor.parent = irClass
         constructor.annotations = pending.annotations.map { it() }
         for (parameter in pending.parameters) {
-            constructor.addValueParameter {
+            val declared = constructor.addValueParameter {
                 startOffset = parameter.start
                 endOffset = parameter.end
                 name = Name.identifier(parameter.name)
                 type = parameter.type(null)
-            }.annotations = parameter.annotations.map { it() }
+            }
+            declared.annotations = parameter.annotations.map { it() }
+            parameter.default?.let { defaults += PendingDefault(constructor, declared, irClass.thisReceiver!!, it) }
         }
         val anyConstructor = builtIns.anyClass.owner.constructors.single().symbol
         constructor.body = factory.createBlockBody(pending.start, pending.end).also { block ->
@@ -386,6 +402,26 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             IrGetValueImpl(pending.accessorStart, pending.accessorEnd, it.symbol, null)
         }
 
+    /**
+     * A parameter's default value, built once every declaration it can name exists. It reads the
+     * values the body does: the class's `this` or the dispatch receiver, then the parameters.
+     */
+    private inner class PendingDefault(
+        private val function: IrFunction,
+        private val parameter: IrValueParameter,
+        private val receiver: IrValueParameter?,
+        private val default: Node,
+    ) {
+        fun build() {
+            val values = mutableListOf<IrValueDeclaration>()
+            receiver?.let { values += it }
+            values += function.parameters
+            val value = default.expression(function, values)
+            value.patchDeclarationParents(function)
+            parameter.defaultValue = factory.createExpressionBody(value.startOffset, value.endOffset, value)
+        }
+    }
+
     private inner class PendingInitializer(
         private val field: org.jetbrains.kotlin.ir.declarations.IrField,
         private val getter: IrSimpleFunction,
@@ -410,7 +446,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val modality: Modality,
         val mutable: Boolean,
         val constant: Boolean,
-        val type: (IrSimpleFunction?) -> IrType,
+        val type: (IrFunction?) -> IrType,
         val initializer: Node?,
         val annotations: List<() -> IrAnnotation>,
         val fieldAnnotations: List<() -> IrAnnotation>,
@@ -447,7 +483,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
 
     private class PendingClass(
         val irClass: IrClass,
-        val superTypes: List<(IrSimpleFunction?) -> IrType>,
+        val superTypes: List<(IrFunction?) -> IrType>,
         val annotations: List<() -> IrAnnotation>,
         val constructor: PendingConstructor?,
         val functions: List<PendingFunction>,
@@ -470,10 +506,12 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val modality: Modality,
         val isOperator: Boolean,
         val isInfix: Boolean,
+        /** The token of the declaration key a FIR generator declared the function with. */
+        val generatedBy: String?,
         val parameters: List<Parameter>,
-        val returnType: (IrSimpleFunction?) -> IrType,
+        val returnType: (IrFunction?) -> IrType,
         val annotations: List<() -> IrAnnotation>,
-        /** Null for an abstract function. */
+        /** Null for an abstract function, and for a generated one no extension has filled. */
         val body: BodyReader?,
     )
 
@@ -564,12 +602,13 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         val modality = readModality()
         val isOperator = readBoolean()
         val isInfix = readBoolean()
+        val generatedBy = if (readBoolean()) readString() else null
         val parameters = readParameters()
         val returnType = readTypeNode()
         val annotations = readList { readAnnotation(start, end) }
         val body = if (readBoolean()) BodyReader(readBody()) else null
         return PendingFunction(
-            start, end, name, visibility, modality, isOperator, isInfix, parameters, returnType, annotations, body,
+            start, end, name, visibility, modality, isOperator, isInfix, generatedBy, parameters, returnType, annotations, body,
         )
     }
 
@@ -577,15 +616,20 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         readList {
             val start = readInt()
             val end = readInt()
-            Parameter(start, end, readString(), readTypeNode(), readList { readAnnotation(start, end) })
+            Parameter(
+                start, end, readString(), readTypeNode(), readList { readAnnotation(start, end) },
+                readOptionalExpression(),
+            )
         }
 
     private class Parameter(
         val start: Int,
         val end: Int,
         val name: String,
-        val type: (IrSimpleFunction?) -> IrType,
+        val type: (IrFunction?) -> IrType,
         val annotations: List<() -> IrAnnotation>,
+        /** Null for a parameter without a default value. */
+        val default: Node?,
     )
 
     private fun DataInputStream.readVisibility(): DescriptorVisibility = when (val tag = readByte().toInt()) {
@@ -666,7 +710,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             return buildInScope(function, values)
         }
 
-        fun buildInScope(function: IrSimpleFunction, values: MutableList<IrValueDeclaration>): IrBlockBody =
+        fun buildInScope(function: IrFunction, values: MutableList<IrValueDeclaration>): IrBlockBody =
             factory.createBlockBody(body.start, body.end).also { block ->
                 block.statements += body.statements.map { it.build(function, values) }
             }
@@ -692,10 +736,10 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
 
     /** A statement or expression as read, built against its function and the values in scope. */
     private fun interface Node {
-        fun build(function: IrSimpleFunction, values: MutableList<IrValueDeclaration>): IrStatement
+        fun build(function: IrFunction, values: MutableList<IrValueDeclaration>): IrStatement
     }
 
-    private fun Node.expression(function: IrSimpleFunction, values: MutableList<IrValueDeclaration>) =
+    private fun Node.expression(function: IrFunction, values: MutableList<IrValueDeclaration>) =
         build(function, values) as IrExpression
 
     private fun DataInputStream.readStatement(): Node = when (val tag = readByte().toInt()) {
@@ -709,7 +753,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
 
     private fun DataInputStream.readVariable(
         origin: IrDeclarationOrigin = IrDeclarationOrigin.DEFINED,
-    ): (IrSimpleFunction, MutableList<IrValueDeclaration>) -> IrVariable {
+    ): (IrFunction, MutableList<IrValueDeclaration>) -> IrVariable {
         val start = readInt()
         val end = readInt()
         val name = readString()
@@ -927,16 +971,16 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     private class Catch(
         val start: Int,
         val end: Int,
-        val parameter: (IrSimpleFunction, MutableList<IrValueDeclaration>) -> IrVariable,
+        val parameter: (IrFunction, MutableList<IrValueDeclaration>) -> IrVariable,
         val result: Node,
     )
 
     private fun value(values: List<IrValueDeclaration>, id: Int): IrValueDeclaration =
         values.getOrNull(id) ?: throw Refused("value $id is not in scope")
 
-    private fun built(build: (IrSimpleFunction?) -> IrExpression) = build
+    private fun built(build: (IrFunction?) -> IrExpression) = build
 
-    private fun DataInputStream.readConstant(start: Int, end: Int): (IrSimpleFunction?) -> IrExpression = when (val tag = readByte().toInt()) {
+    private fun DataInputStream.readConstant(start: Int, end: Int): (IrFunction?) -> IrExpression = when (val tag = readByte().toInt()) {
         0 -> {
             val value = readBoolean()
             built { _ -> IrConstImpl.boolean(start, end, builtIns.booleanType, value) }
@@ -976,6 +1020,26 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         9 -> {
             val value = Double.fromBits(readLong())
             built { _ -> IrConstImpl.double(start, end, builtIns.doubleType, value) }
+        }
+        10 -> {
+            val value = readByte()
+            val type = unsignedType("UByte")
+            built { _ -> IrConstImpl.byte(start, end, type, value) }
+        }
+        11 -> {
+            val value = readShort()
+            val type = unsignedType("UShort")
+            built { _ -> IrConstImpl.short(start, end, type, value) }
+        }
+        12 -> {
+            val value = readInt()
+            val type = unsignedType("UInt")
+            built { _ -> IrConstImpl.int(start, end, type, value) }
+        }
+        13 -> {
+            val value = readLong()
+            val type = unsignedType("ULong")
+            built { _ -> IrConstImpl.long(start, end, type, value) }
         }
         else -> throw Refused("unknown constant kind $tag")
     }
@@ -1072,14 +1136,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
     /** An annotation: the call of its class's one constructor with the arguments it names. */
     private fun DataInputStream.readAnnotation(start: Int, end: Int): () -> IrAnnotation {
         val name = readClassName()
-        val arguments = readList {
-            val parameter = readString()
-            val argumentStart = readInt()
-            val argumentEnd = readInt()
-            val kind = readByte().toInt()
-            if (kind != 0) throw Refused("an annotation argument of expression kind $kind")
-            parameter to readConstant(argumentStart, argumentEnd)
-        }
+        val arguments = readList { readString() to readAnnotationValue() }
         return {
             val annotationClass = ir.pluginContext.referenceClass(name.classId)
                 ?: throw Refused("the annotation $name names no class on the session's classpath")
@@ -1089,9 +1146,57 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
             for ((parameter, value) in arguments) {
                 val index = symbol.owner.parameters.indexOfFirst { it.name.asString() == parameter }
                 if (index < 0) throw Refused("the annotation $name has no parameter $parameter")
-                call.arguments[index] = value(null)
+                val declared = symbol.owner.parameters[index]
+                call.arguments[index] = value(declared.type, declared.varargElementType)
             }
             call
+        }
+    }
+
+    /**
+     * An annotation argument, built once the parameter or array that takes it gives its type, and
+     * its element type when it is a vararg.
+     */
+    private fun DataInputStream.readAnnotationValue(): (IrType, IrType?) -> IrExpression {
+        val start = readInt()
+        val end = readInt()
+        return when (val kind = readByte().toInt()) {
+            0 -> {
+                val constant = readConstant(start, end)
+                return { _, _ -> constant(null) }
+            }
+            1 -> {
+                val named = readTypeNode()
+                return { _, _ ->
+                    val type = named(null)
+                    val classifier = type.classOrNull ?: throw Refused("a class literal of ${type.render()}")
+                    IrClassReferenceImpl(start, end, builtIns.kClassClass.typeWith(type), classifier, type)
+                }
+            }
+            2 -> {
+                val name = readClassName()
+                val entry = readString()
+                return { _, _ ->
+                    val enum = ir.pluginContext.referenceClass(name.classId)
+                        ?: throw Refused("the enum $name names no class on the session's classpath")
+                    val symbol = enum.owner.declarations.filterIsInstance<IrEnumEntry>()
+                        .singleOrNull { it.name.asString() == entry }?.symbol
+                        ?: throw Refused("the enum $name has no entry $entry")
+                    IrGetEnumValueImpl(start, end, enum.defaultType, symbol)
+                }
+            }
+            3 -> {
+                val annotation = readAnnotation(start, end)
+                return { _, _ -> annotation() }
+            }
+            4 -> {
+                val elements = readList { readAnnotationValue() }
+                return { type, varargElement ->
+                    val element = varargElement ?: type.getArrayElementType(builtIns)
+                    IrVarargImpl(start, end, type, element, elements.map { it(element, null) })
+                }
+            }
+            else -> throw Refused("an annotation argument of kind $kind")
         }
     }
 
@@ -1113,11 +1218,13 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         14 -> IrStatementOrigin.PERC
         15 -> IrStatementOrigin.IN
         16 -> IrStatementOrigin.NOT_IN
+        17 -> IrStatementOrigin.RANGE
+        18 -> IrStatementOrigin.RANGE_UNTIL
         else -> throw Refused("unknown call origin $tag")
     }
 
     /** A type read before the function whose type parameters it may name is known. */
-    private fun DataInputStream.readTypeNode(): (IrSimpleFunction?) -> IrType {
+    private fun DataInputStream.readTypeNode(): (IrFunction?) -> IrType {
         val identity = readType()
         return { function -> irType(identity, function) }
     }
@@ -1126,6 +1233,11 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         classesById[className.classId]
             ?: resolveClass(className.classId) { "$className" }
 
+    private fun unsignedType(name: String): IrType {
+        val requested = ClassId(FqName("kotlin"), Name.identifier(name))
+        return resolveClass(requested) { "kotlin.$name" }.owner.defaultType
+    }
+
     private fun resolveClass(requested: ClassId, describe: () -> String): IrClassSymbol {
         val symbol = ir.pluginContext.referenceClass(requested)
             ?: throw Refused("${describe()} names no class on the session's classpath")
@@ -1133,7 +1245,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         return symbol
     }
 
-    private fun irType(identity: TypeIdentity, function: IrSimpleFunction?): IrType {
+    private fun irType(identity: TypeIdentity, function: IrFunction?): IrType {
         if (identity.annotations.isNotEmpty()) {
             throw Refused("the plugin host cannot build annotated types yet: ${identity.annotations.joinToString()}")
         }
@@ -1148,7 +1260,7 @@ internal class ModuleBuilder(private val ir: Fir2IrActualizedResult) {
         }
     }
 
-    private fun irArgument(identity: ArgumentIdentity, function: IrSimpleFunction?): IrTypeArgument = when (identity) {
+    private fun irArgument(identity: ArgumentIdentity, function: IrFunction?): IrTypeArgument = when (identity) {
         Star -> IrStarProjectionImpl
         is Projection -> makeTypeProjection(irType(identity.type, function), identity.variance)
     }

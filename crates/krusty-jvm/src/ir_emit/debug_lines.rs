@@ -46,6 +46,9 @@ pub(super) struct OperandLines {
     /// The receiver variable whose store the call line was just marked at: its initializer's own
     /// line is not marked again ahead of the store.
     pub(super) receiver_line_written: Option<ExprId>,
+    /// The expansion block whose opening `nop` was written ahead of its lambda parameter's store:
+    /// kotlinc opens the inlined body with it, and the parameter is stored inside the body.
+    pub(super) opening_nop_written: Option<ExprId>,
     /// Top-level implicit scalar-unboxing coercion (`coercion_expr`, `line_owner`, `line`) whose
     /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
     /// generic Boolean result before the jump).
@@ -61,6 +64,8 @@ pub(super) struct OperandLines {
     /// check that may wrap it (see [`Emitter::emit_null_assertion_check`]).
     pub(super) property_read_realizations:
         krusty::fx_hash::HashMap<ExprId, super::null_assertions::PropertyReadRealization>,
+    /// The lines of the values dropped while each local's initializer was evaluated.
+    pub(super) discarded_values: super::discarded_value_lines::DiscardedValueLines,
 }
 
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
@@ -143,11 +148,26 @@ impl Emitter<'_> {
         // lowered to a temporary and a branch, still starts on a source line.
         let entry = rooted.unwrap_or_else(|| {
             let first = first_statement(self.ir, block);
+            let mut candidate = first;
+            let anchor = loop {
+                if let Some(anchor) = self.safe_call_chain_start_anchor(candidate) {
+                    break anchor;
+                }
+                let IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } = *self.ir.expr(candidate)
+                else {
+                    break first;
+                };
+                candidate = arg;
+            };
             self.ir
-                .start_line(first)
-                .or_else(|| self.ir.source_line(first))
+                .start_line(anchor)
+                .or_else(|| self.ir.source_line(anchor))
                 .filter(|&line| line != 0)
-                .map(|line| (first, line))
+                .map(|line| (anchor, line))
         });
         if let Some((expression, line)) = entry {
             let line = self.mapped_expression_line(expression, line);
@@ -218,14 +238,19 @@ impl Emitter<'_> {
     /// Mark the lines a value expression owns on entry, before it emits anything: its start when
     /// its kind marks there, then a suspend callee's call line (see
     /// [`Self::mark_suspend_call_line`]).
-    pub(super) fn mark_value_entry_lines(&mut self, expression: ExprId, code: &mut CodeBuilder) {
-        self.mark_safe_call_chain_start(expression, code);
+    pub(super) fn mark_value_entry_lines(
+        &mut self,
+        expression: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<super::safe_calls::ActiveSafeCallChain> {
+        let active_chain = self.mark_safe_call_chain_start(expression, code);
         // The innermost selector of a folded chain marks after its receiver is evaluated (its
         // guard), not before it.
         if !self.is_innermost_safe_call_chain_member(expression) {
             self.mark_value_expression_start(expression, code);
         }
         self.mark_suspend_call_line(expression, code);
+        active_chain
     }
 
     /// Mark a suspend callee's call line before anything its call generates, receiver and
@@ -314,11 +339,12 @@ impl Emitter<'_> {
             crate::ir_emit::load(ty, slot, code);
             return;
         }
-        if crate::line_numbers::is_in_place_expansion(self.ir, e) {
+        let active_chain = if crate::line_numbers::is_in_place_expansion(self.ir, e) {
             self.mark_suspend_call_line(e, code);
+            None
         } else {
-            self.mark_value_entry_lines(e, code);
-        }
+            self.mark_value_entry_lines(e, code)
+        };
         // Mark a machine-owned suspension at its post-splice location.
         let suspension = self.machine_before(e, code);
         self.open_transformed_suspension(e, code);
@@ -334,6 +360,7 @@ impl Emitter<'_> {
                 code.nop();
             }
         }
+        self.finish_safe_call_chain(active_chain);
     }
 
     /// Mark `expression`'s own line, mapping a same-module inline copy through the class's SMAP.

@@ -176,7 +176,7 @@ impl Checker<'_> {
         );
         let vt = match selection.expected_value_ty() {
             Some(expected) => {
-                let nominal = self.expr_expected(scope, value, expected);
+                let nominal = self.expr_declared(scope, value, expected);
                 self.recorded_expression_type_for_expected(scope, value, nominal, expected)
             }
             None => self.expr(scope, value),
@@ -421,6 +421,10 @@ impl Checker<'_> {
     ) {
         let target_span = self.assignment_target_span(site.stmt);
         self.check_member_extension_setter_access(site.name, &property, target_span);
+        if let Some(actual) = property.postponed_receiver {
+            let span = self.span(site.receiver);
+            self.constrain_postponed_receiver(property.declared_receiver, actual, span);
+        }
         if let Some(actual) = property.postponed_receiver {
             let span = self.span(site.receiver);
             self.constrain_postponed_receiver(property.declared_receiver, actual, span);

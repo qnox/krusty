@@ -93,7 +93,9 @@ struct Walk<'c, 'a> {
 
 impl Checker<'_> {
     /// Check the entry constructor calls of enum `class`, then report the entries and the companion
-    /// object that its initialization code reads before they exist.
+    /// object that the initialization code `class` declares reads before they exist. `class` is an
+    /// enum class or an entry's body; a body is a class of its own, so its initializers are walked
+    /// where they are checked.
     pub(super) fn check_enum_entry_initialization(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -103,23 +105,44 @@ impl Checker<'_> {
         default_owned_class: bool,
     ) {
         self.check_enum_entry_constructors(scope, class, declaration, owner, default_owned_class);
-        self.check_uninitialized_enum_accesses(class, owner);
+        self.check_uninitialized_enum_accesses(class, declaration, owner);
     }
 
-    fn check_uninitialized_enum_accesses(&mut self, class: &ClassDecl, owner: Option<TypeName>) {
+    fn check_uninitialized_enum_accesses(
+        &mut self,
+        class: &ClassDecl,
+        declaration: DeclId,
+        owner: Option<TypeName>,
+    ) {
         // A fragment that released its neighbours' syntax keeps no bodies to walk, and an
         // inference-only pass checks no initialization code.
         if self.fragment.has_released_syntax() || self.inference_only {
             return;
         }
-        let Some(owner) = owner.filter(|_| class.is_enum()) else {
+        let Some(owner) = owner else {
             return;
+        };
+        let file = self.file;
+        let entry_body = if class.is_enum() {
+            None
+        } else if file.enum_entry_classes.contains(&declaration) {
+            Some(file.enum_entry_of_body(declaration))
+        } else {
+            return;
+        };
+        let (enum_name, owner) = match entry_body {
+            Some((enum_class, _)) => (
+                &enum_class.name,
+                owner
+                    .nested_owner()
+                    .expect("an entry's body is nested in its enum"),
+            ),
+            None => (&class.name, owner),
         };
         let companion = self
             .resolver()
             .classifier(owner)
             .and_then(|classifier| classifier.companion_object.as_ref().map(|found| found.1));
-        let file = self.file;
         let mut walk = Walk {
             checker: self,
             enum_class: owner,
@@ -130,31 +153,11 @@ impl Checker<'_> {
             found: Vec::new(),
             seen: BTreeSet::new(),
         };
-        for (index, entry) in class.enum_entries.iter().enumerate() {
-            walk.context = InitContext::EntryArguments(index);
-            for &argument in &entry.args {
-                walk.expression(argument);
-            }
+        if let Some((_, index)) = entry_body {
             walk.context = InitContext::EntryBody(index);
-            walk.initializers(
-                file.enum_entry_init_order(entry),
-                file.enum_entry_properties(entry),
-            );
-        }
-        walk.context = InitContext::Instance;
-        walk.initializers(&class.init_order, &class.body_props);
-        walk.context = InitContext::Constructor;
-        for constructor in &class.secondary_ctors {
-            if let CtorDelegation::This(call) | CtorDelegation::Super(call) =
-                &constructor.delegation
-            {
-                for &argument in &call.args {
-                    walk.expression(argument);
-                }
-            }
-            if let Some(body) = constructor.body {
-                walk.expression(body);
-            }
+            walk.initializers(&class.init_order, &class.body_props);
+        } else {
+            walk.enum_class_initialization(class);
         }
         let mut found = walk.found;
         found.sort_by_key(|found| found.span.lo);
@@ -170,7 +173,7 @@ impl Checker<'_> {
                     crate::diag::names::UNINITIALIZED_ENUM_COMPANION,
                     format!(
                         "Companion object of enum class '{}' is uninitialized here.",
-                        class.name
+                        enum_name
                     ),
                 ),
             }
@@ -179,6 +182,31 @@ impl Checker<'_> {
 }
 
 impl Walk<'_, '_> {
+    /// The entries' arguments, then the code the enum class runs for every entry.
+    fn enum_class_initialization(&mut self, class: &ClassDecl) {
+        for (index, entry) in class.enum_entries.iter().enumerate() {
+            self.context = InitContext::EntryArguments(index);
+            for &argument in &entry.args {
+                self.expression(argument);
+            }
+        }
+        self.context = InitContext::Instance;
+        self.initializers(&class.init_order, &class.body_props);
+        self.context = InitContext::Constructor;
+        for constructor in &class.secondary_ctors {
+            if let CtorDelegation::This(call) | CtorDelegation::Super(call) =
+                &constructor.delegation
+            {
+                for &argument in &call.args {
+                    self.expression(argument);
+                }
+            }
+            if let Some(body) = constructor.body {
+                self.expression(body);
+            }
+        }
+    }
+
     fn initializers(&mut self, order: &[ClassInit], properties: &[PropDecl]) {
         for step in order {
             match step {
