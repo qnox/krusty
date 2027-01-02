@@ -420,9 +420,11 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                     sctor.putfield(reference, slot_words(field.ty) as i32);
                 }
             }
-            // A declared constructor's table opens after the prologue on the delegation's line.
+            // A declared constructor's table opens after the prologue on the delegation's line; the
+            // temporaries of a reordered delegation open it on their own lines instead, and the
+            // delegation's line follows them.
             let delegation_line = sc.lines.delegation_call_line().filter(|_| !generated);
-            if let Some(line) = delegation_line {
+            if let Some(line) = delegation_line.filter(|_| sc.delegate_prelude.is_empty()) {
                 sctor.mark_line(line);
             }
             let forwarded = if forwards_owner_prefix {
@@ -433,6 +435,9 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             e.with_implicit_callable_scope(|e| {
                 for &statement in &sc.delegate_prelude {
                     e.emit(statement, &mut sctor);
+                }
+                if let Some(line) = delegation_line.filter(|_| !sc.delegate_prelude.is_empty()) {
+                    sctor.mark_line(line);
                 }
                 e.emit_constructor_delegation_arguments(
                     &delegate_args,
@@ -482,18 +487,22 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             }
             // A delegation target whose primary ctor takes a value-class param has a PRIVATE primary —
             // reach it through the `(…args, DefaultConstructorMarker)` accessor, from a subclass's
-            // `super(…)` and from the class's own `this(…)` alike. So are a sealed class's
-            // constructors, and a private one that a nested subclass delegates to.
-            let targets_hidden_primary =
-                target.primary() && e.ir.has_value_param_ctor(&target_class);
-            if emitted_default_masks.is_empty()
-                && (targets_hidden_primary
+            // `super(…)` and from the class's own `this(…)` alike (except enums, whose constructors
+            // are already private and reached directly by the enum's own `this(…)`). So are a
+            // sealed class's constructors, and a private one that a nested subclass delegates to.
+            let takes_value_class = !c.is_enum
+                && e.ir.has_value_class_parameter_delegation(
+                    c.fq_name_id(),
+                    u32::try_from(secondary_ordinal).ok(),
+                );
+            let through_accessor = emitted_default_masks.is_empty()
+                && (takes_value_class
                     || super::constructor_accessors::reached_through_accessor(
                         target,
                         Some(c.fq_name_id()),
                         target_owner,
-                    ))
-            {
+                    ));
+            if through_accessor {
                 sctor.aconst_null();
                 target_jvm_tys.push(Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker"));
             }
@@ -507,7 +516,10 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                     ))
                     .and_then(|target| target.descriptor.as_deref());
             let delegate_descriptor = external_descriptor
-                .map(str::to_owned)
+                .map(|descriptor| match through_accessor {
+                    true => super::constructor_accessors::accessor_descriptor(descriptor),
+                    false => descriptor.to_owned(),
+                })
                 .unwrap_or_else(|| method_descriptor(&target_jvm_tys, Ty::Unit));
             let delegate_init =
                 e.cw.methodref(&target_class, "<init>", &delegate_descriptor);
@@ -760,31 +772,13 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                     real_params: &sc_source_tys,
                     defaults,
                     secondary_lines: Some((sc.lines.decl_line, sc.lines.decl_end_line)),
-                    target_uses_marker_accessor: sc.vc_params
+                    target_uses_marker_accessor: (!c.is_enum && sc.vc_params)
                         || super::constructor_accessors::hides_secondary(ir, c, secondary_ordinal),
                     deprecated: sc.annotations.deprecated(),
                     access: stub_access,
                 },
                 cw,
                 env,
-            );
-        }
-        // A class's marker accessors follow its members, the primary's first (see
-        // `accessor_emission_order`); an enum's stays beside its constructor.
-        if sc.vc_params && !c.is_sealed && c.is_enum {
-            let parameter_identities = crate::method_parameters::secondary_constructor_identities(
-                ir,
-                c,
-                sc,
-                self.owner_prefix,
-                &sc_param_tys,
-            );
-            super::constructor_defaults::emit_ctor_marker_accessor(
-                fq_name,
-                &sc_param_tys,
-                &parameter_identities,
-                None,
-                cw,
             );
         }
     }

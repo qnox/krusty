@@ -527,6 +527,10 @@ fn realize_adapter_reference(
     // The name a module callable is signed under when `@JvmName` renames it; `fn_name` stays the
     // Kotlin name `getName` reports.
     let mut physical_name = None;
+    let module_target = match reference.target {
+        krusty::ir::IrCallableReferenceTarget::Module(target) => Some(target),
+        _ => None,
+    };
     let (owner_class, name, top_level, reflection_signature) = match reference.target {
         krusty::ir::IrCallableReferenceTarget::Module(target) => {
             let declaration = ir
@@ -690,7 +694,7 @@ fn realize_adapter_reference(
             arity,
             is_suspend: function_type.suspend,
             declaration_suspend: reference.declaration_suspend,
-            module_target: None,
+            module_target,
             local_target: Some(reference.adapter),
             owner_class,
             fn_name: name,
@@ -1024,6 +1028,11 @@ fn realize_own_invoke(
         return;
     };
     let expressions = krusty::ir::value_namespace_expressions(ir, body);
+    // The body belongs to the carrier: what it reaches of the referring class's private members it
+    // reaches from outside.
+    for &moved in &expressions {
+        ir.expression_owners.insert(moved, internal);
+    }
     // The adapter takes its captured values first, then the bound receiver, then the function
     // type's parameters. The carrier keeps each captured value in a field of its own and the bound
     // receiver in the runtime base class's; its `invoke` takes `this` and the parameters.
