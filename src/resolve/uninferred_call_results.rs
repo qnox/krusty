@@ -901,10 +901,10 @@ fun f(key: String?, xs: Sink) {
             .expr_arena
             .iter()
             .enumerate()
-            .filter_map(|(raw, expression)| {
+            .filter(|(_, expression)| {
                 matches!(expression, Expr::SafeCall { name, args: Some(_), .. } if name == "pass")
-                    .then(|| types.selected_call_type_arguments_for_test(ExprId(raw as u32)))
             })
+            .map(|(raw, _)| types.selected_call_type_arguments_for_test(ExprId(raw as u32)))
             .collect::<Vec<_>>();
         assert_eq!(
             safe_calls,
