@@ -32,7 +32,7 @@ impl JvmLibraries {
             .map(|mapping| {
                 self.member_functions_with_renames(recv, &mapping.physical_name, function_renames)
             });
-        let function = functions
+        let declared = functions
             .overloads
             .iter()
             .chain(renamed.iter().flat_map(|renamed| &renamed.overloads))
@@ -42,7 +42,11 @@ impl JvmLibraries {
                         function.callable.physical_name() == mapping.physical_name
                             && function.callable.descriptor == mapping.descriptor
                     })
-            })?;
+            })
+            .cloned();
+        let function = declared.or_else(|| {
+            mapped_property.and_then(|mapping| self.inherited_realizing_method(owner, mapping))
+        })?;
         let mut getter = function.callable.clone();
         // `FunctionInfo` keeps Kotlin declaration modality separately from its physical callable
         // handle. A builtin property synthesized from the corresponding zero-arg member must restore
@@ -115,6 +119,96 @@ impl JvmLibraries {
         })
     }
 
+    /// The method a Java class inherits that realizes `mapping`, when the superclass declaring it
+    /// is not itself below the builtin: `size()` of a plain class that a `java.util.Set` extends
+    /// is that set's `size`. A superclass below the builtin publishes the property itself.
+    fn inherited_realizing_method(
+        &self,
+        owner: TypeName,
+        mapping: &MappedBuiltinMember,
+    ) -> Option<FunctionInfo> {
+        if self.cp.find_name(owner)?.meta.is_present() {
+            return None;
+        }
+        let superclass = |class: &TypeName| self.cp.find_name(*class)?.super_class;
+        let declaring = std::iter::successors(superclass(&owner), superclass).find(|class| {
+            self.cp.find_name(*class).is_some_and(|info| {
+                info.method(&mapping.physical_name, &mapping.descriptor)
+                    .is_some()
+            })
+        })?;
+        if self.is_classfile_subtype(declaring, mapping.physical_owner) {
+            return None;
+        }
+        let record = self.classifier_record(declaring)?;
+        let mut function = record
+            .declared_callables
+            .get(&mapping.physical_name)?
+            .functions()
+            .iter()
+            .find(|function| {
+                !function.flags.is_abstract
+                    && function.callable.params.is_empty()
+                    && function.callable.descriptor == mapping.descriptor
+            })
+            .cloned()?;
+        // The superclass states the result over its own type parameters; `owner` supplies their
+        // arguments.
+        let view = self.superclass_application(owner, declaring)?;
+        if let Some(signature) = function.generic_sig.as_mut() {
+            signature.ret =
+                crate::types::ty_subst(signature.ret, &applied_arguments(&record, view));
+        }
+        Some(function)
+    }
+
+    /// The application of `ancestor`, a superclass of the Java class `owner`, over `owner`'s own
+    /// type parameters.
+    fn superclass_application(&self, owner: TypeName, ancestor: TypeName) -> Option<Ty> {
+        let class = self.cp.find_name(owner)?;
+        let superclass = class.super_class?;
+        let stated = self
+            .java_class_signature(&class, self.java_nullness_scope(&class))
+            .and_then(|(_, _, supertypes)| {
+                supertypes
+                    .into_iter()
+                    .find(|supertype| supertype.obj_internal() == Some(superclass))
+            });
+        let mut view =
+            self.java_raw_occurrences(stated.unwrap_or_else(|| Ty::obj_name(superclass)));
+        let mut current = superclass;
+        while current != ancestor {
+            let record = self.classifier_record(current)?;
+            let superclass = self.cp.find_name(current)?.super_class?;
+            let template = record
+                .supertype_templates
+                .iter()
+                .find(|supertype| supertype.obj_internal() == Some(superclass))?;
+            view = crate::types::ty_subst(*template, &applied_arguments(&record, view));
+            current = superclass;
+        }
+        Some(view)
+    }
+
+    /// Whether the classfile `class` is `ancestor` or names it among its transitive supertypes.
+    fn is_classfile_subtype(&self, class: TypeName, ancestor: TypeName) -> bool {
+        let mut pending = vec![class];
+        let mut seen = crate::fx_hash::HashSet::default();
+        while let Some(current) = pending.pop() {
+            if current == ancestor {
+                return true;
+            }
+            if !seen.insert(current) {
+                continue;
+            }
+            if let Some(info) = self.cp.find_name(current) {
+                pending.extend(info.super_class);
+                pending.extend(info.interfaces.iter());
+            }
+        }
+        false
+    }
+
     /// The declared type of the builtin property `mapping` realizes, as `.kotlin_builtins` states
     /// it (`MutableMap.entries: MutableSet<MutableMap.MutableEntry<K, V>>`).
     fn overridden_property_type(&self, mapping: &MappedBuiltinMember) -> Option<Ty> {
@@ -129,4 +223,14 @@ impl JvmLibraries {
             .generic_sig
             .map(|signature| signature.ret)
     }
+}
+
+/// The classifier's type parameters bound to the arguments of its application `view`.
+fn applied_arguments(record: &LibraryType, view: Ty) -> crate::types::TyParamBindings {
+    record
+        .type_params()
+        .iter()
+        .map(|formal| crate::types::TyParamName::from(formal.as_str()))
+        .zip(view.type_args().iter().copied())
+        .collect()
 }

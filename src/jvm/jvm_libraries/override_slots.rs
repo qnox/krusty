@@ -87,6 +87,7 @@ pub(super) fn slot(
     effective_name: String,
     inputs: impl IntoIterator<Item = Ty>,
 ) -> ProviderOverrideSlot {
+    let spelling = effective_name.clone();
     ProviderOverrideSlot::new(
         owner,
         JvmOverrideKey {
@@ -97,6 +98,7 @@ pub(super) fn slot(
                 .collect(),
         },
     )
+    .spelled(&spelling)
 }
 
 pub(super) fn result_refines(

@@ -6,6 +6,7 @@ mod bound_inner_constructors;
 #[cfg(test)]
 mod family_memo_tests;
 mod java_accessor_overrides;
+pub(crate) use java_accessor_overrides::java_accessor_implements;
 #[cfg(test)]
 mod nested_classifier_path_tests;
 mod override_inputs;
@@ -221,7 +222,7 @@ pub(crate) fn function_override_input_slots_match(
             inherited,
             implementation,
         )
-        || implementation.kind == FnKind::Extension
+        || (implementation.kind == FnKind::Extension || implementation.context_count != 0)
             && receiver_parameter_overrides::extension_overrides_receiver_parameter(
                 source,
                 inherited,

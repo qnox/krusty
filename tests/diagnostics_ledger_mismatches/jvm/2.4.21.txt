@@ -2922,7 +2922,6 @@ compiler/testData/diagnostics/tests/j+k/nullForOptionalOrElse.kt
 compiler/testData/diagnostics/tests/j+k/nullableRawTypeWithFlexibleArguments.kt
 compiler/testData/diagnostics/tests/j+k/orderOfSupertypesAndFakeOverrides_1.kt
 compiler/testData/diagnostics/tests/j+k/orderOfSupertypesAndFakeOverrides_2.kt
-compiler/testData/diagnostics/tests/j+k/overrideForMemberExtensionProp.kt
 compiler/testData/diagnostics/tests/j+k/overrideRawType.kt
 compiler/testData/diagnostics/tests/j+k/packageVisibility.kt
 compiler/testData/diagnostics/tests/j+k/primitiveOverrides/specializedMap.kt
