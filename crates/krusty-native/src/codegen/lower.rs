@@ -31,6 +31,7 @@ mod conditions;
 mod constant_divisor;
 mod declared_capabilities;
 mod unsupported;
+mod value_construction;
 pub use unsupported::Unsupported;
 mod construct_names;
 mod dispatch;
@@ -134,6 +135,14 @@ pub struct Lowered {
     pub abi: Vec<super::super::c_abi::Record>,
     /// What a later file of the module extending a class of this one reads of it.
     pub laid_out: Vec<(TypeName, LaidOutClass)>,
+    /// The default bodies of this file's interfaces, which a later file's `super` call enters.
+    pub(crate) interface_defaults: Vec<(
+        TypeName,
+        krusty::fx_hash::HashMap<
+            krusty::fir::CallableId,
+            super::super::laid_out_classes::InterfaceDefault,
+        >,
+    )>,
     /// Actual externally linkable descriptor definitions, signed by their producer class records.
     pub class_descriptors: Vec<(krusty::backend::KlibClassIdentity, String)>,
     /// The box and unbox entry points this object defines for its exported value classes, by
@@ -352,6 +361,7 @@ pub fn lower_file(
         classifiers,
         callables,
         inert_singleton_bindings,
+        coerced_results: type_checks::coerced_results(ir),
         values: value_classes,
         slot_plan,
         module_facts,
@@ -489,6 +499,7 @@ pub fn lower_file(
     lowering.define_interface_identities()?;
 
     let records = lowering.laid_out_records()?;
+    let interface_defaults = lowering.interface_default_records();
     let class_descriptors = std::mem::take(&mut lowering.class_descriptors);
     let value_boxes = std::mem::take(&mut lowering.value_boxes);
     let comdat_objects = std::mem::take(&mut lowering.comdat_objects);
@@ -513,6 +524,7 @@ pub fn lower_file(
         defines_entry,
         abi,
         laid_out: records,
+        interface_defaults,
         class_descriptors,
         value_boxes,
     })
@@ -531,6 +543,8 @@ struct FileLowering<'a> {
     callables: &'a krusty::backend::CheckedBackendCallables,
     /// Staged bound singleton accesses proven inert by the exact checked call and export effect.
     inert_singleton_bindings: krusty::fx_hash::HashSet<krusty::ir::ExprId>,
+    /// See [`type_checks::coerced_results`].
+    coerced_results: krusty::fx_hash::HashSet<krusty::ir::ExprId>,
     /// Which classifiers are value classes, and which occurrences travel unboxed.
     values: &'a krusty::backend::value_classes::ValueClassInventory,
     /// The module's dispatch numbering, which a call through a class of another file reads.
@@ -1404,14 +1418,10 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     fn statement(&mut self, id: u32) -> Result<(), Unsupported> {
         if self.lowering_depth == 0 {
-            self.declared_value_types
-                .extend(self.file.ir.declared_value_slot_types(id));
-            self.erased_value_types
-                .extend(self.file.ir.erased_inline_value_slot_types(id));
-            self.record_guarded_inline_primitive_slots(id);
+            self.record_root_slots(id);
         }
         self.lowering_depth += 1;
-        let result = self.statement_effect(id);
+        let result = self.statement_effect(self.discarded_producer(id));
         self.lowering_depth -= 1;
         result.map_err(|declined| declined.at(self.file.ir.node_origin(id)))
     }
@@ -1528,8 +1538,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             IrExpr::Variable {
                 index, ty, init, ..
             } => {
-                let ty = match init {
-                    Some(init) if self.file.ir.shared_cell_element(init).is_some() => any(),
+                let ty = match init.and_then(|init| self.file.ir.shared_cell_element(init)) {
+                    Some(_) => any(),
                     _ => self
                         .file
                         .ir
@@ -1908,11 +1918,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// thought of one at a time.
     fn expression(&mut self, id: u32) -> Result<Option<Value>, Unsupported> {
         if self.lowering_depth == 0 {
-            self.declared_value_types
-                .extend(self.file.ir.declared_value_slot_types(id));
-            self.erased_value_types
-                .extend(self.file.ir.erased_inline_value_slot_types(id));
-            self.record_guarded_inline_primitive_slots(id);
+            self.record_root_slots(id);
         }
         self.lowering_depth += 1;
         let result = self.expression_value(id);

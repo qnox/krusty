@@ -29,6 +29,8 @@ pub(super) struct InlineAccessState {
     reported_super_qualifiers: HashSet<ExprId>,
     /// Calls already reported for the public-API access rule.
     reported_public_api_calls: HashSet<ExprId>,
+    /// What private inline bodies reach, and the calls that publish them.
+    pub(super) exposure: super::private_inline_exposure::PrivateInlineExposure,
     /// Inline-parameter reads already reported as illegal usages.
     reported_parameter_usages: HashSet<ExprId>,
     reported_context_parameters: HashSet<u32>,
@@ -244,7 +246,9 @@ impl Checker<'_> {
             )
             .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
             .collect::<Vec<_>>();
-        self.enter_inline_body_with(true, property.visibility, &annotations)
+        let frame = self.enter_inline_body_with(true, property.visibility, &annotations);
+        self.note_published_inline_body(&frame, property.span);
+        frame
     }
 
     pub(super) fn enter_inline_setter(
@@ -263,7 +267,17 @@ impl Checker<'_> {
             .filter_map(|annotation| self.annotation_identity_in_scope(scope, annotation))
             .collect::<Vec<_>>();
         let visibility = setter.visibility.unwrap_or(property.visibility);
-        self.enter_inline_body_with(true, visibility, &annotations)
+        let frame = self.enter_inline_body_with(true, visibility, &annotations);
+        self.note_published_inline_body(&frame, property.span);
+        frame
+    }
+
+    pub(super) fn note_published_inline_body(&mut self, frame: &InlineBodyFrame, body: Span) {
+        if frame.non_private_inline {
+            self.inline_access
+                .exposure
+                .note_published_body(body, &self.active_lexical_policies);
+        }
     }
 
     pub(super) fn leave_inline_body(&mut self, frame: InlineBodyFrame) {
@@ -290,7 +304,9 @@ impl Checker<'_> {
     /// kotlinc does not yet support a function declared inside an `inline` body. The report spans
     /// the `fun` keyword, which starts the declaration's span.
     pub(super) fn reject_local_function_in_inline_body(&mut self, function: &FunDecl) {
-        if !self.in_inline_body() {
+        if !self.in_inline_body()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
             return;
         }
         let keyword = Span {
@@ -301,6 +317,32 @@ impl Checker<'_> {
             keyword,
             crate::diagnostic_wording::local_function_in_inline(),
         );
+    }
+
+    /// kotlinc does not yet support a class declared inside an `inline` body, nor the member
+    /// functions of that class. Like kotlinc's `CLASS_KEYWORD` locator, a `class` spans its
+    /// `class` keyword while an `interface` (no `class` keyword) spans the whole declaration; each
+    /// member function is reported like a local function.
+    pub(super) fn reject_local_class_in_inline_body(&mut self, class: &ClassDecl) {
+        if !self.in_inline_body()
+            || class.is_singleton()
+            || self.suppresses_diagnostic(crate::diag::names::NOT_YET_SUPPORTED_IN_INLINE.as_str())
+        {
+            return;
+        }
+        let span = match class.kind {
+            ClassKind::Class => Span {
+                lo: class.span.lo,
+                hi: class.span.lo + "class".len() as u32,
+            },
+            ClassKind::Interface => class.span,
+            ClassKind::Enum | ClassKind::Annotation => return,
+        };
+        self.diags
+            .report_error(span, crate::diagnostic_wording::local_class_in_inline());
+        for method in &class.methods {
+            self.reject_local_function_in_inline_body(method);
+        }
     }
 
     pub(super) fn in_effective_public_api_inline(&self) -> bool {

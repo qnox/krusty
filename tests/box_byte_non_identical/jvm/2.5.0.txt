@@ -1,9 +1,9 @@
 # Kotlin 2.5.0 codegen/box cases whose jvm .class files are not byte-identical to
-# kotlinc's, relative to compiler/testData/codegen/box. Later releases with no file of their
-# own read this one. Owned fixtures use regressions/<path relative to tests/box_regressions>.
 # Regenerate with KRUSTY_BLESS_BOX_BYTE_IDENTITY=1 on a full local jvm conformance run.
 # The list only shrinks, except that a case new to the lane may be listed in the change that
 # adds it; a case the base already scored fails instead of being re-listed.
+# kotlinc's, relative to compiler/testData/codegen/box. Later releases with no file of their
+# own read this one. Owned fixtures use regressions/<path relative to tests/box_regressions>.
 annotations/annotationWithDefaultArgInDifferentModule.kt
 annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
@@ -66,12 +66,10 @@ callableReference/property/extensionPropertyWithExtensionType.kt
 callableReference/property/kt12044.kt
 callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
-casts/asForConstants.kt
 casts/functions/reifiedAsFunKSmall.kt
 casts/genericLambdaBridgeCast.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
-casts/kt53677.kt
 casts/mutableCollections/reifiedAsWithMutable.kt
 casts/mutableCollections/weirdMutableCasts.kt
 classes/comanionObjectFieldVsClassField.kt
@@ -113,14 +111,10 @@ contextParameters/inlineContextParameter.kt
 contextParameters/invokeMultipleContextParametersOfSameType.kt
 contextParameters/kt51290.kt
 contextParameters/kt66368.kt
-contextParameters/suspendContextParemetersWithExtension.kt
-contextParameters/suspendContextualWithExtension.kt
 contracts/kt45236.kt
 controlStructures/breakContinueInExpressions/inlineWithStack.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/continueInTryBlock.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/initializerBlock.kt
-controlStructures/forInArray/forInDoubleArrayWithUpcast.kt
-controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
 controlStructures/tryCatchInExpressions/splitTry.kt
 coroutines/32defaultParametersInSuspend.kt
@@ -187,14 +181,12 @@ coroutines/suspendFunctionAsCoroutine/inline.kt
 coroutines/suspendFunctionAsCoroutine/inlineTwoReceivers.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendInlineReference.kt
-coroutines/suspendTwoProblematicExpressionsInOneCoroutine.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/inlineWithoutStateMachine.kt
 coroutines/tailCallOptimizations/innerObjectRetransformation.kt
 coroutines/tailCallOptimizations/unit/overrideCrossinline.kt
 coroutines/tailOperations/tailInlining.kt
 coroutines/throwOnFailureExecution.kt
-coroutines/unitTypeReturn/coroutineNonLocalReturn.kt
 coroutines/unitTypeReturn/inlineUnitFunction.kt
 coroutines/unsafeTransform.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
@@ -275,8 +267,6 @@ inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
 inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt60291b.kt
-inference/pcla/issues/kt63840b.kt
-inference/pcla/issues/kt63840c.kt
 inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
 inference/pcla/specialCallsWithLambdas.kt
@@ -303,7 +293,6 @@ inline/severalClosures.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineArgsInPlace/noinlineParameter.kt
 inlineArgsInPlace/suspensionPointInsideArgument.kt
-inlineClass/defaultEquals.kt
 inlineClasses/UIntArraySortExample.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
@@ -321,8 +310,6 @@ inlineClasses/checkBoxingForComplexClassHierarchyGeneric.kt
 inlineClasses/checkBoxingForNonLocalAndLabeledReturns.kt
 inlineClasses/checkBoxingForNonLocalAndLabeledReturnsGeneric.kt
 inlineClasses/constructorCallableReferenceGeneric.kt
-inlineClasses/defaultFunctionsFromAnyForInlineClass.kt
-inlineClasses/defaultFunctionsFromAnyForInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/equalityChecksGenericValueClassWrappingValueClass.kt
 inlineClasses/equalityForIndyLambdaParameter.kt
@@ -331,7 +318,6 @@ inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/interfaceDelegation/kt38337.kt
 inlineClasses/interfaceDelegation/kt38337Generic.kt
-inlineClasses/iterateOverArrayOfInlineClassValuesGeneric.kt
 inlineClasses/jvmInline.kt
 inlineClasses/kt27096Generic.kt
 inlineClasses/kt27096_enum.kt
@@ -421,11 +407,9 @@ regressions/contextParameters/contextualInlinePropertyReferences.kt
 regressions/contextParameters/contextualPropertyReferences.kt
 regressions/contextParameters/contextualReferenceNullableValueClassContext.kt
 regressions/crossFileInlineWhenMapping.kt
-regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
 regressions/finallyOnEveryExit.kt
 regressions/functionClassInvokeProtocol.kt
 regressions/functionLiteralAsLastExpressionInBlock.kt
-regressions/generatedValueClassMembers.kt
 regressions/genericExtensionPropertyLosesToConcrete.kt
 regressions/immediateFunctionLiteralOperands.kt
 regressions/immediateLambdaEscapingOperands.kt
@@ -462,7 +446,6 @@ regressions/unitValueMembers.kt
 regressions/unitValuesAndToString.kt
 regressions/unsignedValueBoxes.kt
 regressions/unsignedVarargReferenceInvoke.kt
-regressions/valueClassMemberCallBoundaries.kt
 reified/arraysReification/jaggedDeep.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt

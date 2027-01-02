@@ -154,6 +154,7 @@ fn dependency_holder_default(
             crate::fir::ResolvedFunctionOverrideTarget::External(identity),
         )),
         declaring_interface,
+        first_superinterface: Some(dispatch_interface),
         dispatch_interface,
         parameters: Box::new([]),
         parameter_identities: Box::new([]),

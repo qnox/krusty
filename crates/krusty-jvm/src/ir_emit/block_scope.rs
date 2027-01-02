@@ -28,10 +28,13 @@ impl Emitter<'_> {
         value: Option<u32>,
         code: &mut CodeBuilder,
     ) {
+        // A folded chain of safe calls writes its innermost selector's line first.
+        let active_chain = self.mark_safe_call_chain_start(block, code);
         if crate::line_numbers::marks_line_at_start(self.ir, block) {
             self.mark_expression_start(block, code);
         }
         self.emit_statement_block(block, stmts, value, code);
+        self.finish_safe_call_chain(active_chain);
     }
 
     /// Emit a block in statement position within its own lexical slot scope. Restoring the slot
@@ -389,6 +392,7 @@ impl Emitter<'_> {
                     )
                 {
                     self.inside_condition = false;
+                    self.inside_folded_elvis_safe_call = false;
                     lambda_frame_open = true;
                 }
                 if normalize_at_frame.is_some_and(|marker| marker.opens_at(self.ir, statement)) {
@@ -1137,15 +1141,17 @@ impl Emitter<'_> {
             .then_some(EnclosingOperandBinding(
                 self.copied_operand_binding,
                 self.inside_condition,
+                self.inside_folded_elvis_safe_call,
             ))
     }
 
     /// Leave a library inline expansion entered by [`Self::enter_external_operand_scope`],
     /// restoring the enclosing operand binding on every exit.
     fn leave_external_operand_scope(&mut self, enclosing: Option<EnclosingOperandBinding>) {
-        if let Some(EnclosingOperandBinding(binding, inside_condition)) = enclosing {
+        if let Some(EnclosingOperandBinding(binding, inside_condition, folded_elvis)) = enclosing {
             self.copied_operand_binding = binding;
             self.inside_condition = inside_condition;
+            self.inside_folded_elvis_safe_call = folded_elvis;
         }
     }
 
@@ -1363,18 +1369,12 @@ impl Emitter<'_> {
     }
 
     pub(super) fn chained_inline_receiver_result_line(&self, block: u32) -> Option<u32> {
-        let IrExpr::Block {
-            stmts,
-            value: Some(value),
-        } = self.ir.expr(block)
-        else {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
             return None;
         };
         let opening = self.external_inline_body_opening(block, stmts)?;
         let line = opening.line?;
         (self.ir.start_line(block) != Some(line)
-            && opening.receiver_anchor.is_some()
-            && self.spliced_lambda_result_read(stmts, *value)
             && !self.ir.inline_result_adaptation_restores_caller(block))
         .then_some(line)
     }
@@ -1703,6 +1703,8 @@ impl Emitter<'_> {
             // FixStack replaces the opening marker with the saved caller stack. Keep that
             // generated store inside the lambda frame's mapped line interval.
             self.mark_statement_line(statement, code);
+            // A folded chain of safe calls writes its innermost selector's line first.
+            let active_chain = self.mark_safe_call_chain_start(statement, code);
             // A statement that states its own line before its operands (a safe call, an
             // intrinsic call) keeps that entry where an operand marks another line.
             if crate::line_numbers::marks_line_before_operands(
@@ -1724,6 +1726,7 @@ impl Emitter<'_> {
             bound_operands = self.emit_invocation_operand_bindings(&stmts[index..], code);
             if bound_operands > 0 {
                 bound_operands -= 1;
+                self.finish_safe_call_chain(active_chain);
                 code.restore_stack(&base);
                 continue;
             }
@@ -1736,6 +1739,7 @@ impl Emitter<'_> {
                 && self.is_unit_switch(statement)
             {
                 self.emit_unit_switch_value(statement, code);
+                self.finish_safe_call_chain(active_chain);
                 if code.is_dead() {
                     dead = true;
                 } else {
@@ -1753,6 +1757,7 @@ impl Emitter<'_> {
                 && !lambda_frame_open
                 && self.feeds_lambda_receiver(&stmts[index..], value);
             self.emit(statement, code);
+            self.finish_safe_call_chain(active_chain);
             self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
                 self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
@@ -1815,6 +1820,7 @@ impl Emitter<'_> {
                     let before = code.stack_height();
                     self.emit_spliced_lambda_value(block, &stmts, value, code);
                     self.mark_lambda_result_return(value, code);
+                    self.unbox_library_inline_result(block, value, code);
                     let words = code.stack_height() - before;
                     discard_after_frame =
                         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16);
@@ -2391,7 +2397,7 @@ pub(super) struct OpenBlock {
 
 /// The same-module operand binding in effect when a library inline expansion began.
 #[derive(Clone, Copy)]
-struct EnclosingOperandBinding(Option<krusty::ir::ExprId>, bool);
+struct EnclosingOperandBinding(Option<krusty::ir::ExprId>, bool, bool);
 
 /// How a block that may be an external inline expansion enters its inlined body.
 #[derive(Clone, Copy, Default)]
