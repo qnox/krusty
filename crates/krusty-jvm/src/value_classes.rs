@@ -32,6 +32,7 @@ mod hidden_constructors;
 mod impl_call_parameters;
 mod inherited_default_calls;
 mod inline_body_slots;
+mod inlined_lambda_parameters;
 mod input_trace;
 mod interface_entries;
 mod lambda_slots;
@@ -572,68 +573,10 @@ pub(crate) fn lower_value_classes(
     // before either pass rewrites expressions.
     let force_boxed_suspend_returns = record_suspend_results(ir, &under, &orig_rets, &suspend_fids);
     let carrier_lambdas = lambda_slots::carrier_implementations(ir, &suspend_fids);
-    let slot_types: Vec<HashMap<u32, Ty>> = ir
-        .functions
-        .iter()
-        .enumerate()
-        .map(|(fid, f)| {
-            let mut m: HashMap<u32, Ty> = HashMap::default();
-            let base = u32::from(f.dispatch_receiver.is_some() && !f.is_static);
-            // A lifted lambda's OWN parameters (from this index on) arrive through the `FunctionN` generic
-            // `Object` invoke slot, so a reference-underlying value-class parameter is BOXED there — type it
-            // as the NULLABLE (boxed) value class so `repr` reads a boxed `X` and a value-class member/
-            // extension call on it (`it.getOrThrow()`) unboxes it. This slot map describes the REAL lambda
-            // implementation. A retained inline-body copy does not share this `FunctionN` representation
-            // boundary: like kotlinc's inlined lambda it takes the parameter unboxed, and whoever inlines
-            // it unboxes the incoming box (`inline_body_slots`). Value-class-ness is decided HERE
-            // (with `under`), not in the lambda-agnostic lowerer.
-            let own_from = boxed_lambda_own_params_from(
-                &ir.lambda_own_params_from,
-                &carrier_lambdas,
-                fid as u32,
-            );
-            let sam_params = own_from.and_then(|s| {
-                lambda_sam_params(&ir.lambda_sam_signature, fid as u32, s, f.params.len())
-            });
-            for (i, p) in f.params.iter().enumerate() {
-                let boxed_own = own_from.is_some_and(|s| i as u32 >= s)
-                    && !p.is_nullable()
-                    && p.non_null().obj_internal().is_some_and(|fq| {
-                        callable_under.contains_key(&fq)
-                            && lambda_slot_is_boxed(
-                                sam_params.and_then(|declared| {
-                                    declared.get(i - own_from.unwrap_or(0) as usize)
-                                }),
-                                fq,
-                            )
-                    });
-                let slot_ty = if boxed_own { Ty::nullable(*p) } else { *p };
-                m.insert(base + i as u32, slot_ty);
-            }
-            if let Some(root) = f.body {
-                let mut reach = HashSet::default();
-                collect_reachable_scoped(&ir.exprs, root, &mut reach);
-                for id in reach {
-                    if let IrExpr::Variable {
-                        index, ty, init, ..
-                    } = &ir.exprs[id as usize]
-                    {
-                        // A captured local's slot holds its cell, never a value of its type.
-                        if init.is_some_and(|init| ir.shared_cell_element(init).is_some()) {
-                            continue;
-                        }
-                        let slot_ty =
-                            inline_body_slots::erased_type_parameter_slot_ty(ir, id, *ty, &under);
-                        m.insert(*index, slot_ty);
-                    }
-                }
-            }
-            m
-        })
-        .collect();
-
+    let mut slot_types =
+        lambda_slots::collect_slot_types(ir, &under, &callable_under, &carrier_lambdas);
     let inline_declared_slots = inline_body_slots::declared_slots(ir, &under);
-    let mut slot_types = slot_types;
+    let bound_lambda_parameters = inlined_lambda_parameters::collect(ir, &under);
     // The source parameters, before an override of a generic member takes some of them boxed.
     let declared_params = orig_params.clone();
     boxed_generic_overrides::mark(
@@ -3402,6 +3345,7 @@ pub(crate) fn lower_value_classes(
     let realized =
         property_references::realize(ir, &callable_under, facts.property_reference_realizations);
     type_operation_roles::record_primitive_array_type_operations(ir, &under);
+    inlined_lambda_parameters::realize(ir, bound_lambda_parameters, &under);
     adapter_realization::realize(ir, &callable_under);
     realized
 }
