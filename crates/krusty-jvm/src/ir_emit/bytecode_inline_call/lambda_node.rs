@@ -967,6 +967,10 @@ impl Emitter<'_> {
         // it has no entry in the body's value slots and the first local of the body, numbered
         // where `$completion` stands, does not take its slot.
         let value_parameters = parameter_slots.len() - usize::from(suspend);
+        // The lambda body is its own codegen in kotlinc, outside the condition its call stands in.
+        let caller_condition = std::mem::replace(&mut self.inside_condition, false);
+        let caller_folded_safe_call =
+            std::mem::replace(&mut self.inside_folded_elvis_safe_call, false);
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
             if suspend || is_callable_reference {
                 emitter.emit_fn_body_inline(
@@ -983,6 +987,8 @@ impl Emitter<'_> {
                 )
             }
         });
+        self.inside_condition = caller_condition;
+        self.inside_folded_elvis_safe_call = caller_folded_safe_call;
         self.operand_lines.omitted_evaluated_result_end = caller_omitted_end;
         self.crossinline_lambda_body = caller_crossinline;
         self.leave_inline_lambda_body(caller_in_lambda);
@@ -1091,16 +1097,11 @@ impl Emitter<'_> {
                 .or(expression_end)
                 .filter(|_| !is_callable_reference);
             if result_erased_by_callee {
+                let result = self.cast_lambda_result(declared_result, result, &mut scratch);
                 if let Some(line) = end_mark {
                     self.mark_expression_line(tail, line, &mut scratch);
                 }
-                // A body that ends in an inlined call leaves the callee's erased result to the
-                // cast after that call's frame closes (its `nop`s come first).
-                if scratch.line_forgotten() {
-                    result
-                } else {
-                    self.cast_lambda_result(declared_result, result, &mut scratch)
-                }
+                result
             } else {
                 // Any other body is cast to its declared result inside the lambda, ahead of its
                 // own closing `nop`: kotlinc's `visitReturn` marks the return's line once the

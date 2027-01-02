@@ -90,7 +90,7 @@ use argument_compatibility::arg_fits;
 use argument_compatibility::{arg_fits_platform, arg_fits_source, untyped_lambda_pertinent};
 pub(crate) use argument_compatibility::{
     function_input_types, lambda_input_types, resolution_subtype, sam_arg_matches,
-    sam_parameters_admit, sam_result_is_discarded, sam_return_matches,
+    sam_parameters_admit_where_open, sam_result_is_discarded, sam_return_matches,
 };
 pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, reached_through_bounds, CallArgKind, ProvisionalResult,
@@ -163,7 +163,7 @@ use overload_selection::{
     SelectionMode,
 };
 use property_candidates::source_property_visible;
-pub(crate) use receiver_mro::{function_shape_matches, ReceiverMro};
+pub(crate) use receiver_mro::{bind_receiver_type_variables, function_shape_matches, ReceiverMro};
 pub(crate) use resolved_symbol::ErrorReceiverSelection;
 pub use resolved_symbol::{
     AmbiguousExtensionProperty, EqualCandidates, MemberFacets, ResolvedPropertySetter, SymRecv,
@@ -2253,6 +2253,8 @@ pub(crate) fn select_constructor_call_from_type(
     )))
 }
 
+pub(crate) use selected_constructor::select_constructor_declaration_from_type_with_type_arguments;
+
 /// Select the source constructor declaration. This operation knows nothing about marker constructors,
 /// `constructor-impl`, or any other platform realization; it is the same overload-selection step used
 /// before a selected declaration is coupled to an emit target.
@@ -2263,41 +2265,6 @@ pub(crate) fn select_constructor_declaration_from_type(
     args: &[CallArgKind],
 ) -> Option<LibraryMember> {
     select_constructor_declaration_from_type_with_type_arguments(lib, src, classifier, args, &[])
-}
-
-pub(crate) fn select_constructor_declaration_from_type_with_type_arguments(
-    lib: &dyn SemanticPlatform,
-    src: &dyn SymbolSource,
-    classifier: &crate::libraries::LibraryType,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> Option<LibraryMember> {
-    let classifier_bindings = classifier
-        .type_parameters
-        .type_params
-        .iter()
-        .map(TyParamName::from)
-        .zip(type_args.iter().copied())
-        .collect::<GSigBinds>();
-    let candidates = classifier
-        .constructors
-        .iter()
-        .map(|constructor| {
-            let mut declaration = constructor.clone();
-            declaration.params =
-                specialized_constructor_params(src, constructor, classifier, args, type_args);
-            if !classifier_bindings.is_empty() {
-                declaration.params = declaration
-                    .params
-                    .iter()
-                    .map(|parameter| ty_subst_keep_unbound(*parameter, &classifier_bindings))
-                    .collect();
-            }
-            declaration
-        })
-        .collect::<Vec<_>>();
-    let selected = best_callable_member_overload(lib, src, candidates.iter(), "<init>", args, &[])?;
-    Some(selected.clone())
 }
 
 /// Resolve a companion member `Type.name(args)` (the receiver type must be public).
