@@ -1,11 +1,11 @@
 //! Lowering of frontend-selected function-value conversions.
 
-use crate::fir::ResolvedTy;
+use crate::fir::{FirExprId, FirExprKind, OriginId, ResolvedTy};
 use crate::ir::{ExprId, IrCallableReference, IrCallableReferenceTarget, IrExpr};
 use crate::types::{Ty, TyKind};
 
 use super::callable_reference_adapters::CallableReferenceAdapterSpec;
-use super::BodyLowering;
+use super::{BodyLowering, FirLoweringFailure};
 
 /// A converted function value: the value the conversion yields, and the callable reference to its
 /// adapter, which compiles to the class the checker named.
@@ -256,5 +256,94 @@ impl BodyLowering<'_> {
             stmts: vec![variable],
             value: Some(guarded),
         })
+    }
+
+    pub(super) fn lower_function_invoke(
+        &mut self,
+        expression_id: FirExprId,
+        origin: OriginId,
+    ) -> Result<(ExprId, bool), FirLoweringFailure> {
+        let body = self.body;
+        let expression = body
+            .expr(expression_id)
+            .ok_or(FirLoweringFailure::MissingExpression(expression_id))?;
+        let FirExprKind::FunctionInvoke {
+            callee,
+            context_arguments,
+            arguments,
+            parameter_types,
+            result,
+            suspend,
+            owner,
+        } = &expression.kind
+        else {
+            return Err(FirLoweringFailure::MissingExpression(expression_id));
+        };
+        // `receiver.(callable)(arguments)` invokes the extension function value with the
+        // receiver as its leading operand, as kotlinc does; the bound wrapper exists only
+        // where the binding itself is a value.
+        let binding = match body.expr(*callee).map(|callee| &callee.kind) {
+            Some(FirExprKind::ExtensionFunctionBinding {
+                receiver,
+                callable,
+                target_parameters,
+                receiver_parameter,
+                ..
+            }) => Some((
+                *receiver,
+                *callable,
+                target_parameters.clone(),
+                *receiver_parameter,
+            )),
+            _ => None,
+        };
+        let direct = match &binding {
+            Some((_, callable, ..)) => *callable,
+            None => *callee,
+        };
+        let callee = self.expression(direct)?;
+        let bound_receiver = match &binding {
+            Some((receiver, ..)) => {
+                Some(self.expression_with_conversion(receiver.value, receiver.conversion)?)
+            }
+            None => None,
+        };
+        let mut values = context_arguments
+            .iter()
+            .map(|receiver| self.expression_with_conversion(receiver.value, receiver.conversion))
+            .collect::<Result<Vec<_>, _>>()?;
+        values.extend(self.call_argument_values(arguments)?);
+        let mut parameters = parameter_types
+            .iter()
+            .map(|parameter| parameter.get())
+            .collect::<Vec<_>>();
+        if let (Some(receiver), Some((_, _, target, position))) = (bound_receiver, &binding) {
+            let position = usize::try_from(*position)
+                .map_err(|_| FirLoweringFailure::MissingExpression(direct))?;
+            if position > values.len() {
+                return Err(FirLoweringFailure::MissingExpression(direct));
+            }
+            values.insert(position, receiver);
+            parameters = target.iter().map(|parameter| parameter.get()).collect();
+        }
+        let invoke = self.ir.add_expr(IrExpr::InvokeFunction {
+            func: callee,
+            args: values,
+            params: parameters,
+            ret: expression.ty.get(),
+            owner: *owner,
+            stray_argument_end: false,
+        });
+        if *suspend {
+            self.ir.suspend_calls.insert(invoke, result.get());
+        }
+        let direct_lambda = super::shared_cells::direct_inlined_lambda_of(body, expression_id);
+        let immediate_splice = super::inlining::splice_immediate_lambda(
+            self,
+            invoke,
+            origin,
+            direct_lambda.is_some(),
+        )?;
+        Ok((invoke, immediate_splice))
     }
 }

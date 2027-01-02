@@ -2925,20 +2925,6 @@ impl IrFile {
             .map(|i| i as ClassId)
     }
 
-    pub fn param_defaults(&self, fid: u32) -> Option<&Vec<Option<ExprId>>> {
-        self.function_facts.param_defaults(fid)
-    }
-    pub fn has_param_defaults(&self, fid: u32) -> bool {
-        self.param_defaults(fid).is_some()
-    }
-    /// Whether `fid`'s registered defaults are STUB-ONLY (see [`FnParamInfo::stub_only`]): call-site
-    /// routing that would evaluate or delegate to them outside the `$default` stub must decline.
-    pub fn param_defaults_stub_only(&self, fid: u32) -> bool {
-        self.facts(fid)
-            .params
-            .as_ref()
-            .is_some_and(|info| info.stub_only)
-    }
     pub fn expr(&self, id: ExprId) -> &IrExpr {
         &self.exprs[id as usize]
     }
@@ -2973,27 +2959,6 @@ impl IrFile {
         }
         self.exprs.push(e);
         id
-    }
-    /// The declaration facts of function `function`.
-    pub fn facts(&self, function: FunId) -> &FunctionFacts {
-        self.function_facts.get(function)
-    }
-    pub fn facts_mut(&mut self, function: FunId) -> &mut FunctionFacts {
-        self.function_facts.get_mut(function)
-    }
-    /// Every function with its exact source declaration name, in declaration order.
-    pub fn source_named_functions(&self) -> impl Iterator<Item = (FunId, &String)> {
-        self.function_facts
-            .iter()
-            .filter_map(|(function, facts)| Some((function, facts.source_name.as_ref()?)))
-    }
-    /// Every function whose declared types spell a `typealias`, in declaration order.
-    pub fn declared_spelling_functions(
-        &self,
-    ) -> impl Iterator<Item = (FunId, &crate::spelling::DeclaredSpellings)> {
-        self.function_facts
-            .iter()
-            .filter_map(|(function, facts)| Some((function, facts.declared_spellings.as_ref()?)))
     }
     pub fn add_fun(&mut self, f: IrFunction) -> FunId {
         let id = self.functions.len() as u32;
