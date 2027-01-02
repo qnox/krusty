@@ -137,6 +137,8 @@ pub(super) struct DeclaredFunction<'a> {
     pub(super) name: &'a str,
     pub(super) parameters: &'a [Ty],
     pub(super) result: &'a Ty,
+    /// A property accessor already named from its declared signature, before it gained the carrier.
+    pub(super) accessor: bool,
     /// Realized as a static method over a value class's carrier.
     pub(super) over_carrier: bool,
     pub(super) keeps_source_name: bool,
@@ -146,7 +148,9 @@ pub(super) struct DeclaredFunction<'a> {
 
 impl DeclaredFunction<'_> {
     pub(super) fn jvm_name(&self, under: &(impl ValueClassNames + ?Sized)) -> String {
-        if self.over_carrier {
+        if self.accessor {
+            self.name.to_owned()
+        } else if self.over_carrier {
             vc_member_impl_name(self.name, self.parameters, self.result, under, self.suspend)
         } else if self.keeps_source_name {
             self.name.to_string()
