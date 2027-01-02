@@ -58,6 +58,14 @@ impl IrFile {
             .has(crate::kotlin_version::Quirk::NumericStepCallsAreFolded)
     }
 
+    /// Whether the body constant evaluator folds string templates over `null` and trailing-`null`
+    /// concatenations as operands of enclosing comparisons
+    /// ([`crate::kotlin_version::Quirk::TemplateAndTrailingNullStringsFold`]).
+    pub(crate) fn folds_template_and_trailing_null_strings(&self) -> bool {
+        self.reference
+            .has(crate::kotlin_version::Quirk::TemplateAndTrailingNullStringsFold)
+    }
+
     /// Whether unbound callable references can move into parameter order with stable operands.
     pub(crate) fn moves_unbound_callable_references_when_reordering(&self) -> bool {
         self.reference

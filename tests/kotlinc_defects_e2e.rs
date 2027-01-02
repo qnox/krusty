@@ -1185,6 +1185,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::StringLengthIsFoldedInBodies
         | Quirk::CharCodeOfConstantIsFolded
         | Quirk::NumericStepCallsAreFolded
+        | Quirk::TemplateAndTrailingNullStringsFold
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant
