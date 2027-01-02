@@ -1839,7 +1839,8 @@ impl super::Emitter<'_> {
                     _ if matches!(
                         self.erased_reference_result(*operand),
                         Some(
-                            super::operand_representation::ErasedResult::Suspension
+                            super::operand_representation::ErasedResult::Invocation
+                                | super::operand_representation::ErasedResult::Suspension
                                 | super::operand_representation::ErasedResult::CopiedSuspension { .. }
                                 | super::operand_representation::ErasedResult::BlockSuspension { .. }
                                 | super::operand_representation::ErasedResult::Coerced { .. }

@@ -3,6 +3,7 @@
 use krusty::fx_hash::{HashMap, HashSet};
 
 mod copied_frame_results;
+mod copied_function_return;
 mod inline_body_opening;
 mod inline_coercion;
 mod spliced_lambda_frame_close;
@@ -28,10 +29,13 @@ impl Emitter<'_> {
         value: Option<u32>,
         code: &mut CodeBuilder,
     ) {
+        // A folded chain of safe calls writes its innermost selector's line first.
+        let active_chain = self.mark_safe_call_chain_start(block, code);
         if crate::line_numbers::marks_line_at_start(self.ir, block) {
             self.mark_expression_start(block, code);
         }
         self.emit_statement_block(block, stmts, value, code);
+        self.finish_safe_call_chain(active_chain);
     }
 
     /// Emit a block in statement position within its own lexical slot scope. Restoring the slot
@@ -182,6 +186,11 @@ impl Emitter<'_> {
             self.operand_lines.discarded_values.restore(outer);
         }
         let mut discard_after_frame = discard_after_frame;
+        // A frame that ends its loop's body is followed by the loop's back jump, not by code on the
+        // resumed line, so kotlinc's `nop` for the lambda's last return is not written.
+        self.operand_lines.frame_joined_only_by_jumps = code.is_dead()
+            && terminal_target.is_none()
+            && self.unit_lambda_brace_depth() > brace_join_depth;
         if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
             // The guard restores the caller's line after the copied selector discards its result.
             if let Some(words) = discard_after_frame.take() {
@@ -213,6 +222,13 @@ impl Emitter<'_> {
             }
             if let Some(invocation) = close_discarded_provider_frame {
                 self.close_provider_invocation_frame(invocation, code);
+            }
+            // A discarded copied function's return stays ahead of the pop of its result.
+            if discard_after_frame.is_some()
+                && value.is_some_and(|value| self.suspension_returned_as_unit(value).is_some())
+                && self.opens_same_module_function_frame(block)
+            {
+                self.return_from_copied_function(value, code);
             }
             if !close_lambda_before_locals && discard_after_close.is_none() {
                 lambda_returned = self.return_from_spliced_lambda(&body_stmts, code);
@@ -275,6 +291,7 @@ impl Emitter<'_> {
         if let Some(frame_depth) = lambda_body_frame {
             self.copied_frames.body_locals.pop_lambda_frame(frame_depth);
         }
+        self.operand_lines.frame_joined_only_by_jumps = false;
         self.block_depth -= 1;
         self.restore_slot_scope(saved, code);
         // A statement-position inline expansion ran under the callee. Forget the line in effect so
@@ -355,6 +372,7 @@ impl Emitter<'_> {
         let mut deferred_invocation_result = None;
         let mut deferred_call_result_cast = None;
         let mut copied_frame_result = None;
+        let mut retained_suspension = false;
         let optimized_postfix = self.emit_postfix_iinc(block, false, code);
         if !optimized_postfix {
             let mut normalize_at_frame = delayed_marker.filter(|_| delays_stack_normalization);
@@ -412,6 +430,18 @@ impl Emitter<'_> {
                 self.operand_lines.binds_external_operand = enclosing_operands.is_some()
                     && !lambda_frame_open
                     && self.feeds_lambda_receiver(&stmts[index..], value);
+                if index + 1 == stmts.len()
+                    && self.operand_lines.retained_suspension_tail == Some(block)
+                {
+                    self.operand_lines.retained_suspension_tail = None;
+                    self.operand_lines.retained_suspension_result = Some(statement);
+                    self.emit_value(statement, code);
+                    self.operand_lines.retained_suspension_result = None;
+                    self.operand_lines.binds_external_operand = false;
+                    retained_suspension = !code.is_dead();
+                    dead = code.is_dead();
+                    break;
+                }
                 self.emit(statement, code);
                 self.operand_lines.binds_external_operand = false;
                 if self.discarding_diverges(statement) {
@@ -422,7 +452,7 @@ impl Emitter<'_> {
                 }
                 code.restore_stack(&base);
             }
-            if !dead {
+            if !dead && !retained_suspension {
                 if let Some(value) = value {
                     self.mark_statement_line(value, code);
                     if self.opens_spliced_lambda_frame(stmts) {
@@ -837,7 +867,9 @@ impl Emitter<'_> {
             self.erased_results.insert(result);
         }
         let before = code.stack_height();
+        self.operand_lines.retained_suspension_tail = self.suspension_returned_as_unit(value);
         self.emit_value(value, code);
+        self.operand_lines.retained_suspension_tail = None;
         self.erased_results.remove(&result);
         let words = code.stack_height() - before;
         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16)
@@ -1009,55 +1041,6 @@ impl Emitter<'_> {
         self.ir.inline_copy_provenance(block).is_some() && self.opens_function_frame(block)
     }
 
-    /// kotlinc's inliner replaces a copied callee's return with `nop; goto end`
-    /// (`MethodInliner.processReturns`). The return keeps its line, the returned expression's
-    /// last, so a multi-line body ends on that line. The jump ends the coroutine transformer's
-    /// search for the line after a suspension point (`nextDefinitelyHitLineNumber`); the optimizer
-    /// then removes it.
-    fn return_from_copied_function(&mut self, value: Option<u32>, code: &mut CodeBuilder) {
-        // A body whose every path returns inside has no return at its end: kotlinc's inliner
-        // writes the `nop; goto` at those returns, so nothing follows the last path's end.
-        let returns_only = self
-            .inline_returns
-            .take_frame_exit_reached_by_returns_only();
-        if code.is_dead() || returns_only {
-            return;
-        }
-        // A nested copied call returns its own value: this frame's return is that call's. An
-        // inlined lambda's invocation is a call of the callee's own, whose line its frame's close
-        // already restored, so the return stays on it.
-        let mut returned = value;
-        // A `suspendCoroutineUninterceptedOrReturn` block is an inline call of its own, which
-        // ends on its own last line.
-        while let Some(IrExpr::Block {
-            stmts,
-            value: Some(inner),
-        }) = returned
-            .filter(|&expression| {
-                !self.closes_copied_function_frame(expression)
-                    && !self.ir.is_unintercepted_suspension(expression)
-            })
-            .map(|expression| self.ir.expr(expression))
-        {
-            if self.opens_spliced_lambda_frame(stmts) {
-                returned = None;
-                break;
-            }
-            returned = Some(*inner);
-        }
-        if let Some((returned, line)) = returned.and_then(|returned| {
-            self.ir
-                .end_line(returned)
-                .or_else(|| self.ir.source_line(returned))
-                .filter(|line| *line != 0)
-                .map(|line| (returned, line))
-        }) {
-            self.mark_expression_line(returned, line, code);
-        }
-        code.nop();
-        jump_to_next(code);
-    }
-
     /// Whether `block`, a same-module inline function's expansion, is entered with an empty
     /// operand stack: kotlinc's `requiresEmptyStackOnEntry` holds for the callee's body when it
     /// has a try/catch, a loop, or a suspension point. The caller's operands are then saved after
@@ -1094,7 +1077,7 @@ impl Emitter<'_> {
     }
 
     /// Whether `block` opens an inline function's frame: it is that call's expansion.
-    fn opens_function_frame(&self, block: u32) -> bool {
+    pub(super) fn opens_function_frame(&self, block: u32) -> bool {
         let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
             return false;
         };
@@ -1366,18 +1349,12 @@ impl Emitter<'_> {
     }
 
     pub(super) fn chained_inline_receiver_result_line(&self, block: u32) -> Option<u32> {
-        let IrExpr::Block {
-            stmts,
-            value: Some(value),
-        } = self.ir.expr(block)
-        else {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
             return None;
         };
         let opening = self.external_inline_body_opening(block, stmts)?;
         let line = opening.line?;
         (self.ir.start_line(block) != Some(line)
-            && opening.receiver_anchor.is_some()
-            && self.spliced_lambda_result_read(stmts, *value)
             && !self.ir.inline_result_adaptation_restores_caller(block))
         .then_some(line)
     }
@@ -1706,6 +1683,8 @@ impl Emitter<'_> {
             // FixStack replaces the opening marker with the saved caller stack. Keep that
             // generated store inside the lambda frame's mapped line interval.
             self.mark_statement_line(statement, code);
+            // A folded chain of safe calls writes its innermost selector's line first.
+            let active_chain = self.mark_safe_call_chain_start(statement, code);
             // A statement that states its own line before its operands (a safe call, an
             // intrinsic call) keeps that entry where an operand marks another line.
             if crate::line_numbers::marks_line_before_operands(
@@ -1727,6 +1706,7 @@ impl Emitter<'_> {
             bound_operands = self.emit_invocation_operand_bindings(&stmts[index..], code);
             if bound_operands > 0 {
                 bound_operands -= 1;
+                self.finish_safe_call_chain(active_chain);
                 code.restore_stack(&base);
                 continue;
             }
@@ -1739,6 +1719,7 @@ impl Emitter<'_> {
                 && self.is_unit_switch(statement)
             {
                 self.emit_unit_switch_value(statement, code);
+                self.finish_safe_call_chain(active_chain);
                 if code.is_dead() {
                     dead = true;
                 } else {
@@ -1756,6 +1737,7 @@ impl Emitter<'_> {
                 && !lambda_frame_open
                 && self.feeds_lambda_receiver(&stmts[index..], value);
             self.emit(statement, code);
+            self.finish_safe_call_chain(active_chain);
             self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
                 self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
@@ -1818,6 +1800,7 @@ impl Emitter<'_> {
                     let before = code.stack_height();
                     self.emit_spliced_lambda_value(block, &stmts, value, code);
                     self.mark_lambda_result_return(value, code);
+                    self.unbox_library_inline_result(block, value, code);
                     let words = code.stack_height() - before;
                     discard_after_frame =
                         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16);

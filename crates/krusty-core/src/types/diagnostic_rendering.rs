@@ -261,6 +261,76 @@ pub(super) fn captured_type(
     }
 }
 
+/// Render a type for internal classifier details in empty-intersection diagnostics (`kotlin/Long`,
+/// `foo/bar/Outer.Inner<kotlin/Long?>`).
+impl Ty {
+    pub fn internal_diagnostic_name_with_classifier(
+        self,
+        type_parameter: &dyn Fn(&str) -> String,
+        classifier: &dyn Fn(TypeName) -> Option<String>,
+        platform_upper_bound: &dyn Fn(Ty) -> Ty,
+    ) -> String {
+        let render = |ty: Ty| {
+            ty.internal_diagnostic_name_with_classifier(
+                type_parameter,
+                classifier,
+                platform_upper_bound,
+            )
+        };
+        let builtin = |simple: &str| {
+            let identity = super::type_name(&format!("kotlin/{simple}"));
+            classifier(identity).unwrap_or_else(|| format!("kotlin/{simple}"))
+        };
+        match self.kind() {
+            TyKind::INT => builtin("Int"),
+            TyKind::BYTE => builtin("Byte"),
+            TyKind::SHORT => builtin("Short"),
+            TyKind::LONG => builtin("Long"),
+            TyKind::FLOAT => builtin("Float"),
+            TyKind::DOUBLE => builtin("Double"),
+            TyKind::BOOLEAN => builtin("Boolean"),
+            TyKind::CHAR => builtin("Char"),
+            TyKind::UBYTE => builtin("UByte"),
+            TyKind::USHORT => builtin("UShort"),
+            TyKind::UINT => builtin("UInt"),
+            TyKind::ULONG => builtin("ULong"),
+            TyKind::STRING => builtin("String"),
+            TyKind::Unit => builtin("Unit"),
+            TyKind::Obj(n, args) => {
+                let base = classifier(n).unwrap_or_else(|| n.render().replace('$', "."));
+                if args.is_empty() {
+                    base
+                } else {
+                    let arguments = args
+                        .iter()
+                        .map(|argument| render(*argument))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("{base}<{arguments}>")
+                }
+            }
+            TyKind::Nullable(inner) if !inner.is_raw_application() => {
+                super::intersection::spell_nullable(inner, render, true)
+            }
+            TyKind::InProjection(inner) => format!("in {}", render(inner)),
+            TyKind::OutProjection(inner) => format!("out {}", render(inner)),
+            TyKind::StarProjection(_) => "*".to_string(),
+            TyKind::DefinitelyNotNull(inner) => format!("{} & Any", render(inner)),
+            TyKind::Intersection(parts) => parts
+                .iter()
+                .map(|part| render(*part))
+                .collect::<Vec<_>>()
+                .join(" & "),
+            _ => self.source_name_with_classifier_in(
+                &[],
+                type_parameter,
+                classifier,
+                platform_upper_bound,
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

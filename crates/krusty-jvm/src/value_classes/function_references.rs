@@ -13,8 +13,17 @@ pub(super) fn realize(
     under: &Under,
     callable_under: &Under,
     renamed_functions: &HashSet<u32>,
+    keeps_source_names: &HashSet<u32>,
 ) {
     let private_constructors = super::hidden_constructors::merely_private_signatures(ir);
+    let declarations = &ir.checked_callable_functions;
+    // A reference reflects its declaration under the name that declaration has.
+    let keeps_source_name = |reference: &krusty::ir::FuncRef| {
+        reference
+            .module_target
+            .and_then(|target| declarations.get(&target))
+            .is_some_and(|function| keeps_source_names.contains(function))
+    };
     for c in &mut ir.classes {
         let owner_fq = c.fq_name();
         if let Some(lambda) = &mut c.lambda {
@@ -37,6 +46,7 @@ pub(super) fn realize(
                         )
                     })
                     .collect();
+                let keeps = keeps_source_name(&delegate.reference);
                 realize_reference(
                     &mut delegate.reference,
                     &ir.functions,
@@ -44,6 +54,7 @@ pub(super) fn realize(
                     callable_under,
                     renamed_functions,
                     &private_constructors,
+                    keeps,
                 );
             }
             continue;
@@ -51,6 +62,7 @@ pub(super) fn realize(
         let Some(fr) = &mut c.func_ref else {
             continue;
         };
+        let keeps = keeps_source_name(fr);
         realize_reference(
             fr,
             &ir.functions,
@@ -58,6 +70,7 @@ pub(super) fn realize(
             callable_under,
             renamed_functions,
             &private_constructors,
+            keeps,
         );
     }
 }
@@ -71,6 +84,7 @@ fn realize_reference(
     callable_under: &Under,
     renamed_functions: &HashSet<u32>,
     private_constructors: &HashSet<(TypeName, Vec<Ty>)>,
+    keeps_source_name: bool,
 ) {
     // The carrier calls an exact generated common-IR adapter. Its signature has already gone
     // through the function erasure/boxing pass, so reuse that physical ABI verbatim instead of
@@ -129,6 +143,7 @@ fn realize_reference(
                     fr.declaration_suspend,
                 )
             }
+            None if keeps_source_name => reflection_base.to_string(),
             None => vc_mangle(
                 reflection_base,
                 &target_decl_params,

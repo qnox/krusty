@@ -45,6 +45,9 @@ pub(super) struct ModuleEmission<'a> {
     /// ([`crate::backend::Backend::appends_char_sequences_by_index`]).
     pub appends_char_sequences_by_index: bool,
     pub klib_first_stage_inlining: bool,
+    /// The backend calls a class's own member on a receiver of exactly that class
+    /// ([`crate::backend::Backend::calls_members_of_exact_receivers`]).
+    pub calls_members_of_exact_receivers: bool,
 }
 
 /// Freeze `ir`'s backend view, or report an internal error when a dependency identity the IR holds
@@ -87,6 +90,9 @@ pub(super) fn checked_ir_file<'a>(
     // Range realization orders unsigned values through two stdlib functions the source need not
     // name; select them now, as for the coroutine runtime.
     ir.range_runtime = symbols.range_runtime().clone();
+    if module.calls_members_of_exact_receivers {
+        super::exact_receivers::call_own_members(&mut ir, &classifiers);
+    }
     let mut callables = match CheckedBackendCallables::freeze_with_class_declarations(
         &ir,
         symbols.semantic_platform(),
@@ -312,6 +318,7 @@ pub(super) fn prepare_common_ir(
     // The plugins realize what they declared at the handoff before any other preparation reads
     // it. A KLIB target names no JVM type descriptor for them.
     file.realize_plugins();
+    file.ir.erase_local_class_declarations();
     // Coroutine lowering hoists an equality's operands, so the guard has to own the other one
     // before then.
     file.fold_safe_call_equalities();
