@@ -7561,11 +7561,10 @@ impl<'a> Checker<'a> {
                     if let Ok(ResolvedQualifier::Classifier(internal)) = member_qualifier {
                         let mut constructor_mapping_error = None;
                         let mut rejected_constructors = None;
-                        match self.record_resolved_library_constructor(
+                        match self.record_nested_library_constructor(
                             scope,
-                            call,
+                            (call, &name, args),
                             internal,
-                            args,
                             LibraryConstructorOptions {
                                 arg_names: arg_names.as_deref(),
                                 applied_classifier: qualified_alias_target,
