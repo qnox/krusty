@@ -59,7 +59,6 @@ inlineClasses/annotationsOnHiddenConstructor.kt
 inlineClasses/constructor.kt
 inlineClasses/inlineClassMembersVisibility.kt
 inlineClasses/inlineClassWithManyKindsOfMembers.kt
-inlineClasses/jvmName.kt
 inlineClasses/nullabilityAnnotationsOnInlineClassMembers.kt
 inlineClasses/publishedApiAnnotationOnInlineClassConstructor.kt
 inlineClasses/substitutedTypeParameterArray.kt
