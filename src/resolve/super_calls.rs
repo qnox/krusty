@@ -602,7 +602,7 @@ impl Checker<'_> {
                     call,
                     ProviderMemberFamily {
                         result_constraint: CallResultConstraint::direct(expected),
-                        receiver: receiver.unwrap_or_else(|| Ty::obj_name(crate::types::wk::any())),
+                        receiver,
                         members,
                     },
                     name,
