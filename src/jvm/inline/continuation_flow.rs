@@ -84,6 +84,7 @@ mod tests {
             bootstrap_methods: Vec::new(),
             jumps_after_line: Vec::new(),
             dead_lines: Vec::new(),
+            inline_local_ranges: Vec::new(),
         };
         let mut cw = ClassWriter::new("T", "java/lang/Object");
         let bs = super::super::splice_unified(&body, "(I)I", 3, &[], 0, &mut cw)
@@ -115,6 +116,7 @@ mod tests {
             bootstrap_methods: Vec::new(),
             jumps_after_line: Vec::new(),
             dead_lines: Vec::new(),
+            inline_local_ranges: Vec::new(),
         };
         let mut cw = ClassWriter::new("T", "java/lang/Object");
         let splice = super::super::splice_unified(&body, "()Ljava/lang/Void;", 0, &[], 0, &mut cw)
