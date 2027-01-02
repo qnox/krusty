@@ -23,6 +23,10 @@ use super::{
 /// property types, the leading operands (declared, implemented) and whether it is the setter.
 type BridgedAccessor = (u32, Ty, Ty, Vec<(Ty, Ty)>, bool);
 
+/// A laid-out superclass member whose slot needs a [`Slot::DeclaredBridge`]: the slot and the
+/// declared parameter and result carriers on the override edge.
+type DeclaredBridge = (u32, Box<[Ty]>, Ty);
+
 /// Build the table of `tabled`, whose superclass in this file (already tabled) is its `parent`.
 ///
 /// A local class extending a superclass another file laid out starts from that file's table, each
@@ -239,7 +243,7 @@ pub(super) fn class_table(
         let mut bridged: Vec<(u32, FunId)> = Vec::new();
         // The same, for a member of a superclass another file laid out: there is no `FunId` in
         // this file for the base, so the bridge carries the declared carriers on the edge.
-        let mut declared_bridged: Vec<(u32, Box<[Ty]>, Ty)> = Vec::new();
+        let mut declared_bridged: Vec<DeclaredBridge> = Vec::new();
         // The same, for a property accessor whose base declares a different representation. It is
         // kept apart because neither end need be a source accessor, so the entry carries the two
         // property TYPES rather than two declaration ids.
@@ -568,7 +572,7 @@ fn laid_out_override<'e>(
     function: &IrFunction,
     edges: impl Iterator<Item = &'e crate::ir::IrFunctionOverride>,
     superclass: &LaidOutSuperclass,
-) -> (Option<u32>, Vec<(u32, Box<[Ty]>, Ty)>) {
+) -> (Option<u32>, Vec<DeclaredBridge>) {
     let mut replaces = None;
     let mut bridged = Vec::new();
     for edge in edges {
