@@ -1297,6 +1297,8 @@ fn realize_expressions(
                 | krusty::libraries::CompilerIntrinsic::CountOneBits { .. }
                 | krusty::libraries::CompilerIntrinsic::CharIsSurrogate(_)
                 | krusty::libraries::CompilerIntrinsic::RadixToString { .. }
+                | krusty::libraries::CompilerIntrinsic::SteadyTime(_)
+                | krusty::libraries::CompilerIntrinsic::WallClockNanos
                 | krusty::libraries::CompilerIntrinsic::ArrayStorageCopy
                 | krusty::libraries::CompilerIntrinsic::StringRangeEquals
                 | krusty::libraries::CompilerIntrinsic::StringIndexOf { .. }
@@ -1377,6 +1379,26 @@ fn realize_expressions(
                     name: physical_name.clone(),
                     descriptor,
                     inline: callable.inline,
+                };
+            }
+            ExternalCallableKind::Extension
+                if is_object_java_class_property(
+                    &callable.physical_owner,
+                    &physical_name,
+                    &descriptor,
+                ) =>
+            {
+                // `T.javaClass` is kotlinc's `JavaClassProperty` intrinsic: the receiver's own
+                // `getClass()`, not the standard library's inline body around it.
+                is_intrinsic_call = true;
+                **callee = Callee::Virtual {
+                    owner: krusty::types::wk::java_object(),
+                    name: "getClass".to_string(),
+                    descriptor: "()Ljava/lang/Class;".to_string(),
+                    params: None,
+                    interface: false,
+                    module_target: None,
+                    target: Some(selected),
                 };
             }
             ExternalCallableKind::Extension => {
@@ -1606,7 +1628,7 @@ fn realize_expressions(
                                 krusty::ir::IrIntrinsic::array_get()
                             }
                             krusty::libraries::CompilerIntrinsic::ArraySet => {
-                                krusty::ir::IrIntrinsic::ArraySet
+                                krusty::ir::IrIntrinsic::array_set()
                             }
                             _ => krusty::ir::IrIntrinsic::ArraySize,
                         },
@@ -2386,6 +2408,18 @@ pub(crate) fn is_java_class_property(
     *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
         && name == "getJavaClass"
         && descriptor == "(Lkotlin/reflect/KClass;)Ljava/lang/Class;"
+}
+
+/// Whether the selected physical callee is the standard library's `T.javaClass` getter, the
+/// other half of kotlinc's `JavaClassProperty` intrinsic.
+fn is_object_java_class_property(
+    owner: &krusty::types::TypeName,
+    name: &str,
+    descriptor: &str,
+) -> bool {
+    *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
+        && name == "getJavaClass"
+        && descriptor == "(Ljava/lang/Object;)Ljava/lang/Class;"
 }
 
 /// Whether the selected member is `Array.clone()` / `IntArray.clone()` / …, kotlinc's `Clone`
