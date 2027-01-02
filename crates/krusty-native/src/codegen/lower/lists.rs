@@ -546,7 +546,11 @@ impl BodyLowering<'_, '_, '_> {
                 self.runtime_call("kt_mutable_list_new", &[], any(), &[])
             }
             (ListStorageConstruction::ReadonlySingleton, [element]) => self.list_single(*element),
-            (ListStorageConstruction::ReadonlyPacked, [elements]) => self.list_of(*elements),
+            (
+                ListStorageConstruction::ReadonlyPacked
+                | ListStorageConstruction::ReadonlyArrayView,
+                [elements],
+            ) => self.list_of(*elements),
             (ListStorageConstruction::MutablePacked, [elements]) => self.mutable_list_of(*elements),
             _ => Err("a list storage construction with malformed operands".into()),
         }
