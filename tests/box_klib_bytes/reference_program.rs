@@ -484,6 +484,16 @@ pub(crate) fn assert_reference_composes_else_if_chain(target: TestTarget) {
     );
 }
 
+/// The platform kotlinc runs the shared two-module program whose library class stores a composable
+/// callback in a property that its consumer reads, writes and runs in a composition.
+pub(crate) fn assert_reference_composes_property_callback(target: TestTarget) {
+    assert_reference_runs_compose_program(
+        target,
+        "CompiledPropertyProgram.kt",
+        include_str!("../fixtures/klib_compiled_property/Program.kt"),
+    );
+}
+
 fn assert_reference_runs_compose_program(target: TestTarget, name: &str, source: &str) {
     assert_ne!(
         target,
