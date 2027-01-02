@@ -11,7 +11,6 @@ compiler/testData/diagnostics/tests/NamedFunctionTypeParameterInSupertype.kt
 compiler/testData/diagnostics/tests/OperatorsWithWrongNames.kt
 compiler/testData/diagnostics/tests/OverridingVarByVal.kt
 compiler/testData/diagnostics/tests/PrimaryConstructors.kt
-compiler/testData/diagnostics/tests/PrivateSetterForOverridden.kt
 compiler/testData/diagnostics/tests/ProjectionOnFunctionArgumentErrror.kt
 compiler/testData/diagnostics/tests/ReserveYieldNoMore2.kt
 compiler/testData/diagnostics/tests/UnderscoreUsageInAnnotation.kt
@@ -707,7 +706,6 @@ compiler/testData/diagnostics/tests/richErrors/diagnostics/classExtendsRichError
 compiler/testData/diagnostics/tests/samConstructors/genericSam.kt
 compiler/testData/diagnostics/tests/scopes/invisibleInternalSetterAccessFromDeriviedClassOn_direct.kt
 compiler/testData/diagnostics/tests/scopes/invisibleInternalSetterAccessFromDeriviedClassOn_inherited.kt
-compiler/testData/diagnostics/tests/scopes/kt1248.kt
 compiler/testData/diagnostics/tests/scopes/kt323.kt
 compiler/testData/diagnostics/tests/scopes/protectedVisibility/nonSuperCallConstructor.kt
 compiler/testData/diagnostics/tests/scopes/protectedVisibility/nonSuperCallConstructorJavaDifferentPackage.kt
