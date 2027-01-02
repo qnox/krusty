@@ -75,6 +75,7 @@ pub(crate) fn publish_file_annotations(
         index.publish_file_annotations(
             crate::fir::SourceFileId::from_raw(file_index as u32),
             crate::fir::FileAnnotationFacts {
+                served_classes: Vec::new(),
                 policies: policies.into(),
                 applications,
             },
@@ -353,6 +354,7 @@ impl Checker<'_> {
         }
         let diagnostics = self.diags.diags.len();
         let classifier_uses = self.applied_annotations.classifier_uses.len();
+        let discovering = self.applied_annotations.repeated.begin_discovery();
         let policies: std::rc::Rc<[LexicalPolicy]> = if annotation.property_site.is_some() {
             // A use-site application is validated and published by its property's host check;
             // its policies need only the identity and values it binds here.
@@ -370,6 +372,7 @@ impl Checker<'_> {
         }
         .unwrap_or_default()
         .into();
+        self.applied_annotations.repeated.end_discovery(discovering);
         self.diags.diags.truncate(diagnostics);
         // Discovery opens policies one at a time. The ordinary application check records uses
         // with every policy for the declaration already active.

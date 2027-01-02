@@ -495,7 +495,7 @@ impl SymbolResolver<'_> {
             params: if o.context_count > 0 {
                 c.params.clone()
             } else {
-                params.clone()
+                params.clone().into()
             },
             ret: ret_ty,
             physical_ret: *ret,

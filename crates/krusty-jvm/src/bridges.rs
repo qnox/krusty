@@ -676,13 +676,24 @@ fn superclass_method_bridges(
             concrete_params[0] = Ty::nullable(concrete_params[0]);
         }
         // The implementation's JVM result: the wrapper where its primitive result is boxed, as it
-        // is for an implementation inherited from another file's declaration (or a sibling
-        // delegation forwarder whose implementation target is an interface slot).
+        // is for an implementation inherited from another file's or module's declaration (or a
+        // sibling delegation forwarder whose implementation target is an interface slot).
         let mut concrete_ret = match (own_fid, edge.implementation) {
             (Some(function), _) => override_results.physical_result(ir, function),
             (None, krusty::fir::ResolvedFunctionOverrideTarget::Module(callable))
                 if override_results
                     .boxed_callable_result(ir, callable)
+                    .is_some() =>
+            {
+                Ty::nullable(edge.implementation_result)
+            }
+            (None, krusty::fir::ResolvedFunctionOverrideTarget::External(implementation))
+                if !edge.suspend
+                    && crate::override_results::external_boxed_result(
+                        callables,
+                        implementation,
+                        edge.implementation_result,
+                    )?
                     .is_some() =>
             {
                 Ty::nullable(edge.implementation_result)
@@ -861,7 +872,13 @@ fn superclass_method_bridges(
                 .non_null()
                 .obj_internal()
                 .is_some_and(|n| crate::value_classes::is_boxed_value_class(ir, n));
-            if base_params == own_params && !vc_ret && !internal_name_bridge {
+            // `vc_ret` misses a `Nothing?` override of a member returning a value class: only the
+            // overridden member is named for that result.
+            if base_params == own_params
+                && !vc_ret
+                && !value_class_return_difference
+                && !internal_name_bridge
+            {
                 continue;
             }
         }

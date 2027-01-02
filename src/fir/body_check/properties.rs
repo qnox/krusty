@@ -300,7 +300,7 @@ impl BodyFirChecker<'_> {
                     Some(u32::try_from(receiver_position).ok()?),
                 )
             } else {
-                parameters.remove(receiver_position);
+                parameters = parameters.without(receiver_position);
                 (property.receiver, None)
             }
         } else {
@@ -310,7 +310,7 @@ impl BodyFirChecker<'_> {
             declaring_receiver: None,
             property: identity,
             receiver,
-            parameters,
+            parameters: parameters.to_vec(),
             result: property.ty,
             extension_receiver_parameter,
             metadata_constant_read: property.metadata_constant_read,
@@ -341,7 +341,7 @@ impl BodyFirChecker<'_> {
             declaring_receiver: None,
             property: setter.external_property_identity?,
             receiver: Some(receiver),
-            parameters: setter.params.clone(),
+            parameters: setter.params.to_vec(),
             result: setter.ret,
             extension_receiver_parameter: None,
             metadata_constant_read: false,
@@ -367,7 +367,7 @@ impl BodyFirChecker<'_> {
                     Some(u32::try_from(receiver_position).ok()?),
                 )
             } else {
-                parameters.remove(receiver_position);
+                parameters = parameters.without(receiver_position);
                 (property.receiver, None)
             }
         } else {
@@ -377,7 +377,7 @@ impl BodyFirChecker<'_> {
             declaring_receiver: None,
             property: identity,
             receiver,
-            parameters,
+            parameters: parameters.to_vec(),
             result: setter.ret,
             extension_receiver_parameter,
             metadata_constant_read: false,
@@ -820,7 +820,7 @@ impl BodyFirChecker<'_> {
                         declaring_receiver: None,
                         property,
                         receiver: singleton_dispatch.map(|singleton| singleton.ty()),
-                        parameters: access.property.getter.params.clone(),
+                        parameters: access.property.getter.params.to_vec(),
                         result: access.property.ty,
                         extension_receiver_parameter: None,
                         metadata_constant_read: access.property.metadata_constant_read,
@@ -938,7 +938,7 @@ impl BodyFirChecker<'_> {
                                     declaring_receiver: None,
                                     property: identity,
                                     receiver: Some(receiver_ty),
-                                    parameters: accessor.params.clone(),
+                                    parameters: accessor.params.to_vec(),
                                     result: declaration_ty,
                                     extension_receiver_parameter: None,
                                     metadata_constant_read,
@@ -1045,7 +1045,7 @@ impl BodyFirChecker<'_> {
                 let extension_receiver_parameter =
                     singleton_dispatch.and_then(|_| u32::try_from(context_count).ok());
                 if singleton_dispatch.is_none() && context_count < parameters.len() {
-                    parameters.remove(context_count);
+                    parameters = parameters.without(context_count);
                 }
                 let external = access
                     .property
@@ -1056,7 +1056,7 @@ impl BodyFirChecker<'_> {
                         property,
                         receiver: singleton_dispatch
                             .map_or(access.property.receiver, |singleton| Some(singleton.ty())),
-                        parameters,
+                        parameters: parameters.to_vec(),
                         result: access.property.ty,
                         extension_receiver_parameter,
 
@@ -2310,7 +2310,7 @@ impl BodyFirChecker<'_> {
                                             declaring_receiver: None,
                                             property,
                                             receiver: Some(receiver_ty),
-                                            parameters: setter.params.clone(),
+                                            parameters: setter.params.to_vec(),
                                             result: setter.ret,
                                             extension_receiver_parameter: None,
 
@@ -2405,7 +2405,7 @@ impl BodyFirChecker<'_> {
                                     declaring_receiver: None,
                                     property,
                                     receiver: Some(receiver_ty),
-                                    parameters: setter.callable.params.clone(),
+                                    parameters: setter.callable.params.to_vec(),
                                     result: setter.callable.ret,
                                     extension_receiver_parameter: None,
 
@@ -2491,7 +2491,7 @@ impl BodyFirChecker<'_> {
                                 declaring_receiver: None,
                                 property,
                                 receiver: Some(Ty::obj_name(setter.owner)),
-                                parameters: setter.params.clone(),
+                                parameters: setter.params.to_vec(),
                                 result: setter.ret,
                                 extension_receiver_parameter: Some(
                                     u32::try_from(context_args.len())
