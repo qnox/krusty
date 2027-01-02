@@ -97,9 +97,14 @@ pub struct CraneliftBackend {
     target: NativeTarget,
     entry: krusty::backend::ProgramEntry,
     verify: bool,
+    /// `-Xnative-parallel`.
+    parallel: bool,
     dependency_operations: DependencyOperations,
     /// Set for one session per fragment: the redeclarations kotlinc-native cannot actualize.
     separate_actualization: Option<krusty::backend::fragment_actualization::SeparateActualization>,
+    /// The C functions of the program's interop libraries that never wait: a call of one keeps
+    /// the mutator lock.
+    non_blocking_c_functions: krusty::fx_hash::HashSet<String>,
     #[cfg(feature = "test-support")]
     driver_exports: Option<driver_entries::DriverExports>,
 }
@@ -110,8 +115,10 @@ impl CraneliftBackend {
             target,
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
             verify: false,
+            parallel: false,
             dependency_operations: DependencyOperations::default(),
             separate_actualization: None,
+            non_blocking_c_functions: Default::default(),
             #[cfg(feature = "test-support")]
             driver_exports: None,
         }
@@ -127,11 +134,27 @@ impl CraneliftBackend {
         self
     }
 
+    /// Name the C functions whose call needs no hand-off of the mutator lock, because the
+    /// function runs to its return without waiting for another thread or calling out.
+    pub fn with_non_blocking_c_functions(
+        mut self,
+        symbols: krusty::fx_hash::HashSet<String>,
+    ) -> Self {
+        self.non_blocking_c_functions = symbols;
+        self
+    }
+
     /// Run Cranelift's verifier over every lowered function. It costs about a sixth of code
     /// generation, so a build leaves it off; tests turn it on, where a malformed function should
     /// fail at the lowering that produced it rather than as a miscompiled program.
     pub fn verified(mut self) -> Self {
         self.verify = true;
+        self
+    }
+
+    /// Let the program's threads run on several cores, which the runtime is told at start.
+    pub fn with_parallel(mut self, parallel: bool) -> Self {
+        self.parallel = parallel;
         self
     }
 
@@ -202,6 +225,9 @@ pub struct CodegenModule {
     unimplementable_interface_members: krusty::fx_hash::HashMap<Vec<u8>, String>,
     /// What the files lowered so far declare; see [`lower::ProgramDeclarations`].
     program_declarations: lower::ProgramDeclarations,
+    /// How many source files the program has. A class can be extended only by a file of the
+    /// program, so with one file that file holds every override its members have.
+    program_source_files: usize,
     /// The exported entry answering each object instance and enum constant another file reads,
     /// linked by the instance (see `krusty::backend::instance_links`).
     instances: krusty::backend::module_links::ModuleLinks<
@@ -297,7 +323,14 @@ impl CraneliftBackend {
             );
             return None;
         }
-        lower::type_inline_locals(&mut file.ir);
+        // Every body now says which accesses it makes; record how each function uses its
+        // parameters for the lowering to read.
+        // With one source file in the program, that file holds every override of its members. A
+        // library's unit does not: the program may override what it declares.
+        file.ir.compute_function_flows(
+            state.program_source_files == 1
+                && file.kind == krusty::backend::CheckedIrUnitKind::Source,
+        );
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();
@@ -584,6 +617,8 @@ impl CraneliftBackend {
                 return None;
             }
         };
+        let singleton_slot_exports =
+            crate::symbols::singleton_slot_exports(&file.dependency_exports, &instances);
         for (entry, symbol) in instances {
             let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
                 &file.ir, entry, None,
@@ -723,6 +758,7 @@ impl CraneliftBackend {
             value_classes,
             dependency_exports,
             instance_reads,
+            singleton_slot_exports,
             dependency_interface_numbers,
             class_model,
             class_slots,
@@ -733,6 +769,11 @@ impl CraneliftBackend {
 }
 
 impl Backend for CraneliftBackend {
+    /// A value boxed for a supertype is the cost this target pays for a call through it.
+    fn calls_members_of_exact_receivers(&self) -> bool {
+        true
+    }
+
     type State = CodegenModule;
 
     fn compilation_target(&self) -> krusty::compilation_target::CompilationTarget {
@@ -748,6 +789,7 @@ impl Backend for CraneliftBackend {
     }
 
     fn observe_program_sources(&self, state: &mut Self::State, sources: &[&CheckedIrFile<'_>]) {
+        state.program_source_files = sources.len();
         for file in sources {
             state
                 .program_declarations
@@ -803,6 +845,7 @@ impl Backend for CraneliftBackend {
             || declaration.native_c_integer_conversion().is_some()
             || declaration.native_memory_access().is_some()
             || declaration.is_native_pointer_size()
+            || declaration.is_native_cpointer_raw_value()
             // The common preparation replaces each bound call by its companion; the stdlib body
             // only throws, so no unit emits it.
             || declaration.is_cvariable_type_of()
@@ -895,6 +938,16 @@ impl Backend for CraneliftBackend {
             diags.error(krusty::diag::Span::new(0, 0), message.to_string());
             return Vec::new();
         }
+        if file.kind == krusty::backend::CheckedIrUnitKind::Source
+            && self
+                .entry
+                .for_module(file.module_name)
+                .is_some_and(|entry| entry.selects_suspend_function(&file.ir))
+        {
+            // kotlinc-native has no launcher that could start a coroutine for the program.
+            diags.module_error("entry point can not be a suspend function.");
+            return Vec::new();
+        }
         let plan = match state.planned_units.remove(file.module_name) {
             Some(plan) => plan,
             None => match self.plan_unit(&mut file, state, diags) {
@@ -907,6 +960,7 @@ impl Backend for CraneliftBackend {
             value_classes,
             dependency_exports,
             instance_reads,
+            singleton_slot_exports,
             mut dependency_interface_numbers,
             class_model,
             class_slots,
@@ -958,6 +1012,7 @@ impl Backend for CraneliftBackend {
                 dependency_symbols: &state.dependency_symbols,
                 dependency_default_entries: &state.dependency_default_entries,
                 dependency_instances: &instance_reads,
+                singleton_slot_exports: &singleton_slot_exports,
                 dependency_interface_numbers: &mut dependency_interface_numbers,
                 unimplementable_interface_members: &mut state.unimplementable_interface_members,
                 program_declarations: &mut state.program_declarations,
@@ -965,6 +1020,7 @@ impl Backend for CraneliftBackend {
                 class_model,
                 class_slots,
                 extended,
+                non_blocking_c_functions: &self.non_blocking_c_functions,
                 #[cfg(feature = "test-support")]
                 driver_entries: self
                     .driver_exports
@@ -977,6 +1033,7 @@ impl Backend for CraneliftBackend {
             &object_stem,
             self.entry.for_module(file.module_name),
             self.verify,
+            self.parallel,
         );
         state
             .dependency_interface_numbers
@@ -1045,6 +1102,11 @@ impl Backend for CraneliftBackend {
         }
         for (class, record) in lowered.laid_out {
             state.laid_out.insert(class, record);
+        }
+        for (interface, defaults) in lowered.interface_defaults {
+            state
+                .laid_out
+                .insert_interface_defaults(interface, defaults);
         }
         vec![(format!("{object_stem}.o"), lowered.object)]
     }
@@ -1250,6 +1312,48 @@ mod tests {
             phase: IrStaticPhases::default(),
         });
 
+        // The shape common lowering gives a library file initializer: a flag read, the flag set, then
+        // the initializers.
+        let unset = unit1_ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        unit1_ir.set_logical_type(unset, Ty::Boolean);
+        unit1_ir.statics.push(IrStatic {
+            name: "fileInitialized".to_owned(),
+            ty: Ty::Boolean,
+            init: Some(unset),
+            is_var: true,
+            is_const: false,
+            is_lateinit: false,
+            owner: None,
+            visibility: Visibility::Private,
+            erased_declared_ty: None,
+            accessors: IrStaticAccessors {
+                getter: IrStaticAccessor::Absent,
+                setter: IrStaticAccessor::Absent,
+            },
+            line: 0,
+            accessor_lines: Default::default(),
+            source_order: u32::MAX,
+            property_delegate: false,
+            deferred: false,
+            phase: IrStaticPhases::default(),
+        });
+        let flag_read = unit1_ir.add_expr(IrExpr::GetStatic(1));
+        unit1_ir.set_logical_type(flag_read, Ty::Boolean);
+        let flag_return = unit1_ir.add_expr(IrExpr::Return(None));
+        unit1_ir.set_logical_type(flag_return, Ty::Nothing);
+        let flag_check = unit1_ir.add_expr(IrExpr::When {
+            branches: vec![(Some(flag_read), flag_return)],
+            origin: krusty::ir::IrWhenOrigin::Synthesized,
+        });
+        unit1_ir.set_logical_type(flag_check, Ty::Unit);
+        let flag_true = unit1_ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        unit1_ir.set_logical_type(flag_true, Ty::Boolean);
+        let flag_mark = unit1_ir.add_expr(IrExpr::SetStatic {
+            index: 1,
+            value: flag_true,
+        });
+        unit1_ir.set_logical_type(flag_mark, Ty::Unit);
+
         let init_seed = unit1_ir.add_expr(IrExpr::Const(IrConst::Int(11)));
         unit1_ir.set_logical_type(init_seed, Ty::Int);
         let init_store = unit1_ir.add_expr(IrExpr::SetStatic {
@@ -1258,7 +1362,7 @@ mod tests {
         });
         unit1_ir.set_logical_type(init_store, Ty::Unit);
         let init_body = unit1_ir.add_expr(IrExpr::Block {
-            stmts: vec![init_store],
+            stmts: vec![flag_check, flag_mark, init_store],
             value: None,
         });
         unit1_ir.callable_scopes.insert(init_body);

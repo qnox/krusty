@@ -256,9 +256,9 @@ fn recover<S: SignatureSemantics>(
                 result_abbreviation(semantics, graph, declared, memo),
             )))
         }
-        Some(SigExpr::Sequence { result, .. }) | Some(SigExpr::ScopedReceiver { result, .. }) => {
-            recover(semantics, result, graph, memo)
-        }
+        Some(SigExpr::Sequence { result, .. })
+        | Some(SigExpr::ScopedReceiver { result, .. })
+        | Some(SigExpr::BindingRead(result)) => recover(semantics, result, graph, memo),
         Some(SigExpr::Join {
             operands,
             scope,

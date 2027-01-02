@@ -8,6 +8,7 @@ mod declaration_publication;
 mod implicit_it;
 mod postponed_arguments;
 mod result_abbreviations;
+mod result_settling;
 use implicit_it::ImplicitItDecision;
 use result_abbreviations::{call_abbreviations, result_abbreviation};
 
@@ -164,7 +165,9 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 parameters,
                 implicit_it,
                 ..
-            }) = graph.expr(argument.value)
+            }) = graph
+                .yielded_contextual_function(argument.value)
+                .and_then(|function| graph.expr(function))
             {
                 let parameter_types = if implicit_it {
                     Box::default()
@@ -225,23 +228,39 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             if wrapped_contextual_call(argument.value, graph) {
                 return Ok(defer_to_expectation(argument));
             }
-            let ty = match evaluate_expression(
-                semantics,
-                owner,
-                argument.value,
-                graph,
-                demand,
-                memo,
-                computing,
-            ) {
-                Ok(ty) => ty,
-                // A call whose own postponed lambda needs a variable only the enclosing
-                // parameter fixes (`sortedWith(compareBy { it.id })`) cannot be typed before that
-                // parameter is selected; it is re-evaluated under it.
-                Err(_) if call_with_postponed_lambda(argument.value, graph) => {
-                    return Ok(defer_to_expectation(argument));
+            let ty = if call_with_postponed_lambda(argument.value, graph) {
+                match postponed_arguments::transactional(
+                    semantics,
+                    memo,
+                    computing,
+                    |memo, computing| {
+                        evaluate_expression(
+                            semantics,
+                            owner,
+                            argument.value,
+                            graph,
+                            demand,
+                            memo,
+                            computing,
+                        )
+                    },
+                ) {
+                    Ok((ty, _)) => ty,
+                    // A call whose own postponed lambda needs a variable only the enclosing
+                    // parameter fixes (`sortedWith(compareBy { it.id })`) cannot be typed before that
+                    // parameter is selected; it is re-evaluated under it.
+                    Err(_) => return Ok(defer_to_expectation(argument)),
                 }
-                Err(error) => return Err(error),
+            } else {
+                evaluate_expression(
+                    semantics,
+                    owner,
+                    argument.value,
+                    graph,
+                    demand,
+                    memo,
+                    computing,
+                )?
             };
             Ok(SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
                 ty,
@@ -251,10 +270,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 integer_literal: evaluated_integer_literal(semantics, argument.value, graph, memo),
                 lambda: argument.lambda,
                 trailing_lambda: argument.trailing_lambda,
-                contextual_call: matches!(
-                    graph.expr(argument.value),
-                    Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
-                ),
+                contextual_call: call_result(argument.value, graph),
                 wrapped_contextual_call: false,
             }))
         }
@@ -325,7 +341,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
 
         fn materialize_argument<'a, S: SignatureSemantics>(
             semantics: &S,
-            argument: &'a SigCallArgument,
+            argument: &SigCallArgument,
             expectation: &SigCallArgumentExpectation,
             evaluation: &mut ExpressionEvaluation<'a, '_>,
         ) -> Result<ResolvedSigCallArgument<'a>, DiagnosticId> {
@@ -352,6 +368,38 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 };
                 let ty = evaluate_callable_reference(
                     semantics,
+                    argument.value,
+                    expectation,
+                    &mut sub_evaluation,
+                )?;
+                return Ok(ResolvedSigCallArgument {
+                    ty,
+                    origin: argument.origin,
+                    name,
+                    spread: argument.spread,
+                    integer_literal: None,
+                    lambda: argument.lambda,
+                    trailing_lambda: argument.trailing_lambda,
+                    contextual_call: false,
+                    wrapped_contextual_call: false,
+                });
+            }
+            // A conditional that yields function literals shapes each of them by the same
+            // parameter and joins what its branches produce.
+            if graph
+                .yielded_contextual_function(argument.value)
+                .is_some_and(|function| function != argument.value)
+            {
+                let mut sub_evaluation = ExpressionEvaluation {
+                    owner,
+                    graph,
+                    demand,
+                    memo,
+                    computing,
+                };
+                let ty = materialize_yielded_functions(
+                    semantics,
+                    argument,
                     argument.value,
                     expectation,
                     &mut sub_evaluation,
@@ -683,6 +731,104 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             })
         }
 
+        /// Type `value`, a part of `argument`, so that every function literal it can yield is
+        /// materialized against the argument's parameter. Anything else keeps the parameter as
+        /// its expected type.
+        fn materialize_yielded_functions<'a, S: SignatureSemantics>(
+            semantics: &S,
+            argument: &SigCallArgument,
+            value: SigExprId,
+            expectation: &SigCallArgumentExpectation,
+            evaluation: &mut ExpressionEvaluation<'a, '_>,
+        ) -> Result<ResolvedTy, DiagnosticId> {
+            let graph = evaluation.graph;
+            if graph.yielded_contextual_function(value).is_none() {
+                if let Some(evaluated) = expectation.ty.and_then(|expected| {
+                    evaluate_expression_with_expected(semantics, value, expected, evaluation)
+                }) {
+                    return evaluated;
+                }
+            }
+            match graph.expr(value) {
+                Some(SigExpr::ContextualFunction { .. }) => {
+                    let part = SigCallArgument { value, ..*argument };
+                    materialize_argument(semantics, &part, expectation, evaluation)
+                        .map(|materialized| materialized.ty)
+                }
+                Some(SigExpr::Join {
+                    operands,
+                    scope,
+                    origin,
+                }) if graph.yielded_contextual_function(value).is_some() => {
+                    let branches = graph
+                        .operands(operands)
+                        .iter()
+                        .map(|&operand| {
+                            materialize_yielded_functions(
+                                semantics,
+                                argument,
+                                operand,
+                                expectation,
+                                evaluation,
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let scope = graph
+                        .scope(scope)
+                        .expect("a signature join scope must belong to its graph");
+                    semantics.least_upper_bound(scope, origin, &branches)
+                }
+                Some(SigExpr::Sequence { effects, result }) => {
+                    // Statements are effects, as when the sequence is checked under an
+                    // expected type: the body check reports their failures.
+                    for effect in graph.operands(effects).to_vec() {
+                        let _ = evaluate_expression(
+                            semantics,
+                            evaluation.owner,
+                            effect,
+                            graph,
+                            evaluation.demand,
+                            evaluation.memo,
+                            evaluation.computing,
+                        );
+                    }
+                    materialize_yielded_functions(
+                        semantics,
+                        argument,
+                        result,
+                        expectation,
+                        evaluation,
+                    )
+                }
+                Some(SigExpr::MutableLocalFlow { current, .. }) => materialize_yielded_functions(
+                    semantics,
+                    argument,
+                    current,
+                    expectation,
+                    evaluation,
+                ),
+                Some(SigExpr::NonNullable(base) | SigExpr::NotNullOperator(base)) => {
+                    let part = materialize_yielded_functions(
+                        semantics,
+                        argument,
+                        base,
+                        expectation,
+                        evaluation,
+                    )?;
+                    semantics.make_non_nullable(part)
+                }
+                _ => evaluate_expression(
+                    semantics,
+                    evaluation.owner,
+                    value,
+                    graph,
+                    evaluation.demand,
+                    evaluation.memo,
+                    evaluation.computing,
+                ),
+            }
+        }
+
         /// Materialize one productive postponed argument. A provisional contextualization may
         /// fail because another argument has not published its constraints yet; keep that probe
         /// postponed and try the remaining candidates before reporting the first stable failure.
@@ -943,12 +1089,10 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 }
                 _ => return false,
             };
-            graph.call_arguments(arguments).iter().any(|argument| {
-                matches!(
-                    graph.expr(argument.value),
-                    Some(SigExpr::ContextualFunction { .. })
-                )
-            })
+            graph
+                .call_arguments(arguments)
+                .iter()
+                .any(|argument| graph.yielded_contextual_function(argument.value).is_some())
         }
 
         /// Whether an outer parameter expectation can reach a call only through a result wrapper.
@@ -969,6 +1113,19 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     ) => wrapped_contextual_call(base, graph),
                     _ => false,
                 },
+                _ => false,
+            }
+        }
+
+        /// Whether an argument's type is the result of a call, directly or through the branches of
+        /// a conditional, so that the enclosing parameter may still fix the variables it leaves open.
+        fn call_result(expression: SigExprId, graph: &SignatureGraph) -> bool {
+            match graph.expr(expression) {
+                Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. }) => true,
+                Some(SigExpr::Join { operands, .. }) => graph
+                    .operands(operands)
+                    .iter()
+                    .any(|&operand| call_result(operand, graph)),
                 _ => false,
             }
         }
@@ -1142,10 +1299,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         with_nested_result_variables(
                             semantics,
                             scope,
-                            matches!(
-                                graph.expr(argument.value),
-                                Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
-                            ),
+                            call_result(argument.value, graph),
                             materialize_argument(
                                 semantics,
                                 argument,
@@ -1559,10 +1713,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         with_nested_result_variables(
                             semantics,
                             scope,
-                            matches!(
-                                graph.expr(argument.value),
-                                Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
-                            ),
+                            call_result(argument.value, graph),
                             materialize_argument(
                                 semantics,
                                 argument,
@@ -2402,10 +2553,23 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                 };
                                 let current = resolved_operands[index];
                                 // Branches without a join yet may have one under the other's
-                                // type: a lambda beside a `suspend` function becomes one.
+                                // type: a lambda beside a `suspend` function becomes one. A lambda
+                                // takes its inputs from the function type beside it, so a join
+                                // that is no function type was made before it had them.
+                                let lambda = matches!(
+                                    graph.expr(operand),
+                                    Some(SigExpr::ContextualFunction { .. })
+                                );
                                 let joined = semantics
                                     .least_upper_bound(scope, origin, &[current, sibling])
-                                    .ok();
+                                    .ok()
+                                    .filter(|joined| {
+                                        !lambda
+                                            || matches!(
+                                                joined.get().non_null().kind(),
+                                                TyKind::Fun(_)
+                                            )
+                                    });
                                 crate::trace_compiler!(
                                 "signature",
                                 "conditional constraint operand={operand:?} current={:?} sibling={:?} joined={:?}",
@@ -2481,6 +2645,21 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             origin,
                         );
                         semantics.least_upper_bound(scope, origin, &resolved_operands)
+                    }
+                    SigExpr::ExitUnit(last) => {
+                        // A last value that fails to type is reported as the effect it is.
+                        let value = evaluate_expression(
+                            semantics, owner, last, graph, demand, memo, computing,
+                        );
+                        let value = value.unwrap_or_else(|_| {
+                            ResolvedTy::new(Ty::Unit).expect("`Unit` is publishable")
+                        });
+                        Ok(result_settling::exit_unit_result(
+                            semantics, graph, memo, last, value,
+                        ))
+                    }
+                    SigExpr::BindingRead(value) => {
+                        evaluate_expression(semantics, owner, value, graph, demand, memo, computing)
                     }
                     SigExpr::Nullable(base) => semantics.make_nullable(evaluate_expression(
                         semantics, owner, base, graph, demand, memo, computing,

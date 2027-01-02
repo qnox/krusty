@@ -3,6 +3,12 @@
 use super::{when, CodeBuilder, Emitter, IrConst, IrExpr, IrTypeOp, Label, Ty};
 use krusty::fx_hash::{HashMap, HashSet};
 
+/// Scope guard for a started safe-call chain whose tracking must be cleared once emitted.
+pub(super) struct ActiveSafeCallChain {
+    head: u32,
+    added_members: Vec<u32>,
+}
+
 /// Folded safe-call chain state tracked across one method body.
 #[derive(Default)]
 pub(super) struct SafeCallChainState {
@@ -27,6 +33,17 @@ pub(super) struct SafeCallChainState {
     /// The declarations of the temporaries of the later links of folded elvis chains, found on
     /// first use.
     elvis_chain_links: std::cell::OnceCell<HashSet<u32>>,
+    /// Safe-call guards that share one null exit (`a?.b?.c`), by guard `When`: the label, and whether
+    /// this guard is the chain's outermost one, which binds it and yields the null result.
+    pub(super) safe_call_null_exits: HashMap<u32, (Label, bool)>,
+    /// The chain selector whose line a folded safe-call comparison's declaration marks, by the
+    /// comparison's `when`.
+    pub(super) folded_answer_lines: HashMap<u32, u32>,
+    /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
+    /// need to adapt a value before the selector joins the null arm.
+    pub(super) active_safe_call_selector: Option<ActiveSafeCallSelector>,
+    /// The outermost blocks of chains whose start line was already written.
+    started: HashSet<u32>,
 }
 
 impl SafeCallChainState {
@@ -75,12 +92,35 @@ impl SafeCallChainState {
         self.elvis_chain_links.get_or_init(find)
     }
 
-    pub(super) fn mark_member(&mut self, block: u32) {
-        self.members.insert(block);
+    /// Enter a safe-call chain headed by `head` with trailing `members`, returning `None` if a
+    /// copy of that chain is already active.
+    pub(super) fn enter_chain(
+        &mut self,
+        head: u32,
+        members: impl IntoIterator<Item = u32>,
+    ) -> Option<ActiveSafeCallChain> {
+        if !self.started.insert(head) {
+            return None;
+        }
+        let mut added_members = Vec::new();
+        for member in members {
+            if self.members.insert(member) {
+                added_members.push(member);
+            }
+        }
+        Some(ActiveSafeCallChain {
+            head,
+            added_members,
+        })
     }
 
-    pub(super) fn mark_members(&mut self, blocks: impl IntoIterator<Item = u32>) {
-        self.members.extend(blocks);
+    /// Leave an active safe-call chain so a later emission of the same IR (for example, another
+    /// copy of a `finally` block) marks its start line again.
+    pub(super) fn leave_chain(&mut self, active: ActiveSafeCallChain) {
+        self.started.remove(&active.head);
+        for member in active.added_members {
+            self.members.remove(&member);
+        }
     }
 
     pub(super) fn is_member(&self, block: u32) -> bool {
@@ -173,13 +213,14 @@ impl Emitter<'_> {
         node: &IrExpr,
         code: &mut CodeBuilder,
     ) -> bool {
-        // A discarded chain keeps its own line rows.
-        self.safe_call_chains.mark_member(expression);
         if let IrExpr::Block {
             value: Some(value), ..
         } = node
         {
-            let shared = matches!(self.safe_call_null_exits.get(value), Some((_, false)));
+            let shared = matches!(
+                self.safe_call_chains.safe_call_null_exits.get(value),
+                Some((_, false))
+            );
             if self.ir.null_guards.contains(value) && !shared {
                 self.emit(expression, code);
                 return true;
@@ -187,7 +228,10 @@ impl Emitter<'_> {
         }
         if let IrExpr::When { branches, .. } = node {
             if let [(Some(guard), null_result), (None, selector)] = branches.as_slice() {
-                let shared = matches!(self.safe_call_null_exits.get(&expression), Some((_, false)));
+                let shared = matches!(
+                    self.safe_call_chains.safe_call_null_exits.get(&expression),
+                    Some((_, false))
+                );
                 if self.ir.null_guards.contains(&expression) && !shared {
                     let end = code.new_label();
                     let entry_stack = code.stack_snapshot();
@@ -197,14 +241,26 @@ impl Emitter<'_> {
                         (when::keeps_discarded_value(true, ty).then_some(ty), false)
                     } else {
                         let scalar = self.discarded_safe_call_scalar_wrapper(*selector);
-                        let selector_to_unit = scalar.is_some()
-                            && self.lambda_body_scope.discards_unit_at(expression)
-                            && crate::line_numbers::realizes_inlined_call(
-                                self.ir,
-                                safe_call_selector_boundary(self.ir, *selector),
-                            );
+                        let inlined = crate::line_numbers::realizes_inlined_call(
+                            self.ir,
+                            safe_call_selector_boundary(self.ir, *selector),
+                        );
+                        // kotlinc joins an inlined `Unit` selector's value with the null path and
+                        // pops it after; `PopBackwardPropagation` drops the pair, except in a method
+                        // too large for its analysis.
+                        let selector_to_unit = inlined
+                            && (scalar.is_some()
+                                && self.lambda_body_scope.discards_unit_at(expression)
+                                || scalar.is_none()
+                                    && self.value_ty(*selector) == Ty::obj("kotlin/Unit"));
                         if selector_to_unit {
                             (Some(Ty::obj("kotlin/Unit")), true)
+                        } else if scalar.is_none() && inlined && !self.diverges(*selector) {
+                            // An inlined selector's reference value joins with the null path and is
+                            // popped after, which kotlinc's pop propagation moves back onto the
+                            // selector's last call, ahead of the inline frame's closing line.
+                            let ty = self.when_value_ty(expression);
+                            (when::keeps_discarded_value(true, ty).then_some(ty), false)
                         } else {
                             (scalar, false)
                         }
@@ -247,9 +303,55 @@ impl Emitter<'_> {
         })
     }
 
+    /// The call a discarded safe call's selector reads at its declared type, and the class its
+    /// erased generic result is narrowed to before the discard: kotlinc writes `checkcast T; pop`.
+    /// A scalar `T` is narrowed to its box, never unboxed.
+    pub(super) fn erased_selector_narrowing(&self, arm: u32, selector: u32) -> Option<(u32, Ty)> {
+        if arm != selector {
+            return None;
+        }
+        let mut current = arm;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(current)
+        {
+            let target = super::ir_ty_to_jvm(&type_operand);
+            let narrowed = if target.is_jvm_scalar() {
+                target.boxed_ref()
+            } else {
+                Some(target).filter(|ty| ty.is_reference() && !super::jvm_is_erased_top(*ty))
+            };
+            if let Some(narrowed) = narrowed.filter(|narrowed| {
+                (self.is_call_result_boundary(current, arg)
+                    || (matches!(self.ir.expr(arg), IrExpr::MethodCall { .. })
+                        && super::jvm_is_erased_top(self.value_ty(arg))))
+                    && self.value_ty(arg).is_reference()
+                    && !self.value_ty(arg).is_jvm_scalar()
+                    && !krusty::jvm::names::same_type_descriptor(self.value_ty(arg), *narrowed)
+            }) {
+                return Some((arg, narrowed));
+            }
+            current = arg;
+        }
+        None
+    }
+
     /// Keep a discarded nullable scalar through the safe call's join. The JVM optimizer
     /// distinguishes a box merged with null from a box discarded inside the selector.
     fn discarded_safe_call_scalar_wrapper(&self, selector: u32) -> Option<Ty> {
+        // A value class the safe call's nullable result keeps boxed (`Result<T>?`, an `Int`-backed
+        // class): the selector's `box-impl` joins with the null path, so kotlinc's optimizer keeps
+        // it and the join discards the box.
+        if let IrExpr::Call { callee, .. } = self.ir.expr(selector) {
+            if let super::Callee::Static { owner, name, .. } = &**callee {
+                if name == "box-impl" {
+                    return Some(Ty::nullable(Ty::obj_name(*owner)));
+                }
+            }
+        }
         let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
             arg,
@@ -367,30 +469,41 @@ impl Emitter<'_> {
             return;
         }
         // The folded chain types the receiver temporary by the inner selector, as kotlinc's
-        // `JvmSafeCallChainFoldingLowering` does; a non-null value class there is never `null`.
+        // `JvmSafeCallChainFoldingLowering` does; a non-null value class or primitive there is
+        // never `null`.
         let selector_boundary = safe_call_selector_boundary(self.ir, *selector);
-        if self
-            .ir
-            .logical_type(selector_boundary)
-            .is_some_and(|ty| !ty.is_nullable() && self.is_value_class_ty(&ty))
-        {
+        if self.ir.logical_type(selector_boundary).is_some_and(|ty| {
+            !ty.is_nullable() && (self.is_value_class_ty(&ty) || is_primitive_scalar(&ty))
+        }) {
             self.safe_call_chains.mark_never_null_guard(outer);
         }
-        let label = match self.safe_call_null_exits.get(&outer) {
+        let label = match self.safe_call_chains.safe_call_null_exits.get(&outer) {
             Some(&(label, _)) => label,
             None => {
                 let label = code.new_label();
-                self.safe_call_null_exits.insert(outer, (label, true));
+                self.safe_call_chains
+                    .safe_call_null_exits
+                    .insert(outer, (label, true));
                 label
             }
         };
         self.safe_call_chains
             .record_null_result(label, *null_result);
-        self.safe_call_null_exits.insert(inner, (label, false));
+        self.safe_call_chains
+            .safe_call_null_exits
+            .insert(inner, (label, false));
         // This block's temporary is stored after the inner guard's jump.
         self.safe_call_chains
             .record_exit_temporary(label, temporary);
     }
+}
+
+/// A type the JVM holds as a primitive when it is not nullable.
+fn is_primitive_scalar(ty: &Ty) -> bool {
+    matches!(
+        *ty,
+        Ty::Int | Ty::Byte | Ty::Short | Ty::Long | Ty::Float | Ty::Double | Ty::Boolean | Ty::Char
+    )
 }
 
 impl Emitter<'_> {
@@ -398,9 +511,13 @@ impl Emitter<'_> {
     /// own marks, and again at the chain's shared null exit (the `null` of that innermost guard).
     /// This marks the first on entry to the outermost block of a chain of two or more safe calls.
     /// A chain an elvis folds starts on its outermost selector's line instead.
-    pub(super) fn mark_safe_call_chain_start(&mut self, block: u32, code: &mut CodeBuilder) {
+    pub(super) fn mark_safe_call_chain_start(
+        &mut self,
+        block: u32,
+        code: &mut CodeBuilder,
+    ) -> Option<ActiveSafeCallChain> {
         if !self.ir.safe_calls.contains(&block) || self.safe_call_chains.is_member(block) {
-            return;
+            return None;
         }
         let elvis_operand = self.safe_call_chain_is_elvis_operand(block);
         let mut members = Vec::new();
@@ -413,9 +530,9 @@ impl Emitter<'_> {
             current = next;
         }
         if members.is_empty() {
-            return;
+            return None;
         }
-        self.safe_call_chains.mark_members(members);
+        let active = self.safe_call_chains.enter_chain(block, members)?;
         // An elvis folds the chain into its own marks: the chain starts on the line of its
         // outermost selector, and the innermost one marks after its receiver as in any chain.
         let start = if elvis_operand {
@@ -423,8 +540,16 @@ impl Emitter<'_> {
         } else {
             innermost
         };
-        if let Some(line) = start.and_then(|start| self.expression_start_line(start, code)) {
+        if let Some(line) = start.and_then(|start| self.expression_start_line(start)) {
             code.mark_line(line);
+        }
+        Some(active)
+    }
+
+    /// Release an active safe-call chain started for the current expression emission.
+    pub(super) fn finish_safe_call_chain(&mut self, active: Option<ActiveSafeCallChain>) {
+        if let Some(active) = active {
+            self.safe_call_chains.leave_chain(active);
         }
     }
 

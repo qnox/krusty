@@ -26,6 +26,9 @@ enum ForwarderDispatch {
 /// One inherited interface member the class realizes with a forwarder, with the parameter
 /// identities its declaration publishes.
 struct InheritedForwarder {
+    /// The first declared direct superinterface whose hierarchy carries this override slot, or
+    /// `None` when the superclass's member scope already carries it.
+    first_superinterface: Option<TypeName>,
     /// The kotlinc profile the compilation reproduces.
     /// The interface the forwarder's target belongs to: the holder's interface, or the direct
     /// superinterface an `invokespecial` names.
@@ -160,11 +163,48 @@ pub(super) fn emit_default_impls_forwarders(
     cw: &mut ClassWriter,
     env: &EmitEnv,
 ) {
+    emit_default_impls_forwarders_matching(ir, c, cw, env, |_| true);
+}
+
+/// The position of the first declared direct superinterface whose hierarchy carries each
+/// forwarder (`None` for superclass-scope defaults sorts at `0`, listed direct superinterfaces at
+/// `index + 1`), which orders forwarders against interface-delegation members: kotlinc writes both
+/// as the fake overrides of one supertype, in supertype order. An interface the class does not list
+/// directly sorts last.
+pub(super) fn forwarder_supertype_positions(
+    ir: &IrFile,
+    c: &krusty::ir::IrClass,
+    env: &EmitEnv,
+) -> Vec<usize> {
+    let supertypes: Vec<TypeName> = c.interfaces.iter().collect();
+    forwarders(ir, c, env)
+        .iter()
+        .map(|forwarder| match forwarder.first_superinterface {
+            None => 0,
+            Some(interface) => supertypes
+                .iter()
+                .position(|&supertype| supertype == interface)
+                .map_or(usize::MAX, |index| index + 1),
+        })
+        .collect()
+}
+
+/// [`emit_default_impls_forwarders`] for the forwarders (by index into [`forwarders`]) `take`
+/// accepts, in order.
+pub(super) fn emit_default_impls_forwarders_matching(
+    ir: &IrFile,
+    c: &krusty::ir::IrClass,
+    cw: &mut ClassWriter,
+    env: &EmitEnv,
+    mut take: impl FnMut(usize) -> bool,
+) {
     if c.is_value {
         return;
     }
-    for forwarder in forwarders(ir, c, env) {
-        write_forwarder(ir, c, cw, &forwarder, env.java_parameters);
+    for (index, forwarder) in forwarders(ir, c, env).iter().enumerate() {
+        if take(index) {
+            write_forwarder(ir, c, cw, forwarder, env.java_parameters);
+        }
     }
 }
 
@@ -340,11 +380,27 @@ fn forwarder(
         (!default.suspend).then_some(&default.applied_result),
         result,
     );
+    // The forwarder overrides what the inherited member does, under the same signature policy.
+    let mut params = params;
+    let mut wildcards = Wildcards::Declared;
+    if let Some(policy) = override_results
+        .collection_signatures
+        .inherited_policy(default)
+    {
+        policy.shape_parameters(&mut params, param_tys == jvm_tys(&default.parameters));
+        if policy.writes_declaration_site_wildcards() {
+            wildcards = Wildcards::Generic;
+        }
+    }
     let signature = forwarder_signature(
         formatter,
         class_type_params,
         &default.type_parameters,
-        (&params, result),
+        SignedShape {
+            params: &params,
+            result,
+            wildcards,
+        },
         (&param_tys, ret),
         default.suspend,
         default.vararg,
@@ -400,6 +456,7 @@ fn forwarder(
         0
     };
     Some(InheritedForwarder {
+        first_superinterface: default.first_superinterface,
         target_interface,
         property_name: match &default.name {
             krusty::fir::InheritedMemberName::Function(_) => None,
@@ -439,6 +496,13 @@ fn is_value_class(ir: &IrFile, ty: Ty) -> bool {
     })
 }
 
+/// The semantic types a forwarder's signature names, and how their variance is written.
+pub(super) struct SignedShape<'a> {
+    pub(super) params: &'a [Ty],
+    pub(super) result: Ty,
+    pub(super) wildcards: Wildcards,
+}
+
 /// The generic `Signature` of a forwarder whose types have generic structure (`List<String>`, a
 /// class type parameter, a type parameter of its own), or `None` when it would only repeat the
 /// descriptor. A `suspend` member signs its CPS shape, as the member itself does: the declared
@@ -450,11 +514,16 @@ pub(super) fn forwarder_signature(
     formatter: &JvmSignatureFormatter<'_>,
     class_type_params: &[String],
     type_parameters: &[krusty::fir::InheritedTypeParameter],
-    (semantic_params, semantic_ret): (&[Ty], Ty),
+    signed: SignedShape<'_>,
     (param_tys, ret): (&[Ty], Ty),
     suspend: bool,
     vararg: bool,
 ) -> Option<ForwarderSignature> {
+    let SignedShape {
+        params: semantic_params,
+        result: semantic_ret,
+        wildcards,
+    } = signed;
     let known = class_type_params
         .iter()
         .cloned()
@@ -502,7 +571,7 @@ pub(super) fn forwarder_signature(
         let formatted = if vararg_index == Some(index) {
             formatter.vararg_element_ty(parameter, Wildcards::Declared)?
         } else {
-            formatter.method_ty(parameter, Wildcards::Declared)?
+            formatter.method_ty(parameter, wildcards)?
         };
         parameters.push_str(&formatted);
     }

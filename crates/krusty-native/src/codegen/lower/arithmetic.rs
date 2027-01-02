@@ -17,6 +17,7 @@
 //! - A float-to-integer conversion SATURATES with `NaN` to zero, which is what `fcvt_to_sint_sat`
 //!   gives and what the machine's plain conversion does not.
 
+use super::constant_divisor::is_total_constant_divisor;
 use super::*;
 use krusty::types::TyKind;
 
@@ -663,8 +664,13 @@ impl BodyLowering<'_, '_, '_> {
             }
             let left = self.reference(lhs)?;
             let right = self.reference(rhs)?;
-            let condition = comparison(op, true).expect("identity");
-            return Ok(Some(self.builder.ins().icmp(condition, left, right)));
+            let same = self.same_reference(left, right)?;
+            return Ok(Some(if op == IrBinOp::RefNe {
+                let one = self.builder.ins().iconst(types::I8, 1);
+                self.builder.ins().bxor(same, one)
+            } else {
+                same
+            }));
         }
 
         let Some(left) = self.expression(lhs)? else {
@@ -782,6 +788,12 @@ impl BodyLowering<'_, '_, '_> {
             IrBinOp::Add => self.builder.ins().iadd(left, right),
             IrBinOp::Sub => self.builder.ins().isub(left, right),
             IrBinOp::Mul => self.builder.ins().imul(left, right),
+            IrBinOp::Div if is_total_constant_divisor(self.builder.func, right) => {
+                self.builder.ins().sdiv(left, right)
+            }
+            IrBinOp::Rem if is_total_constant_divisor(self.builder.func, right) => {
+                self.builder.ins().srem(left, right)
+            }
             // The recorded divisor guard handles the exception. The representation helper
             // handles `MIN_VALUE / -1` without reaching C's undefined overflow.
             IrBinOp::Div | IrBinOp::Rem => {

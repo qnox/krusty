@@ -14,7 +14,7 @@
 use krusty::fx_hash::{HashMap, HashSet};
 
 use krusty::ir::{
-    CtorDelegateTarget, ExprId, IrClass, IrConstructorAccess, IrFile, IrSecondaryCtor,
+    ClassId, CtorDelegateTarget, ExprId, IrClass, IrConstructorAccess, IrFile, IrSecondaryCtor,
 };
 use krusty::types::{Ty, TypeName, Visibility};
 
@@ -81,11 +81,12 @@ pub(super) fn record_declared(ir: &mut IrFile, constructors: Vec<DeclaredPrimary
 pub(super) fn mark_secondary(
     (class_is_enum, class_is_sealed): (bool, bool),
     constructor: &mut IrSecondaryCtor,
+    captures_value_class: bool,
     is_value_class: impl Fn(&Ty) -> bool,
 ) {
     if !constructor.synthetic
         && !secondary_is_merely_private(class_is_enum, class_is_sealed, constructor)
-        && constructor.params.iter().any(is_value_class)
+        && (captures_value_class || constructor.params.iter().any(is_value_class))
     {
         constructor.vc_params = true;
     }
@@ -94,29 +95,55 @@ pub(super) fn mark_secondary(
 use super::member_names;
 
 /// Per primary-constructor slot of `class`, whether a value class there selects the hidden
-/// constructor.
-pub(super) fn selecting_slots(class: &IrClass) -> impl Iterator<Item = bool> + '_ {
-    let captures_count = !class.is_anonymous_object && class.lambda.is_none();
-    class
+/// constructor. A captured `var` never does: the constructor takes its holder, not its value.
+pub(super) fn selecting_slots(ir: &IrFile, class: ClassId) -> impl Iterator<Item = bool> + '_ {
+    let declaration = &ir.classes[class as usize];
+    let captures_count = !declaration.is_anonymous_object && declaration.lambda.is_none();
+    declaration
         .ctor_args
         .iter()
-        .map(move |argument| argument.declared_ty.is_some() || captures_count)
+        .enumerate()
+        .map(move |(parameter, argument)| {
+            (argument.declared_ty.is_some() || captures_count)
+                && ir
+                    .constructor_shared_cell_element(class, parameter)
+                    .is_none()
+        })
 }
 
-/// Whether a value-class parameter in a selecting primary-constructor slot hides `class`'s
-/// constructor.
-pub(super) fn primary_has_value_class(
-    class: &IrClass,
-    is_value_class: impl Fn(&Ty) -> bool,
-) -> bool {
-    selecting_slots(class)
-        .zip(&class.ctor_args)
-        .any(|(selects, argument)| selects && is_value_class(&argument.ty))
+/// The classes whose constructors value-class parameters hide.
+pub(super) struct HidingClasses {
+    /// By any selecting slot of the primary constructor.
+    pub(super) primary: HashSet<TypeName>,
+    /// By a captured value, which every secondary constructor takes too.
+    pub(super) captures: HashSet<TypeName>,
+}
+
+pub(super) fn hiding_classes(ir: &IrFile, is_value_class: impl Fn(&Ty) -> bool) -> HidingClasses {
+    let mut hiding = HidingClasses {
+        primary: HashSet::default(),
+        captures: HashSet::default(),
+    };
+    for (class, declaration) in ir.classes.iter().enumerate() {
+        let hidden_by = selecting_slots(ir, class as ClassId)
+            .zip(&declaration.ctor_args)
+            .enumerate()
+            .filter(|(_, (selects, argument))| *selects && is_value_class(&argument.ty));
+        for (parameter, _) in hidden_by {
+            hiding.primary.insert(declaration.fq_name);
+            if parameter < declaration.constructor_prefix_count as usize {
+                hiding.captures.insert(declaration.fq_name);
+            }
+        }
+    }
+    hiding
 }
 
 /// The primary-constructor facts needed after expression erasure begins.
 pub(super) struct PrimaryConstructorSelection {
     selecting_slots: HashMap<TypeName, Vec<bool>>,
+    /// The leading slots of each class that take a captured `var`'s holder, in every constructor.
+    holder_slots: HashSet<(TypeName, usize)>,
     constructions: HashSet<ExprId>,
     private: HashSet<ExprId>,
 }
@@ -126,7 +153,11 @@ impl PrimaryConstructorSelection {
         let selecting_slots = ir
             .classes
             .iter()
-            .map(|class| (class.fq_name, selecting_slots(class).collect()))
+            .enumerate()
+            .map(|(class, declaration)| {
+                let slots = selecting_slots(ir, class as ClassId).collect();
+                (declaration.fq_name, slots)
+            })
             .collect();
         let constructions = ir
             .exprs
@@ -140,6 +171,19 @@ impl PrimaryConstructorSelection {
                     .then_some(expression)
             })
             .collect();
+        let holder_slots = ir
+            .classes
+            .iter()
+            .enumerate()
+            .flat_map(|(class, declaration)| {
+                (0..declaration.constructor_prefix_count as usize)
+                    .filter(move |&parameter| {
+                        ir.constructor_shared_cell_element(class as ClassId, parameter)
+                            .is_some()
+                    })
+                    .map(move |parameter| (declaration.fq_name, parameter))
+            })
+            .collect();
         let private = ir
             .construction_targets
             .iter()
@@ -147,6 +191,7 @@ impl PrimaryConstructorSelection {
             .map(|(&expression, _)| expression)
             .collect();
         Self {
+            holder_slots,
             selecting_slots,
             constructions,
             private,
@@ -175,7 +220,9 @@ impl PrimaryConstructorSelection {
                 .iter()
                 .zip(slots)
                 .any(|(parameter, &selects)| selects && is_value_class(parameter)),
-            None => parameters.iter().any(is_value_class),
+            None => parameters.iter().enumerate().any(|(slot, parameter)| {
+                !self.holder_slots.contains(&(owner, slot)) && is_value_class(parameter)
+            }),
         }
     }
 }

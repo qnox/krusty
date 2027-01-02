@@ -6,7 +6,7 @@
 //! declaration's Kotlin metadata when there is one, and normalizes it into the common
 //! [`PropertyInfo`] with receiver-less accessors. The provider facade only asks for the property.
 
-use super::java_field_types::mark_field_read;
+use super::java_field_types::{java_field_read_is_guarded, mark_field_read};
 use super::*;
 use crate::libraries::LibConst;
 
@@ -33,6 +33,8 @@ pub(in crate::jvm) struct JvmStaticField {
     pub(in crate::jvm) is_final: bool,
     /// A Java declaration only warns that a read may be `null`.
     pub(in crate::jvm) warns_nullable: bool,
+    /// A read of this Java field is asserted where it is committed to a non-null type.
+    pub(in crate::jvm) guarded_read: bool,
     /// API-normalized availability from the exact metadata field declaration, when one exists.
     pub(in crate::jvm) deprecated_hidden: bool,
 }
@@ -275,6 +277,7 @@ impl JvmLibraries {
             visibility: declaration.visibility,
             is_final: true,
             warns_nullable: false,
+            guarded_read: false,
             deprecated_hidden: self.property_hidden_at_api(declaration),
         };
         self.register_external_static_field(&mut field);
@@ -358,6 +361,8 @@ impl JvmLibraries {
                     ty
                 };
                 let constant = constant.map(|constant| LibraryConst { ty, ..constant });
+                let guarded_read = !ci.meta.is_present()
+                    && java_field_read_is_guarded(ty, f.access, constant.is_some());
                 let mut field = JvmStaticField {
                     external_identity: None,
                     owner: cur,
@@ -374,6 +379,7 @@ impl JvmLibraries {
                     },
                     is_final: f.access & 0x0010 != 0,
                     warns_nullable: f.warns_nullable,
+                    guarded_read,
                     deprecated_hidden: metadata
                         .as_ref()
                         .is_some_and(|property| self.property_hidden_at_api(property)),
@@ -460,7 +466,7 @@ impl JvmLibraries {
             descriptor,
         );
         declaration.declaration_owner = Some(SemanticCallableOwner::Classifier(field.owner));
-        declaration.physical_name = (field.name != source_name).then(|| field.name.clone());
+        declaration.physical_name = (field.name != source_name).then(|| field.name.clone().into());
         declaration.external_identity = Some(self.cp.intern_external_callable(
             &declaration,
             crate::libraries::ExternalCallableKind::StaticFieldRead,
@@ -578,8 +584,9 @@ impl JvmLibraries {
             descriptor.clone(),
         );
         getter.declaration_owner = Some(SemanticCallableOwner::Classifier(field.owner));
-        mark_field_read(&mut getter, field.warns_nullable);
-        getter.physical_name = (field.name != getter_source_name).then(|| field.name.clone());
+        mark_field_read(&mut getter, field.warns_nullable, field.guarded_read);
+        getter.physical_name =
+            (field.name != getter_source_name).then(|| field.name.clone().into());
         getter.external_identity = field.external_identity;
         let setter = (!field.is_final).then(|| {
             let setter_source_name = field.name.clone();
@@ -594,8 +601,8 @@ impl JvmLibraries {
                 descriptor,
             );
             setter.declaration_owner = Some(SemanticCallableOwner::Classifier(field.owner));
-            setter.physical_name = setter_physical_name;
-            setter.params = vec![field.ty];
+            setter.physical_name = setter_physical_name.map(Into::into);
+            setter.params = vec![field.ty].into();
             setter.external_identity = Some(self.cp.intern_external_callable(
                 &setter,
                 crate::libraries::ExternalCallableKind::StaticFieldWrite,
@@ -751,14 +758,14 @@ impl JvmLibraries {
             getter_sig.desc,
         );
         getter.physical_name =
-            (getter_sig.name != getter_source_name).then(|| getter_sig.name.clone());
+            (getter_sig.name != getter_source_name).then(|| getter_sig.name.clone().into());
         getter.params = semantic_context.iter().copied().chain(receiver).collect();
-        getter.declared_params = Some(getter.params.clone().into_boxed_slice());
+        getter.declared_params = Some(getter.params.to_vec().into_boxed_slice());
         getter.source_receiver = receiver;
         getter.context_count = context_count;
         getter.inline = getter_inline;
         getter.result_alias = mp.ret_alias;
-        getter.generic_sig = property_gsig.clone().map(Box::new);
+        getter.generic_sig = property_gsig.clone().map(Into::into);
         getter.compiler_intrinsic = property_intrinsic;
         let setter = mp.setter.clone().and_then(|setter_sig| {
             let (sparams, sret) = parse_method_desc(&setter_sig.desc)?;
@@ -779,14 +786,14 @@ impl JvmLibraries {
                 setter_sig.desc,
             );
             setter.physical_name =
-                (setter_sig.name != setter_source_name).then(|| setter_sig.name.clone());
+                (setter_sig.name != setter_source_name).then(|| setter_sig.name.clone().into());
             setter.params = semantic_context
                 .iter()
                 .copied()
                 .chain(receiver)
                 .chain(std::iter::once(property_ty))
                 .collect();
-            setter.declared_params = Some(setter.params.clone().into_boxed_slice());
+            setter.declared_params = Some(setter.params.to_vec().into_boxed_slice());
             setter.source_receiver = receiver;
             setter.context_count = context_count;
             Some(setter)
@@ -853,7 +860,11 @@ impl JvmLibraries {
         let outside = inside.across_modules(mp.is_value_class_component);
         if self.cp.has_source_friend_scopes() {
             self.scoped_property_stability.borrow_mut().insert(
-                (owner, getter.name.clone(), getter.descriptor.clone()),
+                (
+                    owner,
+                    getter.name.to_string(),
+                    getter.descriptor.to_string(),
+                ),
                 PropertyStabilityByModule {
                     within_module: inside,
                     across_modules: outside,
