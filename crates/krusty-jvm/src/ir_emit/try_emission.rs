@@ -253,7 +253,9 @@ impl Emitter<'_> {
                 .expect("finally marker nesting exceeds u32");
             self.mark_finally(true, code);
         }
+        let cursor = self.frame.hold_floating();
         self.emit(finalizer, code);
+        self.frame.release_floating(cursor);
         if self.finally_markers {
             // kotlinc has no dead end marker after a finalizer that returns, throws, breaks, or
             // continues. Apart from matching its marker contract, omitting that instruction keeps
@@ -1012,7 +1014,7 @@ impl Emitter<'_> {
                         && ty != Ty::obj("kotlin/Unit")
                         && !self.discarded_inline_results.contains(&value);
                     if carries {
-                        let slot = self.activate_inline_return_frame_result(value, ty);
+                        let slot = self.activate_inline_return_frame_result(value, ty, false);
                         load(ty, slot, code);
                         if self
                             .label_stack_resident_values

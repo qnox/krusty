@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
 use super::analysis::{analyze_liveness_with_graph, ControlFlowGraph, VariableLiveness};
+use super::coroutines::markers::{is_after_inline_marker, is_before_inline_marker};
 use super::fix_stack::InlineSpill;
 use super::insn_list::{EditableMethod, NodeId};
 use super::optimization_limits::fits_optimization;
@@ -167,11 +168,28 @@ fn remap_range(
     })
 }
 
+/// The slots the instructions of `scope` access, in node order.
+fn accessed_slots(method: &MethodNode, scope: &InlineLocalRange) -> Vec<(u16, u16)> {
+    let positions = Positions::new(method);
+    let nodes = positions.nodes(scope.start, scope.end);
+    method.nodes[nodes]
+        .iter()
+        .filter_map(|node| {
+            let Node::Insn(original) = node else {
+                return None;
+            };
+            let mut scratch = original.clone();
+            instruction_slot(&mut scratch).map(|(slot, width)| (*slot, width))
+        })
+        .collect()
+}
+
 /// The slots a spliced body accesses, in the order the inliner's sorter first meets them once
 /// `preprocessNodeBeforeInline` has removed dead code and the body's temporaries: instruction
 /// accesses in node order, then the debug locals that survive inside the body. The range's labels
 /// are never removed by either pass, so they always place in the preprocessed copy.
 fn preprocessed_slot_order(method: &MethodNode, scope: &InlineLocalRange) -> Vec<(u16, u16)> {
+    let plain = accessed_slots(method, scope);
     let mut copy = method.clone();
     // `false` means the analysis does not model this body and kotlinc leaves it as is.
     super::dead_code::eliminate(&mut copy);
@@ -179,15 +197,16 @@ fn preprocessed_slot_order(method: &MethodNode, scope: &InlineLocalRange) -> Vec
     let positions = Positions::new(&copy);
     let nodes = positions.nodes(scope.start, scope.end);
     let body = positions.instructions(nodes.clone());
-    let mut order = Vec::new();
-    for node in &copy.nodes[nodes] {
-        let Node::Insn(original) = node else {
-            continue;
-        };
-        let mut scratch = original.clone();
-        if let Some((slot, width)) = instruction_slot(&mut scratch) {
-            order.push((*slot, width));
-        }
+    let mut order = accessed_slots(&copy, scope);
+    // Only a body that lost a temporary to the preprocessing meets its slots in another order. A
+    // temporary is a store read back once; a slot the splice binds an argument to is read again
+    // and stays.
+    let lost_only_temporaries = plain.iter().all(|&(slot, _)| {
+        order.iter().any(|&(kept, _)| kept == slot)
+            || plain.iter().filter(|&&(other, _)| other == slot).count() <= 2
+    });
+    if order.len() == plain.len() || !lost_only_temporaries {
+        return Vec::new();
     }
     for local in &copy.local_variables {
         let range = positions.instructions(positions.nodes(local.start, local.end));
@@ -271,12 +290,6 @@ pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
     sort_scoped_locals_with_mode(method, false)
 }
 
-/// The same folding for a body about to be inlined: kotlinc expanded each body nested in it
-/// when it generated that body, so their temporaries are already folded once.
-pub(crate) fn preprocess_spliced_bodies_before_inline(method: &mut MethodNode) -> bool {
-    preprocess_spliced_bodies(method)
-}
-
 /// Lay out spliced inline-body locals as kotlinc's `LocalVariablesSorter` sees them after
 /// `preprocessNodeBeforeInline`, before `OptimizationMethodVisitor` transforms temporaries.
 pub(crate) fn sort_scoped_locals_before_optimization(method: &mut MethodNode) -> bool {
@@ -317,7 +330,41 @@ fn replace_in_place<T>(
 /// labels stay. A body the analysis does not model, or a rewrite that would drop a label a table
 /// outside the body still names, is left as it is.
 fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
-    let ranges = method.inline_local_ranges.clone();
+    preprocess_ranges(method, method.inline_local_ranges.clone())
+}
+
+/// The bodies to preprocess before FixStack runs over `method`: those outside every inline-call
+/// bracket and holding none. FixStack lays a bracketed body's saved operand stack out over the
+/// accesses the body still has.
+pub(crate) fn preprocess_bodies_before_fix_stack(method: &mut MethodNode) -> bool {
+    let mut open = 0_usize;
+    let depths: Vec<usize> = method
+        .nodes
+        .iter()
+        .map(|node| {
+            if is_before_inline_marker(node) {
+                open += 1;
+            } else if is_after_inline_marker(node) {
+                open = open.saturating_sub(1);
+            }
+            open
+        })
+        .collect();
+    let positions = Positions::new(method);
+    let ranges = method
+        .inline_local_ranges
+        .iter()
+        .filter(|range| {
+            depths[positions.nodes(range.start, range.end)]
+                .iter()
+                .all(|&depth| depth == 0)
+        })
+        .cloned()
+        .collect();
+    preprocess_ranges(method, ranges)
+}
+
+fn preprocess_ranges(method: &mut MethodNode, ranges: Vec<InlineLocalRange>) -> bool {
     let mut changed = false;
     for scope in ranges {
         let positions = Positions::new(method);

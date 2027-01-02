@@ -307,6 +307,7 @@ impl ClassWriter {
         }
         if same_code {
             builder.restore_unnamed_labels(&mut node)?;
+            builder.restore_inline_local_ranges(&mut node)?;
         }
         Some(node)
     }
