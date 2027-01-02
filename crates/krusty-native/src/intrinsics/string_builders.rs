@@ -10,6 +10,31 @@ pub(super) fn is_char_sequence(param: Ty) -> bool {
         if super::classifier_matches(owner, "kotlin/CharSequence"))
 }
 
+/// The runtime function realizing `append` or, with `newline`, `appendLine` of one operand.
+pub(super) fn append_symbol(newline: bool, param: Ty) -> Option<&'static str> {
+    if is_char_sequence(param) {
+        Some(if newline {
+            "kt_string_builder_append_line_sequence"
+        } else {
+            "kt_string_builder_append_sequence"
+        })
+    } else if param == Ty::array(Ty::Char) {
+        Some(if newline {
+            "kt_string_builder_append_line_chars"
+        } else {
+            "kt_string_builder_append_chars"
+        })
+    } else if param.is_array() {
+        None
+    } else {
+        Some(if newline {
+            "kt_string_builder_append_line"
+        } else {
+            "kt_string_builder_append"
+        })
+    }
+}
+
 pub(super) fn scalar_member(
     owner: DeclarationOwner,
     name: &str,
@@ -55,5 +80,45 @@ pub(super) fn scalar_member(
             reference,
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        runtime_implementation, scalar_member, DeclarationOwner, FunctionSignature,
+    };
+    use krusty::types::{type_name, wk, Ty};
+
+    #[test]
+    fn builder_realizes_sub_sequence_directly_and_through_char_sequence() {
+        let builder = type_name("kotlin/text/StringBuilder");
+        let char_sequence_ty = Ty::obj_name(wk::char_sequence());
+        let reference = Ty::nullable(Ty::obj_name(wk::any()));
+        let expected = Some((
+            "kt_string_substring",
+            vec![reference, Ty::Int, Ty::Int],
+            char_sequence_ty,
+        ));
+        assert_eq!(
+            scalar_member(
+                DeclarationOwner::classifier(builder),
+                "subSequence",
+                &[Ty::Int, Ty::Int],
+            ),
+            expected
+        );
+        assert_eq!(
+            runtime_implementation(
+                builder,
+                FunctionSignature::new(
+                    DeclarationOwner::classifier(wk::char_sequence()),
+                    "subSequence",
+                    &[Ty::Int, Ty::Int],
+                    char_sequence_ty,
+                ),
+            ),
+            expected
+        );
     }
 }

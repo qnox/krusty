@@ -22,6 +22,8 @@ pub enum EnclosingDeclaration {
     /// A property initializer or `init` block of the enclosing class's instance. kotlinc's IR runs
     /// it in the constructor, but a backend may place a classifier declared there in the class.
     MemberInitializer,
+    /// The body of a secondary constructor, which is a declaration of its own.
+    SecondaryConstructor,
     /// Static initialization: of the file's top-level properties, of an object, or of an enum's
     /// entries.
     StaticInitializer,

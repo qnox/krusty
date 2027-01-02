@@ -34,6 +34,7 @@ mod file_local_members;
 mod inheritance;
 mod js_external_members;
 mod local_class_inventory;
+mod local_class_lookup;
 mod signature_conversion;
 mod signature_links;
 mod stable_property_getter;
@@ -41,7 +42,7 @@ mod stock_only;
 
 pub(crate) use file_local_members::{FileLocalFunctionKind, KlibCalleeOrigin};
 pub(crate) use inheritance::member_signature;
-use signature_conversion::declaration_signature;
+pub(super) use signature_conversion::declaration_signature;
 use signature_conversion::ir_signature;
 pub use signature_links::KlibSignatureLink;
 pub(super) use stock_only::parse as parse_stock_only;
@@ -830,22 +831,6 @@ impl KlibDeclarationBodies {
         reachable
     }
 
-    /// The exact callable references of the tree that declares `identity`: every call,
-    /// construction and callable reference of the function and of what is nested in it. No
-    /// inherited alias enters the declaration index or the narrower intrinsic-support call graph.
-    pub(crate) fn tree_references(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Vec<KlibDeclarationSignature> {
-        let Some((arena, _)) = self.function(identity) else {
-            return Vec::new();
-        };
-        arena
-            .callable_symbols_of_every_function()
-            .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .collect()
-    }
-
     /// Every exact callable reference these bodies serialize, by the module serializing them,
     /// decoding every tree.
     #[cfg(test)]
@@ -1077,31 +1062,6 @@ impl KlibDeclarationBodies {
         let trees = &self.libraries[self.owner(&identity.module, &signature)?];
         let (arena, function) = trees.function(&signature)?;
         Some((trees, arena, function))
-    }
-
-    /// The file-local class `module` itself serializes under `signature`.
-    ///
-    /// A file-local identity is meaningful only in the library that wrote it. Producer
-    /// dependencies are not searched: the same file and slot in another library are a different
-    /// declaration.
-    pub(crate) fn module_local_class<'a>(
-        &'a self,
-        module: &str,
-        signature: &KlibIrSignature,
-    ) -> Option<(&'a KlibIrArena, &'a KlibIrClass)> {
-        let library = *self.modules.get(module)?;
-        self.libraries[library].local_class(signature)
-    }
-
-    /// The file-local declaration owner of a type named in `module`'s bodies whose serialized
-    /// signature `wanted` accepts.
-    pub(crate) fn module_local_class_where(
-        &self,
-        module: &str,
-        wanted: impl Fn(&KlibIrSignature) -> bool,
-    ) -> Option<(&KlibIrArena, &KlibIrClass)> {
-        let library = *self.modules.get(module)?;
-        self.libraries[library].local_class_where(wanted)
     }
 
     /// The top-level class private to its file that `module` itself serializes under the
@@ -2520,11 +2480,11 @@ fn read_local_object<'a>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod direct_member_slots;
     mod inherited_implementations;
     mod metadata_class_inheritance;
-    mod parameter_default_errors;
+    pub(crate) mod parameter_default_errors;
     mod stable_property_getter;
 
     use super::*;

@@ -43,6 +43,23 @@ impl Body<'_> {
         Ok(())
     }
 
+    /// Read the `ty` value out of the reference on the stack after asking its box: a reference
+    /// of another class is a `ClassCastException`, as kotlinc-wasm throws for an erased result a
+    /// call site reads as a primitive, never the payload of the wrong object.
+    pub(super) fn unbox_tested(&mut self, ty: Ty) -> Result<(), Unsupported> {
+        let form = self
+            .boxed_form(ty)?
+            .ok_or_else(|| format!("a reference read as a `{}` value", describe(ty)))?;
+        let value = self.local(REFERENCE);
+        self.code
+            .local_tee(value)
+            .ref_test(false, HeapType::Concrete(form.structure));
+        self.throw_class_cast_unless()?;
+        self.code.local_get(value);
+        form.emit_unbox(&mut self.code);
+        Ok(())
+    }
+
     /// Check the box before reading a primitive. A wrong box throws a class cast exception.
     /// A non-null primitive target also rejects null according to the checked cast's profile.
     /// Nullable targets keep the checked reference instead of unboxing it.

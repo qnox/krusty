@@ -13,16 +13,17 @@ use crate::fir_lower::{
     PluginBinaryRequest,
 };
 use crate::fx_hash::HashMap;
-use crate::ir::{ExprId, IrBinOp, IrCheckedArgument, IrExpr, SameModuleInlining};
+use crate::ir::{
+    ExprId, IrBinOp, IrCheckedArgument, IrCheckedOperation, IrExpr, SameModuleInlining,
+};
 use crate::libraries::builtin_declaration::BuiltinMemberDeclaration;
 use crate::libraries::builtin_member_realization::{
     is_boolean_not, is_numeric_conversion, is_primitive_compare, is_string_plus_member_declaration,
     primitive_binary_signature, primitive_compare_operand, primitive_unary_call,
 };
 use crate::libraries::{classifier_bindings, ExternalCallableRealization, SemanticPlatform};
-use crate::plugin_ir::{
-    classifier_type_name, external_callable_identity, package_type_name, ty_from_identity, Layout,
-};
+use crate::plugin_ir::{external_callable_identity, Layout};
+use crate::plugin_types::{classifier_type_name, package_type_name, ty_from_identity};
 use crate::resolve::{record_builtin_default_provider, record_builtin_member};
 use crate::symbol_resolver::members_in_hierarchy;
 use crate::symbol_source::{CompositeSource, SymbolNamespace};
@@ -38,6 +39,9 @@ impl BodyDecoder<'_, '_> {
         identity: &CallableIdentity,
         call_start: i32,
     ) -> Result<(ExprId, Ty), String> {
+        if identity.kind == CallableKind::Constructor {
+            return self.external_construction(call, call_ty, identity);
+        }
         if identity.package == "kotlin.internal.ir" && identity.classes.is_empty() {
             return self.internal_ir_call(call, call_ty, identity);
         }
@@ -281,6 +285,39 @@ impl BodyDecoder<'_, '_> {
             &format!("typed call to `{}`", realization.callable.name),
         )?;
 
+        // A range class the compiler builds itself has no callable `rangeTo`: the declaration
+        // says which construction its call is, as in source lowering.
+        if let Some(operation) = realization.callable.member_realization.range_construction() {
+            let (Some((start, start_type)), [Some((end, end_type))]) =
+                (receiver, value_operands.as_slice())
+            else {
+                return Err(format!(
+                    "plugin IR passed unexpected arguments to `{}`",
+                    realization.callable.name
+                ));
+            };
+            // The construction names that declaration, so the target needs its facts.
+            let declaration = realization.callable.external_identity;
+            if let Some(declaration) = declaration {
+                self.freeze_external_callable(declaration)?;
+            }
+            let construction = self.ir.add_expr(IrExpr::Checked(Box::new(
+                IrCheckedOperation::RangeConstruction {
+                    operation,
+                    start,
+                    start_type,
+                    end: *end,
+                    end_type: *end_type,
+                    result: substituted_ret,
+                    declaration,
+                },
+            )));
+            if realization.callable.inline.can_inline() {
+                self.ir.external_inline_expansions.insert(construction);
+            }
+            return Ok((construction, substituted_ret));
+        }
+
         let is_string_plus = match realization
             .declaration_owner
             .or(realization.callable.declaration_owner)
@@ -495,10 +532,7 @@ impl BodyDecoder<'_, '_> {
             return Ok((expr, substituted_ret));
         }
 
-        self.callables
-            .freeze_plugin_external_callable(ext_id, self.platform)
-            .map_err(|error| format!("cannot freeze external callable {ext_id:?}: {error:?}"))?;
-        self.record_external_builtin_member(ext_id)?;
+        self.freeze_external_callable(ext_id)?;
         if let Some(default_provider) = realization.callable.external_default_provider {
             self.callables
                 .freeze_plugin_external_callable(default_provider, self.platform)
@@ -659,6 +693,119 @@ impl BodyDecoder<'_, '_> {
         Ok((expr, substituted_ret))
     }
 
+    /// A call of a dependency class's constructor, which is one of the class's own declarations.
+    fn external_construction(
+        &mut self,
+        call: &CallIr,
+        call_ty: Ty,
+        identity: &CallableIdentity,
+    ) -> Result<(ExprId, Ty), String> {
+        let class = classifier_type_name(&ClassName {
+            package: identity.package.clone(),
+            classes: identity.classes.clone(),
+        })?;
+        let named = || format!("{}.{}", identity.package, identity.classes.join("."));
+        let Some(classifier) = self.platform.classifier(class) else {
+            return Err(format!(
+                "plugin IR named unknown dependency class `{}`",
+                named()
+            ));
+        };
+        let mut matched = classifier.constructors.iter().filter_map(|constructor| {
+            let id = constructor.external_identity?;
+            let realization = self.platform.external_callable(id)?;
+            let (candidate, _) =
+                external_callable_identity(self.platform, &realization, None).ok()?;
+            (&candidate == identity).then_some((id, realization))
+        });
+        let Some((id, realization)) = matched.next() else {
+            return Err(format!(
+                "plugin IR called an unknown constructor of `{}`",
+                named()
+            ));
+        };
+        if matched.next().is_some() {
+            return Err(format!(
+                "plugin IR's call of a constructor of `{}` matched several",
+                named()
+            ));
+        }
+        if realization.callable.vararg_index.is_some() {
+            return Err(format!(
+                "plugin IR called a vararg constructor of `{}`",
+                named()
+            ));
+        }
+        let parameters = realization
+            .callable
+            .declared_params
+            .clone()
+            .ok_or_else(|| format!("`{}` has no declared parameters", named()))?
+            .into_vec();
+        if !call.type_arguments.is_empty() || call.arguments.len() != parameters.len() {
+            return Err(format!(
+                "plugin IR passed unexpected arguments to the constructor of `{}`",
+                named()
+            ));
+        }
+        let mut args = Vec::with_capacity(parameters.len());
+        let mut defaults = Vec::new();
+        for (ordinal, (argument, parameter)) in call.arguments.iter().zip(&parameters).enumerate() {
+            let Some(argument) = argument else {
+                if !supports_default_at(&realization, ordinal) {
+                    return Err(format!(
+                        "plugin IR omitted required argument {ordinal} on the constructor of `{}`",
+                        named()
+                    ));
+                }
+                defaults.push(ordinal as u32);
+                continue;
+            };
+            let (value, ty) = self.expression(argument)?;
+            self.require_assignable(
+                ty,
+                *parameter,
+                &format!(
+                    "passed argument {ordinal} to the constructor of `{}`",
+                    named()
+                ),
+            )?;
+            args.push(value);
+        }
+        let constructed = Ty::obj_name(class);
+        self.require_assignable(
+            constructed,
+            call_ty,
+            &format!("typed construction of `{}`", named()),
+        )?;
+        self.callables
+            .freeze_plugin_external_callable(id, self.platform)
+            .map_err(|error| format!("cannot freeze external constructor {id:?}: {error:?}"))?;
+        self.record_external_builtin_member(id)?;
+        if let Some(default_provider) = realization.callable.external_default_provider {
+            self.callables
+                .freeze_plugin_external_callable(default_provider, self.platform)
+                .map_err(|error| {
+                    format!(
+                        "cannot freeze external default provider {default_provider:?}: {error:?}"
+                    )
+                })?;
+            self.record_external_default_provider(default_provider);
+        }
+        let construction = self.ir.add_expr(IrExpr::New {
+            internal: class,
+            args,
+            ctor_params: Some(parameters.clone()),
+            declared_params: Some(parameters.into_boxed_slice()),
+            ctor_desc: None,
+            external_target: Some(id),
+            defaults: defaults.into_boxed_slice(),
+            default_prefix_count: 0,
+        });
+        self.ir.set_logical_type(construction, constructed);
+        Ok((construction, constructed))
+    }
+
     fn internal_ir_call(
         &mut self,
         call: &CallIr,
@@ -748,6 +895,14 @@ impl BodyDecoder<'_, '_> {
             })
     }
 
+    /// Publishes the facts of the selected dependency callable `identity` to the file's IR.
+    fn freeze_external_callable(&mut self, identity: ExternalCallableId) -> Result<(), String> {
+        self.callables
+            .freeze_plugin_external_callable(identity, self.platform)
+            .map_err(|error| format!("cannot freeze external callable {identity:?}: {error:?}"))?;
+        self.record_external_builtin_member(identity)
+    }
+
     fn record_external_builtin_member(
         &mut self,
         identity: ExternalCallableId,
@@ -755,7 +910,7 @@ impl BodyDecoder<'_, '_> {
         let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
         let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
         record_builtin_member(
-            &mut self.ir.external_builtin_implementations,
+            &mut self.ir.external_member_facts.builtin_implementations,
             &composite,
             identity,
         )
@@ -766,7 +921,7 @@ impl BodyDecoder<'_, '_> {
         let module_symbols = StreamedModuleSymbols::for_file(self.index, self.file_idx as u32);
         let composite = CompositeSource::new(vec![&module_symbols, self.platform]);
         record_builtin_default_provider(
-            &mut self.ir.external_builtin_implementations,
+            &mut self.ir.external_member_facts.builtin_implementations,
             &composite,
             identity,
         );

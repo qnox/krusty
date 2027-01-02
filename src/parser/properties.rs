@@ -71,7 +71,7 @@ impl Parser<'_> {
         let ty = if self.eat(TokenKind::Colon) {
             // `… (':' NL* type)?` — the type may start on the next line, which is where a formatter
             // puts a long generic one. An explicit `;` still ends the declaration.
-            Some(self.parse_type())
+            Some(self.parse_declared_type())
         } else {
             None
         };
@@ -110,6 +110,8 @@ impl Parser<'_> {
         let mut getter_span: Option<Span> = None;
         let mut getter_declaration_start = 0;
         let mut getter_inline = false;
+        let mut getter_visibility = None;
+        let mut getter_visibility_span = None;
         let mut getter_ty: Option<TypeRef> = None;
         let mut getter_annotations = Vec::new();
         let mut setter: Option<PropAccessor> = None;
@@ -122,8 +124,8 @@ impl Parser<'_> {
             let mut visibility = None;
             let mut visibility_span = None;
             let mut is_inline = false;
-            let mut inline_span = None;
             let mut is_external = false;
+            let mut written: Vec<(crate::ast::ModifierKeyword, Span)> = Vec::new();
             loop {
                 self.skip_semicolons();
                 if self.at(TokenKind::At) {
@@ -134,16 +136,12 @@ impl Parser<'_> {
                     self.i = end;
                     continue;
                 }
-                if self.at(TokenKind::Ident)
-                    && self.keyword_text_any(&[
-                        "private",
-                        "protected",
-                        "internal",
-                        "public",
-                        "inline",
-                        "external",
-                    ])
-                {
+                // kotlinc parses any modifier list before `get`/`set`; which of them an accessor
+                // may carry is the modifier-target check's concern, not the grammar's.
+                if self.at_modifier() {
+                    if let Some(modifier) = crate::ast::ModifierKeyword::from_keyword(self.text()) {
+                        written.push((modifier, self.tok().span));
+                    }
                     for (keyword, declared) in [
                         ("private", Visibility::Private),
                         ("protected", Visibility::Protected),
@@ -157,7 +155,6 @@ impl Parser<'_> {
                     }
                     if self.keyword_text("inline") {
                         is_inline = true;
-                        inline_span = Some(self.tok().span);
                     }
                     is_external |= self.keyword_text("external");
                     self.bump();
@@ -175,9 +172,16 @@ impl Parser<'_> {
                     .get(self.i + 1)
                     .is_some_and(|t| matches!(t.kind, TokenKind::Colon | TokenKind::Eq))
             {
+                let field_keyword = self.tok().span;
+                self.record_written_modifiers(
+                    &written,
+                    visibility,
+                    field_keyword,
+                    accessor_declaration_start,
+                );
                 self.bump();
                 let field_ty = if self.eat(TokenKind::Colon) {
-                    Some(self.parse_type())
+                    Some(self.parse_declared_type())
                 } else {
                     None
                 };
@@ -201,7 +205,10 @@ impl Parser<'_> {
                     }
                     init = Some(field_init);
                 }
-                explicit_backing_field = Some(ExplicitBackingField { ty: field_ty });
+                explicit_backing_field = Some(ExplicitBackingField {
+                    keyword: field_keyword,
+                    ty: field_ty,
+                });
                 continue;
             }
             if !self.at(TokenKind::Ident) || !self.keyword_text_any(&["get", "set"]) {
@@ -216,23 +223,12 @@ impl Parser<'_> {
             let is_get = self.keyword_text("get");
             let accessor_keyword = self.tok().span;
             self.bump(); // 'get' / 'set'
-            if let Some(span) = inline_span {
-                let mut modifiers = crate::ast::WrittenModifiers::default();
-                modifiers.insert(crate::ast::ModifierKeyword::Inline);
-                self.file.declaration_prefixes.record(
-                    &[accessor_keyword.lo],
-                    crate::ast::DeclarationPrefix {
-                        start: span,
-                        keyword: accessor_keyword,
-                        visibility,
-                        declaration_start: accessor_declaration_start,
-                        classifier_keyword: None,
-                        modifiers,
-                        keywords: (0, 0),
-                    },
-                    &[(crate::ast::ModifierKeyword::Inline, span)],
-                );
-            }
+            self.record_written_modifiers(
+                &written,
+                visibility,
+                accessor_keyword,
+                accessor_declaration_start,
+            );
             accessor_external |= is_external;
             if is_get {
                 getter_declared = true;
@@ -250,7 +246,9 @@ impl Parser<'_> {
                     accessor_keyword.lo,
                     self.t[self.i.saturating_sub(1)].span.hi,
                 ));
-                getter_ty = self.eat(TokenKind::Colon).then(|| self.parse_type());
+                getter_ty = self
+                    .eat(TokenKind::Colon)
+                    .then(|| self.parse_declared_type());
                 if self.at(TokenKind::Eq) || self.at(TokenKind::LBrace) {
                     getter = Some(self.parse_accessor_body());
                 } else if had_parens {
@@ -261,7 +259,8 @@ impl Parser<'_> {
                         "expected '=' or '{' for a property getter".to_string(),
                     );
                 }
-                let _ = visibility; // getter visibility not modeled (rare); ignored
+                getter_visibility = visibility;
+                getter_visibility_span = visibility_span;
             } else {
                 // setter: optional `(param)` then optional body; `private set` has neither.
                 let (param, param_annotations) = self.parse_setter_param();
@@ -340,6 +339,8 @@ impl Parser<'_> {
             getter_declared,
             getter_span,
             getter_declaration_start,
+            getter_visibility,
+            getter_visibility_span,
             getter_inline,
             getter_ty,
             getter_annotations,
@@ -395,5 +396,38 @@ impl Parser<'_> {
                 setter.is_inline = true;
             }
         }
+    }
+}
+
+impl Parser<'_> {
+    /// Record the modifiers written before an accessor's or an explicit backing field's keyword,
+    /// keyed by that keyword, for the modifier-target check.
+    fn record_written_modifiers(
+        &mut self,
+        written: &[(crate::ast::ModifierKeyword, Span)],
+        visibility: Option<Visibility>,
+        keyword: Span,
+        declaration_start: u32,
+    ) {
+        let Some(&(_, first)) = written.first() else {
+            return;
+        };
+        let mut modifiers = crate::ast::WrittenModifiers::default();
+        for &(modifier, _) in written {
+            modifiers.insert(modifier);
+        }
+        self.file.declaration_prefixes.record(
+            &[keyword.lo],
+            crate::ast::DeclarationPrefix {
+                start: first,
+                keyword,
+                visibility,
+                declaration_start,
+                classifier_keyword: None,
+                modifiers,
+                keywords: (0, 0),
+            },
+            written,
+        );
     }
 }
