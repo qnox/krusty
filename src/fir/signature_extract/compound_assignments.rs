@@ -25,6 +25,33 @@ impl SignatureConstraintExtractor {
         scope: SignatureScopeId,
         origin: &mut impl FnMut(crate::diag::Span) -> OriginId,
     ) -> Result<SigExprId, ExpressionForm> {
+        // `this` is a value rather than a variable, so `this op= x` can only be `this.opAssign(x)`,
+        // whose selected receiver is evidence for a builder's type argument.
+        if name == "this" && !file.value_operator_spans.contains_key(&value.0) {
+            if let Expr::Binary { op, lhs, rhs, .. } = file.expr(value) {
+                let spelling = match op {
+                    BinOp::Add => Some("plusAssign"),
+                    BinOp::Sub => Some("minusAssign"),
+                    BinOp::Mul => Some("timesAssign"),
+                    BinOp::Div => Some("divAssign"),
+                    BinOp::Rem => Some("remAssign"),
+                    _ => None,
+                };
+                if let Some(spelling) = spelling {
+                    let (lhs, rhs, value) = (*lhs, *rhs, value);
+                    let receiver = self.expression(file, lhs, scope, origin)?;
+                    let argument = self.expression(file, rhs, scope, origin)?;
+                    let call_origin = origin(file.expr_spans[value.0 as usize]);
+                    return Ok(self.member_call(
+                        receiver,
+                        spelling,
+                        [argument],
+                        scope,
+                        call_origin,
+                    ));
+                }
+            }
+        }
         let effect = self.expression(file, value, scope, origin)?;
         let is_compound = !file.value_operator_spans.contains_key(&value.0)
             && matches!(
