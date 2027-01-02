@@ -39,7 +39,7 @@ mod generic_inference;
 pub(crate) use generic_inference::{reified_runtime_type, ReifiedDeclarations};
 mod builtin_overrides;
 pub(crate) use builtin_overrides::{
-    builtin_implementation_facts, represented_implementation_facts,
+    builtin_implementation_facts, class_member_overrides, represented_implementation_facts,
 };
 pub(crate) mod hierarchy_projection;
 mod indexed_convention_selection;
@@ -90,14 +90,14 @@ use argument_compatibility::arg_fits;
 use argument_compatibility::{arg_fits_platform, arg_fits_source, untyped_lambda_pertinent};
 pub(crate) use argument_compatibility::{
     function_input_types, lambda_input_types, resolution_subtype, sam_arg_matches,
-    sam_parameters_admit, sam_result_is_discarded, sam_return_matches,
+    sam_parameters_admit_where_open, sam_result_is_discarded, sam_return_matches,
 };
 pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, reached_through_bounds, CallArgKind, ProvisionalResult,
 };
 pub(crate) use callable_shapes::{
-    classifier_callable_signature, classifier_callable_signatures, declared_function_type,
-    value_callable_signatures,
+    classifier_callable_signature, classifier_callable_signatures, classifier_callable_view,
+    declared_function_type, value_callable_signatures,
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
@@ -163,7 +163,7 @@ use overload_selection::{
     SelectionMode,
 };
 use property_candidates::source_property_visible;
-pub(crate) use receiver_mro::{function_shape_matches, ReceiverMro};
+pub(crate) use receiver_mro::{bind_receiver_type_variables, function_shape_matches, ReceiverMro};
 pub(crate) use resolved_symbol::ErrorReceiverSelection;
 pub use resolved_symbol::{
     AmbiguousExtensionProperty, EqualCandidates, MemberFacets, ResolvedPropertySetter, SymRecv,
@@ -506,11 +506,11 @@ fn ranked_extension_candidates<'a>(
         })
         .collect();
     // `@kotlin.internal.HidesMembers` sits above the whole callable tower. Ordinary extensions are
-    // ordered by lexical/import scope rung first and receiver distance only within that rung. This
+    // ordered by lexical/import scope rung only; receiver distance does not rank them. This
     // matters to consumers that walk the list to shape postponed lambdas: a same-file `Any.map`
     // must shape its lambda before the more receiver-specific imported `Result<T>.map`, exactly as
     // final overload selection evaluates applicability one scope-tower rung at a time.
-    out.sort_by_key(|(rank, _, o)| extension_tower_rank(*rank, o));
+    out.sort_by_key(|(_, _, o)| extension_tower_rank(o));
     out
 }
 
@@ -2253,6 +2253,8 @@ pub(crate) fn select_constructor_call_from_type(
     )))
 }
 
+pub(crate) use selected_constructor::select_constructor_declaration_from_type_with_type_arguments;
+
 /// Select the source constructor declaration. This operation knows nothing about marker constructors,
 /// `constructor-impl`, or any other platform realization; it is the same overload-selection step used
 /// before a selected declaration is coupled to an emit target.
@@ -2263,41 +2265,6 @@ pub(crate) fn select_constructor_declaration_from_type(
     args: &[CallArgKind],
 ) -> Option<LibraryMember> {
     select_constructor_declaration_from_type_with_type_arguments(lib, src, classifier, args, &[])
-}
-
-pub(crate) fn select_constructor_declaration_from_type_with_type_arguments(
-    lib: &dyn SemanticPlatform,
-    src: &dyn SymbolSource,
-    classifier: &crate::libraries::LibraryType,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> Option<LibraryMember> {
-    let classifier_bindings = classifier
-        .type_parameters
-        .type_params
-        .iter()
-        .map(TyParamName::from)
-        .zip(type_args.iter().copied())
-        .collect::<GSigBinds>();
-    let candidates = classifier
-        .constructors
-        .iter()
-        .map(|constructor| {
-            let mut declaration = constructor.clone();
-            declaration.params =
-                specialized_constructor_params(src, constructor, classifier, args, type_args);
-            if !classifier_bindings.is_empty() {
-                declaration.params = declaration
-                    .params
-                    .iter()
-                    .map(|parameter| ty_subst_keep_unbound(*parameter, &classifier_bindings))
-                    .collect();
-            }
-            declaration
-        })
-        .collect::<Vec<_>>();
-    let selected = best_callable_member_overload(lib, src, candidates.iter(), "<init>", args, &[])?;
-    Some(selected.clone())
 }
 
 /// Resolve a companion member `Type.name(args)` (the receiver type must be public).
@@ -3350,7 +3317,7 @@ mod tests {
             explicit_type_argument_count,
             &GSigBinds::default(),
             &mut bindings,
-            ExpectedResult::new(&expected_bindings, expected),
+            ExpectedResult::new(&expected_bindings, expected, &Default::default()),
             |actual, bound| bound == Ty::obj("kotlin/Any") || actual == bound,
         );
         bindings.get("T").copied()

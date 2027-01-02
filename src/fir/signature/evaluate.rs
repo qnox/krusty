@@ -253,10 +253,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 integer_literal: evaluated_integer_literal(semantics, argument.value, graph, memo),
                 lambda: argument.lambda,
                 trailing_lambda: argument.trailing_lambda,
-                contextual_call: matches!(
-                    graph.expr(argument.value),
-                    Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
-                ),
+                contextual_call: call_result(argument.value, graph),
                 wrapped_contextual_call: false,
             }))
         }
@@ -1103,6 +1100,19 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             }
         }
 
+        /// Whether an argument's type is the result of a call, directly or through the branches of
+        /// a conditional, so that the enclosing parameter may still fix the variables it leaves open.
+        fn call_result(expression: SigExprId, graph: &SignatureGraph) -> bool {
+            match graph.expr(expression) {
+                Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. }) => true,
+                Some(SigExpr::Join { operands, .. }) => graph
+                    .operands(operands)
+                    .iter()
+                    .any(|&operand| call_result(operand, graph)),
+                _ => false,
+            }
+        }
+
         fn evaluate_call<S: SignatureSemantics>(
             semantics: &S,
             target: DeferredCallableSelectionId,
@@ -1272,10 +1282,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         with_nested_result_variables(
                             semantics,
                             scope,
-                            matches!(
-                                graph.expr(argument.value),
-                                Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
-                            ),
+                            call_result(argument.value, graph),
                             materialize_argument(
                                 semantics,
                                 argument,
@@ -1689,10 +1696,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         with_nested_result_variables(
                             semantics,
                             scope,
-                            matches!(
-                                graph.expr(argument.value),
-                                Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
-                            ),
+                            call_result(argument.value, graph),
                             materialize_argument(
                                 semantics,
                                 argument,
