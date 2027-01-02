@@ -35,6 +35,7 @@ fn constant(name: &str, ty: &str, value: LibConst) -> KotlinProperty {
         constant: Some(value),
         annotations: Vec::new(),
         since_kotlin: None,
+        deprecated_hidden: false,
         hidden_since: None,
         return_value_status: Default::default(),
         read_stability: Default::default(),
