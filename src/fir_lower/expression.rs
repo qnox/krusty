@@ -394,42 +394,8 @@ impl BodyLowering<'_> {
                         .delegated_function(forwarder_id)
                         .map(|function| function.call.result.get())
                 } else {
-                    match call.target {
-                        crate::fir::FirCallTarget::Module(target) => self
-                            .index
-                            .callable(super::expect_realization::realized_callable(
-                                self.index, target,
-                            ))
-                            .and_then(|callable| self.index.signature(callable.declaration))
-                            .map(|signature| signature.result.get()),
-                        // Only a declaration that returns a bare type parameter hands the call an
-                        // erased reference to read at the substituted type. An expanded inline body
-                        // leaves its result at the call-site type: no erased slot remains.
-                        crate::fir::FirCallTarget::External {
-                            result,
-                            declared_result,
-                            inline,
-                            ..
-                        } => Some(
-                            declared_result
-                                .filter(|declared| {
-                                    !inline.can_inline() && declared.get().non_null().is_ty_param()
-                                })
-                                .unwrap_or(result)
-                                .get(),
-                        ),
-                        crate::fir::FirCallTarget::Intrinsic { result, .. }
-                        | crate::fir::FirCallTarget::Classifier { result, .. } => {
-                            Some(result.get())
-                        }
-                        // The PHYSICAL result is what the emitted call leaves on the stack; a generic
-                        // supertype declaration returns its erasure, so the coercion to the logical
-                        // result has to be an explicit IR node.
-                        crate::fir::FirCallTarget::Super {
-                            ref physical_result,
-                            ..
-                        } => Some(physical_result.get()),
-                    }
+                    self.declared_call_result(&call.target)
+                        .map(|declared| declared.get())
                 };
                 let result = self.declaration_result(
                     lowered,
