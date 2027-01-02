@@ -66,9 +66,96 @@ fn platform_library_arguments() -> Option<Vec<String>> {
     )
 }
 
+// PLATFORM-SPECIFIC: `Worker`, `pthread_create` and `iconv` exist only on Native. `iconv` is the
+// C library's, so the program is linked dynamically and the C library starts its threads and owns
+// their thread pointers. Workers and a thread the program starts itself run loops that leave the
+// lock, allocate and catch their own exceptions; each must get the answer it gets alone.
+const DYNAMIC_THREADS_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import kotlin.concurrent.AtomicLong
+import kotlin.native.concurrent.TransferMode
+import kotlin.native.concurrent.Worker
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.*
+
+fun cString(text: String): CPointer<ByteVar> {
+    val p = malloc((text.length + 1).toULong())!!.reinterpret<ByteVar>()
+    for (i in text.indices) p[i] = text[i].code.toByte()
+    p[text.length] = 0
+    return p
+}
+
+fun work(seed: Int): Long {
+    val values = LongArray(64) { (seed + it).toLong() }
+    var sum = 0L
+    for (round in 0 until 3_000) {
+        for (i in 0 until 2_000) sum = sum * 31 + values[i and 63]
+        try {
+            if (round % 3 == 0) throw IllegalStateException("${seed + round}")
+        } catch (e: IllegalStateException) {
+            sum += e.message!!.toInt()
+        }
+        values[round and 63] = "$sum".length.toLong()
+    }
+    return sum
+}
+
+val fromTheCLibrary = AtomicLong(0L)
+
+fun threadBody(argument: COpaquePointer?): COpaquePointer? {
+    fromTheCLibrary.value = work(20)
+    return null
+}
+
+fun main() {
+    iconv_close(iconv_open(cString("UTF-8"), cString("UTF-8")))
+    val workers = List(3) { Worker.start() }
+    val jobs = workers.mapIndexed { i, worker ->
+        worker.execute(TransferMode.SAFE, { i }) { work(it) }
+    }
+    val thread = nativeHeap.alloc<pthread_tVar>()
+    pthread_create(thread.ptr, null, staticCFunction(::threadBody), null)
+    val mine = work(10)
+    pthread_join(thread.value, null)
+    println(mine == work(10))
+    println(fromTheCLibrary.value == work(20))
+    for ((i, job) in jobs.withIndex()) println(job.result == work(i))
+    for (worker in workers) worker.requestTermination().result
+}
+"#;
+
+#[test]
+fn threads_of_a_dynamic_program_keep_their_own_state_under_the_parallel_switch() {
+    let libraries = platform_library_arguments().map(|mut arguments| {
+        let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE").expect("checked with the libraries");
+        let iconv = Path::new(&root)
+            .join("klib/platform/linux_x64/org.jetbrains.kotlin.native.platform.iconv");
+        arguments.extend(["-l".to_string(), iconv.to_string_lossy().into_owned()]);
+        arguments
+    });
+    expect_with_libraries(
+        libraries,
+        DYNAMIC_THREADS_PROGRAM,
+        &[&[], &["-Xnative-parallel"]],
+        "true\ntrue\ntrue\ntrue\ntrue\n",
+    );
+}
+
 /// `program` run by krusty with each of `switches` and by kotlinc-native: all must print `expected`.
 fn expect_the_same_as_kotlinc_native(program: &str, switches: &[&[&str]], expected: &str) {
-    let Some(libraries) = platform_library_arguments() else {
+    expect_with_libraries(platform_library_arguments(), program, switches, expected);
+}
+
+/// The same, with krusty given `libraries` as its `-l` arguments.
+fn expect_with_libraries(
+    libraries: Option<Vec<String>>,
+    program: &str,
+    switches: &[&[&str]],
+    expected: &str,
+) {
+    let Some(libraries) = libraries else {
         eprintln!("skipping: no Kotlin/Native distribution with platform libraries");
         return;
     };
@@ -705,4 +792,273 @@ fn a_failed_or_dropped_execute_job_is_recorded_in_its_future() {
         };
         assert_eq!(output, expected, "{arguments:?}");
     }
+}
+
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. Each worker runs a loop of scalar arithmetic,
+// which runs in an unlocked window under `-Xnative-parallel`, while the main thread allocates
+// until the collector has run many times; every result must still be what the loop computes alone.
+const WINDOW_LOOP_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.*
+
+fun spin(n: Int, seed: Long): Long {
+    var x = seed
+    for (i in 0 until n) {
+        x = x * 6364136223846793005L + 1442695040888963407L
+        if (x % 7L == 3L) x += i
+    }
+    return x
+}
+
+// Assigning a scalar to an `Any` variable boxes it, which allocates: this loop must keep the lock.
+fun boxedLoop(n: Int): Int {
+    var last: Any = 0
+    var i = 0
+    while (i < n) { last = i; i++ }
+    return last as Int
+}
+
+class Node(val value: Int, val next: Node?)
+
+fun main() {
+    val workers = Array(3) { Worker.start() }
+    val futures = Array(3) { i ->
+        workers[i].execute(TransferMode.SAFE, { i + 1 }) { seed -> spin(60_000_000, seed.toLong()) + boxedLoop(3_000_000) }
+    }
+    var kept: Node? = null
+    var total = 0L
+    for (round in 0 until 400) {
+        var list: Node? = null
+        for (i in 0 until 2_000) list = Node(i, list)
+        var sum = 0L
+        var node = list
+        while (node != null) { sum += node.value; node = node.next }
+        total += sum
+        if (round % 100 == 0) kept = list
+    }
+    println("alloc=$total kept=${kept != null}")
+    for (i in 0 until 3) println(futures[i].result == spin(60_000_000, (i + 1).toLong()) + boxedLoop(3_000_000))
+    workers.forEach { it.requestTermination().result }
+}
+"#;
+
+#[test]
+fn loops_of_scalar_arithmetic_run_in_windows_while_another_thread_allocates_and_collects() {
+    let Some(plain) = run(WINDOW_LOOP_PROGRAM, &["-target", "linux_x64"]) else {
+        eprintln!("skipping: no Kotlin/Native distribution or linkable linux_x64 host");
+        return;
+    };
+    let parallel = run(
+        WINDOW_LOOP_PROGRAM,
+        &["-target", "linux_x64", "-Xnative-parallel"],
+    )
+    .expect("the same host");
+    assert_eq!(parallel, plain);
+    assert_eq!(plain, "alloc=799600000 kept=true\ntrue\ntrue\ntrue\n");
+}
+
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. Each worker sums a primitive array in loops
+// that run in an unlocked window under `-Xnative-parallel` while the main thread allocates and
+// collects. One loop runs past the array's end: its exception must be raised with the lock held
+// again, caught in the worker, and the worker must go on allocating afterwards.
+const ARRAY_LOOP_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.*
+
+fun scan(a: IntArray, rounds: Int): Long {
+    var sum = 0L
+    var r = 0
+    while (r < rounds) {
+        var i = 0
+        while (i < a.size) { sum += a[i] * (r and 3); i++ }
+        r++
+    }
+    return sum
+}
+
+fun overrun(a: IntArray): Int {
+    var i = 0
+    var s = 0
+    while (i <= a.size) { s += a[i]; i++ }
+    return s
+}
+
+class Node(val value: Int, val next: Node?)
+
+fun work(base: Int): Long {
+    val a = IntArray(1000) { it }
+    val caught = try { overrun(a); 0L } catch (e: IndexOutOfBoundsException) { 1L }
+    var kept: Node? = null
+    for (i in 0 until 1000) kept = Node(i, kept)
+    return scan(a, 20_000) + caught + (if (kept != null) 0L else base.toLong())
+}
+
+fun main() {
+    val workers = Array(3) { Worker.start() }
+    val futures = Array(3) { i -> workers[i].execute(TransferMode.SAFE, { i }) { base -> work(base) } }
+    var total = 0L
+    for (round in 0 until 400) {
+        var list: Node? = null
+        for (i in 0 until 2_000) list = Node(i, list)
+        var node = list
+        while (node != null) { total += node.value; node = node.next }
+    }
+    println("alloc=$total")
+    for (i in 0 until 3) println(futures[i].result)
+    workers.forEach { it.requestTermination().result }
+}
+"#;
+
+#[test]
+fn loops_reading_primitive_arrays_run_in_windows_and_raise_their_exceptions_with_the_lock() {
+    let Some(plain) = run(ARRAY_LOOP_PROGRAM, &["-target", "linux_x64"]) else {
+        eprintln!("skipping: no Kotlin/Native distribution or linkable linux_x64 host");
+        return;
+    };
+    let parallel = run(
+        ARRAY_LOOP_PROGRAM,
+        &["-target", "linux_x64", "-Xnative-parallel"],
+    )
+    .expect("the same host");
+    assert_eq!(parallel, plain);
+    assert_eq!(
+        plain,
+        "alloc=799600000\n14985000001\n14985000001\n14985000001\n"
+    );
+}
+
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. N workers each run the same arithmetic loop:
+// without the switch they take N times as long as one; with it, on a host with the cores, they
+// take about as long as one.
+const SCALING_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.*
+
+fun spin(n: Int): Long {
+    var x = 1L
+    for (i in 0 until n) x = x * 6364136223846793005L + 1442695040888963407L
+    return x
+}
+
+fun main(args: Array<String>) {
+    val count = args[0].toInt()
+    val workers = Array(count) { Worker.start() }
+    val futures = workers.map { worker -> worker.execute(TransferMode.SAFE, { 300_000_000 }) { n -> spin(n) } }
+    var folded = 0L
+    for (future in futures) folded = folded xor future.result
+    println(folded)
+    workers.forEach { it.requestTermination().result }
+}
+"#;
+
+fn seconds_for(program: &Path, workers: usize) -> f64 {
+    let start = std::time::Instant::now();
+    let run = std::process::Command::new(program)
+        .arg(workers.to_string())
+        .output()
+        .expect("run the program");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    start.elapsed().as_secs_f64()
+}
+
+#[test]
+fn workers_running_arithmetic_loops_scale_with_cores_under_the_parallel_switch() {
+    assert_scales_with_cores(SCALING_PROGRAM);
+}
+
+// PLATFORM-SPECIFIC: `Worker` exists only on Native. The same, for loops that read a primitive
+// array.
+const ARRAY_SCALING_PROGRAM: &str = r#"
+@file:OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+
+import kotlin.native.concurrent.*
+
+fun scan(n: Int): Long {
+    val a = IntArray(1024) { it * 31 }
+    var sum = 0L
+    var r = 0
+    while (r < n) {
+        var i = 0
+        while (i < a.size) { sum += a[i] xor r; i++ }
+        r++
+    }
+    return sum
+}
+
+fun main(args: Array<String>) {
+    val count = args[0].toInt()
+    val workers = Array(count) { Worker.start() }
+    val futures = workers.map { worker -> worker.execute(TransferMode.SAFE, { 300_000 }) { n -> scan(n) } }
+    var folded = 0L
+    for (future in futures) folded = folded xor future.result
+    println(folded)
+    workers.forEach { it.requestTermination().result }
+}
+"#;
+
+#[test]
+fn workers_reading_arrays_in_loops_scale_with_cores_under_the_parallel_switch() {
+    assert_scales_with_cores(ARRAY_SCALING_PROGRAM);
+}
+
+/// Timing tests take turns: one running beside another measures the other's load.
+static TIMED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn assert_scales_with_cores(source: &str) {
+    let _turn = TIMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    if cores < 4 {
+        eprintln!("skipping: fewer than four cores");
+        return;
+    }
+    let Some(target) = krusty_native::NativeTarget::host() else {
+        return;
+    };
+    if !krusty_native::can_link(target) || target.konan_name() != Some("linux_x64") {
+        return;
+    }
+    if std::env::var_os("KRUSTY_KOTLIN_NATIVE").is_none_or(|root| root.is_empty()) {
+        return;
+    }
+    let work = common::scratch_dir().expect("allocate a scratch directory");
+    let path = work.join("Program.kt");
+    std::fs::write(&path, source).expect("write the program");
+    let compile = |name: &str, extra: &[&str]| {
+        let output = std::process::Command::new(common::krusty_binary())
+            .arg("kotlinc-native")
+            .args(["-target", "linux_x64"])
+            .args(extra)
+            .arg(&path)
+            .arg("-o")
+            .arg(work.join(name))
+            .output()
+            .expect("run krusty kotlinc-native");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        work.join(format!("{name}.kexe"))
+    };
+    let parallel = compile("parallel", &["-Xnative-parallel"]);
+    let one = seconds_for(&parallel, 1);
+    let four = seconds_for(&parallel, 4);
+    assert!(
+        four < one * 2.0,
+        "four workers took {four:.2}s, one took {one:.2}s: the loops did not run side by side"
+    );
+    let plain = compile("plain", &[]);
+    assert!(
+        seconds_for(&plain, 4) > four * 1.5,
+        "without the switch four workers must still take longer than with it"
+    );
 }
