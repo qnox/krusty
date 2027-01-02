@@ -89,7 +89,7 @@ fn identities_of_function(
         .collect();
     let receiver = usize::from(has_receiver_parameter);
     let physical = CallSig {
-        parameter_identities: arguments.clone(),
+        parameter_identities: arguments.clone().into(),
         ..CallSig::default()
     }
     .physical_parameter_identities(

@@ -8,56 +8,83 @@
 use super::*;
 use krusty::ir::IrShortCircuitKind;
 
-impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
-    /// End the current block by going to `taken` when `condition` holds and to `otherwise` when
+/// Which targets of `BodyLowering::branch_on` received an edge.
+#[derive(Clone, Copy)]
+pub(super) struct BranchReach {
+    pub(super) on_true: bool,
+    pub(super) on_false: bool,
+}
+
+impl BodyLowering<'_, '_, '_> {
+    /// End the current block by going to `on_true` when `condition` holds and to `on_false` when
     /// it does not.
     ///
-    /// Answers whether the condition reaches either block. One that always leaves, such as a
-    /// `return` in its place, branches to neither and leaves the position terminated. After
-    /// `true` the caller continues in one of the two blocks.
+    /// The answer says which targets got an edge: an operand that leaves (`a || return`) ends the
+    /// current block, yet the target an earlier operand already jumped to is still reached. A
+    /// condition that always leaves reaches neither and leaves the position terminated.
     pub(super) fn branch_on(
         &mut self,
         condition: u32,
-        taken: Block,
-        otherwise: Block,
-    ) -> Result<bool, Unsupported> {
-        if let Some((first, second, kind)) = self.short_circuit_operands(condition) {
-            let second_block = self.builder.create_block();
-            let reached = match kind {
-                IrShortCircuitKind::And => self.branch_on(first, second_block, otherwise)?,
-                IrShortCircuitKind::Or => self.branch_on(first, taken, second_block)?,
+        on_true: Block,
+        on_false: Block,
+    ) -> Result<BranchReach, Unsupported> {
+        if let Some((first, second, kind)) = self.file.ir.short_circuit_operands(condition) {
+            let second_operand = self.builder.create_block();
+            let first_reach = match kind {
+                IrShortCircuitKind::And => self.branch_on(first, second_operand, on_false)?,
+                IrShortCircuitKind::Or => self.branch_on(first, on_true, second_operand)?,
             };
-            if !reached {
-                return Ok(false);
+            let (reaches_second, first_target) = match kind {
+                IrShortCircuitKind::And => (first_reach.on_true, first_reach.on_false),
+                IrShortCircuitKind::Or => (first_reach.on_false, first_reach.on_true),
+            };
+            let mut reach = if reaches_second {
+                self.continue_in(second_operand);
+                self.branch_on(second, on_true, on_false)?
+            } else {
+                BranchReach {
+                    on_true: false,
+                    on_false: false,
+                }
+            };
+            match kind {
+                IrShortCircuitKind::And => reach.on_false |= first_target,
+                IrShortCircuitKind::Or => reach.on_true |= first_target,
             }
-            self.continue_in(second_block);
-            // The first operand reached a block whether or not the second one leaves.
-            self.branch_on(second, taken, otherwise)?;
-            return Ok(true);
+            return Ok(reach);
         }
         let value = self.coerce(condition, Ty::Boolean)?;
         if self.terminated {
-            return Ok(false);
+            return Ok(BranchReach {
+                on_true: false,
+                on_false: false,
+            });
         }
         let Some(value) = value else {
             return Err("a condition of no value".into());
         };
-        self.builder.ins().brif(value, taken, &[], otherwise, &[]);
-        Ok(true)
+        self.builder.ins().brif(value, on_true, &[], on_false, &[]);
+        Ok(BranchReach {
+            on_true: true,
+            on_false: true,
+        })
     }
 
-    /// The operands of a lowered `&&` or `||`, in evaluation order, and which of the two it is.
-    fn short_circuit_operands(&self, expression: u32) -> Option<(u32, u32, IrShortCircuitKind)> {
-        let kind = *self.file.ir.short_circuits.get(&expression)?;
-        let IrExpr::When { branches, .. } = self.file.ir.expr(expression) else {
-            return None;
-        };
-        let [(Some(first), first_result), (None, else_result)] = branches.as_slice() else {
-            return None;
-        };
-        Some(match kind {
-            IrShortCircuitKind::And => (*first, *first_result, kind),
-            IrShortCircuitKind::Or => (*first, *else_result, kind),
-        })
+    /// A loop's test, emitted into the block the current position is in: go round again or leave.
+    /// A condition that is never false takes no test at all, which is what keeps the exit of a
+    /// `while (true)` out of the graph.
+    pub(super) fn loop_test(
+        &mut self,
+        cond: u32,
+        always: bool,
+        body_block: Block,
+        exit: Block,
+    ) -> Result<(), Unsupported> {
+        if always {
+            self.builder.ins().jump(body_block, &[]);
+            return Ok(());
+        }
+        self.branch_on(cond, body_block, exit)?;
+        Ok(())
     }
 }

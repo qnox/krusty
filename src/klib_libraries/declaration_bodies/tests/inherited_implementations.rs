@@ -179,3 +179,5 @@ fn an_interface_default_that_overrides_another_declaration_also_implements_itsel
         "the default is reached through its own interface slot as well as the one it overrides"
     );
 }
+
+mod language_function_overrides;
