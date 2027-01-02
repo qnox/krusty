@@ -22149,34 +22149,13 @@ fn member_extension_function_with(
         candidates.push(member_extension_selection::candidate(&shape, instantiated));
     }
     member_extension_selection::retain_selected(&mut candidates, selection);
-    let maximal =
-        member_extension_selection::maximal_member_extensions(oracle, &candidates, |candidate| {
-            candidate.priority
-        });
-    if maximal.is_empty() {
-        return MemberExtensionFunctionSelection::None(Box::new(
-            member_extension_selection::MemberExtensionRejections {
-                convention_candidates,
-                call_candidates: member_extension_selection::finish_rejected_candidates(
-                    oracle,
-                    rejected_candidates,
-                ),
-            },
-        ));
-    }
-    let maximal =
-        member_extension_selection::retain_ranked(source, &candidates, maximal, |candidate| {
-            &candidate.ranked
-        });
-    match maximal.as_slice() {
-        [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
-        _ => MemberExtensionFunctionSelection::Ambiguous(
-            maximal
-                .into_iter()
-                .map(|index| candidates[index].clone())
-                .collect(),
-        ),
-    }
+    member_extension_selection::finish_member_extension_selection(
+        source,
+        oracle,
+        candidates,
+        convention_candidates,
+        rejected_candidates,
+    )
 }
 
 pub(crate) fn function_import_scope(
