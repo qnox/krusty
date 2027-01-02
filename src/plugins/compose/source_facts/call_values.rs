@@ -184,6 +184,8 @@ pub(super) fn argument_state(
         argument = arg;
     }
     match ir.exprs[argument as usize] {
+        // The array a call packs its trailing arguments into is a new value every time.
+        IrExpr::Vararg { .. } => Some(ArgumentState::Uncertain),
         IrExpr::GetValue(index) if index < values.count() => Some(
             values
                 .tracked(index)

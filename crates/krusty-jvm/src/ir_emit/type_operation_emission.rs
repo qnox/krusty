@@ -43,6 +43,7 @@ struct TypeOperation<'a> {
     type_operand: Ty,
     jvm_ty: Ty,
     internal: &'a str,
+    unbox_scalar: bool,
 }
 impl Emitter<'_> {
     /// The operand of a reified type operation and the marker a later expansion rewrites. The
@@ -128,6 +129,7 @@ impl Emitter<'_> {
                 type_operand,
                 jvm_ty,
                 internal: &internal,
+                unbox_scalar: true,
             },
             code,
         );
@@ -192,6 +194,7 @@ impl Emitter<'_> {
             type_operand,
             jvm_ty,
             internal,
+            unbox_scalar: _,
         } = operation;
         if op == IrTypeOp::ImplicitCoercion && self.erased_results.contains(&expression) {
             if matches!(
@@ -723,6 +726,47 @@ impl Emitter<'_> {
         self.is_compatible_reference_array_cast(semantic_arg, type_operand)
     }
 
+    /// Emit a non-null cast to a Kotlin primitive (`x as Long`) leaving its wrapper box on the
+    /// stack for a reference consumer (such as `StringConcatFactory`): the null check and
+    /// `checkcast` still run, and only the trailing unbox is omitted.
+    pub(super) fn emit_non_null_cast_box(
+        &mut self,
+        expression: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::CastNonNull,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(expression)
+        else {
+            return None;
+        };
+        let jvm_ty = ir_ty_to_jvm(&type_operand);
+        if !jvm_ty.is_jvm_scalar()
+            || self.is_carried_value(type_operand)
+            || self.value_ty(arg).is_jvm_scalar()
+        {
+            return None;
+        }
+        let boxed = semantic_scalar_adapter(type_operand.non_null(), jvm_ty).boxed_ref()?;
+        let internal = self.type_operation_class_name(expression, type_operand);
+        self.emit_type_operation_now(
+            TypeOperation {
+                expression,
+                op: IrTypeOp::CastNonNull,
+                arg,
+                type_operand,
+                jvm_ty,
+                internal: &internal,
+                unbox_scalar: false,
+            },
+            code,
+        );
+        Some(boxed)
+    }
+
     fn emit_non_null_cast(
         &mut self,
         operation: TypeOperation<'_>,
@@ -736,6 +780,7 @@ impl Emitter<'_> {
             type_operand,
             jvm_ty,
             internal,
+            unbox_scalar,
             ..
         } = operation;
         let target_semantic = type_operand.non_null();
@@ -854,8 +899,8 @@ impl Emitter<'_> {
             code.checkcast(class);
         }
         // A successful non-null cast to a Kotlin scalar produces its value representation, which
-        // a discarded cast has no consumer for.
-        if jvm_ty.is_jvm_scalar() && !self.erased_results.contains(&expression) {
+        // a discarded cast has no consumer for or a reference consumer keeps boxed.
+        if unbox_scalar && jvm_ty.is_jvm_scalar() && !self.erased_results.contains(&expression) {
             unbox_prim_from(
                 self.cw,
                 code,
@@ -1105,6 +1150,11 @@ impl Emitter<'_> {
         })
     }
 
+    pub(super) fn returns_erased_generic_unit(&self, call: ExprId) -> bool {
+        self.default_call_operands
+            .returns_erased_generic_unit(self.ir, call)
+    }
+
     /// Whether `expression` is a call's or property read's result: the call, or the coercion from
     /// the declared result of either to its use-site type.
     fn is_call_result(&self, expression: ExprId) -> bool {
@@ -1130,12 +1180,16 @@ impl Emitter<'_> {
             "value_classes",
             "coerce at={physical_arg:?} target={target:?} type_operand={type_operand:?}"
         );
-        if physical_arg == Ty::Unit && target.is_reference() {
+        if physical_arg == Ty::Unit
+            && target.is_reference()
+            && !self.returns_erased_generic_unit(arg)
+        {
             let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
             code.getstatic(unit, 1);
         } else if type_operand == Ty::Unit
             && physical_arg.is_reference()
             && self.is_call_result(arg)
+            && !self.returns_erased_generic_unit(arg)
         {
             // A `Unit` call's value is `V` to kotlinc whatever its callee returns: the erased
             // result is popped and `Unit.INSTANCE` read in its place (`StackValue.coerce` to
@@ -1490,7 +1544,7 @@ impl Emitter<'_> {
             if !primitive.is_jvm_scalar()
                 || ir_ty_to_jvm(&self.value_ty(current)) != primitive
                 || self.is_carried_value(type_operand)
-                || !self.plain_coercion(current)
+                || !self.smart_cast_coercion(current, arg)
             {
                 return None;
             }
@@ -1514,6 +1568,31 @@ impl Emitter<'_> {
     fn plain_coercion(&self, coercion: ExprId) -> bool {
         !self.ir.jvm_storage_coercions.contains(&coercion)
             && !self.ir.declaration_result_coercions.contains(&coercion)
+    }
+
+    /// Whether `coercion` is a smart cast rather than a storage-slot or generic-result boundary:
+    /// either a plain coercion or a non-generic declaration result (such as a smart-cast property
+    /// read `val n: Int?` narrowed to `Int`) whose operand has not been transformed by suspension.
+    fn smart_cast_coercion(&self, coercion: ExprId, arg: ExprId) -> bool {
+        if self.plain_coercion(coercion) {
+            return true;
+        }
+        if self.ir.jvm_storage_coercions.contains(&coercion) {
+            return false;
+        }
+        let mut producer = arg;
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = *self.ir.expr(producer)
+        {
+            producer = value;
+        }
+        self.transformed_result(producer).is_none()
+            && self
+                .ir
+                .call_declared_ret
+                .get(&producer)
+                .is_some_and(|declared| !declared.non_null().is_ty_param())
     }
 
     /// The value a consumer that materializes it at its own slot reads in place of `expression`:

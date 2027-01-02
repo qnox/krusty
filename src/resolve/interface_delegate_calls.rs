@@ -73,7 +73,7 @@ pub(crate) fn complete_local_delegates(
         };
         let calls = CheckedInterfaceDelegate::Selected(calls);
         builtin_implementation::record_selection(
-            &mut info.builtin_implementations,
+            &mut info.external_member_facts.builtin_implementations,
             libraries,
             &calls,
         )?;

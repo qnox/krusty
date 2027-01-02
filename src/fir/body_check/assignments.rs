@@ -72,20 +72,15 @@ impl BodyFirChecker<'_> {
             }
         };
         let call = if let Some(receiver) = safe_receiver {
-            let kind = self.guard_safe_index(
-                receiver,
-                origin,
-                ResolvedTy::new(Ty::Unit).expect("Unit is a publishable FIR type"),
-                |checker| {
-                    checker.in_place_assignment_expression(
-                        statement,
-                        receiver_source,
-                        argument_source,
-                        target,
-                        origin,
-                    )
-                },
-            )?;
+            let kind = self.guard_safe_index(receiver, |checker| {
+                checker.in_place_assignment_expression(
+                    statement,
+                    receiver_source,
+                    argument_source,
+                    target,
+                    origin,
+                )
+            })?;
             self.body.add_expr(FirExpr {
                 origin,
                 ty: ResolvedTy::new(Ty::Unit).expect("Unit is a publishable FIR type"),

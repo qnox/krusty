@@ -99,6 +99,7 @@ pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
 };
 mod coroutine_runtime;
+pub mod exact_receiver_calls;
 mod held_types;
 mod inline_copies;
 pub mod number_runtime;
@@ -1333,6 +1334,10 @@ pub struct IrClass {
     /// application like every other declaration's. Empty for a class with no primary constructor, or
     /// one that carries none.
     pub primary_ctor_annotations: DeclarationAnnotations,
+    /// The checked source spellings of the PRIMARY constructor's parameter types, in declaration
+    /// order, which a plugin reads where the stored `ctor_args` types have lost the annotations
+    /// that were written on them. `None` for a class with no source primary constructor.
+    pub primary_ctor_spellings: Option<crate::spelling::DeclaredSpellings>,
     /// For an `annotation class`: its declared Kotlin retention. `None` for every other class. Drives the
     /// meta-annotations the emitter stamps on the annotation interface — kotlinc writes
     /// `@kotlin.annotation.Retention(<declared>)` for an EXPLICIT `@Retention(…)` plus
@@ -2531,10 +2536,8 @@ pub struct IrFile {
     pub semantic_call_roles: crate::fx_hash::HashMap<ExprId, crate::types::SemanticCallRole>,
     /// See [`external_overrides::ExternalOverriddenDeclarations`].
     pub external_overridden_declarations: external_overrides::ExternalOverriddenDeclarations,
-    /// Builtin override implementations computed by the checker for selected external members.
-    /// Backends consume this fact table without traversing the source member hierarchy.
-    pub(crate) external_builtin_implementations:
-        crate::fx_hash::HashMap<ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>,
+    /// See [`crate::fir::ExternalMemberFacts`].
+    pub(crate) external_member_facts: crate::fir::ExternalMemberFacts,
     /// The dependency member declarations this file emits as methods of a class it materializes,
     /// so an override edge naming one is an override of a method of this file.
     pub dependency_methods: crate::fx_hash::HashMap<crate::fir::ExternalCallableId, FunId>,
@@ -2949,7 +2952,6 @@ mod data_class_members;
 mod debug_lines;
 pub use debug_lines::IrExternalFrameLine;
 mod debug_locals;
-mod external_builtin_implementations;
 mod external_overrides;
 mod generated_members;
 pub use data_class_members::IrDataClassMemberRole;

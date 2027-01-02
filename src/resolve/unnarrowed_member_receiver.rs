@@ -60,7 +60,7 @@ impl Checker<'_> {
         let mut proofs = self.lookup_intersection_narrowing(scope, &path);
         let declared = StablePathRead::new(self)
             .declared_ty(scope, &path)?
-            .non_null();
+            .definitely_non_null();
         // Two proofs are two types whether or not one of them is the declared one.
         if proofs.len() < 2 {
             return None;
@@ -132,9 +132,9 @@ impl Checker<'_> {
                 if parts
                     .parts()
                     .iter()
-                    .any(|&part| part == declared.non_null()) =>
+                    .any(|&part| part == declared.definitely_non_null()) =>
             {
-                declared.non_null()
+                declared.definitely_non_null()
             }
             _ => declared,
         };
@@ -568,7 +568,31 @@ impl Checker<'_> {
                 Ty::nullable(Ty::obj("kotlin/Any")),
             );
         }
+        self.record_unnarrowed_receiver_operand(scope, operand, actual);
         actual
+    }
+
+    /// A cast operand that reads `this` (or another receiver) through a flow smart cast keeps its
+    /// declared type under the cast, as a smart-cast value read does: kotlinc binds the smart-cast
+    /// receiver to a temporary there instead of reading it again.
+    fn record_unnarrowed_receiver_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        operand: ExprId,
+        actual: Ty,
+    ) {
+        let Some(path) = self
+            .flow_read_path(operand)
+            .filter(|path| path.segments.is_empty() && matches!(path.root, PathRoot::Receiver(_)))
+        else {
+            return;
+        };
+        let declared = StablePathRead::new(self)
+            .declared_ty(scope, &path)
+            .filter(|&declared| declared != actual && !declared.mentions_error());
+        if declared.is_some() {
+            self.record_unnarrowed_read(operand, declared);
+        }
     }
 
     /// Check the operand of a cast (`as` / `as?`) and resolve the cast target it is checked against.

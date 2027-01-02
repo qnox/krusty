@@ -1817,7 +1817,7 @@ impl BodyFirChecker<'_> {
                 }
                 Expr::SafeIndex {
                     receiver, element, ..
-                } => self.safe_index_read(expression, *receiver, *element)?,
+                } => self.safe_index_read(*receiver, *element)?,
                 Expr::SafeIndexIncDec { .. } => self.safe_index_inc_dec_expr(expression)?,
                 Expr::Index { array, indices } => {
                     // The checker selected the `get` operator for every subscript read, an
