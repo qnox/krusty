@@ -3831,11 +3831,12 @@ fn applied_symbol_hierarchy(source: &dyn SymbolSource, root: Ty) -> Vec<(TypeNam
 fn member_extension_function_shapes_in(
     source: &dyn SymbolSource,
     receivers: &[ImplicitReceiver],
-    extension_receiver: Ty,
+    (extension_receiver, open_variables): (Ty, &[crate::types::TyParamName]),
     name: &str,
 ) -> Vec<MemberExtensionFunctionShape> {
     let mut shapes = Vec::new();
-    let receiver_mro = crate::symbol_resolver::ReceiverMro::new(source, extension_receiver);
+    let receiver_mro = crate::symbol_resolver::ReceiverMro::new(source, extension_receiver)
+        .with_type_variables(open_variables);
     for (dispatch_rank, dispatch_receiver) in receivers.iter().copied().enumerate() {
         for (owner, owner_ty, dispatch_depth) in
             applied_symbol_hierarchy(source, dispatch_receiver.ty)
@@ -7738,12 +7739,8 @@ impl<'a> Checker<'a> {
                                 ) {
                                     return Ty::Error;
                                 }
-                                if self.reject_unsupported_super_call(
-                                    &m,
-                                    &dispatch_receiver,
-                                    call,
-                                    &name,
-                                ) {
+                                if self.reject_unsupported_super_call(&m, &dispatch_receiver, call)
+                                {
                                     return Ty::Error;
                                 }
                                 let ret = m.ret;
@@ -7820,12 +7817,8 @@ impl<'a> Checker<'a> {
                             ) {
                                 return Ty::Error;
                             }
-                            if self.reject_unsupported_super_call(
-                                &member,
-                                &dispatch_receiver,
-                                call,
-                                &name,
-                            ) {
+                            if self.reject_unsupported_super_call(&member, &dispatch_receiver, call)
+                            {
                                 return Ty::Error;
                             }
                             let ret = member.ret;
@@ -22141,25 +22134,6 @@ pub(crate) fn context_argument_types(
         .collect()
 }
 
-impl<'a> Checker<'a> {
-    fn member_extension_function_shapes(
-        &self,
-        scope: &CheckerScope<'_>,
-        extension_receiver: Ty,
-        name: &str,
-    ) -> Vec<MemberExtensionFunctionShape> {
-        member_extension_function_shapes_in(
-            &self.fed_source(),
-            &member_extension_selection::ordinary_dispatch_first(
-                scope,
-                self.implicit_receivers(scope),
-            ),
-            extension_receiver,
-            name,
-        )
-    }
-}
-
 /// Select one member-extension function using caller-owned source, receivers, and call probes.
 fn member_extension_function_with(
     source: &dyn SymbolSource,
@@ -22183,7 +22157,8 @@ fn member_extension_function_with(
     let (mut candidates, mut convention_candidates, mut rejected_candidates) =
         (Vec::new(), Vec::new(), Vec::new());
     let full_arg_tys = arg_tys.iter().copied().map(Some).collect::<Vec<_>>();
-    for shape in member_extension_function_shapes_in(source, receivers, extension_receiver, name) {
+    let receiver = (extension_receiver, probes.deferred_type_variables);
+    for shape in member_extension_function_shapes_in(source, receivers, receiver, name) {
         if member_extension_selection::exclude_delegate_convention(
             &shape,
             selection,
@@ -30676,7 +30651,7 @@ impl<'a> Checker<'a> {
                                 }
                             };
                         let mut absent = !props.iter().any(inference_property);
-                        if checker.register_deferred_explicit_body_property(
+                        if checker.register_deferred_body_property(
                             property_scope,
                             current_owner,
                             property,
@@ -30714,8 +30689,8 @@ impl<'a> Checker<'a> {
                             continue;
                         }
                         let expression = property.init.or(match property.getter.as_ref() {
-                            Some(FunBody::Expr(getter)) => Some(*getter),
-                            Some(FunBody::Block(_) | FunBody::None) | None => None,
+                            Some(FunBody::Expr(getter)) if property.receiver.is_none() => Some(*getter),
+                            _ => None,
                         });
                         let initializer_scope = property_scope.child(ScopeKind::Block);
                         if property.init.is_some() {
@@ -32802,26 +32777,9 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             }
-            let contextual = match (self.file.expr(argument), expected.non_null().kind()) {
-                (Expr::Lambda { .. }, TyKind::Fun(signature)) => Some(
-                    self.check_lambda_with_fixed_function_type_and_params_labeled(
-                        scope,
-                        argument,
-                        signature,
-                        &signature.params,
-                        signature.has_receiver,
-                        None,
-                    ),
-                ),
-                (Expr::CallableRef { .. }, _) => {
-                    Some(self.expr_expected(scope, argument, expected))
-                }
-                _ if self.call_result_can_bind_expected(argument, expected) => {
-                    Some(self.expr_expected(scope, argument, expected))
-                }
-                _ => None,
-            };
-            if let Some(actual) = contextual {
+            if let Some(actual) =
+                self.check_seeded_source_constructor_argument(scope, argument, expected)
+            {
                 contextual_actuals.insert(argument, actual);
             }
         }
