@@ -11,7 +11,7 @@ impl super::BodyLowering<'_, '_, '_> {
         dispatch_receiver: Option<u32>,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
-        let (Some(worker), [_mode, producer, job]) = (dispatch_receiver, args) else {
+        let (Some(worker), [mode, producer, job]) = (dispatch_receiver, args) else {
             return Err("a `Worker.execute` call with malformed operands".into());
         };
         let Some(worker_type) = self.checked_type(worker) else {
@@ -24,6 +24,13 @@ impl super::BodyLowering<'_, '_, '_> {
             return Ok(None);
         }
         let function = super::any();
+        // The mode is ignored, but its expression is evaluated in argument order.
+        if self.coerce(*mode, function)?.is_none() && !self.terminated {
+            return Err("a `Worker.execute` mode of `Unit`".into());
+        }
+        if self.terminated {
+            return Ok(None);
+        }
         let Some(producer) = self.coerce(*producer, function)? else {
             return Err("a `Worker.execute` producer of `Unit`".into());
         };

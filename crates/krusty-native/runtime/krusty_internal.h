@@ -178,9 +178,14 @@ int32_t kt_initializer_wait(uintptr_t key);
 extern uint32_t kt_blocked_inits;
 void kt_initializer_leave(void);
 
+/* Write the report of an exception nothing handled, without running the program's hook and without
+   ending the process. */
+void kt_report_unhandled(KRef thrown);
+
 /* `kotlin.native.processUnhandledException`: run the program's hook on `thrown`, and end the process
    on the exception the hook raises. */
 void Kotlin_processUnhandledException(KRef thrown);
+int32_t kt_worker_execute(int32_t id, KRef producer, KRef job);
 
 /* The end of the process for an exception that left a function C called. */
 void kt_end_on_uncaught_callback(void);
