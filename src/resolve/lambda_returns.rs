@@ -116,6 +116,8 @@ pub(super) struct LambdaReturnScopes {
     reference_is_inferred_result: bool,
     /// The argument whose nullable tail cannot satisfy an inferred Java SAM result constraint.
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
+    /// Lambda bodies whose declared result is a type variable of the call they are passed to.
+    pub(super) variable_result_bodies: HashSet<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
     /// The value positions of bodies whose `Unit` result the lambda's expected type states. A call
@@ -151,6 +153,7 @@ impl Default for LambdaReturnScopes {
             unit_from_exits: HashSet::default(),
             reference_is_inferred_result: false,
             contextual_java_sam_constructor: None,
+            variable_result_bodies: HashSet::default(),
             unit_coerced_tails: HashSet::default(),
             declared_unit_values: HashSet::default(),
             returned_values: HashSet::default(),
@@ -1184,20 +1187,33 @@ impl Checker<'_> {
         }
         match result_constraint {
             LambdaResultConstraint::Fixed(expected) => {
-                // A lambda handed to a call leaves its result to that call's inference, as
-                // kotlinc checks the body against a variable it has not closed: a literal arm
-                // still adapts to its sibling. Only a lambda checked against a declared function
-                // type closes it.
-                if self.lambda_is_call_argument() {
+                if self.lambda_returns.variable_result_bodies.contains(&body) {
+                    self.expected_provenance.upper_bound = true;
+                    self.expr_expected(scope, body, expected)
+                } else if self.lambda_is_call_argument() {
+                    // A lambda handed to a call leaves its result to that call's inference, as
+                    // kotlinc checks the body against a variable it has not closed: a literal arm
+                    // still adapts to its sibling. Only a lambda checked against a declared
+                    // function type closes it.
                     self.expr_declared_open_bound(scope, body, expected)
                 } else {
                     self.expr_declared(scope, body, expected)
                 }
             }
-            LambdaResultConstraint::Bounded(expected) => self
-                .with_bounded_literals(body, |checker| {
-                    checker.expr_declared_open_bound(scope, body, expected)
-                }),
+            LambdaResultConstraint::Bounded(expected) => {
+                self.with_bounded_literals(body, |checker| {
+                    if checker
+                        .lambda_returns
+                        .variable_result_bodies
+                        .contains(&body)
+                    {
+                        checker.expected_provenance.upper_bound = true;
+                        checker.expr_expected(scope, body, expected)
+                    } else {
+                        checker.expr_declared_open_bound(scope, body, expected)
+                    }
+                })
+            }
             // The hint is only the other function type's result, which a literal does not adopt:
             // the lambda returns `Int` and the two function types join.
             LambdaResultConstraint::Hinted(_)

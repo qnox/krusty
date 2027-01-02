@@ -5,6 +5,27 @@ use super::*;
 use crate::types::TyKind;
 
 impl Checker<'_> {
+    /// kotlinc types an elvis that stands as a call's value argument at the parameter's type when
+    /// that type is fixed, so each of its operands converts to it where it produces the value.
+    pub(super) fn is_fixed_formal_argument(
+        &self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        expected: Option<Ty>,
+    ) -> bool {
+        let Some(expected) = expected.filter(|_| self.checked_call_argument.open_formal != Some(e))
+        else {
+            return false;
+        };
+        let mut frames = self.conditional_flow.expectation_frames.iter().rev();
+        frames.next();
+        (self.checked_call_argument.committing == Some(e)
+            || frames.next().is_some_and(|frame| {
+                matches!(self.file.expr(frame.expression()), Expr::Call { args, .. } if args.contains(&e))
+            }))
+            && Self::type_is_lexically_fixed(scope, expected)
+    }
+
     pub(super) fn expr_inner_elvis(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -19,12 +40,25 @@ impl Checker<'_> {
             let hint = expected.filter(|_| self.checking_under_lower_bound());
             let conditional_expected =
                 conditional_branch::usable_expected(scope, expected).filter(|_| hint.is_none());
+            // Both operands are arguments of the elvis operator's one generic call, so a declared
+            // expectation of the elvis constrains each of them the way a declaration's own type
+            // constrains a lone call (`val r: Wide = a?.let { if (c) A() else B() } ?: B()` types
+            // `let`'s result as `Wide`).
+            let declared_by_frame = conditional_expected.is_some()
+                && self
+                    .conditional_flow
+                    .expectation_frames
+                    .last()
+                    .is_some_and(|frame| frame.expression() == e && frame.is_declared());
+            let declared =
+                declared_by_frame || self.is_fixed_formal_argument(scope, e, conditional_expected);
             let lt0 = match conditional_expected.or(hint) {
                 // The left branch is observed only after an implicit null test. Its NON-null value
                 // must fit the enclosing expectation, but the expression itself may return null;
                 // therefore `String` contextually types the left as `String?`. Passing the exact
                 // non-null expectation into a generic call prematurely constrained its result and
                 // rejected valid shapes such as `nullable.let(::nullableResult) ?: fallback`.
+                Some(ty) if declared_by_frame => self.expr_declared(scope, lhs, Ty::nullable(ty)),
                 Some(ty) => self.expr_expected(scope, lhs, Ty::nullable(ty)),
                 None => self.expr(scope, lhs),
             };
@@ -39,6 +73,7 @@ impl Checker<'_> {
                 }
             }
             let rt = match conditional_expected {
+                Some(ty) if declared_by_frame => self.expr_declared(&rhs_scope, rhs, ty),
                 Some(ty) => self.expr_expected(&rhs_scope, rhs, ty),
                 // The left operand is only a lower bound of the result: its non-null type hints at
                 // what the fallback leaves open. The bottom type contributes no constraint, so
@@ -95,7 +130,7 @@ impl Checker<'_> {
                 let result = conditional_branch::declared_conditional_result(
                     self,
                     e,
-                    fixed,
+                    fixed.filter(|_| declared_by_frame && self.is_assigned(e)),
                     result,
                     conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
                 );
@@ -165,7 +200,7 @@ impl Checker<'_> {
                 let completed = conditional_branch::declared_conditional_result(
                     self,
                     e,
-                    fixed,
+                    fixed.filter(|_| declared_by_frame),
                     joined,
                     conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
                 );
@@ -185,7 +220,48 @@ impl Checker<'_> {
                 result,
                 [(lhs, lt), (rhs, rt)],
             );
-            result
+            // An expectation that reaches the elvis types it, so each operand converts to that
+            // type where it produces the value.
+            // A conditional's branch is converted to the conditional's type once, as a whole, so
+            // only an elvis the expectation reaches directly (or through another elvis) is typed
+            // at it.
+            let direct = self
+                .conditional_flow
+                .expectation_frames
+                .iter()
+                .rev()
+                .nth(1)
+                .is_none_or(|frame| {
+                    !matches!(
+                        self.file.expr(frame.expression()),
+                        Expr::If { .. } | Expr::When { .. } | Expr::Try { .. }
+                    )
+                });
+            match fixed {
+                Some(wide)
+                    if direct
+                        && declared
+                        // A parameter's type reaches the elvis as a bound on its type variable; an
+                        // operand that is already closed leaves the join its own type, and only
+                        // an open call (`emptyList()`) is solved at the parameter's type. Operands
+                        // that need a join between them keep it, and the parameter's type then
+                        // converts the whole elvis once.
+                        && (declared_by_frame
+                            || (lt.non_null() == rt
+                                && self.argument_uses_context_only_result(scope, rhs)))
+                        && rt != Ty::Nothing
+                        && result != wide
+                        && !result.is_platform_nullable()
+                        && !result.is_nullable()
+                        && !wide.is_nullable()
+                        && result.is_reference()
+                        && matches!(wide.kind(), TyKind::Obj(..))
+                        && self.receiver_is_assignable(result, wide) =>
+                {
+                    wide
+                }
+                _ => result,
+            }
         };
         self.set(e, t)
     }

@@ -837,7 +837,7 @@ impl Checker<'_> {
 
     /// Whether `conditional` is the value an assignment writes. The write narrows its target to
     /// this type, which kotlinc leaves the branches' own.
-    fn is_assigned(&self, conditional: ExprId) -> bool {
+    pub(super) fn is_assigned(&self, conditional: ExprId) -> bool {
         let Some(parent) = self.conditional_flow.expectation_frames.iter().rev().nth(1) else {
             return false;
         };
@@ -994,7 +994,11 @@ impl Checker<'_> {
             .conditional_flow
             .expectation_frames
             .last()
-            .is_some_and(|frame| frame.expression == conditional && frame.declared);
+            .is_some_and(|frame| {
+                frame.expression == conditional && (frame.declared || frame.upper_bound)
+            })
+            || (matches!(self.file.expr(conditional), Expr::Elvis { .. })
+                && self.is_fixed_formal_argument(scope, conditional, expected));
         usable_expected(scope, expected).filter(|ty| {
             declared
                 && !matches!(ty.non_null().kind(), TyKind::Obj(name, _)
@@ -1042,7 +1046,7 @@ impl Checker<'_> {
             .skip_while(|frame| frame.expression() != call);
         frames
             .find_map(|frame| {
-                if frame.is_declared() {
+                if frame.is_declared() || frame.is_upper_bound() {
                     Some(true)
                 } else if matches!(self.file.expr(frame.expression()), Expr::Call { .. }) {
                     None
@@ -1095,6 +1099,8 @@ impl Checker<'_> {
         provenance.declared |= block_result;
         provenance.inherited |= forwarded && !block_result;
         provenance.open_bound |= forwarded && open_bound;
+        provenance.upper_bound |=
+            frame.is_upper_bound() && matches!(expression, Expr::Block { .. });
         provenance.lower_bound |= lower_bound;
     }
 
@@ -1198,6 +1204,7 @@ enum ConditionalCompletionOwner {
 pub(super) struct ExpectationFrame {
     expression: ExprId,
     declared: bool,
+    upper_bound: bool,
     /// The expectation is a declared one that an enclosing conditional or elvis forwarded to this
     /// value position. It closes literal arms like a declaration, but it completes nothing: the
     /// enclosing conditional completes at the declared type, not each branch.
@@ -1216,6 +1223,10 @@ pub(super) struct ExpectationFrame {
 #[derive(Clone, Copy, Default)]
 pub(super) struct ExpectationProvenance {
     pub(super) declared: bool,
+    /// The expectation is the declared upper bound of a call's result variable (a lambda's
+    /// result): it bounds the generic calls nested in the body as a declaration's type does, but
+    /// the body's branches are converted once to the variable's solution, not to the bound.
+    pub(super) upper_bound: bool,
     pub(super) inherited: bool,
     pub(super) open_bound: bool,
     pub(super) lower_bound: bool,
@@ -1241,6 +1252,10 @@ impl ExpectationFrame {
         self.declared
     }
 
+    pub(super) fn is_upper_bound(&self) -> bool {
+        self.upper_bound
+    }
+
     pub(super) fn is_lower_bound(&self) -> bool {
         self.lower_bound
     }
@@ -1249,6 +1264,7 @@ impl ExpectationFrame {
         Self {
             expression,
             declared: provenance.declared,
+            upper_bound: provenance.upper_bound,
             inherited: provenance.inherited,
             open_bound: provenance.open_bound && (provenance.declared || provenance.inherited),
             lower_bound: provenance.lower_bound,

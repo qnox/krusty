@@ -10964,6 +10964,7 @@ impl<'a> Checker<'a> {
                                         ty_mentions_param(result, &expected_only_formals)
                                     });
                             let has_receiver = sig.lambda_recv.get(pi).copied().unwrap_or(false);
+                            self.record_declared_variable_result(a, declared_parameter, sig);
                             let checked =
                                 self.with_argument_lambda(a, sig.inlines_lambda_for(pi), |c| {
                                     if fixed_expected_return {
@@ -22382,7 +22383,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         defer_context_sensitive_name: None,
         postponed_context_sensitive_names: crate::fx_hash::HashSet::default(),
         retained_member_extensions: Default::default(),
-        checked_call_argument: None,
+        checked_call_argument: Default::default(),
         exhaustive_whens: when_exhaustiveness::ExhaustiveWhens::default(),
         when_subject_plans: when_flow::WhenSubjectPlans::default(),
         resolved_type_tys: HashMap::default(),
@@ -24087,7 +24088,7 @@ struct Checker<'a> {
     /// Bare-name call arguments whose scope lookup was deferred for CSR expected-type matching.
     postponed_context_sensitive_names: crate::fx_hash::HashSet<ExprId>,
     retained_member_extensions: member_extension_calls::RetainedMemberExtensions,
-    checked_call_argument: Option<ExprId>,
+    checked_call_argument: call_argument_position::CheckedCallArgument,
     exhaustive_whens: when_exhaustiveness::ExhaustiveWhens,
     /// See [`TypeInfo::when_subject_plans`].
     when_subject_plans: when_flow::WhenSubjectPlans,
@@ -34203,8 +34204,7 @@ impl<'a> Checker<'a> {
         if !matches!(self.file.expr(arg), Expr::Lambda { .. }) {
             return self.expr(scope, arg);
         }
-        self.argument_lambda_inlining
-            .insert(arg, expectation.inlined);
+        self.record_argument_lambda_expectation(arg, expectation);
         // The declared result decides the body's POSITION, not just its type: a `Unit` result puts
         // the last expression in statement position, so a trailing `when` with no `else` is legal
         // there. Dropping it made every builder block reject the `when` a Kotlin DSL is written

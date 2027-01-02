@@ -114,7 +114,18 @@ impl Emitter<'_> {
     /// where kotlinc places it, instead of once after the join: `expression` itself, or the value
     /// of the blocks that scope its temporaries (an elvis's checked receiver).
     pub(super) fn conditional_distributing_to(&self, expression: u32, target: Ty) -> Option<u32> {
-        self.distribution_candidate(expression, target, false)
+        self.distribution_candidate(expression, target, false, false)
+    }
+
+    /// [`Self::conditional_distributing_to`]; `of_elvis_arm` says `expression` is an arm of an
+    /// elvis that distributes, whose own arms then convert even where one never returns.
+    fn conditional_distributing(
+        &self,
+        expression: u32,
+        target: Ty,
+        of_elvis_arm: bool,
+    ) -> Option<u32> {
+        self.distribution_candidate(expression, target, false, of_elvis_arm)
     }
 
     /// [`Self::conditional_distributing_to`] for a conversion the flow proved at the conditional
@@ -124,7 +135,7 @@ impl Emitter<'_> {
     /// A conversion that only consumes the conditional's joined value (a call argument) boxes it
     /// once after the join.
     pub(super) fn flow_cast_distributing_to(&self, expression: u32, target: Ty) -> Option<u32> {
-        self.distribution_candidate(expression, target, true)
+        self.distribution_candidate(expression, target, true, false)
     }
 
     fn distribution_candidate(
@@ -132,6 +143,7 @@ impl Emitter<'_> {
         expression: u32,
         target: Ty,
         scalar_joins: bool,
+        of_elvis_arm: bool,
     ) -> Option<u32> {
         let mut conditional = expression;
         while let IrExpr::Block {
@@ -146,6 +158,29 @@ impl Emitter<'_> {
                 return None;
             }
             conditional = *value;
+        }
+        // An elvis whose fallback never returns (`v ?: throw …`) has the left operand's type, so
+        // its consumer converts the value once after the join.
+        // Similarly, an elvis typed narrower than its consumer (e.g. a call argument whose arms
+        // join at a common supertype narrower than the parameter) converts once after the join.
+        if !of_elvis_arm
+            && (self.ir.whens.elvises.contains_key(&conditional)
+                || self.ir.elvis_safe_call_guards.contains(&conditional))
+            && !krusty::jvm::names::same_type_descriptor(self.when_value_ty(conditional), target)
+        {
+            return None;
+        }
+        if let (
+            false,
+            IrExpr::When {
+                branches,
+                origin: krusty::ir::IrWhenOrigin::Synthesized,
+            },
+        ) = (of_elvis_arm, self.ir.expr(conditional))
+        {
+            if branches.iter().any(|(_, body)| self.diverges(*body)) {
+                return None;
+            }
         }
         (matches!(self.ir.expr(conditional), IrExpr::When { .. })
             && !self.erased_results.contains(&conditional)
@@ -177,8 +212,19 @@ impl Emitter<'_> {
         expected: Ty,
         code: &mut CodeBuilder,
     ) -> bool {
+        self.emit_value_distributing_from(expression, expected, false, code)
+    }
+
+    fn emit_value_distributing_from(
+        &mut self,
+        expression: u32,
+        expected: Ty,
+        of_elvis_arm: bool,
+        code: &mut CodeBuilder,
+    ) -> bool {
         let target = ir_ty_to_jvm(&expected);
-        let Some(conditional) = self.conditional_distributing_to(expression, target) else {
+        let Some(conditional) = self.conditional_distributing(expression, target, of_elvis_arm)
+        else {
             self.emit_value(expression, code);
             return false;
         };
@@ -331,6 +377,23 @@ impl Emitter<'_> {
                     code.getstatic(unit, 1);
                 }
                 diverges
+            } else if emission.branch_cast.is_some()
+                && emitter.ir.elvis_safe_call_guards.contains(&expression)
+            {
+                // An elvis's folded safe call converts each branch to the consumer's type where
+                // it produces the value, as the elvis's own branches do.
+                emitter.emit_when_arm(
+                    arm,
+                    false,
+                    false,
+                    (
+                        emission.result_ty,
+                        emission.branch_cast,
+                        emission.uncast_smart_casts,
+                    ),
+                    true,
+                    code,
+                )
             } else {
                 emitter.emit_value(arm, code);
                 emitter.adapt_physical_operand_for(
@@ -521,13 +584,30 @@ impl Emitter<'_> {
         let is_stmt =
             (!has_else && exhaustive_result.is_none()) || result_ty == Ty::Unit || discarded;
         let enclosing_terminal_target = self.terminal_statement_target.take();
+        // Only an elvis's folded safe call distributes the consumer's conversion; any other safe
+        // call leaves it to its consumer.
+        // The checker types the elvis at the consumer's type when that type reaches it; an elvis
+        // typed narrower is converted once, after its join, as kotlinc does.
+        let guard_cast = if is_stmt
+            || !self.ir.elvis_safe_call_guards.contains(&expression)
+            || !self.branch_casts.get(&expression).is_some_and(|target| {
+                krusty::jvm::names::same_type_descriptor(ir_ty_to_jvm(&result_ty), *target)
+            }) {
+            None
+        } else {
+            self.branch_casts.remove(&expression)
+        };
         if self.emit_safe_call_when(
             expression,
             branches,
-            Emission::new(is_stmt, result_ty, entry_stack.clone(), end, None),
+            Emission::new(is_stmt, result_ty, entry_stack.clone(), end, None)
+                .casting_branches(guard_cast),
             code,
         ) {
             return;
+        }
+        if let Some(target) = guard_cast {
+            self.branch_casts.insert(expression, target);
         }
         let exhaustive = has_else || exhaustive_result.is_some();
         // A signature-polymorphic call ending a branch of a statement is invoked as returning
@@ -650,6 +730,7 @@ impl Emitter<'_> {
                         is_stmt,
                         keeps_value,
                         (result_ty, branch_cast, uncast_smart_casts),
+                        false,
                         code,
                     );
                     if !diverges || index + 1 < branches.len() {
@@ -684,6 +765,7 @@ impl Emitter<'_> {
                         is_stmt,
                         keeps_value,
                         (result_ty, branch_cast, uncast_smart_casts),
+                        false,
                         code,
                     );
                 }
@@ -746,6 +828,7 @@ impl Emitter<'_> {
         is_stmt: bool,
         discarded_join: bool,
         (result_ty, branch_cast, uncast_smart_casts): (Ty, Option<Ty>, bool),
+        of_elvis: bool,
         code: &mut CodeBuilder,
     ) -> bool {
         // Only a join the arms meet at an erased `Object` (an arm that is not the value class): two arms
@@ -853,6 +936,39 @@ impl Emitter<'_> {
             }
             diverges
         } else {
+            // kotlinc converts an arm once, from its own type to the consumer's: the elvis's
+            // own-type coercion of a reference arm writes nothing.
+            let (body, result_ty) = match branch_cast.and_then(|_| self.upcast_arm_operand(body)) {
+                Some((operand, own)) => (operand, own),
+                None => (body, result_ty),
+            };
+            // A nested conditional arm (`a ?: b ?: c`) takes the consumer's conversion in its own
+            // arms, as kotlinc types the whole chain at the consumer's type.
+            // Only an elvis's own arms pass it down: a conditional converts its branch once, after
+            // the branch's own join.
+            if let Some(target) = branch_cast.filter(|_| of_elvis) {
+                if self
+                    .conditional_distributing(body, ir_ty_to_jvm(&target), true)
+                    .is_some_and(|conditional| {
+                        self.ir.whens.elvises.contains_key(&conditional)
+                            || self.ir.elvis_safe_call_guards.contains(&conditional)
+                    })
+                {
+                    let distributed = self.emit_value_distributing_from(body, target, true, code);
+                    let diverges = self.diverges(body);
+                    if !distributed && !diverges {
+                        implicit_reference_coercion::emit(
+                            self.ir.expr(body),
+                            result_ty,
+                            target,
+                            None,
+                            self.cw,
+                            code,
+                        );
+                    }
+                    return diverges;
+                }
+            }
             let mut kept_box = false;
             let source =
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
@@ -932,6 +1048,48 @@ impl Emitter<'_> {
         }
     }
 
+    /// The arm a conditional's own-type coercion wraps, with its own type, when the coercion only
+    /// widens one reference to another and the consumer converts the arm itself.
+    fn upcast_arm_operand(&self, body: u32) -> Option<(u32, Ty)> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(body)
+        else {
+            return None;
+        };
+        let raw_own = self.value_ty(arg);
+        let own = ir_ty_to_jvm(&raw_own);
+        let coerced = ir_ty_to_jvm(&stored_value_ty(type_operand));
+        if !self.plain_coercion(body)
+            || self.is_carried_value(type_operand)
+            || self.is_carried_value(raw_own)
+            || !own.is_reference()
+            || own == Ty::Null
+            || !coerced.is_reference()
+            || krusty::jvm::names::same_type_descriptor(own, coerced)
+            || self.erased_reference_result(arg).is_some()
+            || self.erased_results.contains(&arg)
+        {
+            return None;
+        }
+        let upcast = crate::ir_emit::declaration_types::jvm_is_erased_top(coerced)
+            || own
+                .obj_internal()
+                .zip(coerced.obj_internal())
+                .is_some_and(|(class, ancestor)| {
+                    crate::member_dispatch::inherits(
+                        self.dispatch_classifiers.as_ref(),
+                        class,
+                        ancestor,
+                    )
+                    .unwrap_or(false)
+                });
+        upcast.then_some((arg, raw_own))
+    }
+
     /// An elvis as kotlinc's `JvmSafeCallChainFoldingLowering.foldElvis` rebuilds it: the left
     /// value's branch first, `when { tmp != null -> tmp; else -> rhs }`. Its null test jumps to the
     /// right side and the left value falls through — `ifnull R; <lhs>; goto E; R: <rhs>; E:`.
@@ -993,6 +1151,7 @@ impl Emitter<'_> {
                     emission.branch_cast,
                     emission.uncast_smart_casts,
                 ),
+                true,
                 code,
             );
         if diverges {
@@ -1015,6 +1174,7 @@ impl Emitter<'_> {
                 emission.branch_cast,
                 emission.uncast_smart_casts,
             ),
+            true,
             code,
         );
         self.bind(emission.end, code);

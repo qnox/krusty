@@ -10,6 +10,55 @@ use super::{
     GenericMemberPlan, GenericMemberQuery, GenericMethod,
 };
 
+/// Whether the declared parameter type is a function whose result mentions one of the callee's
+/// type variables: inference solves it with the call, after the body is typed.
+pub(super) fn declares_variable_result<F: crate::types::TyParamKey>(
+    declared: Option<Ty>,
+    formals: &[F],
+) -> bool {
+    matches!(
+        declared.map(|ty| ty.non_null().kind()),
+        Some(TyKind::Fun(function)) if crate::types::ty_mentions_param(function.ret, formals)
+    )
+}
+
+impl super::Checker<'_> {
+    /// Record, when `variable` holds, that the body of the lambda `argument` has the call's own
+    /// type variable as its result: its tail is typed on its own and converted to the solution once.
+    pub(super) fn record_variable_result_body(&mut self, argument: ExprId, variable: bool) {
+        if let (true, Expr::Lambda { body, .. }) = (variable, self.file.expr(argument)) {
+            let body = *body;
+            self.lambda_returns.variable_result_bodies.insert(body);
+        }
+    }
+
+    /// What checking `argument` against `expectation` leaves for its body: whether the call
+    /// inlines it, and whether its result is one of the call's own type variables.
+    pub(super) fn record_argument_lambda_expectation(
+        &mut self,
+        argument: ExprId,
+        expectation: &FunctionalArgumentExpectation,
+    ) {
+        self.argument_lambda_inlining
+            .insert(argument, expectation.inlined);
+        self.record_variable_result_body(argument, expectation.result_is_variable);
+    }
+
+    /// The same, for an argument whose declared parameter is `declared` in the signature `sig`.
+    pub(super) fn record_declared_variable_result(
+        &mut self,
+        argument: ExprId,
+        declared: Option<Ty>,
+        sig: &super::Signature,
+    ) {
+        let variable = sig
+            .generic_sig
+            .as_ref()
+            .is_some_and(|generic| declares_variable_result(declared, &generic.formals));
+        self.record_variable_result_body(argument, variable);
+    }
+}
+
 /// The source parameter layout of one expected function shape.
 pub(super) struct FunctionLambdaInputLayout<'a> {
     pub(super) contexts: &'a [Ty],
@@ -449,6 +498,11 @@ pub(super) struct FunctionalArgumentExpectation {
     /// The result is only bounded by the call's expected type: its variable was solved by that
     /// bound alone, so the body sees it as a hint and the call keeps the variable open.
     pub(super) result_bounded: bool,
+    /// The declaration's own result is one of the callee's type variables (`() -> R`). Inference
+    /// solves it with the call, so the body's tail is typed on its own and converted to the
+    /// solution once; a result the declaration spells (`(MatchResult) -> CharSequence`) is the
+    /// expected type the tail is checked against.
+    pub(super) result_is_variable: bool,
 }
 
 impl FunctionalArgumentExpectation {
@@ -520,6 +574,7 @@ pub(super) fn functional_argument_expectation(
                     inlined,
                     callee_formals,
                     result_bounded: false,
+                    result_is_variable: false,
                 })
             }
             _ if has_receiver => {
@@ -556,6 +611,7 @@ pub(super) fn functional_argument_expectation(
                     inlined,
                     callee_formals,
                     result_bounded: false,
+                    result_is_variable: false,
                 })
             }
             _ => {
@@ -572,6 +628,7 @@ pub(super) fn functional_argument_expectation(
                         inlined,
                         callee_formals,
                         result_bounded: false,
+                        result_is_variable: false,
                     });
                 }
                 let sam = crate::symbol_resolver::semantic_sam_signature(sam_source, target)?;
@@ -592,6 +649,7 @@ pub(super) fn functional_argument_expectation(
                     inlined,
                     callee_formals,
                     result_bounded: false,
+                    result_is_variable: false,
                 })
             }
         }
@@ -833,6 +891,7 @@ mod tests {
                 .map(|formal| crate::types::TyParamName::new(formal))
                 .collect(),
             result_bounded: false,
+            result_is_variable: false,
         }
     }
 
