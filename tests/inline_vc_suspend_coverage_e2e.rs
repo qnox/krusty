@@ -114,6 +114,49 @@ fun box(): String {
     );
 }
 
+/// A generic local or parameter of one suspend inline body handed on to a second one comes back as
+/// a value class's box, which whoever takes it unboxes.
+#[test]
+fn suspend_inline_generic_value_forwarded_to_a_second_body() {
+    run_ok(
+        r#"
+import kotlin.coroutines.*
+
+@JvmInline value class Id(val s: String)
+@JvmInline value class N(val n: Int)
+
+suspend inline fun <T> once(block: () -> T): T = block()
+
+suspend inline fun <T> keep(x: T): T = x
+
+suspend inline fun <T> show(x: T): String = keep(x).toString()
+
+suspend inline fun <T> twice(block: () -> T): List<T> {
+    val a: T = once { block() }
+    val b = keep(a)
+    return listOf(a, b)
+}
+
+suspend inline fun <T> text(block: () -> T): String {
+    val v: T = once { block() }
+    return v.toString()
+}
+
+suspend fun use(): String =
+    show(Id("t")) + show(N(1)) + twice { Id("u") } + twice { N(2) } + text { Id("v") }
+
+fun box(): String {
+    var result = "not run"
+    suspend { use() }.startCoroutine(Continuation(EmptyCoroutineContext) {
+        result = it.getOrThrow()
+    })
+    return if (result == "Id(s=t)N(n=1)[Id(s=u), Id(s=u)][N(n=2), N(n=2)]Id(s=v)") "OK" else result
+}
+"#,
+        "SuspendInlineForwardedGeneric",
+    );
+}
+
 // ============================================================================
 // Suspend harness — compile a `suspend fun` and drive it via a Java Continuation.
 // ============================================================================

@@ -3765,6 +3765,19 @@ fn repr(context: &ReprCtx<'_>, id: ExprId) -> Repr {
                 _ => Repr::Boxed(fq_name),
             }
         }
+        // An inline body's result widened to its type parameter is the value class's box, whether
+        // the body already hands the box over or the widening boxes its tail.
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } if type_operand.non_null().is_ty_param() && types.is_type_parameter_result(*arg) => {
+            match repr(context, *arg) {
+                Repr::Unboxed(value_class) | Repr::Boxed(value_class) => Repr::Boxed(value_class),
+                Repr::NotVc => Repr::NotVc,
+            }
+        }
         // A sole-field access coerces to the underlying type — its representation is that type's, NOT
         // the value class's (so `vc.field` reads as the underlying, e.g. an `Int`, not a `Meters`).
         IrExpr::TypeOp {
