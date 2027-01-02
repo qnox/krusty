@@ -1,6 +1,6 @@
 //! Class-supertype validity after the frontend has selected the exact superclass identity.
 
-use super::abstract_obligations::UnimplementedDeclaration;
+use super::abstract_obligations::{UnimplementedDeclaration, UnimplementedMember};
 use super::checker_module_symbols::CheckerModuleSymbols;
 use super::{class_declaration_label, declaration_rendering, Checker};
 use crate::ast::{ClassDecl, Decl, DeclId, File};
@@ -10,6 +10,7 @@ use crate::kotlin_version::KotlinVersion;
 use crate::symbol_source::CompositeSource;
 use crate::types::{Ty, TypeName};
 
+const FINAL_SUPERTYPE: &str = "this type is final, so it cannot be extended.";
 const SUPERTYPE_WITHOUT_PRIMARY: &str =
     "supertype initialization is impossible without a primary constructor.";
 
@@ -240,7 +241,7 @@ impl Checker<'_> {
                     (
                         self.file
                             .written_type_span(class.base_class_span.unwrap_or(class.span)),
-                        "this type is final, so it cannot be extended.".into(),
+                        FINAL_SUPERTYPE.into(),
                     )
                 } else {
                     let superclass = superclass.render();
@@ -548,25 +549,9 @@ impl Checker<'_> {
         if self.has_cyclic_supertype_diagnostic(class) {
             return;
         }
-        if class.is_enum() {
-            let mut spans = class
-                .supertypes
-                .iter()
-                .map(|reference| reference.span)
-                .chain(class.base_class_span)
-                .collect::<Vec<_>>();
-            spans.sort_by_key(|span| span.lo);
-            let mut seen = Vec::new();
-            for span in spans {
-                self.check_nullable_supertype(span);
-                if let Some(parent) = self.written_supertype_classifier(span, None) {
-                    self.check_repeated_supertype(&mut seen, parent, span);
-                }
-            }
-            return;
-        }
-        let requires_init =
-            self.requires_superclass_initialization(declaration, class, current_owner);
+        // An enum class extends no class, so none of its supertypes waits for a constructor call.
+        let requires_init = !class.is_enum()
+            && self.requires_superclass_initialization(declaration, class, current_owner);
         // The supertypes in written order, the superclass among them.
         let mut written = class
             .supertypes
@@ -628,6 +613,23 @@ impl Checker<'_> {
             }
             if is_class {
                 classes += 1;
+                // `Enum<…>` itself is refused as a class that cannot be extended directly.
+                if classes == 1 && class.is_enum() && parent != crate::types::wk::kotlin_enum() {
+                    self.diags.error_named(
+                        self.file.written_type_span(span),
+                        crate::diag::names::CLASS_IN_SUPERTYPE_FOR_ENUM,
+                        "enum classes cannot extend classes.",
+                    );
+                    // An enum class selects no superclass, so its final one is reported here.
+                    let extensible = self
+                        .resolver()
+                        .classifier(parent)
+                        .is_some_and(|shape| shape.inheritance.is_extensible);
+                    if !extensible && kind != crate::libraries::TypeKind::Object {
+                        self.diags
+                            .error(self.file.written_type_span(span), FINAL_SUPERTYPE);
+                    }
+                }
                 if classes > 1 {
                     self.diags.error_named(
                         self.file.written_type_span(span),
@@ -687,7 +689,9 @@ impl Checker<'_> {
         class: &ClassDecl,
         current_owner: Option<TypeName>,
     ) -> bool {
-        self.has_checked_supertype_emitted_elsewhere(declaration, class, current_owner)
+        self.file.enum_entry_classes.contains(&declaration)
+            || (class.is_enum() && !self.file.is_local_declaration(declaration))
+            || self.has_checked_supertype_emitted_elsewhere(declaration, class, current_owner)
             || !(self.file.is_local_declaration(declaration)
                 || self.file.is_anonymous_object_class(declaration))
                 && current_owner.is_some_and(|owner| {
@@ -742,6 +746,46 @@ impl Checker<'_> {
         }
     }
 
+    fn render_specialized_abstract_members(&self, members: &[UnimplementedMember]) -> Vec<String> {
+        let source = self.fed_source();
+        members
+            .iter()
+            .map(|member| match &member.specialized {
+                UnimplementedDeclaration::Function(function) => {
+                    declaration_rendering::declared_function(&source, function)
+                }
+                UnimplementedDeclaration::Property(property) => {
+                    declaration_rendering::declared_property(&source, property)
+                }
+            })
+            .collect()
+    }
+
+    fn report_enum_entry_abstract_members(
+        &mut self,
+        span: Span,
+        enum_name: &str,
+        entry_name: &str,
+        rendered: &[String],
+    ) {
+        if rendered.is_empty() {
+            return;
+        }
+        self.diags.error_named(
+            span,
+            crate::diag::names::ABSTRACT_MEMBER_NOT_IMPLEMENTED_BY_ENUM_ENTRY,
+            format!(
+                "Enum entry '{enum_name}.{entry_name}' does not implement abstract {}:\n{}",
+                if rendered.len() == 1 {
+                    "member"
+                } else {
+                    "members"
+                },
+                rendered.join("\n"),
+            ),
+        );
+    }
+
     fn report_unimplemented_abstract_members(
         &mut self,
         declaration: DeclId,
@@ -751,6 +795,56 @@ impl Checker<'_> {
         let Some(owner) = current_owner else {
             return;
         };
+        if self.file.enum_entry_classes.contains(&declaration) {
+            if self.discover_anonymous_captures
+                || self.signature_defaults_only
+                || self.fragment.is_type_use_annotations()
+            {
+                return;
+            }
+            let unimplemented = self
+                .unimplemented_abstract_members(owner)
+                .into_iter()
+                .filter(|member| !member.is_declared_by(owner) && !member.is_invisible_from(owner))
+                .collect::<Vec<_>>();
+            let rendered = self.render_specialized_abstract_members(&unimplemented);
+            let (enum_class, entry_index) = self.file.enum_entry_of_body(declaration);
+            let entry = &enum_class.enum_entries[entry_index];
+            let span = entry.span;
+            let enum_name = class_declaration_label(&enum_class.name).to_owned();
+            let entry_name = entry.name.clone();
+            self.report_enum_entry_abstract_members(span, &enum_name, &entry_name, &rendered);
+            return;
+        }
+        if class.is_enum() {
+            if self.discover_anonymous_captures
+                || self.signature_defaults_only
+                || self.fragment.is_type_use_annotations()
+                || self.file.is_local_declaration(declaration)
+            {
+                return;
+            }
+            if class.enum_entries.iter().any(|entry| entry.body.is_none()) {
+                let obligations = self
+                    .unimplemented_abstract_members(owner)
+                    .into_iter()
+                    .filter(|member| !member.is_invisible_from(owner))
+                    .collect::<Vec<_>>();
+                let rendered = self.render_specialized_abstract_members(&obligations);
+                let enum_name = class_declaration_label(&class.name);
+                for entry in &class.enum_entries {
+                    if entry.body.is_none() {
+                        self.report_enum_entry_abstract_members(
+                            entry.span,
+                            enum_name,
+                            &entry.name,
+                            &rendered,
+                        );
+                    }
+                }
+            }
+            return;
+        }
         let reports_abstract_members = !class.is_enum()
             && !class.is_interface()
             && !class.is_annotation()
@@ -760,9 +854,12 @@ impl Checker<'_> {
         if !reports_abstract_members {
             return;
         }
+        // A member the class declares abstract itself is its own diagnostic (`abstract function in
+        // non-abstract class`), not an unimplemented inherited one.
         let (invisible, unimplemented): (Vec<_>, Vec<_>) = self
             .unimplemented_abstract_members(owner)
             .into_iter()
+            .filter(|member| !member.is_declared_by(owner))
             .partition(|member| member.is_invisible_from(owner));
         let source = self.fed_source();
         // kotlinc reports the members a class declares, then those an interface declares.

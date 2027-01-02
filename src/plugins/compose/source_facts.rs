@@ -261,6 +261,9 @@ pub(super) struct TrackedParameter {
     pub(super) lambda: Option<u32>,
     /// What kotlinc infers of its type's stability, which decides how the function compares it.
     pub(super) stability: ParameterStability,
+    /// The key of the movable group around the comparison of a `vararg` parameter's elements,
+    /// kotlinc's `sourceKey` of the parameter within its function.
+    pub(super) vararg_key: Option<i32>,
 }
 
 /// A composable call directly in a restartable body, and what the caller knows about each argument
@@ -770,6 +773,17 @@ pub(super) fn record(
             }
             used
         };
+        let path = KeyPath {
+            signature: &signature,
+            package: &package,
+            file_name: source.file_name,
+            within: None,
+            class: declaration
+                .member
+                .as_ref()
+                .map(|member| member.simple.as_str()),
+            property: None,
+        };
         // The recompose lambda names its captured receiver `this_<function>`.
         let receiver = declaration.receiver.map(|ty| (format!("this_{name}"), ty));
         // The recompose lambda captures a member's receiver as `$tmp0_rcvr`.
@@ -798,6 +812,14 @@ pub(super) fn record(
                     }),
                 lambda: lambdas[frame],
                 stability: stabilities[frame].unwrap_or(ParameterStability::Undecided),
+                vararg_key: declaration
+                    .vararg
+                    .filter(|&(index, _)| {
+                        index + usize::from(declaration.receiver.is_some()) == frame
+                    })
+                    .map(|(_, parameter)| {
+                        path.parameter_key(declaration.signature_span, parameter)
+                    }),
             })
             .collect::<Vec<_>>();
         // `parameterNameInformation`: the source parameters' names, which the runtime's tooling
@@ -815,17 +837,6 @@ pub(super) fn record(
                     .collect::<Vec<_>>()
                     .join(",")
             )
-        };
-        let path = KeyPath {
-            signature: &signature,
-            package: &package,
-            file_name: source.file_name,
-            within: None,
-            class: declaration
-                .member
-                .as_ref()
-                .map(|member| member.simple.as_str()),
-            property: None,
         };
         scope.register_lambdas(
             ir,
@@ -2145,6 +2156,7 @@ fn lambda_parameters(
                 default: None,
                 lambda: None,
                 stability: super::class_stability::parameter_stability(ir, runtime, ty)?,
+                vararg_key: None,
             })
         })
         .collect()

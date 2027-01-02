@@ -19,7 +19,7 @@ use crate::value_classes::collection_stub_replacements::{
     collection_stub_realization, StubRealization,
 };
 use krusty::assignable::{is_subtype, TyCtx, TypeOracle};
-use krusty::backend::BackendClassifierSource;
+use krusty::backend::{BackendClassifierSource, BackendModuleFacts, SourceClassMembers};
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{IrClass, IrFile};
 use krusty::jvm::classpath::Classpath;
@@ -252,6 +252,7 @@ pub(super) fn select(
     ir: &IrFile,
     classpath: &Classpath,
     classifiers: &dyn BackendClassifierSource,
+    module: &BackendModuleFacts,
     mangled: &MangledMembers,
 ) -> Result<ReadOnlyCollectionStubs, SkipReason> {
     let mut result = ReadOnlyCollectionStubs::default();
@@ -263,7 +264,7 @@ pub(super) fn select(
         if class.is_interface || class.is_annotation {
             continue;
         }
-        let stubs = class_stubs(ir, classpath, classifiers, mangled, class)?;
+        let stubs = class_stubs(ir, classpath, classifiers, module, mangled, class)?;
         if !stubs.is_empty() {
             result.by_class.insert(class.fq_name_id(), stubs);
         }
@@ -283,6 +284,7 @@ fn class_stubs(
     ir: &IrFile,
     classpath: &Classpath,
     classifiers: &dyn BackendClassifierSource,
+    module: &BackendModuleFacts,
     mangled: &MangledMembers,
     class: &IrClass,
 ) -> Result<Vec<ReadOnlyStub>, SkipReason> {
@@ -317,7 +319,15 @@ fn class_stubs(
 
     // kotlinc's `computeStubsForSuperClasses`: a stub a superclass already realizes, built in this
     // class's substitution context, is not repeated.
-    let chain = superclass_chain(ir, classpath, classifiers, mangled, class, &candidates)?;
+    let chain = superclass_chain(
+        ir,
+        classpath,
+        classifiers,
+        module,
+        mangled,
+        class,
+        &candidates,
+    )?;
     let mut present: HashSet<(String, String)> = HashSet::default();
     for superclass in &chain {
         let faces = applicable_faces(classpath, &superclass.supertypes);
@@ -779,6 +789,76 @@ struct Implementation {
     physical_result: Ty,
 }
 
+/// A source superclass another file declares, read from the module's declaration record. It states
+/// what [`superclass_chain`] reads from the IR of a class of the active file.
+fn module_superclass(
+    owner: TypeName,
+    members: &SourceClassMembers,
+    applied: Ty,
+    same_package_path: bool,
+    relevant: &dyn Fn(&str, usize) -> bool,
+) -> Result<Superclass, SkipReason> {
+    let missing = |what: &str| {
+        SkipReason::ReadOnlyCollectionStubs(format!(
+            "missing checked {what} of source superclass {}",
+            owner.render()
+        ))
+    };
+    let formals = members
+        .type_parameters
+        .as_deref()
+        .ok_or_else(|| missing("type parameters"))?
+        .iter()
+        .map(|formal| formal.to_string())
+        .collect();
+    let bindings = superclass_bindings(owner, formals, applied)?;
+    let mut superclass = Superclass {
+        supertypes: members
+            .hierarchy
+            .as_deref()
+            .ok_or_else(|| missing("hierarchy"))?
+            .iter()
+            .filter(|entry| entry.depth > 0)
+            .map(|entry| entry.classifier)
+            .collect(),
+        abstract_members: HashSet::default(),
+        implemented_members: HashMap::default(),
+    };
+    for function in members.functions.iter() {
+        // An internal member carries a module-mangled name, and no builtin member can be
+        // overridden by one.
+        if !may_implement_collection_member(function.is_suspend)
+            || function.visibility == Visibility::Internal
+            || !inherited_along(function.visibility, same_package_path)
+        {
+            continue;
+        }
+        let signature = function
+            .signature
+            .as_ref()
+            .ok_or_else(|| missing("member signature"))?;
+        if signature.extension || !relevant(&function.name, signature.parameters.len()) {
+            continue;
+        }
+        let parameters = substituted(&signature.parameters, &bindings);
+        let key = (function.name.to_string(), parameter_descriptor(&parameters));
+        if function.is_abstract {
+            superclass.abstract_members.insert(key);
+        } else {
+            superclass
+                .implemented_members
+                .entry(key)
+                .or_insert_with(|| Implementation {
+                    name: function.name.to_string(),
+                    result: ty_subst(signature.result, &bindings),
+                    parameters: jvm_tys(&signature.parameters),
+                    physical_result: jvm_declared_ty(&signature.result),
+                });
+        }
+    }
+    Ok(superclass)
+}
+
 /// The applied classifier hierarchy for the override check's result subtyping, so that
 /// `MutableListIterator<String>` is a `ListIterator<String>`: a builtin's generic supertypes from
 /// `.kotlin_builtins`, a source classifier's checked applied hierarchy, and otherwise the erased
@@ -890,6 +970,7 @@ fn superclass_chain(
     ir: &IrFile,
     classpath: &Classpath,
     classifiers: &dyn BackendClassifierSource,
+    module: &BackendModuleFacts,
     mangled: &MangledMembers,
     class: &IrClass,
     candidates: &[ReadOnlyStub],
@@ -989,6 +1070,17 @@ fn superclass_chain(
             }
             chain.push(superclass);
             current = source.superclass;
+            continue;
+        }
+        if let Some(members) = module.source_class_members(current) {
+            chain.push(module_superclass(
+                current,
+                members,
+                applied(current)?,
+                same_package_path,
+                &relevant,
+            )?);
+            current = members.superclass.unwrap_or_else(wk::any);
             continue;
         }
         let Some(info) = classpath.find_name(current) else {
