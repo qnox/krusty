@@ -64,19 +64,36 @@ pub(crate) fn semantic_common_supertype_inner(
             a
         });
     }
-    if let (TyKind::TyParam(left, _), TyKind::TyParam(right, _))
-    | (TyKind::Var(left, _), TyKind::Var(right, _)) = (a.kind(), b.kind())
+    // A Java value `T!` beside the same `T` joins to the flexible `T!`: kotlinc's common supertype
+    // keeps the flexibility, so the value is still asserted where a declared `T` receives it.
+    if a.is_platform_nullable() && !b.is_nullable() && a.non_null() == b.non_null() {
+        return Some(a);
+    }
+    if b.is_platform_nullable() && !a.is_nullable() && a.non_null() == b.non_null() {
+        return Some(b);
+    }
+    // Two occurrences of one parameter, either of them nullable, join as that parameter. Widening
+    // to the upper bound would turn `x ?: y` over `T?` operands into `Any?`.
+    let bare = |ty: Ty| match ty.kind() {
+        TyKind::Nullable(inner) => (inner, true),
+        _ => (ty, false),
+    };
+    let ((left, left_nullable), (right, right_nullable)) = (bare(a), bare(b));
+    if let (TyKind::TyParam(left_name, _), TyKind::TyParam(right_name, _))
+    | (TyKind::Var(left_name, _), TyKind::Var(right_name, _)) = (left.kind(), right.kind())
     {
-        if left == right {
+        if left_name == right_name {
             // Elvis/`!!` represents `T & Any` as the same parameter identity with a non-null
-            // bound. Joining it with an ordinary occurrence of T recovers T; widening both to the
-            // upper bound would turn `fun <T> select(x: T, y: T): T = x ?: y` into `Any?`.
-            return Some(if a.upper_bound_admits_null() {
-                a
-            } else if b.upper_bound_admits_null() {
-                b
+            // bound. Joining it with an ordinary occurrence of T recovers T.
+            let occurrence = if !left.upper_bound_admits_null() && right.upper_bound_admits_null() {
+                right
             } else {
-                a
+                left
+            };
+            return Some(if left_nullable || right_nullable {
+                Ty::nullable(occurrence)
+            } else {
+                occurrence
             });
         }
     }
@@ -145,7 +162,22 @@ pub(crate) fn semantic_common_supertype_inner(
     // uncallable `Any`). A differing input shape needs a genuine type meet, which `Ty` cannot yet
     // publish, so it continues through the nominal common-supertype path below.
     if let (TyKind::Fun(left), TyKind::Fun(right)) = (a.non_null().kind(), b.non_null().kind()) {
-        if left.params == right.params
+        // Inputs that are one type up to flexibility (`String` and `String!`) are the same input
+        // shape; the joined function keeps the declared one, as a flexible type is only how a
+        // platform declaration spells it.
+        let same_inputs = left.params.len() == right.params.len()
+            && left
+                .params
+                .iter()
+                .zip(&right.params)
+                .all(|(l, r)| super::override_plans::equivalent(source, *l, *r));
+        let params = left
+            .params
+            .iter()
+            .zip(&right.params)
+            .map(|(l, r)| if l.is_platform_nullable() { *r } else { *l })
+            .collect::<Vec<_>>();
+        if same_inputs
             && left.context_count == right.context_count
             && left.has_receiver == right.has_receiver
             && left.suspend == right.suspend
@@ -153,7 +185,7 @@ pub(crate) fn semantic_common_supertype_inner(
             if let Some(result) =
                 semantic_common_supertype_inner(source, oracle, left.ret, right.ret, visiting)
             {
-                let function = left.with_components(left.params.clone(), result);
+                let function = left.with_components(params, result);
                 return Some(common_result_nullability(a, b, function));
             }
         }

@@ -191,7 +191,12 @@ impl ConstructorSlots {
 /// itself is not mistaken for one passed to its own underlying type. Shared mutable-capture
 /// positions are rewritten to their holder types by the following JVM pass from their separate
 /// exact coordinate map.
-pub(super) fn erase_delegation_targets(ir: &mut IrFile, under: &super::Under) {
+pub(super) fn erase_delegation_targets(
+    ir: &mut IrFile,
+    under: &super::Under,
+    callable_under: &super::Under,
+) {
+    super::hidden_constructors::record_delegations(ir, callable_under);
     let mut passed_to_scalars = Vec::new();
     for class in &mut ir.classes {
         for parameter in &mut class.super_ctor_params {

@@ -41,15 +41,13 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DeclarationOwner, SemanticCallableOwner};
+    use super::super::DeclarationOwner;
     use super::*;
+    use krusty::types::SemanticCallableOwner;
 
     fn package(path: &str) -> DeclarationOwner {
         let physical = krusty::types::type_name(path);
-        DeclarationOwner {
-            physical,
-            semantic: Some(SemanticCallableOwner::Package(physical)),
-        }
+        DeclarationOwner::callable(physical, Some(SemanticCallableOwner::Package(physical)))
     }
 
     fn function<'a>(

@@ -56,6 +56,8 @@ pub struct FunctionFacts {
     /// The span of a member function's signature, starting at its `fun` keyword, which a plugin
     /// locates the declaration by. A package function's is on its [`IrPackageFunction`](super::IrPackageFunction).
     pub signature_span: Option<crate::diag::Span>,
+    /// Each value parameter's whole source range of a member function, in declaration order.
+    pub parameter_spans: Option<Box<[crate::diag::Span]>>,
     /// The position this `suspend` function's continuation class takes in the generated-class
     /// sequence its enclosing scope numbers, 1-based in declaration order.
     ///
@@ -88,6 +90,10 @@ pub struct FunctionFacts {
     /// the member's dispatch receiver as its first parameter, so a call of the member reaches it
     /// with the receiver ahead of the arguments.
     pub forwards_receiver: bool,
+    /// How the body uses each parameter, from `IrFile::compute_function_flows`. `None` reads as
+    /// unknown: a consumer then assumes every parameter escapes and is written. A copy of the function
+    /// does not inherit it: the copy's body may differ, so the pass runs again over it.
+    pub flow: Option<super::FunctionFlow>,
 }
 
 impl FunctionFacts {
@@ -108,6 +114,7 @@ impl FunctionFacts {
             return_value_status,
             source_order,
             signature_span,
+            parameter_spans,
             continuation_ordinal,
             contract,
             type_variable_parameters,
