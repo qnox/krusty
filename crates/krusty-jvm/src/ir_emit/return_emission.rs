@@ -14,6 +14,14 @@ pub(super) struct FinalizerTransfer {
 }
 
 impl FinalizerTransfer {
+    /// Start every frame cut where the returned value was spilled: an inlined return becomes that
+    /// store, so the frame's locals end there rather than at the first `finally` copy.
+    fn begin_cuts_at(&mut self, begin: usize) {
+        for (_, start) in &mut self.cuts {
+            *start = (*start).min(begin);
+        }
+    }
+
     pub(super) fn finish(self, code: &mut CodeBuilder) {
         let end = code.bytes.len();
         for (frame, start) in self.cuts {
@@ -59,16 +67,24 @@ impl Emitter<'_> {
         self.close_left_regions(finalizer, code);
         let first_body_frame = self.finalizer_first_body_frame(finalizer);
         let start = code.bytes.len();
+        let left = cuts.len();
         cuts.extend(
-            self.open_locals
-                .iter()
-                .filter(|local| local.opens_inline_frame)
-                .filter_map(|local| local.inline_frame)
-                .filter(|&frame| frame >= first_body_frame)
+            self.open_frames_from(first_body_frame)
                 .map(|frame| (frame, start)),
         );
         self.enter_finally_local_gap(finalizer, first_body_frame);
+        // A copy run on the way out of an inline frame is the inliner's: it carries its own line
+        // numbers, the first one included, and the code around it is numbered as if it were not
+        // there.
+        let line_around = (cuts.len() > left).then(|| {
+            let line = code.current_line();
+            code.forget_line();
+            line
+        });
         self.emit_finalizer_copy(finalizer, code);
+        if let Some(line) = line_around {
+            code.resume_line(line);
+        }
         let finalizer_end = code.bytes.len();
         self.leave_finally_local_gap(finalizer, first_body_frame, start, finalizer_end);
         let survives = if self.discarding_diverges(finalizer) {
@@ -84,6 +100,26 @@ impl Emitter<'_> {
         };
         self.return_finalizers.push(finalizer);
         survives
+    }
+
+    /// The open inline frames a transfer past a `try` opened at `first_body_frame` leaves.
+    fn open_frames_from(&self, first_body_frame: u64) -> impl Iterator<Item = u64> + '_ {
+        self.open_locals
+            .iter()
+            .filter(|local| local.opens_inline_frame)
+            .filter_map(|local| local.inline_frame)
+            .filter(move |&frame| frame >= first_body_frame)
+    }
+
+    /// Whether a return runs a `finally` on its way out of an inline frame. The inliner then writes
+    /// the copy, the reload and the return: the return states its line ahead of them, and none of
+    /// them states it again.
+    fn return_leaves_inline_frame(&mut self) -> bool {
+        let Some(&outermost) = self.return_finalizers.first() else {
+            return false;
+        };
+        let first_body_frame = self.finalizer_first_body_frame(outermost);
+        self.open_frames_from(first_body_frame).next().is_some()
     }
 
     /// A suspend result a return reshapes (see [`SuspendedResultReturn`]): the callee's
@@ -169,6 +205,22 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether a returned value is the `Unit` object, possibly under the implicit coercion to the
+    /// callable's boxed result.
+    fn is_unit_instance(&self, mut value: ExprId) -> bool {
+        loop {
+            match self.ir.expr(value) {
+                IrExpr::UnitInstance => return true,
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => value = *arg,
+                _ => return false,
+            }
+        }
+    }
+
     pub(super) fn emit_return_node(
         &mut self,
         returned: ExprId,
@@ -216,8 +268,11 @@ impl Emitter<'_> {
             }
             // The return marks its line after the finalizers even when one of them leaves no way
             // back: kotlinc generates the dead return, and its mark still moves the mapper.
+            let inliner_returns = self.return_leaves_inline_frame();
             let transfer = self.emit_transfer_finalizers(0, code);
-            self.mark_return(returned, code);
+            if !inliner_returns {
+                self.mark_return(returned, code);
+            }
             if transfer.survives {
                 code.ret_void();
             }
@@ -228,7 +283,14 @@ impl Emitter<'_> {
         let ret = self.ret;
         // A completion that is no value of the body's own takes the return's line itself.
         let completes_without_result = self.completes_without_result(value);
-        if completes_without_result {
+        // The `Unit` a bare `return` of a suspend function loads is a value of the return's own
+        // offsets, so kotlinc marks the return's line at that load rather than at the return.
+        // An expression body's implicit return is not a bare one: its line is the body's end.
+        let unit_of_bare_return = fallthrough_line.is_none()
+            && self.ir.implicit_return_end_line(returned).is_none()
+            && ret != krusty::types::Ty::Unit
+            && self.is_unit_instance(value);
+        if completes_without_result || unit_of_bare_return {
             self.mark_return(returned, code);
         }
         // `visitReturn` marks its line once the value is on the stack.
@@ -249,11 +311,20 @@ impl Emitter<'_> {
         if let Some(line) = deferred_line {
             code.mark_line(line);
         }
+        let inliner_returns = self.return_leaves_inline_frame();
+        if !completes_without_result && inliner_returns {
+            self.mark_return(returned, code);
+        }
         let transfer = self.emit_finalizers_before_return(code);
         // The cleanup an inlined call carries ends under that call's line: the return states no
         // line of its own after it.
         let through_inlined_cleanup = self.returns_through_inlined_cleanup();
-        if !completes_without_result && !through_inlined_cleanup {
+        // A finalizer moves the line, so the return restores its own before the physical return.
+        let restores_line = !completes_without_result
+            && (!unit_of_bare_return || !self.return_finalizers.is_empty())
+            && !inliner_returns
+            && !through_inlined_cleanup;
+        if restores_line {
             self.mark_return(returned, code);
         }
         if transfer.survives {
@@ -319,19 +390,15 @@ impl Emitter<'_> {
             .last()
             .and_then(|finalizer| self.inlined_finalizer_lines.get(finalizer))
             .copied();
-        let spill_start = code.bytes.len();
+        let spill = code.bytes.len();
         if let Some(line) = inlined_cleanup_line {
             code.mark_line(line);
         }
         store(ret, slot, code);
         let parked = self.lease_frame_temporary(temp, ret);
         let mut transfer = self.emit_transfer_finalizers(floor, code);
-        if inlined_cleanup_line.is_some() {
-            // The spill belongs to the inlined call, outside the lambda's locals.
-            for (_, start) in &mut transfer.cuts {
-                *start = spill_start;
-            }
-        }
+        // The frames the return leaves end at the spill, which belongs to the code around them.
+        transfer.begin_cuts_at(spill);
         if transfer.survives {
             load(ret, slot, code);
         }
