@@ -962,6 +962,87 @@ fn a_library_with_delegated_properties_is_written_and_runs() {
     expect_box_through_written_library(DELEGATED_PROPERTIES);
 }
 
+/// A library the KLIB writer cannot serialize completely is refused, and the refusal names the
+/// first declaration it declines instead of every kind of top-level declaration.
+#[test]
+fn a_library_the_writer_declines_names_the_declaration() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let first = scratch.join("first.kt");
+    let second = scratch.join("second.kt");
+    std::fs::write(
+        &first,
+        "class Declined {\n    fun one(): Int = same(1)\n}\n",
+    )
+    .expect("write first.kt");
+    std::fs::write(&second, "fun <T> same(value: T): T = value\n").expect("write second.kt");
+    let produced = Command::new(common::krusty_binary())
+        .args([
+            "kotlinc-native",
+            "-p",
+            "library",
+            "-module-name",
+            "lib",
+            "-o",
+        ])
+        .arg(scratch.join("lib"))
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .expect("run krusty kotlinc-native -p library");
+    let (code, stdout, stderr) = completed(produced);
+    assert_eq!(code, Some(1));
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr.replace(&scratch.display().to_string(), "<dir>"),
+        "<dir>/first.kt:1:1: error: krusty: the KLIB writer does not support a library whose \
+         complete executable IR it cannot serialize: the class `Declined`\nclass Declined {\n^\n"
+    );
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
+/// A function the writer serializes does not hide a declined overload of the same name.
+#[test]
+fn a_library_the_writer_declines_names_the_overload() {
+    if !native_compiler_available() {
+        return;
+    }
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    let first = scratch.join("first.kt");
+    let second = scratch.join("second.kt");
+    std::fs::write(
+        &first,
+        "fun length(): Int = 0\n\nfun length(value: Int): Int = same(value)\n",
+    )
+    .expect("write first.kt");
+    std::fs::write(&second, "fun <T> same(value: T): T = value\n").expect("write second.kt");
+    let produced = Command::new(common::krusty_binary())
+        .args([
+            "kotlinc-native",
+            "-p",
+            "library",
+            "-module-name",
+            "lib",
+            "-o",
+        ])
+        .arg(scratch.join("lib"))
+        .arg(&first)
+        .arg(&second)
+        .output()
+        .expect("run krusty kotlinc-native -p library");
+    let (code, stdout, stderr) = completed(produced);
+    assert_eq!(code, Some(1));
+    assert_eq!(stdout, "");
+    assert_eq!(
+        stderr.replace(&scratch.display().to_string(), "<dir>"),
+        "<dir>/first.kt:1:1: error: krusty: the KLIB writer does not support a library whose \
+         complete executable IR it cannot serialize: the function `length`\nfun length(): Int = 0\n^\n"
+    );
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
 /// A library compiled against another records it in its manifest's `depends`, so a consumer
 /// resolves the chain.
 #[test]
@@ -1042,7 +1123,7 @@ fn a_library_without_complete_executable_ir_is_refused() {
             String::new(),
             format!(
                 "{}:1:1: error: krusty: the KLIB writer does not support a library whose complete \
-                 executable IR it cannot serialize: top-level functions, properties and classes\n\
+                 executable IR it cannot serialize: the function `one`\n\
                  fun one(): Int = same(1)\n^\n",
                 first.display()
             )

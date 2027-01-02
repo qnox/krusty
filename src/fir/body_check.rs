@@ -1395,6 +1395,7 @@ impl BodyFirChecker<'_> {
                 }
                 Expr::Name(name) => {
                     if name == "this"
+                        && !self.file.is_escaped_name_expr(expression)
                         && !matches!(
                             self.info.expr_lowers.get(&expression),
                             Some(ExprLowering::SingletonValue(_))

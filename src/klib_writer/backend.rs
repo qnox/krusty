@@ -526,11 +526,47 @@ impl KlibBackend {
             _ => None,
         };
         if self.requires_executable_ir && state.ordinary.is_none() {
+            // Name the first declaration the writer declines, so the construct is the diagnostic's
+            // subject. Functions come first because a function the writer declines is also among
+            // the ones a class or property body calls.
+            let declined = ir
+                .package_functions
+                .iter()
+                .find(|function| {
+                    // A prepared function is the same declaration by its place in the file,
+                    // never by name: an overload the writer serializes must not hide one it
+                    // declines.
+                    let order = ir.facts(function.function).source_order.as_ref().copied();
+                    !inline_functions
+                        .iter()
+                        .any(|prepared| order.is_some() && prepared.source_order == order)
+                })
+                .map(|function| format!("the function `{}`", function.name))
+                .or_else(|| {
+                    super::property_ir::declined_package_property(
+                        ir,
+                        &file_name,
+                        &package_exports.declarations,
+                        &facts,
+                    )
+                    .map(|name| format!("the property `{name}`"))
+                })
+                .or_else(|| {
+                    super::class_ir::declined_class(
+                        ir,
+                        &file_name,
+                        &classes,
+                        &package_exports.declarations,
+                        &facts,
+                    )
+                    .map(|name| format!("the class `{name}`"))
+                })
+                .unwrap_or_else(|| "its top-level functions, properties and classes".to_owned());
             diags.error(
                 crate::diag::Span::new(0, 0),
                 format!(
                     "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
-                     top-level functions, properties and classes"
+                     {declined}"
                 ),
             );
             return DependencyExportSignatures::default();

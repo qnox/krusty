@@ -54,6 +54,8 @@ pub enum ClassOwnership {
     ThisUnit,
     /// An earlier unit emitted the class; this unit contributes only final member functions.
     EarlierUnit,
+    /// No unit emits the class: it is declared only in code the backend dropped.
+    Unwritten,
 }
 
 /// A method of a class overriding a member of an interface or a superclass a KLIB lowering unit

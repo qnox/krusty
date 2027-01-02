@@ -98,7 +98,7 @@ pub(crate) use representation::{
     is_boxed_value_class, nullable_value_class_is_boxed, provider_default_stub_value_class_box,
     type_operation_internal_name, unboxed_value_class_parameter,
 };
-use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
+use representation::{boxed_vc, erase, is_ref, nullable_is_boxed, repr_of_ty, target};
 use sole_property_concat::property_has_erased_generic_slot;
 use suspend_results::{record_suspend_results, suspend_result_representation};
 use tail_boxing::{
@@ -2056,7 +2056,11 @@ pub(crate) fn lower_value_classes(
                 let (l, r) = (*lhs, *rhs);
                 match (repr_ctx.repr(l), repr_ctx.repr(r)) {
                     (Repr::Unboxed(x), Repr::Unboxed(y))
-                        if x == y && repr_ctx.operand_nonnull(l) && repr_ctx.operand_nonnull(r) =>
+                        if x == y
+                            && repr_ctx.operand_nonnull(l)
+                            && repr_ctx.operand_nonnull(r)
+                            && !repr_ctx.is_ty_param_operand(l)
+                            && !repr_ctx.is_ty_param_operand(r) =>
                     {
                         Some(Rw::VcEq {
                             ne: matches!(op, krusty::ir::IrBinOp::Ne),
@@ -3138,7 +3142,7 @@ pub(crate) fn lower_value_classes(
         }
         _ => true,
     });
-    substitution_coercions::drop_unmaterialized(&mut ops, ir);
+    substitution_coercions::drop_unmaterialized(&mut ops, ir, &under);
     // Each `unbox-impl` realized over a suspend call whose CPS result is the value class's box, as
     // recorded for that exact call. A suspend function returning the same box hands that value
     // back as it is (see `restore_boxed_suspension_tails`).
@@ -3509,7 +3513,7 @@ impl ReprCtx<'_> {
             ..
         } = &self.exprs[id as usize]
         {
-            if !type_operand.non_null().is_ty_param() {
+            if !member_names::is_erased_type_parameter(*type_operand, self.under) {
                 break;
             }
             id = *arg;
@@ -3553,45 +3557,6 @@ fn array_element_type(
         }
         _ => None,
     }
-}
-
-fn repr_of_ty(t: &Ty, under: &Under) -> Repr {
-    let value = t.non_null();
-    // A built-in unsigned type is a scalar to the frontend, and names its class only this way.
-    let class = value.obj_internal().or_else(|| {
-        value
-            .is_unsigned()
-            .then(|| value.kotlin_class_internal())
-            .flatten()
-    });
-    if let Some(fq_name) = class {
-        let nullable = t.is_nullable();
-        if under.contains_key(&fq_name) {
-            return if nullable && nullable_is_boxed(fq_name, under) {
-                Repr::Boxed(fq_name)
-            } else {
-                Repr::Unboxed(fq_name)
-            };
-        }
-    }
-    Repr::NotVc
-}
-
-fn target(t: &Ty, under: &Under) -> Target {
-    if let Some(fq_name) = t.non_null().obj_internal() {
-        let nullable = t.is_nullable();
-        if under.contains_key(&fq_name) {
-            return if nullable && nullable_is_boxed(fq_name, under) {
-                Target::Boxed
-            } else {
-                Target::UnboxedX(fq_name)
-            };
-        }
-        if fq_name == krusty::types::wk::any() {
-            return Target::Boxed;
-        }
-    }
-    Target::Other
 }
 
 /// The representation of the value the expr at `id` produces (after the construction/property rewrite).
