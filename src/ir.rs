@@ -1392,6 +1392,10 @@ pub struct IrClass {
     /// application like every other declaration's. Empty for a class with no primary constructor, or
     /// one that carries none.
     pub primary_ctor_annotations: DeclarationAnnotations,
+    /// The checked source spellings of the PRIMARY constructor's parameter types, in declaration
+    /// order, which a plugin reads where the stored `ctor_args` types have lost the annotations
+    /// that were written on them. `None` for a class with no source primary constructor.
+    pub primary_ctor_spellings: Option<crate::spelling::DeclaredSpellings>,
     /// For an `annotation class`: its declared Kotlin retention. `None` for every other class. Drives the
     /// meta-annotations the emitter stamps on the annotation interface — kotlinc writes
     /// `@kotlin.annotation.Retention(<declared>)` for an EXPLICIT `@Retention(…)` plus
