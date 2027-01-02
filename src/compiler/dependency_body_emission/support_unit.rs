@@ -159,6 +159,19 @@ pub(super) fn emit_support_unit<'a, B: Backend>(
             .cloned()
             .collect()
     };
+    let coroutine_base_realization = (!requires_intrinsic_link)
+        .then(|| {
+            symbols
+                .coroutine_runtime()
+                .and_then(|runtime| runtime.base)
+                .and_then(|base| {
+                    platform
+                        .external_callable(base.constructor)
+                        .map(|realization| (base.class, realization))
+                })
+        })
+        .flatten();
+    let mut roots: Vec<KlibBodyCallable<'_>> = roots;
     if roots.is_empty()
         && root_objects.is_empty()
         && boxed_arrays.is_empty()
@@ -166,270 +179,378 @@ pub(super) fn emit_support_unit<'a, B: Backend>(
     {
         return UnitFlow::Skip;
     }
-    let Some(mut externals) = rebound_externals(
-        platform,
-        &support_state.emitted,
-        &support_state.in_progress,
-        diags,
-    ) else {
-        return UnitFlow::Abort;
-    };
-    // An enum or object an earlier unit materialized, or one an enclosing unit is
-    // materializing, keeps its one set of constants, or its one instance, there; this unit
-    // reads them through that unit's exports.
     let program = program_redeclarations(uses, redeclared.iter().copied());
-    let mut unit = DependencyBodyUnit::reading_realized_classes(
-        support_state
-            .materialized_classes
-            .keys()
-            .chain(support_state.materializing_classes.keys())
-            .copied()
-            .chain(redeclared.iter().copied()),
-        symbols.reference(),
-    )
-    .linking_program_redeclarations(program)
-    .presetting_constant_statics(backend.presets_constant_top_level_initializers())
-    .adding_members_to_realized_classes(backend.adds_members_to_realized_classes())
-    .reading_external_statics(support_state.materialized_statics.clone())
-    .with_initialized_files(support_state.initialized_files.clone());
-    let capabilities = DependencyLeafCapabilities {
-        unit: &unit,
-        callees,
-        target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
-        target_imports_wasm_functions: backend.imports_wasm_functions(),
-        target_imports_js_externals: backend.imports_js_externals(),
-        target_realizes_intrinsic: &target_realizes_intrinsic,
-        target_realizes_callable: &target_realizes_callable,
-        target_realizes_getter: &target_realizes_getter,
-        target_represents_classifier: &target_represents_classifier,
-        target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
-    };
-    let phase_clock = crate::trace::Stopwatch::start();
-    // The bodies the closure reaches, which include the members a materialized class's
-    // construction and dispatch reach and no root's call edge names, bind `typeOf` classes
-    // too. Their objects are roots of this unit, so the closure is closed again over them
-    // until no reached body binds a class whose object the unit has not rooted: one unit
-    // holds a companion with the hierarchy above it, and none is cut for it afterwards. A
-    // body only the closure reaches may also make a call the target rewrites into a
-    // construction no serialized edge names, so the constructors the rewrite adds are
-    // rooted and the closure is cut again with them.
-    let closure = loop {
-        let closure = match emitted_roots::declarations(
+    let mut declarations_store;
+    let mut delegation_chains_store;
+    let mut extended_checked_facts = None;
+    let mut added_coroutine_base: Option<KlibBodyCallable<'_>> = None;
+    let (mut unit, callees, forwarders) = loop {
+        let Some(mut externals) = rebound_externals(
             platform,
-            bodies,
-            intrinsics,
-            emitted_roots::ClosureRoots {
-                callables: &roots,
-                objects: &root_objects,
-                boxed_arrays,
-                dispatched_calls,
-                expansion_copies: facts.inline_bodies(),
-                forwarded: &forwarded_members,
-            },
-            &externals,
-            &capabilities,
-            !requires_intrinsic_link,
-        ) {
-            Ok(closure) => closure,
-            Err(error) => {
-                diags.error(
-                    Span::new(0, 0),
-                    format!("cannot close a selected ordinary KLIB body: {error}"),
-                );
-                return UnitFlow::Abort;
-            }
+            &support_state.emitted,
+            &support_state.in_progress,
+            diags,
+        ) else {
+            return UnitFlow::Abort;
         };
-        if requires_intrinsic_link {
-            break closure;
-        }
-        let missing: Vec<_> = added_constructors
-            .iter()
-            .filter_map(|realization| realization.klib_body_callable())
-            .filter(|root| {
-                !roots
-                    .iter()
-                    .any(|known| known.identity() == root.identity())
-            })
-            .collect();
-        let reached: Vec<_> = roots
-            .iter()
-            .copied()
-            .chain(
-                closure
-                    .declarations
-                    .iter()
-                    .filter_map(|(_, declaration)| declaration.klib_body_callable()),
-            )
-            .collect();
-        let more = emitted_roots::bound_companions(
-            platform,
-            bodies,
-            &reached,
-            source_typed_calls,
-            &bound_objects_of,
-            &|companion| {
-                support_state.materialized_classes.contains_key(&companion)
-                    || support_state.materializing_classes.contains_key(&companion)
-                    || redeclared.contains(&companion)
-                    || root_objects
-                        .iter()
-                        .any(|known| known.classifier == companion)
-            },
-        );
-        let adds_constructors = !missing.is_empty()
-            && target_added_constructors.is_some_and(|added| {
-                emitted_roots::reads_rewritten_call(platform, bodies, &reached, &added.rewrites)
-            });
-        if more.is_empty() && !adds_constructors {
-            break closure;
-        }
-        drop(reached);
-        root_objects.extend(more);
-        if adds_constructors {
-            roots.extend(missing);
-        }
-    };
-    crate::trace_compiler!(
-        "phase",
-        "  close the reachable dependency declarations {:?}",
-        phase_clock.elapsed()
-    );
-    let emitted_roots::FrozenClosure {
-        declarations,
-        authorized_member_edges,
-        js_externals,
-        indices_bounds,
-        read_classes,
-        dispatched,
-        private_member_classes,
-        object_defaults,
-    } = closure;
-    // A constructor root delegates through the superclass constructors above it; lowering
-    // admits its initialization with each of their declarations.
-    let delegation_chains = roots
-        .iter()
-        .filter(|root| root.kind() == crate::libraries::ExternalCallableKind::Constructor)
-        .flat_map(|root| emitted_roots::superclass_realizations(platform, bodies, root.identity()))
-        .collect::<Vec<_>>();
-    let callees = KlibCalleeFacts::with_reference_declarations(
-        selected.iter().copied(),
-        declarations.iter().filter_map(|(target, declaration)| {
-            declaration
-                .klib_body_callable()
-                .map(|callable| (*target, callable))
-        }),
-    )
-    .with_checked_dependency_facts(checked_facts)
-    .with_authorized_member_edges(authorized_member_edges)
-    .with_js_externals(js_externals)
-    .with_indices_bounds(indices_bounds)
-    .with_read_classes(read_classes)
-    .with_private_member_classes(private_member_classes)
-    .with_object_defaults(object_defaults)
-    .with_enum_entries_factory(entries_factory.clone())
-    .with_target_classifiers(&target_represents_classifier)
-    .with_target_left_members(&target_leaves_member)
-    .with_expansion_copies(facts.inline_bodies());
-    let callees = emitted_roots::with_realized_declarations(callees, &delegation_chains);
-    let capabilities = DependencyLeafCapabilities {
-        unit: &unit,
-        callees: &callees,
-        target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
-        target_imports_wasm_functions: backend.imports_wasm_functions(),
-        target_imports_js_externals: backend.imports_js_externals(),
-        target_realizes_intrinsic: &target_realizes_intrinsic,
-        target_realizes_callable: &target_realizes_callable,
-        target_realizes_getter: &target_realizes_getter,
-        target_represents_classifier: &target_represents_classifier,
-        target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
-    };
-    if !prepare_bodyless_externals(
-        platform,
-        bodies,
-        intrinsics,
-        // A member that dispatch reaches is emitted with its class although no walked body
-        // calls it, so its body's leaves are prepared as a root's are.
-        BodylessReach {
-            walked_from: roots
-                .iter()
-                .map(|root| root.identity().clone())
-                .chain(dispatched)
-                .collect(),
-            // A forwarded member is an edge of the unit, called by the forwarder it builds.
-            edges: forwarded_members.clone(),
-        },
-        &capabilities,
-        &mut externals,
-        diags,
-    ) {
-        return UnitFlow::Abort;
-    }
-    let phase_clock = crate::trace::Stopwatch::start();
-    for callable in roots {
-        if let Err(decline) = unit.lower_root_with_declarations(
-            callable, bodies, &callees, intrinsics, &externals, platform,
-        ) {
-            if requires_intrinsic_link && !decline.is_internal_inconsistency() {
-                // A wrapper whose body uses a form lowering does not model yet is not support: the
-                // declined body left the unit as it was, and the backend declines its call sites.
-                crate::trace_compiler!("lower", "intrinsic support root declined: {decline}");
-                continue;
+        // An enum or object an earlier unit materialized, or one an enclosing unit is
+        // materializing, keeps its one set of constants, or its one instance, there; this unit
+        // reads them through that unit's exports.
+        let mut unit = DependencyBodyUnit::reading_realized_classes(
+            support_state
+                .materialized_classes
+                .keys()
+                .chain(support_state.materializing_classes.keys())
+                .copied()
+                .chain(redeclared.iter().copied()),
+            symbols.reference(),
+        )
+        .linking_program_redeclarations(program.clone())
+        .presetting_constant_statics(backend.presets_constant_top_level_initializers())
+        .adding_members_to_realized_classes(backend.adds_members_to_realized_classes())
+        .reading_external_statics(support_state.materialized_statics.clone())
+        .with_initialized_files(support_state.initialized_files.clone());
+        let mut extended_callees = None;
+        if let Some(base_ctor) = added_coroutine_base {
+            if extended_checked_facts.is_none() {
+                extended_checked_facts = Some(
+                    match crate::compiler::checked_klib_bodies::for_checked_klib_bodies_reading(
+                        platform,
+                        bodies,
+                        selected.iter().copied().chain(std::iter::once(base_ctor)),
+                        dispatched_classes,
+                        &[],
+                        target_added_constructors,
+                    ) {
+                        Ok(facts) => facts,
+                        Err(error) => {
+                            diags.internal_error(
+                                Span::new(0, 0),
+                                format!("internal error: {error}"),
+                            );
+                            return UnitFlow::Abort;
+                        }
+                    },
+                );
             }
-            diags.error(
-                Span::new(0, 0),
-                format!("cannot lower a selected KLIB dependency body: {decline}"),
-            );
-            return UnitFlow::Abort;
+            if let Some(extended_facts) = extended_checked_facts.as_ref() {
+                extended_callees = Some(
+                    KlibCalleeFacts::new(
+                        selected.iter().copied().chain(std::iter::once(base_ctor)),
+                    )
+                    .with_checked_dependency_facts(extended_facts)
+                    .with_enum_entries_factory(entries_factory.clone())
+                    .with_target_classifiers(&target_represents_classifier)
+                    .with_target_left_members(&target_leaves_member),
+                );
+            }
         }
-    }
-    let mut forwarders = Vec::new();
-    for identity in &forwarded_members {
-        match unit
-            .lower_default_forwarder(identity, bodies, &callees, intrinsics, &externals, platform)
+        let unit_callees = extended_callees.as_ref().unwrap_or(callees);
+        let closure = {
+            let capabilities = DependencyLeafCapabilities {
+                unit: &unit,
+                callees: unit_callees,
+                target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
+                target_imports_wasm_functions: backend.imports_wasm_functions(),
+                target_imports_js_externals: backend.imports_js_externals(),
+                target_realizes_intrinsic: &target_realizes_intrinsic,
+                target_realizes_callable: &target_realizes_callable,
+                target_realizes_getter: &target_realizes_getter,
+                target_represents_classifier: &target_represents_classifier,
+                target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
+            };
+            let phase_clock = crate::trace::Stopwatch::start();
+            // The bodies the closure reaches, which include the members a materialized class's
+            // construction and dispatch reach and no root's call edge names, bind `typeOf` classes
+            // too. Their objects are roots of this unit, so the closure is closed again over them
+            // until no reached body binds a class whose object the unit has not rooted: one unit
+            // holds a companion with the hierarchy above it, and none is cut for it afterwards. A
+            // body only the closure reaches may also make a call the target rewrites into a
+            // construction no serialized edge names, so the constructors the rewrite adds are
+            // rooted and the closure is cut again with them.
+            let closure = loop {
+                let closure = match emitted_roots::declarations(
+                    platform,
+                    bodies,
+                    intrinsics,
+                    emitted_roots::ClosureRoots {
+                        callables: &roots,
+                        objects: &root_objects,
+                        boxed_arrays,
+                        dispatched_calls,
+                        expansion_copies: facts.inline_bodies(),
+                        forwarded: &forwarded_members,
+                    },
+                    &externals,
+                    &capabilities,
+                    !requires_intrinsic_link,
+                ) {
+                    Ok(closure) => closure,
+                    Err(error) => {
+                        diags.error(
+                            Span::new(0, 0),
+                            format!("cannot close a selected ordinary KLIB body: {error}"),
+                        );
+                        return UnitFlow::Abort;
+                    }
+                };
+                if requires_intrinsic_link {
+                    break closure;
+                }
+                let missing: Vec<_> = added_constructors
+                    .iter()
+                    .filter_map(|realization| realization.klib_body_callable())
+                    .filter(|root| {
+                        !roots
+                            .iter()
+                            .any(|known| known.identity() == root.identity())
+                    })
+                    .collect();
+                let reached: Vec<_> = roots
+                    .iter()
+                    .copied()
+                    .chain(
+                        closure
+                            .declarations
+                            .iter()
+                            .filter_map(|(_, declaration)| declaration.klib_body_callable()),
+                    )
+                    .collect();
+                let more = emitted_roots::bound_companions(
+                    platform,
+                    bodies,
+                    &reached,
+                    source_typed_calls,
+                    &bound_objects_of,
+                    &|companion| {
+                        support_state.materialized_classes.contains_key(&companion)
+                            || support_state.materializing_classes.contains_key(&companion)
+                            || redeclared.contains(&companion)
+                            || root_objects
+                                .iter()
+                                .any(|known| known.classifier == companion)
+                    },
+                );
+                let adds_constructors = !missing.is_empty()
+                    && target_added_constructors.is_some_and(|added| {
+                        emitted_roots::reads_rewritten_call(
+                            platform,
+                            bodies,
+                            &reached,
+                            &added.rewrites,
+                        )
+                    });
+                if more.is_empty() && !adds_constructors {
+                    break closure;
+                }
+                drop(reached);
+                root_objects.extend(more);
+                if adds_constructors {
+                    roots.extend(missing);
+                }
+            };
+            crate::trace_compiler!(
+                "phase",
+                "  close the reachable dependency declarations {:?}",
+                phase_clock.elapsed()
+            );
+            closure
+        };
+        let emitted_roots::FrozenClosure {
+            declarations,
+            authorized_member_edges,
+            js_externals,
+            indices_bounds,
+            read_classes,
+            dispatched,
+            private_member_classes,
+            object_defaults,
+        } = closure;
+        // A constructor root delegates through the superclass constructors above it; lowering
+        // admits its initialization with each of their declarations.
+        delegation_chains_store = roots
+            .iter()
+            .filter(|root| root.kind() == crate::libraries::ExternalCallableKind::Constructor)
+            .flat_map(|root| {
+                emitted_roots::superclass_realizations(platform, bodies, root.identity())
+            })
+            .collect::<Vec<_>>();
+        declarations_store = declarations;
+        if let Some(base_ctor) = added_coroutine_base {
+            if extended_checked_facts.is_none() {
+                extended_checked_facts = Some(
+                    match crate::compiler::checked_klib_bodies::for_checked_klib_bodies_reading(
+                        platform,
+                        bodies,
+                        selected.iter().copied().chain(std::iter::once(base_ctor)),
+                        dispatched_classes,
+                        &[],
+                        target_added_constructors,
+                    ) {
+                        Ok(facts) => facts,
+                        Err(error) => {
+                            diags.internal_error(
+                                Span::new(0, 0),
+                                format!("internal error: {error}"),
+                            );
+                            return UnitFlow::Abort;
+                        }
+                    },
+                );
+            }
+        }
+        let unit_checked_facts = extended_checked_facts.as_ref().unwrap_or(checked_facts);
+        let callees = KlibCalleeFacts::with_reference_declarations(
+            selected.iter().copied().chain(added_coroutine_base),
+            declarations_store
+                .iter()
+                .filter_map(|(target, declaration)| {
+                    declaration
+                        .klib_body_callable()
+                        .map(|callable| (*target, callable))
+                }),
+        )
+        .with_checked_dependency_facts(unit_checked_facts)
+        .with_authorized_member_edges(authorized_member_edges)
+        .with_js_externals(js_externals)
+        .with_indices_bounds(indices_bounds)
+        .with_read_classes(read_classes)
+        .with_private_member_classes(private_member_classes)
+        .with_object_defaults(object_defaults)
+        .with_enum_entries_factory(entries_factory.clone())
+        .with_target_classifiers(&target_represents_classifier)
+        .with_target_left_members(&target_leaves_member)
+        .with_expansion_copies(facts.inline_bodies());
+        let callees = emitted_roots::with_realized_declarations(callees, &delegation_chains_store);
         {
-            Ok(Some(function)) => forwarders.push((identity.clone(), function)),
-            Ok(None) => {}
-            Err(decline) => {
+            let capabilities = DependencyLeafCapabilities {
+                unit: &unit,
+                callees: &callees,
+                target_realizes_bodyless: backend.realizes_bodyless_dependency_support(),
+                target_imports_wasm_functions: backend.imports_wasm_functions(),
+                target_imports_js_externals: backend.imports_js_externals(),
+                target_realizes_intrinsic: &target_realizes_intrinsic,
+                target_realizes_callable: &target_realizes_callable,
+                target_realizes_getter: &target_realizes_getter,
+                target_represents_classifier: &target_represents_classifier,
+                target_boxes_arrays_by_overrides: backend.boxes_array_value_classes_by_overrides(),
+            };
+            if !prepare_bodyless_externals(
+                platform,
+                bodies,
+                intrinsics,
+                // A member that dispatch reaches is emitted with its class although no walked body
+                // calls it, so its body's leaves are prepared as a root's are.
+                BodylessReach {
+                    walked_from: roots
+                        .iter()
+                        .map(|root| root.identity().clone())
+                        .chain(dispatched)
+                        .collect(),
+                    // A forwarded member is an edge of the unit, called by the forwarder it builds.
+                    edges: forwarded_members.clone(),
+                },
+                &capabilities,
+                &mut externals,
+                diags,
+            ) {
+                return UnitFlow::Abort;
+            }
+        }
+        let phase_clock = crate::trace::Stopwatch::start();
+        for &callable in &roots {
+            if let Err(decline) = unit.lower_root_with_declarations(
+                callable, bodies, &callees, intrinsics, &externals, platform,
+            ) {
+                if requires_intrinsic_link && !decline.is_internal_inconsistency() {
+                    // A wrapper whose body uses a form lowering does not model yet is not support: the
+                    // declined body left the unit as it was, and the backend declines its call sites.
+                    crate::trace_compiler!("lower", "intrinsic support root declined: {decline}");
+                    continue;
+                }
                 diags.error(
                     Span::new(0, 0),
-                    format!("cannot lower the default entry of a dependency member: {decline}"),
+                    format!("cannot lower a selected KLIB dependency body: {decline}"),
                 );
                 return UnitFlow::Abort;
             }
         }
-    }
-    for object in root_objects {
-        let class = callees
-            .read_class(object.classifier)
-            .expect("the closure froze the objects the source reads");
-        if let Err(decline) =
-            unit.lower_object(class, bodies, &callees, intrinsics, &externals, platform)
+        let mut forwarders = Vec::new();
+        for identity in &forwarded_members {
+            match unit.lower_default_forwarder(
+                identity, bodies, &callees, intrinsics, &externals, platform,
+            ) {
+                Ok(Some(function)) => forwarders.push((identity.clone(), function)),
+                Ok(None) => {}
+                Err(decline) => {
+                    diags.error(
+                        Span::new(0, 0),
+                        format!("cannot lower the default entry of a dependency member: {decline}"),
+                    );
+                    return UnitFlow::Abort;
+                }
+            }
+        }
+        for object in &root_objects {
+            let class = callees
+                .read_class(object.classifier)
+                .expect("the closure froze the objects the source reads");
+            if let Err(decline) =
+                unit.lower_object(class, bodies, &callees, intrinsics, &externals, platform)
+            {
+                diags.error(
+                    Span::new(0, 0),
+                    format!("cannot lower a library object the source reads: {decline}"),
+                );
+                return UnitFlow::Abort;
+            }
+        }
+        crate::trace_compiler!(
+            "phase",
+            "  lower the dependency bodies to common IR {:?}",
+            phase_clock.elapsed()
+        );
+        // Common coroutine lowering turns a suspend body in this unit into a state machine
+        // extending `CoroutineImpl` / `ContinuationImpl`. Materialize that base inside the unit
+        // before planning its class layouts when no earlier unit laid it out.
+        if !unit.ir().suspend_funs.is_empty() {
+            if let Some((base_class, realization)) = coroutine_base_realization.as_ref() {
+                if unit.ir().class_id_by_name(*base_class).is_none()
+                    && !target_represents_classifier(*base_class)
+                    && !support_state.materialized_classes.contains_key(base_class)
+                    && !support_state.materializing_classes.contains_key(base_class)
+                    && !redeclared.contains(base_class)
+                {
+                    if let Some(base_ctor) = realization.klib_body_callable() {
+                        if !roots
+                            .iter()
+                            .any(|known| known.identity() == base_ctor.identity())
+                            && !support_state.emitted.contains_key(base_ctor.identity())
+                            && !support_state.in_progress.contains_key(base_ctor.identity())
+                        {
+                            added_coroutine_base = Some(base_ctor);
+                            roots.push(base_ctor);
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        if unit.callable_functions().next().is_none()
+            && unit.initializing_constructors().next().is_none()
+            && forwarders.is_empty()
         {
-            diags.error(
-                Span::new(0, 0),
-                format!("cannot lower a library object the source reads: {decline}"),
-            );
+            return UnitFlow::Skip;
+        }
+        if requires_intrinsic_link && !links_emitted_support(unit.ir(), &externals) {
+            diags.internal_error(
+            Span::new(0, 0),
+            "internal error: authenticated KLIB intrinsic roots lowered without an exact intrinsic or emitted-support edge",
+        );
             return UnitFlow::Abort;
         }
-    }
-    crate::trace_compiler!(
-        "phase",
-        "  lower the dependency bodies to common IR {:?}",
-        phase_clock.elapsed()
-    );
-    if unit.callable_functions().next().is_none()
-        && unit.initializing_constructors().next().is_none()
-        && forwarders.is_empty()
-    {
-        return UnitFlow::Skip;
-    }
-    if requires_intrinsic_link && !links_emitted_support(unit.ir(), &externals) {
-        diags.internal_error(
-        Span::new(0, 0),
-        "internal error: authenticated KLIB intrinsic roots lowered without an exact intrinsic or emitted-support edge",
-    );
-        return UnitFlow::Abort;
-    }
+        break (unit, callees, forwarders);
+    };
     if let Err(error) = unit.ir().validate_determined_types() {
         diags.internal_error(
             Span::new(0, 0),

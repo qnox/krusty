@@ -16,12 +16,26 @@
 //! written, which is where kotlinc reads it from. This module owns that re-framing, so neither
 //! method guesses at a parameter's slot.
 
+use super::REQUIRED_FQ;
 use crate::ir::{ClassId, ExprId, IrExpr, IrFile, IrLocalPropertyLayout};
+use crate::types::type_name;
 
 /// The checked default of property `field` of `class_id`: its constructor parameter's default, or
 /// the initializer of a property declared in the class body. `None` when it declares neither.
 pub(super) fn checked_default(ir: &IrFile, class_id: ClassId, field: usize) -> Option<ExprId> {
     checked_default_in_scope(ir, class_id, field).map(|(default, _)| default)
+}
+
+/// The default that lets `class_id`'s property `field` be left out of the input and of the output.
+/// A `@Required` property is a required element even where it declares one.
+pub(super) fn omissible_default(ir: &IrFile, class_id: ClassId, field: usize) -> Option<ExprId> {
+    let required = type_name(REQUIRED_FQ);
+    let is_required = ir.classes[class_id as usize]
+        .properties
+        .iter()
+        .filter(|property| property.backing_field.map(|stored| stored as usize) == Some(field))
+        .any(|property| property.annotations.contains(&required));
+    checked_default(ir, class_id, field).filter(|_| !is_required)
 }
 
 /// [`checked_default`] with the number of constructor parameters in its scope. A parameter's

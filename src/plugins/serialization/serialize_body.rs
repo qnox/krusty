@@ -481,9 +481,9 @@ impl SerializeBody<'_> {
             // A constant default is compared as that constant. Any other default is the property's
             // checked initializer, evaluated again here with an earlier property read off the
             // object being written, which is what kotlinc's `write$Self` does.
-            let constant_default = field_defaults.get(field).cloned().flatten();
-            let computed_default = constant_default.is_none()
-                && super::property_default::checked_default(ir, foo_id, field).is_some();
+            let omissible = super::property_default::omissible_default(ir, foo_id, field);
+            let constant_default = omissible.and(field_defaults.get(field).cloned().flatten());
+            let computed_default = constant_default.is_none() && omissible.is_some();
             if (constant_default.is_some() || computed_default) && stmts.len() == n_before + 1 {
                 let enc_stmt = stmts.pop().unwrap();
                 let cd = ir.add_expr(IrExpr::GetValue(2));
