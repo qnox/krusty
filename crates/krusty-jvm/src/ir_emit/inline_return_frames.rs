@@ -217,9 +217,12 @@ impl Emitter<'_> {
         kind: LambdaBody,
         within: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        // What an inlined lambda body drops is not dropped by the block that calls it.
+        let outer_dropped = self.operand_lines.discarded_values.enter_initializer();
         self.inline_returns.lambda_bodies.push(kind);
         let result = within(self);
         self.inline_returns.lambda_bodies.pop();
+        self.operand_lines.discarded_values.restore(outer_dropped);
         result
     }
 
