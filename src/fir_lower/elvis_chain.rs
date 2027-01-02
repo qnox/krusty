@@ -186,7 +186,7 @@ impl BodyLowering<'_> {
         self.body.expr(*selector).is_some_and(|checked| {
             let ty = checked.ty.get();
             !ty.admits_null()
-                && !ty.is_jvm_scalar()
+                && ty.scalar_value_repr().is_none()
                 && ty
                     .obj_internal()
                     .is_some_and(|classifier| !self.ir.is_value_class_name(classifier))
@@ -213,7 +213,7 @@ impl BodyLowering<'_> {
         !chained
             && self.body.expr(*selector).is_some_and(|checked| {
                 let ty = checked.ty.get();
-                !ty.admits_null() && ty.is_jvm_scalar()
+                !ty.admits_null() && ty.scalar_value_repr().is_some()
             })
             && !self.body.is_enhanced_result(*selector)
     }
