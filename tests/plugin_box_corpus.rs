@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use krusty::conformance::plugin_corpus::{self, CaseCheck, PluginCorpus};
 use rayon::prelude::*;
 
+use super::box_junit;
 use super::box_jvm_compile::{compile_box_case, HOSTED_PLUGINS};
 use super::box_ratchet::{self, Outcome};
 use super::kotlin_box_ir_jvm_conformance::{
@@ -531,6 +532,7 @@ fn run_corpus(corpus: &PluginCorpus) -> (Option<String>, Result<(), String>) {
             }
         ));
     }
+    box_junit::report_rows(&format!("{} plugin", corpus.plugin), &problems);
     if !problems.is_empty() {
         let disagreement = format!(
             "{} corpus disagrees with its inventories under {}/{{{INCLUDED},{NOT_APPLICABLE},{BYTE_NON_IDENTICAL}}}:\n{}",

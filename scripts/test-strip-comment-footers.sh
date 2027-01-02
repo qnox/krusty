@@ -5,6 +5,8 @@
 # A sweep covers pull request bodies and reviews too, and a refused write fails the run without
 # stopping the sweep.
 set -euo pipefail
+# The fixtures' findings are not the job's: none of them goes into its reports.
+unset KRUSTY_TEST_REPORTS
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

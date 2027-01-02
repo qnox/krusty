@@ -2,6 +2,8 @@
 # Exercise scripts/check-cache-writers.sh on fixture workflows: a listed writer passes, an unlisted
 # or removed one fails with its exact name.
 set -euo pipefail
+# The fixtures' findings are not the job's: none of them goes into its reports.
+unset KRUSTY_TEST_REPORTS
 
 script=$(cd "$(dirname "$0")" && pwd)/check-cache-writers.sh
 fixture=$(mktemp -d)

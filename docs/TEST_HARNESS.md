@@ -63,9 +63,18 @@ With `KRUSTY_TEST_REPORTS=<directory>` the harness writes what it finds in the f
   box lane also writes `box-<lane>.xml` (`tests/box_junit.rs`) with one test case per corpus case,
   named by its corpus key. A failure's `type` is `outcome-changed`, `stale-expectation` (the message
   names the list to remove the case from) or `invalid-expectation`; a known failure is skipped.
+  The other corpus lanes (diagnostics, CLI, bytecode text and listing, plugin boxes) are one test each
+  that prints a row per case it rejects. Each also writes `corpus-<lane>.xml` with a failed test case
+  per row, of `type` `expectation-mismatch`, so the report names the case and not only the lane.
 - **SARIF** for diagnostics. `scripts/sarif-report.sh` hands `clippy-sarif` the errors of a build that
   did not compile, or the findings `just clippy-baseline-check` rejected. `scripts/run-jvm-build.sh`
   does the same with `errorformat` for the kotlinc and javac errors of a Gradle or Maven build.
+  `just legacy-baseline-check` writes `legacy-ratchet.sarif`, one result per row above its baseline,
+  at that row of `legacy-baseline.tsv`, with the count and the allowance in its message.
+  The lint checks that print what they reject (attribution, binary files, third-party notices,
+  action and JDK pins, cache writers, the IntelliJ patch) add one result per finding to
+  `<check>.sarif` through `scripts/report-sarif.sh`, at the file and line it names.
+  `just fmt-check` adds each file rustfmt would reformat to `fmt-check.sarif` (`scripts/fmt-sarif.sh`).
 
 The CI jobs set the variable, add the JUnit reports Gradle writes itself, and upload the directory as
 the artifact `reports-<job id>`, on success and failure alike. A failure outside these (a formatting

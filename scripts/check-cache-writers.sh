@@ -12,10 +12,13 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+here="$root/scripts"
+sarif() { bash "$here/report-sarif.sh" "$@" || true; }
 dir="${1:-$root/.github/workflows}"
 list="${2:-$root/scripts/cache-writers.txt}"
 
-python3 -I - "$dir" "$list" <<'PY'
+status=0
+said=$(python3 -I - "$dir" "$list" 2>&1 <<'PY'
 import glob, os, re, sys
 
 directory, listing = sys.argv[1:3]
@@ -72,3 +75,13 @@ if unlisted or stale:
           "and the refs that may save it", file=sys.stderr)
     sys.exit(1)
 PY
+) || status=$?
+[ -z "$said" ] || printf '%s\n' "$said" >&2
+if [ "$status" -ne 0 ]; then
+  while IFS= read -r finding; do
+    case "$finding" in "unlisted cache writer: "* | "listed cache writer no longer exists: "*)
+      sarif cache-writers "$finding" "${list#"$root"/}" ;;
+    esac
+  done <<<"$said"
+fi
+exit "$status"

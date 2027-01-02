@@ -1,8 +1,9 @@
-//! JUnit reports of the box lanes: one test case per corpus case.
+//! JUnit reports of the corpus lanes: one test case per corpus case.
 //!
 //! A lane is a single libtest test over the whole corpus, so libtest's own report could only say that
 //! the lane failed. With `KRUSTY_TEST_REPORTS=<directory>` a lane also writes `box-<lane>.xml` there,
-//! next to the reports `scripts/quiet-test-binary.sh` makes of ordinary test binaries.
+//! next to the reports `scripts/quiet-test-binary.sh` makes of ordinary test binaries. The other
+//! corpus lanes write `corpus-<lane>.xml` ([`report_rows`]), which has only the cases that failed.
 //!
 //! A case whose outcome differs from the committed inventories has failed. Its message says what was
 //! expected and what happened and, for a stale row, which list to remove the case from. The merge
@@ -168,6 +169,25 @@ fn byte_suite(lane: &str, drift: &Drift, list: &Path, own: bool) -> TestSuite {
     suite
 }
 
+/// The rows of a lane that names each case it rejects as `<key>: <what is wrong>`: a case per row,
+/// whose message is the row's first line without the key and whose text is the lines after it.
+fn row_suite(lane: &str, rows: &[impl AsRef<str>]) -> TestSuite {
+    let mut suite = TestSuite::new(lane);
+    for row in rows {
+        let row = row.as_ref();
+        let (key, what) = row.split_once(": ").unwrap_or((row, "failed"));
+        let (message, detail) = match what.split_once('\n') {
+            Some((message, detail)) => (message, Some(detail.to_string())),
+            None => (what, None),
+        };
+        let status = failed("expectation-mismatch", message.to_string(), detail.as_ref());
+        let mut case = TestCase::new(key, status);
+        case.set_classname(lane);
+        suite.add_test_case(case);
+    }
+    suite
+}
+
 fn write(directory: &Path, name: &str, suite: TestSuite) {
     let mut report = Report::new(name);
     report.add_test_suite(suite);
@@ -195,6 +215,16 @@ pub fn report_bytes(lane: &str, drift: &Drift, list: &Path, own: bool) {
             &format!("box-{lane}-bytes"),
             byte_suite(lane, drift, list, own),
         );
+    }
+}
+
+/// Write the report of a lane whose one test prints a row per rejected case, when reports are asked
+/// for. Call it before the assertion that ends the test: libtest's report has all rows in one text,
+/// after the lane's totals, where no reader finds the case.
+pub fn report_rows(lane: &str, rows: &[impl AsRef<str>]) {
+    if let Some(directory) = directory() {
+        let name = format!("corpus-{}", lane.replace(' ', "-"));
+        write(&directory, &name, row_suite(lane, rows));
     }
 }
 
@@ -306,6 +336,34 @@ got Fail</failure>
                 "expected byte-identical, got different bytes",
                 "expected different bytes, got byte-identical; the list is inherited, so remove it by hand"
             ]
+        );
+    }
+
+    #[test]
+    fn a_rejected_row_is_a_test_case_named_by_its_corpus_key() {
+        let rows = [
+            "tests/a.kt: krusty's diagnostics newly differ from kotlinc's: misses A",
+            "b.args: newly fails: output differs:\n-one: 1\n+two: 2",
+            "no key",
+        ];
+        assert_eq!(
+            xml(row_suite("diagnostics ledger", &rows)),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="r" tests="3" skipped="0" failures="3" errors="0">
+    <testsuite name="diagnostics ledger" tests="3" skipped="0" errors="0" failures="3">
+        <testcase name="tests/a.kt" classname="diagnostics ledger">
+            <failure message="krusty&apos;s diagnostics newly differ from kotlinc&apos;s: misses A" type="expectation-mismatch"/>
+        </testcase>
+        <testcase name="b.args" classname="diagnostics ledger">
+            <failure message="newly fails: output differs:" type="expectation-mismatch">-one: 1
++two: 2</failure>
+        </testcase>
+        <testcase name="no key" classname="diagnostics ledger">
+            <failure message="failed" type="expectation-mismatch"/>
+        </testcase>
+    </testsuite>
+</testsuites>
+"#
         );
     }
 }

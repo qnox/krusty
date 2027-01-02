@@ -17,9 +17,12 @@ set -euo pipefail
 pattern='claude|codex|anthropic|openai|copilot|chatgpt|gemini|cursor(agent| agent)|\bgpt-?[0-9]|\bneon\b|antigravity|generated (with|by) \[|🤖'
 
 failures=0
+here="$(cd "$(dirname "$0")" && pwd)"
+sarif() { bash "$here/report-sarif.sh" "$@" || true; }
 
 report() {
   echo "attribution: $1" >&2
+  sarif attribution "attribution: $1"
   failures=$((failures + 1))
 }
 

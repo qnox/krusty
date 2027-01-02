@@ -2,6 +2,8 @@
 # Exercise scripts/check-gradle-wrappers.sh in a fixture Git checkout whose curl on PATH answers
 # services.gradle.org from fixed checksums, so each case asserts the exact verdict offline.
 set -euo pipefail
+# The fixtures' findings are not the job's: none of them goes into its reports.
+unset KRUSTY_TEST_REPORTS
 
 # Hooks export repository-local settings that override even `git -C`. Never let fixture commands
 # inherit the calling repository's object store, worktree, or index.

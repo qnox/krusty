@@ -49,7 +49,7 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests smoke-preflight-tests smoke-lint-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests collect-reports-tests run-jvm-build-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
+lint-tests: attribution-tests smoke-selection-tests smoke-preflight-tests smoke-lint-tests build-lock-tests smoke-provision-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests rustc-memory-admission-tests quiet-test-binary-tests collect-reports-tests require-checks-tests workflow-expressions-tests report-sarif-tests run-jvm-build-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
 
 # The harness's target-dir hygiene: pruning of old incremental sessions.
 target-hygiene-tests:
@@ -134,6 +134,20 @@ quiet-test-binary-tests:
 collect-reports-tests:
     bash scripts/test-collect-reports.sh
 
+# The summary step of a job whose checks run on with continue-on-error.
+require-checks-tests:
+    bash scripts/test-require-checks.sh
+
+# Status functions outside `if:`, which make GitHub reject the whole workflow.
+workflow-expressions-tests:
+    bash scripts/test-check-workflow-expressions.sh
+
+# The SARIF report of the lint checks that only print what they reject.
+report-sarif-tests:
+    bash scripts/test-report-sarif.sh
+    bash scripts/test-lint-sarif.sh
+    bash scripts/test-fmt-sarif.sh
+
 # The wrapper that reports a Gradle or Maven build's compile errors as SARIF.
 run-jvm-build-tests:
     bash scripts/test-run-jvm-build.sh
@@ -165,8 +179,11 @@ test-lsp:
 # files are passed to rustfmt directly. So are the modules the Native conformance test declares
 # from tests/kotlin_box_native_conformance/ the same way.
 fmt-check:
-    cargo fmt --all --check
-    rustfmt --edition 2021 --check tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # scripts/fmt-sarif.sh passes the output through and reports each file to reformat (pipefail keeps rustfmt's status).
+    cargo fmt --all --check | bash scripts/fmt-sarif.sh
+    rustfmt --edition 2021 --check tests/*_e2e.rs tests/kotlin_box_native_conformance/*.rs | bash scripts/fmt-sarif.sh
 
 # Apply rustfmt across the workspace.
 fmt:

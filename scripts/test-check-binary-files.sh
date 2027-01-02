@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Exercise scripts/check-binary-files.sh in a fixture Git checkout, one verdict per case.
 set -euo pipefail
+# The fixtures' findings are not the job's: none of them goes into its reports.
+unset KRUSTY_TEST_REPORTS
 
 while IFS= read -r variable; do
   unset "$variable"

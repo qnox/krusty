@@ -2,6 +2,8 @@
 # Offline contract of scripts/check-intellij-patch.sh: a source file is accepted only when it matches
 # its pinned SHA-256, whether it came from the cache or from a download.
 set -euo pipefail
+# The fixtures' findings are not the job's: none of them goes into its reports.
+unset KRUSTY_TEST_REPORTS
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)

@@ -6,11 +6,22 @@ or a copyright line whose holder is not the krusty maintainers. The notices file
 literally, as a directory prefix ending in `/`, a `**` glob under a prefix, or with one
 `{a,b}` group that expands to several names.
 """
+import os
 import re
 import subprocess
 import sys
 
 NOTICES = "THIRD_PARTY_NOTICES.md"
+
+
+def report(message, path):
+    """One SARIF result per finding when reports are asked for (scripts/report-sarif.sh); never fails."""
+    if os.environ.get("KRUSTY_TEST_REPORTS"):
+        writer = os.path.join(os.path.dirname(os.path.abspath(__file__)), "report-sarif.sh")
+        try:
+            subprocess.run(["bash", writer, "third-party-notices", message, path], check=False)
+        except OSError:
+            pass
 SCANNED = (".rs", ".c", ".h", ".kt", ".java", ".kts", ".py", ".sh", ".js", ".mjs", ".ts")
 OWN = re.compile(r"krusty|Efimchuk|qnox", re.I)
 MARKER = re.compile(r"Third-party:|SPDX-License-Identifier|Copyright\s*(\(c\)|\(C\)|©)", re.I)
@@ -74,6 +85,7 @@ def main():
         print(f"{NOTICES} does not list these files, which name an outside origin:", file=sys.stderr)
         for path in missing:
             print(f"  {path}", file=sys.stderr)
+            report(f"{NOTICES} does not list {path}, which names an outside origin", path)
         return 1
     return 0
 
