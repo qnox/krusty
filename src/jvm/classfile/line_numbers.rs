@@ -307,7 +307,7 @@ impl CodeBuilder {
         let entries = self.line_marks.len();
         self.mark_line(line);
         if self.line_marks.len() > entries {
-            self.line_kept_nop = Some(self.bytes.len());
+            self.lines.keep_nop_at(self.bytes.len());
         }
     }
 
@@ -315,7 +315,7 @@ impl CodeBuilder {
         if self.dead || self.bytes.len() > u16::MAX as usize {
             return false;
         }
-        if self.line_kept_nop.take() == Some(self.bytes.len()) {
+        if self.lines.take_kept_nop_at(self.bytes.len()) {
             self.nop();
         }
         let pc = self.bytes.len() as u16;
