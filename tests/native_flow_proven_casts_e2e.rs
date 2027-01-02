@@ -14,6 +14,11 @@ fn expect_ok_everywhere(source: &str, stem: &str) {
 
 /// The calls of the emitted object to the runtime's two cast entries.
 fn cast_relocations(object: &[u8]) -> usize {
+    runtime_relocations(object, &["kt_cast", "kt_cast_non_null"])
+}
+
+/// The relocations of the emitted object against any of the runtime symbols `names`.
+pub(super) fn runtime_relocations(object: &[u8], names: &[&str]) -> usize {
     let file = object::File::parse(object).expect("the native object parses");
     let mut count = 0;
     for section in file.sections() {
@@ -24,7 +29,7 @@ fn cast_relocations(object: &[u8]) -> usize {
             if file
                 .symbol_by_index(index)
                 .and_then(|symbol| symbol.name())
-                .is_ok_and(|name| name == "kt_cast" || name == "kt_cast_non_null")
+                .is_ok_and(|name| names.contains(&name))
             {
                 count += 1;
             }
