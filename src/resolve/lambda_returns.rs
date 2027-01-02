@@ -202,13 +202,8 @@ impl LambdaReturnScopes {
 
     /// Whether `expression` is a value some lambda produces: the body of the one being checked,
     /// or the operand of a labelled return to one.
-    pub(super) fn is_inferred_result_value(&self, expression: ExprId) -> bool {
-        self.returned_values.contains(&expression)
-            || (self.active_bodies.last() == Some(&expression)
-                && !matches!(
-                    self.active_constraints.last(),
-                    Some(LambdaResultConstraint::Fixed(_))
-                ))
+    pub(super) fn is_result_value(&self, expression: ExprId) -> bool {
+        self.active_bodies.last() == Some(&expression) || self.returned_values.contains(&expression)
     }
 
     /// The active lambda, its root body, and selected result contract.

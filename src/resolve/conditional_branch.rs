@@ -851,28 +851,6 @@ impl Checker<'_> {
         })
     }
 
-    /// Whether `conditional` is the value an inferred (non-fixed) lambda produces: its body, or
-    /// the operand of a labelled return. A lambda with a fixed functional result type forwards its
-    /// declared expectation to its body's conditional result.
-    pub(super) fn is_inferred_lambda_result(&self, conditional: ExprId) -> bool {
-        let mut value = conditional;
-        for frame in self
-            .conditional_flow
-            .expectation_frames
-            .iter()
-            .rev()
-            .skip(1)
-        {
-            let parent = frame.expression;
-            if !matches!(self.file.expr(parent), Expr::Block { trailing, .. } if *trailing == Some(value))
-            {
-                break;
-            }
-            value = parent;
-        }
-        self.lambda_returns.is_inferred_result_value(value)
-    }
-
     fn complete_conditional_branch(
         &mut self,
         scope: &CheckerScope<'_>,
