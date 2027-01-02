@@ -1029,11 +1029,39 @@ pub(super) fn realize_super_calls(
                 (name, descriptor, None)
             }
             Some(specialized) => (specialized.name, specialized.descriptor, source),
-            None if descriptor.is_empty() => (
-                name,
-                krusty::jvm::names::method_descriptor(&params, ret),
-                source,
-            ),
+            None if descriptor.is_empty() => {
+                // Another file's declaration is renamed by its own value-class pass, so this file
+                // names it by the declared signature. This file's is renamed with its declaration.
+                let elsewhere = source
+                    .filter(|callable| !ir.checked_callable_functions.contains_key(callable))
+                    .and_then(|callable| ir.referenced_module_callables.get(&callable));
+                let entry = match elsewhere {
+                    Some(callable) => {
+                        let physical = header_jvm_name(&callable.annotations)
+                            .map_err(|()| ModuleRealizationTarget::Classifier(owner))?
+                            .unwrap_or(&name);
+                        let (mangled, descriptor) = crate::value_classes::member_entry(
+                            ir,
+                            physical,
+                            &ir.call_declared_params[&(raw as ExprId)],
+                            &ret,
+                            ir.suspend_calls.contains_key(&(raw as ExprId)),
+                        );
+                        (mangled != name).then_some((mangled, descriptor))
+                    }
+                    None => None,
+                };
+                let (name, descriptor) = entry.unwrap_or_else(|| {
+                    let name = source
+                        .filter(|_| kind == krusty::ir::IrSuperCallKind::Function)
+                        .and_then(|callable| ir.checked_callable_functions.get(&callable))
+                        .map_or(name, |&function| {
+                            ir.functions[function as usize].name.clone()
+                        });
+                    (name, krusty::jvm::names::method_descriptor(&params, ret))
+                });
+                (name, descriptor, source)
+            }
             None => (name, descriptor, source),
         };
         let accessed_property = match kind {
