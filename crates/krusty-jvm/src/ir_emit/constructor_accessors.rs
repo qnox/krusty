@@ -62,6 +62,17 @@ pub(super) fn reached_through_accessor(
     }
 }
 
+/// A dependency constructor's descriptor as a delegation that goes through its marker accessor
+/// calls it: the realization describes the hidden declaration, which the accessor extends by the
+/// marker.
+pub(super) fn accessor_descriptor(declaration: &str) -> String {
+    const MARKER: &str = "Lkotlin/jvm/internal/DefaultConstructorMarker;)V";
+    match declaration.strip_suffix(")V") {
+        Some(parameters) if !declaration.ends_with(MARKER) => format!("{parameters}{MARKER}"),
+        _ => declaration.to_string(),
+    }
+}
+
 /// Whether a sealed class hides its secondary constructor `ordinal`. kotlinc leaves the
 /// plugin-generated public ones callable: the serialization plugin's deserialization constructor
 /// and the no-arg plugin's platform-visible one.
