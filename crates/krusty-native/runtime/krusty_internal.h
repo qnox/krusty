@@ -211,6 +211,9 @@ extern bool kt_loader_started;
    image, the C library flushes its streams. */
 __attribute__((noreturn)) void kt_exit_process(int status);
 void kt_os_thread_end(void);
+/* Record `thread` as the runtime's record of the calling thread where the platform layer keeps
+   one per thread, so compiled code can find it without the lock; a no-op elsewhere. */
+void kt_os_thread_bind(KThread *thread);
 
 /* `clone(2)` a thread sharing this process onto the stack ending at `stack_top`, running
    `routine(argument)`, which must not return; the kernel clears `*exited` and wakes it when the

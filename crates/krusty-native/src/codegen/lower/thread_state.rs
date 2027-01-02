@@ -13,6 +13,8 @@ use super::*;
 
 /// `offsetof(KOsThread, pending)`, which `krusty_posix.h` asserts.
 const THREAD_BLOCK_PENDING_OFFSET: i32 = 8;
+/// `offsetof(KOsThread, record)`, which `krusty_posix.h` asserts.
+const THREAD_BLOCK_RECORD_OFFSET: i32 = 16;
 
 impl BodyLowering<'_, '_, '_> {
     /// The address of the running thread's block.
@@ -46,6 +48,23 @@ impl BodyLowering<'_, '_, '_> {
         let function = self.func_ref(id);
         self.builder.ins().call(function, &[address]);
         Ok(self.builder.ins().load(types::I64, trusted(), address, 0))
+    }
+
+    /// The runtime's record of the running thread (`KThread`), for code that reaches it without
+    /// the lock. Where the thread block cannot be read, a window's own record, which opening the
+    /// window answered, stands in; a window is the only code that asks.
+    pub(super) fn window_thread(&mut self, opened: Value) -> Result<Value, Unsupported> {
+        if !matches!(
+            self.file.module.isa().triple().architecture,
+            Architecture::X86_64
+        ) {
+            return Ok(opened);
+        }
+        let block = self.thread_block()?;
+        Ok(self
+            .builder
+            .ins()
+            .load(types::I64, trusted(), block, THREAD_BLOCK_RECORD_OFFSET))
     }
 
     /// The exception in flight on the running thread, or zero.
