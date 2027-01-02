@@ -364,9 +364,11 @@ pub(super) fn published_property(
         CallablePlacement::Package(package) => {
             builtin_realizations::realize_package_property(package, &mut property)
         }
-        CallablePlacement::Member { owner, .. } => {
-            builtin_realizations::realize_member_property(owner, &mut property)
-        }
+        CallablePlacement::Member { owner, .. } => builtin_realizations::realize_member_property(
+            owner,
+            loaded.compiler_builtin_owner,
+            &mut property,
+        ),
         CallablePlacement::Associated { .. } => {}
     }
     if let CallablePlacement::Member { owner, .. } = placement {

@@ -1366,6 +1366,26 @@ impl<'s> CallLinker for Linker<'_, 's> {
             .module_stable_property_getter(&self.active_module, callee)
     }
 
+    fn reads_shared_storage(&self, callee: &KlibIrSignature) -> bool {
+        let KlibIrSignature::Accessor(accessor) = callee else {
+            return false;
+        };
+        let signature = KlibDeclarationSignature::Accessor(accessor.clone());
+        let KlibCalleeOrigin::Exact(identity) = self
+            .sources
+            .bodies
+            .linked_origin(&self.active_module, &signature)
+        else {
+            return false;
+        };
+        matches!(
+            self.sources.callees.get(&identity),
+            Some(KlibCalleeFact::Selected(callables))
+                if callables[0].semantic_role()
+                    == Some(crate::types::SemanticCallRole::KotlinSharedVariableBoxElement)
+        )
+    }
+
     fn link_local_object(
         &mut self,
         ir: &mut IrFile,

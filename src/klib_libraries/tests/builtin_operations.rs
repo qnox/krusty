@@ -322,6 +322,34 @@ fn a_kcallable_name_property_is_the_callable_reference_name() {
     assert_eq!(roles, [Some(SemanticCallRole::KotlinCallableReferenceName)]);
 }
 
+#[test]
+fn a_shared_variable_box_element_property_records_shared_storage_role() {
+    for target in [
+        crate::compilation_target::CompilationTarget::Native,
+        crate::compilation_target::CompilationTarget::WasmJs,
+        crate::compilation_target::CompilationTarget::WasmWasi,
+    ] {
+        let Some(libraries) = target_stdlib(target) else {
+            continue;
+        };
+        let record = classifier_record(
+            &libraries.inventory,
+            &libraries.per.identities,
+            type_name("kotlin/internal/SharedVariableBox"),
+        )
+        .expect("the stdlib declares kotlin.internal.SharedVariableBox");
+        let roles: Vec<_> = record.declared_callables["element"]
+            .properties()
+            .iter()
+            .map(|property| property.getter.semantic_role)
+            .collect();
+        assert_eq!(
+            roles,
+            [Some(SemanticCallRole::KotlinSharedVariableBoxElement)]
+        );
+    }
+}
+
 /// Of the standard library's `toList` overloads, the `Iterable` one alone is the snapshot a target
 /// may answer with its own list.
 #[test]
