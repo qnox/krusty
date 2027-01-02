@@ -1880,6 +1880,8 @@ where
                 expect_members: &expect_members,
                 expect_classifiers: &expect_classifiers,
                 weak_incompatibilities: &mismatches.weak_incompatibilities,
+                inherited_weak_incompatibilities: &mismatches.inherited_weak_incompatibilities,
+                inherited_incompatible_members: &mismatches.inherited_incompatible_members,
                 expect_headers: &mismatches.expect_classifier_headers,
             };
             no_expect_for_actual::report(

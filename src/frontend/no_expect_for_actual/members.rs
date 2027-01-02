@@ -31,6 +31,7 @@ pub(super) struct Member {
     /// renders `open`, and an interface member renders `abstract` or `open` depending on whether
     /// it has a body — both measured.
     modality: &'static str,
+    writes_actual: bool,
     kind: MemberKind,
 }
 
@@ -99,7 +100,7 @@ pub(super) fn actual_members(
     };
     let mut members = Vec::new();
     for (index, function) in class.methods.iter().enumerate() {
-        if !function.is_actual() {
+        if !function.is_actual() && !function.is_override() {
             continue;
         }
         members.push(Member {
@@ -112,6 +113,7 @@ pub(super) fn actual_members(
                 interface,
                 !matches!(function.body, crate::ast::FunBody::None),
             ),
+            writes_actual: function.is_actual(),
             kind: MemberKind::Function {
                 parameters: function
                     .params
@@ -135,6 +137,7 @@ pub(super) fn actual_members(
             // A constructor property has no accessor body to write, and `abstract` is not legal on
             // one; only `open`/`override` move it off Kotlin's default.
             modality: member_modality(false, property.is_open, interface, true),
+            writes_actual: true,
             kind: MemberKind::Property {
                 is_var: property.is_var,
                 // `external`, `const` and `lateinit` are all illegal on a constructor property,
@@ -146,7 +149,7 @@ pub(super) fn actual_members(
         });
     }
     for (index, property) in class.body_props.iter().enumerate() {
-        if !property.is_actual {
+        if !property.is_actual && !property.is_override {
             continue;
         }
         members.push(Member {
@@ -159,6 +162,7 @@ pub(super) fn actual_members(
                 interface,
                 property.init.is_some() || property.getter.is_some(),
             ),
+            writes_actual: property.is_actual,
             kind: MemberKind::Property {
                 is_var: property.is_var,
                 modifiers: property_modifiers(property),
@@ -185,6 +189,7 @@ pub(super) fn actual_members(
             // A constructor is never `open`, `abstract` or `override`; its rendering has no
             // modality slot at all, and this one is unread.
             modality: "final",
+            writes_actual: true,
             kind: MemberKind::Constructor {
                 parameters: constructor
                     .params
@@ -249,6 +254,45 @@ pub(super) fn report_members(
         return;
     };
     for member in members {
+        if !member.writes_actual {
+            if let Some(weak) = member
+                .declaration
+                .and_then(|stable| counterparts.inherited_weak_incompatibilities.get(&stable))
+            {
+                for &reason in &weak.reasons {
+                    report_incompatible(
+                        member,
+                        weak.expect,
+                        crate::diagnostic_wording::weak_incompatibility(reason),
+                        &Owner {
+                            counterparts,
+                            class,
+                            declarations,
+                        },
+                        diags,
+                    );
+                }
+            } else if let Some(&expect) = member
+                .declaration
+                .and_then(|stable| counterparts.inherited_incompatible_members.get(&stable))
+            {
+                report_incompatible(
+                    member,
+                    expect,
+                    (
+                        crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_TYPE_PARAMETER_NAMES,
+                        "the names of type parameters are different".to_string(),
+                    ),
+                    &Owner {
+                        counterparts,
+                        class,
+                        declarations,
+                    },
+                    diags,
+                );
+            }
+            continue;
+        }
         match render_member(
             member,
             member.declaration,
@@ -420,7 +464,7 @@ fn render_member(
                 type_parameters,
                 &member.text,
                 parameters,
-                "actual",
+                if member.writes_actual { "actual" } else { "" },
             )
             .map(Rendered::Unmatched)
             .ok_or("has a resolved signature that did not resolve to concrete types")
@@ -490,8 +534,9 @@ fn render_member(
                     .copied()
                     .and_then(super::declared_bound)
             });
+            let keyword = if member.writes_actual { "actual " } else { "" };
             Ok(Rendered::Unmatched(format!(
-                "{} {} actual {modifiers}{} {formals}{receiver}{}: {}",
+                "{} {} {keyword}{modifiers}{} {formals}{receiver}{}: {}",
                 visibility(property.visibility),
                 member.modality,
                 if *is_var { "var" } else { "val" },
