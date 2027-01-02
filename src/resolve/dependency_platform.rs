@@ -215,7 +215,7 @@ fn merge_functions(
                 .source_receiver
                 .or(existing.callable.source_receiver);
             if let Some(generic) = &candidate.generic_sig {
-                existing.callable.generic_sig = Some(Box::new(generic.clone()));
+                existing.callable.generic_sig = Some(crate::shared::Shared::from(generic.clone()));
             }
         } else {
             primary.overloads.push(candidate);
@@ -342,6 +342,13 @@ impl SymbolSource for DependencyPlatform {
 
     fn api_withheld_callable(&self, owner: TypeName, name: &str) -> bool {
         self.platform.api_withheld_callable(owner, name)
+    }
+
+    fn erases_collection_argument(
+        &self,
+        declaration: &crate::types::OverriddenDeclaration,
+    ) -> bool {
+        self.platform.erases_collection_argument(declaration)
     }
 
     fn companion_protected_member_exposure(

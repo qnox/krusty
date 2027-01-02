@@ -36,3 +36,18 @@ fn reified_class_literal_custom_type() {
         }\n";
     assert_eq!(run(MAIN).expect("reified T::class of a user type"), "OK");
 }
+
+#[test]
+fn a_scope_functions_generic_result_keeps_the_wrapper_class() {
+    // The inlined lambda returns the function's own `R`, which the inliner holds boxed.
+    const MAIN: &str = "fun box(): String {\n\
+        \x20 val k = 2\n\
+        \x20 val names = listOf(k.let { it }.javaClass.name, run { k }.javaClass.name,\n\
+        \x20     with(k) { this }.javaClass.name, k.let { it }::class.java.name)\n\
+        \x20 return if (names == List(4) { \"java.lang.Integer\" }) \"OK\" else names.toString()\n\
+        }\n";
+    assert_eq!(
+        run(MAIN).expect("javaClass of a scope function result"),
+        "OK"
+    );
+}

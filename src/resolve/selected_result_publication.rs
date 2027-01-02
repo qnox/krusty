@@ -5,6 +5,7 @@
 
 mod operand_abbreviations;
 
+use super::result_settling::{call_settling, Settling};
 use super::ResolvedCall;
 use crate::fx_hash::HashMap;
 use crate::libraries::{
@@ -161,6 +162,22 @@ impl CompactSelectedResultPublication {
                 *ty = publish(*ty);
             }
         }
+    }
+
+    /// Whether the call's value is open, given how each source argument's type is settled.
+    pub(super) fn is_open(&self, arguments: &[Settling]) -> bool {
+        let Some(signature) = &self.signature else {
+            return false;
+        };
+        let bound: Vec<(usize, Settling)> = arguments
+            .iter()
+            .zip(&self.arguments)
+            .filter_map(|(&settling, argument)| {
+                argument.map(|argument| (argument.parameter as usize, settling))
+            })
+            .collect();
+        let writes_type_arguments = !self.explicit_type_arguments.is_empty();
+        call_settling(signature, writes_type_arguments, &bound) == Settling::Open
     }
 
     /// The selected generic signature when the call left a result-only formal open: no explicit

@@ -6,7 +6,10 @@ use super::*;
 
 impl Linker<'_, '_> {
     /// The declaration `signature` links to in the active module, when it links to exactly one.
-    fn exact_callee(&self, signature: &KlibDeclarationSignature) -> Option<KlibDependencyCallable> {
+    pub(super) fn exact_callee(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Option<KlibDependencyCallable> {
         match self
             .sources
             .bodies

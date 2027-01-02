@@ -27,6 +27,7 @@ mod constructor_calls;
 mod continuation_intrinsics;
 mod decline;
 mod enum_classes;
+mod enum_reflection;
 mod for_loops;
 mod foreign_type_parameters;
 mod function_lowering;

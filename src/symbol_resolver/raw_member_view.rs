@@ -7,7 +7,9 @@
 //! so an exact `Child<String>` keeps its applied members. A raw type's supertypes are raw too, so
 //! an inherited member is read through the same view.
 
-use crate::libraries::{FunctionInfo, GenericSig, LibraryCallable, PropertyInfo};
+use crate::libraries::{
+    FunctionInfo, GenericSig, LibraryCallable, PropertyInfo, ResultEnhancement,
+};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TypeName};
 
@@ -47,6 +49,11 @@ pub(super) fn bind_method_formals(signature: &GenericSig, bindings: &mut GSigBin
 /// explicit type arguments are still accepted, but the erased signature no longer mentions them.
 pub(super) fn erase_function(source: &dyn SymbolSource, function: &mut FunctionInfo) {
     erase_callable(source, &mut function.callable);
+    if let ResultEnhancement::Flexible(result) | ResultEnhancement::MappedFlexible(result) =
+        &mut function.call_sig.result_enhancement
+    {
+        *result = erase(source, *result);
+    }
     if let Some(signature) = &mut function.generic_sig {
         erase_signature(source, signature);
     }
@@ -67,6 +74,11 @@ fn erase_callable(source: &dyn SymbolSource, callable: &mut LibraryCallable) {
         *parameter = erase(source, *parameter);
     }
     callable.ret = erase(source, callable.ret);
+    // The result recorded over the declaring class's formals is republished from there, so it is
+    // read through the same view.
+    if let Some((_, declared)) = &mut callable.enhanced_result.declared {
+        *declared = erase(source, *declared);
+    }
     if let Some(signature) = &mut callable.generic_sig {
         erase_signature(source, signature);
     }

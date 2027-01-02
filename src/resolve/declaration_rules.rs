@@ -4,9 +4,9 @@
 use super::checkers::{
     self, ClassSubject, FunctionHost, FunctionSubject, MemberSubject, Reporter, SourceSpans,
 };
-use super::{Checker, CheckerScope};
+use super::{class_declaration_label, Checker, CheckerScope};
 use crate::ast::{ClassDecl, Decl, DeclId, FunDecl, ModifierKeyword};
-use crate::diag::Span;
+use crate::diag::{names, Span};
 use crate::libraries::SourceMember;
 use crate::symbol_source::SymbolSource;
 use crate::types::any_member::AnyMember;
@@ -21,16 +21,15 @@ impl Checker<'_> {
         owner: Option<TypeName>,
         anonymous: bool,
     ) {
+        if !anonymous {
+            self.reject_local_class_in_inline_body(class);
+        }
         self.report_local_enum(class);
         self.check_inherited_equality_implementation(class, owner);
         self.check_class_declaration(class);
         let host = self.function_host(class, owner, anonymous);
         for method in &class.methods {
             self.check_function_declaration(scope, method, host);
-        }
-        // An enum entry's body is an anonymous subclass, which no `@JvmStatic` member fits.
-        for method in class.enum_entries.iter().flat_map(|entry| &entry.methods) {
-            self.check_function_declaration(scope, method, FunctionHost::Elsewhere);
         }
     }
 
@@ -72,15 +71,16 @@ impl Checker<'_> {
         function: &FunDecl,
         host: FunctionHost,
     ) {
-        let annotations = self
-            .resolved_annotation_in_scope(scope, &function.annotations, "kotlin/jvm/JvmStatic")
-            .map(|annotation| {
-                (
-                    crate::types::type_name("kotlin/jvm/JvmStatic"),
-                    Span::new(annotation.at, annotation.span.hi),
-                )
-            })
+        let annotations = ["kotlin/jvm/JvmStatic", "kotlin/jvm/Synchronized"]
             .into_iter()
+            .filter_map(|identity| {
+                let annotation =
+                    self.resolved_annotation_in_scope(scope, &function.annotations, identity)?;
+                Some((
+                    crate::types::type_name(identity),
+                    Span::new(annotation.at, annotation.span.hi),
+                ))
+            })
             .collect();
         let subject = FunctionSubject {
             spans: SourceSpans {
@@ -92,6 +92,7 @@ impl Checker<'_> {
             host,
             is_override: function.is_override(),
             is_public: function.visibility.is_public(),
+            is_suspend: function.is_suspend(),
         };
         let mut reporter = Reporter::new(
             self.diags,
@@ -178,7 +179,7 @@ impl Checker<'_> {
         }) else {
             return;
         };
-        if !self.file.is_local_declaration(declaration) {
+        if !self.file.is_local_classifier(declaration) {
             return;
         }
         // A local classifier's prefix is not recorded: the parser consumes it before the enum
@@ -204,6 +205,49 @@ impl Checker<'_> {
             crate::diag::names::WRONG_MODIFIER_TARGET,
             "Modifier 'enum' is not applicable to 'local class'.",
         );
+    }
+
+    /// A named object or an interface cannot be declared by a function body. A companion object is
+    /// reported for its modifier or its nesting instead, and an interface that is a
+    /// member of a local classifier is reported as a nested classifier instead.
+    pub(super) fn report_local_object_or_interface(
+        &mut self,
+        class: &ClassDecl,
+        declaration: DeclId,
+        is_anonymous_object: bool,
+    ) {
+        if !self.file.is_local_classifier(declaration) {
+            return;
+        }
+        let local_header_span = if class.name_span.hi > class.span.lo {
+            Span::new(class.span.lo, class.name_span.hi)
+        } else {
+            class.span
+        };
+        if class.is_singleton()
+            && !is_anonymous_object
+            && !self.file.is_companion_object(declaration)
+        {
+            self.diags.error_named(
+                local_header_span,
+                names::LOCAL_OBJECT_NOT_ALLOWED,
+                format!(
+                    "Named object '{}' cannot be local. Try to use an anonymous object instead.",
+                    class_declaration_label(&class.name)
+                ),
+            );
+        }
+        if class.is_interface() && !self.file.is_member_classifier(declaration) {
+            self.diags.error_named(
+                local_header_span,
+                names::LOCAL_INTERFACE_NOT_ALLOWED,
+                format!(
+                    "Interface '{}' cannot be local. Try to use an anonymous object or abstract \
+                     class instead.",
+                    class_declaration_label(&class.name)
+                ),
+            );
+        }
     }
 
     /// Check a top-level function, whose `@JvmStatic` has no host.

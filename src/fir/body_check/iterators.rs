@@ -52,8 +52,14 @@ impl BodyFirChecker<'_> {
         protocol: &crate::resolve::IteratorProtocolTarget,
     ) -> Result<FirLoopHeader, BodyCheckFailure> {
         let span = self.file.stmt_spans.get(statement.0 as usize).copied();
-        let iterator_ty = ResolvedTy::new(protocol.iter_ty)
-            .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
+        let publish = |checker: &Self, ty| {
+            ResolvedTy::new(ty).map_err(|error| {
+                checker.failure(span, BodyCheckFailureKind::UnpublishableType(error))
+            })
+        };
+        let iterator_ty = publish(self, protocol.iter_ty)?;
+        let element_ty = publish(self, protocol.elem_ty)?;
+        let boolean = publish(self, crate::types::Ty::Boolean)?;
         let origin = self.statement_origin(statement)?;
         let iterable_ty = self
             .body
@@ -67,15 +73,23 @@ impl BodyFirChecker<'_> {
             .ty;
         let iterator_enhanced =
             has_enhanced_result(&protocol.iterator) || protocol.enhancement.iterator.head();
-        let mut iterator =
-            self.iterator_protocol_call(span, origin, &protocol.iterator, iterable_ty)?;
+        let mut iterator = self.iterator_protocol_call(
+            span,
+            origin,
+            &protocol.iterator,
+            iterable_ty,
+            iterator_ty,
+        )?;
         let has_next =
-            self.iterator_protocol_call(span, origin, &protocol.has_next, iterator_ty)?;
-        let mut next = self.iterator_protocol_call(span, origin, &protocol.next, iterator_ty)?;
+            self.iterator_protocol_call(span, origin, &protocol.has_next, iterator_ty, boolean)?;
+        let mut next =
+            self.iterator_protocol_call(span, origin, &protocol.next, iterator_ty, element_ty)?;
         let receiver_next = protocol
             .receiver_next
             .as_deref()
-            .map(|selected| self.iterator_protocol_call(span, origin, selected, iterable_ty))
+            .map(|selected| {
+                self.iterator_protocol_call(span, origin, selected, iterable_ty, element_ty)
+            })
             .transpose()?
             .map(Box::new);
         if iterator_enhanced {
@@ -130,6 +144,7 @@ impl BodyFirChecker<'_> {
         origin: OriginId,
         selected: &crate::resolve::ResolvedOperatorCall,
         receiver_ty: ResolvedTy,
+        result: ResolvedTy,
     ) -> Result<FirIteratorCall, BodyCheckFailure> {
         let selected_target = self.selected_call_target(span, Some(selected))?;
         if !selected_target.value_parameters.is_empty() || selected_target.vararg.is_some() {
@@ -214,6 +229,7 @@ impl BodyFirChecker<'_> {
             receiver,
             context_arguments,
             receiver_conversion,
+            result,
             result_check: None,
         })
     }

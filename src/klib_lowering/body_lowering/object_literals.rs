@@ -9,6 +9,7 @@
 
 use super::super::class_initialization::record_initializer;
 use super::super::function_type_invoke::InvokeImplementation;
+use super::super::same_library_class::MemberOverride;
 use super::{mismatch, unsupported, BodyLowering, KlibBodyDeclineReason, Lowered};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
@@ -16,6 +17,7 @@ use crate::ir::{
     IrCtorParameterProvenance, IrExpr, IrField, IrFunction, IrFunctionOverride, IrProperty,
     IrPropertyOverride,
 };
+use crate::libraries::{KlibAccessorRole, KlibDependencyCallable};
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::{
     KlibIrClass, KlibIrClassId, KlibIrExprId, KlibIrExprKind, KlibIrField, KlibIrFunction,
@@ -346,15 +348,16 @@ impl<'a> BodyLowering<'a> {
         // by the object's initialization.
         let mut stored = Vec::new();
         for member in &class.members {
-            let KlibIrMember::Property(property) = member else {
-                continue;
-            };
-            let Some(field) = &property.backing_field else {
-                continue;
+            let (field, is_final) = match member {
+                KlibIrMember::Property(property) => match &property.backing_field {
+                    Some(field) => (field, property.setter.is_none()),
+                    None => continue,
+                },
+                KlibIrMember::Field(field) => (field, true),
+                _ => continue,
             };
             let ty = self.semantic(field.ty)?;
             let index = u32::try_from(declared.fields.len()).expect("a field index fits u32");
-            let is_final = property.setter.is_none();
             declared
                 .fields
                 .push(IrField::new(field.name.clone(), ty).with_is_final(is_final));
@@ -682,6 +685,8 @@ impl<'a> BodyLowering<'a> {
                 KlibIrMember::Class(_) => {
                     return unsupported("a nested class in an object literal")
                 }
+                // The field an interface delegation (`object : I by value`) keeps its delegate in.
+                KlibIrMember::Field(field) if is_delegate_field(field) => {}
                 KlibIrMember::Field(_) => return unsupported("an object literal field"),
                 KlibIrMember::EnumEntry(_) => return unsupported("an object literal enum entry"),
                 KlibIrMember::TypeAlias(_) => {
@@ -873,6 +878,11 @@ impl<'a> BodyLowering<'a> {
                             self.arena
                                 .lexical_references_in_body(self.arena.function(*accessor)),
                         )?;
+                    }
+                }
+                KlibIrMember::Field(field) => {
+                    if let Some(initializer) = field.initializer {
+                        add_captures(self.arena.lexical_references_in_expression(initializer))?;
                     }
                 }
                 KlibIrMember::AnonymousInitializer { statements, .. } => {
@@ -1153,7 +1163,7 @@ impl<'a> BodyLowering<'a> {
                     let setter = match property.setter {
                         Some(setter_id) => {
                             let setter = self.arena.function(setter_id).clone();
-                            let (setter, _, _) = self.lower_member(
+                            let (fun, _, _) = self.lower_member(
                                 &setter,
                                 &declared[&setter_id],
                                 class_id,
@@ -1161,8 +1171,8 @@ impl<'a> BodyLowering<'a> {
                                 captures,
                                 storage,
                             )?;
-                            self.ir.classes[class_id as usize].methods.push(setter);
-                            Some(setter)
+                            self.ir.classes[class_id as usize].methods.push(fun);
+                            Some((setter, fun))
                         }
                         None => None,
                     };
@@ -1170,8 +1180,8 @@ impl<'a> BodyLowering<'a> {
                         self.ir.classes[class_id as usize].properties.len() as u32;
                     let dispatched = self.record_property_override(
                         &name,
-                        &getter,
-                        fun,
+                        (&getter, fun),
+                        setter.as_ref().map(|(setter, fun)| (setter, *fun)),
                         (owner, property_ordinal),
                         &supertypes,
                         ret,
@@ -1183,7 +1193,7 @@ impl<'a> BodyLowering<'a> {
                             property.base.flags,
                             ret,
                             fun,
-                            setter,
+                            setter.map(|(_, fun)| fun),
                             dispatched,
                         )?);
                 }
@@ -1401,15 +1411,17 @@ impl<'a> BodyLowering<'a> {
         let mut steps = Vec::new();
         for member in &class.members {
             let field = match member {
-                KlibIrMember::Property(property) => property.backing_field.as_ref().map(|field| {
-                    stored
-                        .iter()
-                        .position(|(stored, ..)| stored.base.symbol == field.base.symbol)
-                        .map(|position| (position as u32, field))
-                        .ok_or_else(|| mismatch("an object literal property has no storage"))
-                }),
+                KlibIrMember::Property(property) => property.backing_field.as_ref(),
+                KlibIrMember::Field(field) => Some(field),
                 _ => None,
             }
+            .map(|field| {
+                stored
+                    .iter()
+                    .position(|(stored, ..)| stored.base.symbol == field.base.symbol)
+                    .map(|position| (position as u32, field))
+                    .ok_or_else(|| mismatch("an object literal field has no storage"))
+            })
             .transpose()?;
             record_initializer(member, field, &mut steps)?;
         }
@@ -1442,6 +1454,33 @@ impl<'a> BodyLowering<'a> {
         self.frame_values_recorded = frame.frame_values_recorded;
     }
 
+    /// The declarations of the object's supertypes that `function` overrides as an accessor of
+    /// role `accessor`, or as a function when it is `None`. Each declaration is one record.
+    fn declared_overrides(
+        &self,
+        function: &KlibIrFunction,
+        supertypes: &ObjectSupertypes,
+        accessor: Option<KlibAccessorRole>,
+    ) -> Lowered<Vec<MemberOverride>> {
+        let mut records: Vec<MemberOverride> = Vec::new();
+        for symbol in &function.overridden {
+            for record in self.linker.dependency_overrides(
+                symbol,
+                supertypes.applied,
+                supertypes.declared,
+                accessor,
+            )? {
+                if !records
+                    .iter()
+                    .any(|known| known.identity == record.identity)
+                {
+                    records.push(record);
+                }
+            }
+        }
+        Ok(records)
+    }
+
     fn record_function_override(
         &mut self,
         function: &KlibIrFunction,
@@ -1452,23 +1491,7 @@ impl<'a> BodyLowering<'a> {
         ret: Ty,
     ) -> Lowered<()> {
         use crate::fir::ResolvedFunctionOverrideTarget;
-        let mut records = Vec::new();
-        for symbol in &function.overridden {
-            for record in self.linker.dependency_overrides(
-                symbol,
-                supertypes.applied,
-                supertypes.declared,
-                false,
-            )? {
-                if !records.iter().any(
-                    |known: &super::super::same_library_class::MemberOverride| {
-                        known.identity == record.identity
-                    },
-                ) {
-                    records.push(record);
-                }
-            }
-        }
+        let records = self.declared_overrides(function, supertypes, None)?;
         let suspend = self.ir.suspend_funs.contains(&fun);
         for symbol in &function.overridden {
             self.linker.publish_function_type_invoke(
@@ -1527,15 +1550,15 @@ impl<'a> BodyLowering<'a> {
     }
 
     /// An override of the accessor `record` names, which this unit emits as a method of the
-    /// class it materializes: the override edge of a function without parameters.
+    /// class it materializes: the override edge of a function that takes `params` and returns
+    /// `ret`.
     fn record_accessor_method_override(
         &mut self,
-        getter: &KlibIrFunction,
-        fun: FunId,
+        (accessor, fun): (&KlibIrFunction, FunId),
         owner: TypeName,
-        record: super::super::same_library_class::MemberOverride,
+        record: MemberOverride,
         interface: bool,
-        ty: Ty,
+        (params, ret): (Vec<Ty>, Ty),
     ) -> Lowered<()> {
         if record.suspend || self.ir.suspend_funs.contains(&fun) {
             return Err(mismatch("a property accessor override is suspend"));
@@ -1556,15 +1579,15 @@ impl<'a> BodyLowering<'a> {
                 overridden_semantic_role: record.semantic_role,
                 collection_barrier: None,
                 overridden_is_interface: interface,
-                name: getter.name.clone(),
+                name: accessor.name.clone(),
                 declared_parameters: record.declared_parameters,
                 declared_result: record.declared_result,
                 applied_parameters: record.applied_parameters,
                 applied_result: record.applied_result,
-                implementation_parameters: Vec::new(),
+                implementation_parameters: params,
                 implementation_parameter_identities: Vec::new(),
-                overridden_parameter_identities: Vec::new(),
-                implementation_result: ty,
+                overridden_parameter_identities: record.declared_parameter_identities,
+                implementation_result: ret,
                 suspend: false,
                 has_kotlin_superclass_override: false,
                 depth: 1,
@@ -1575,8 +1598,8 @@ impl<'a> BodyLowering<'a> {
     fn record_property_override(
         &mut self,
         name: &str,
-        getter: &KlibIrFunction,
-        fun: FunId,
+        (getter, fun): (&KlibIrFunction, FunId),
+        setter: Option<(&KlibIrFunction, FunId)>,
         (owner, property): (TypeName, u32),
         supertypes: &ObjectSupertypes,
         ty: Ty,
@@ -1585,30 +1608,40 @@ impl<'a> BodyLowering<'a> {
         let mut dispatched = false;
         // The getter is the implementation of every edge it overrides; each declaration a fake
         // override stands for is one edge.
-        let mut records = Vec::new();
-        for symbol in &getter.overridden {
-            for record in self.linker.dependency_overrides(
-                symbol,
-                supertypes.applied,
-                supertypes.declared,
-                true,
-            )? {
-                if !records.iter().any(
-                    |known: &super::super::same_library_class::MemberOverride| {
-                        known.identity == record.identity
-                    },
-                ) {
-                    records.push(record);
-                }
+        let records =
+            self.declared_overrides(getter, supertypes, Some(KlibAccessorRole::Getter))?;
+        let mut setter_records = match setter {
+            Some((setter, _)) => {
+                self.declared_overrides(setter, supertypes, Some(KlibAccessorRole::Setter))?
             }
-        }
+            None => Vec::new(),
+        };
         for record in records {
+            // The same property's setter is the implementation of the edge's setter.
+            let written = setter_records
+                .iter()
+                .position(|written| accesses_same_property(&written.identity, &record.identity))
+                .map(|index| setter_records.swap_remove(index));
+            let setter = setter.zip(written);
             let external = self.linker.external_override(&record.identity)?;
             let interface = self.linker.is_interface(record.owner)?;
             // An accessor a class this unit materializes declares is a method of that class,
             // whose slot a function override edge reaches.
             if self.ir.dependency_methods.contains_key(&external) {
-                self.record_accessor_method_override(getter, fun, owner, record, interface, ty)?;
+                if let Some((setter, written)) = setter {
+                    let signature = (vec![ty], Ty::Unit);
+                    self.record_accessor_method_override(
+                        setter, owner, written, interface, signature,
+                    )?;
+                }
+                let signature = (Vec::new(), ty);
+                self.record_accessor_method_override(
+                    (getter, fun),
+                    owner,
+                    record,
+                    interface,
+                    signature,
+                )?;
                 continue;
             }
             let target = ResolvedPropertyOverrideTarget::External(external);
@@ -1622,7 +1655,7 @@ impl<'a> BodyLowering<'a> {
                         property,
                     },
                     implementation_getter: Some(fun),
-                    implementation_setter: None,
+                    implementation_setter: setter.as_ref().map(|((_, fun), _)| *fun),
                     implementation_owner: owner,
                     overridden: target,
                     overridden_owner: record.owner,
@@ -1636,14 +1669,30 @@ impl<'a> BodyLowering<'a> {
                     declared_contexts: Vec::new(),
                     implementation_contexts: Vec::new(),
                     declared_context_identities: Vec::new(),
-                    overridden_setter_value: None,
-                    implementation_mutable: false,
+                    overridden_setter_value: setter
+                        .as_ref()
+                        .map(|_| crate::fir::ResolvedParameterIdentity::setter_value(None)),
+                    implementation_mutable: setter.is_some(),
                     has_kotlin_superclass_override: false,
                     depth: 1,
                 });
             dispatched = true;
         }
         Ok(dispatched)
+    }
+}
+
+/// Whether `setter` and `getter` identify accessors of one property.
+fn accesses_same_property(
+    setter: &KlibDependencyCallable,
+    getter: &KlibDependencyCallable,
+) -> bool {
+    use crate::metadata::id_signature::KlibDeclarationSignature::Accessor;
+    match (&setter.declaration, &getter.declaration) {
+        (Accessor(written), Accessor(read)) => {
+            setter.module == getter.module && written.property() == read.property()
+        }
+        _ => false,
     }
 }
 
@@ -1673,6 +1722,11 @@ struct MemberFrame<'a> {
 /// `open` or `abstract` one (an `override` not marked `final` included) dispatches, and only when it
 /// overrides a property of a supertype the unit does not materialize; an accessor of a class the
 /// unit materializes is overridden as that class's method, so the property itself stays final.
+/// Whether `field` is the field of an interface delegation.
+fn is_delegate_field(field: &KlibIrField) -> bool {
+    field.base.origin == "DELEGATE"
+}
+
 fn property_declaration(
     name: &str,
     flags: u64,
