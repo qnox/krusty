@@ -152,6 +152,7 @@ fn put_parameter(payload: &mut Vec<u8>, parameter: &ParameterIr) {
     put_str(payload, &parameter.name);
     put_type(payload, &parameter.ty);
     put_list(payload, &parameter.annotations, put_annotation);
+    put_optional_expression(payload, &parameter.default);
 }
 
 fn put_body(payload: &mut Vec<u8>, body: &BodyIr) {
@@ -541,6 +542,7 @@ fn read_parameter(payload: &mut Payload) -> io::Result<ParameterIr> {
         name: payload.string()?,
         ty: read_type(payload)?,
         annotations: payload.list(read_annotation)?,
+        default: read_optional_expression(payload)?,
     })
 }
 
@@ -968,6 +970,7 @@ mod tests {
                         name: "p".into(),
                         ty: int(),
                         annotations: Vec::new(),
+                        default: None,
                     }],
                     return_type: int(),
                     body: BodyIr {
@@ -1120,6 +1123,7 @@ mod tests {
                     name: "held".into(),
                     ty: int.clone(),
                     annotations: Vec::new(),
+                    default: None,
                 }],
             }),
             functions: vec![FunctionIr {
