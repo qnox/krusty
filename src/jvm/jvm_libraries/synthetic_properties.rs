@@ -26,43 +26,54 @@ pub(super) fn declares_field(class: &crate::jvm::classreader::ClassInfo, name: &
 /// `url`, `getURLPath` → `urlPath`, `getIsOpen` → `isOpen`, `isOpen` → `isOpen`. A lowercase letter
 /// after the prefix (`getaway`, `island`) declares nothing.
 pub(super) fn accessor_property_name(method: &str) -> Option<String> {
-    if let Some(stem) = method.strip_prefix("is") {
-        if stem.chars().next().is_some_and(char::is_uppercase) {
-            return Some(method.to_string());
-        }
-    }
-    get_prefixed_property_name(method)
+    accessor_property_chars(method).map(Iterator::collect)
 }
 
-/// Kotlin's decapitalize-smart mapping of a `get`-prefixed accessor: a LEADING UPPERCASE RUN
-/// lowercases as a block (`getID` → `id`, `getURLPath` → `urlPath`).
-fn get_prefixed_property_name(method: &str) -> Option<String> {
-    let stem = method.strip_prefix("get")?;
-    if !stem.is_ascii() {
-        let mut chars = stem.chars();
-        let first = chars.next()?;
-        if !first.is_uppercase() {
-            return None;
-        }
-        return Some(format!("{}{}", first.to_lowercase(), chars.as_str()));
-    }
-    let first = stem.as_bytes().first()?;
-    if !first.is_ascii_uppercase() {
-        return None;
-    }
-    let bytes = stem.as_bytes();
-    let lower = bytes.iter().position(u8::is_ascii_lowercase);
-    let prefix = match lower {
-        None => bytes.len(),
-        Some(0) => return None,
-        Some(1) => 1,
-        Some(index) => index - 1,
+/// Whether the accessor `method` declares `property`, without spelling the property out: a lookup
+/// asks this of every method a receiver's hierarchy declares.
+fn declares_accessor_property(method: &str, property: &str) -> bool {
+    accessor_property_chars(method).is_some_and(|chars| chars.eq(property.chars()))
+}
+
+/// The characters of the property `method` declares: an `is` spelling keeps its name, and a
+/// `get` spelling is decapitalized as Kotlin does, a LEADING UPPERCASE RUN lowercasing as a block
+/// (`getID` → `id`, `getURLPath` → `urlPath`).
+fn accessor_property_chars(method: &str) -> Option<impl Iterator<Item = char> + '_> {
+    let is_spelling = method
+        .strip_prefix("is")
+        .is_some_and(|stem| stem.chars().next().is_some_and(char::is_uppercase));
+    let stem = if is_spelling {
+        method
+    } else {
+        method.strip_prefix("get")?
     };
-    Some(format!(
-        "{}{}",
-        stem[..prefix].to_ascii_lowercase(),
-        &stem[prefix..]
-    ))
+    let first = stem.chars().next()?;
+    // The lowercased head, and how much of `stem` it replaces.
+    let (lowered, replaced) = if is_spelling {
+        (None, 0)
+    } else if !first.is_uppercase() {
+        return None;
+    } else if !stem.is_ascii() {
+        (Some(first.to_lowercase()), first.len_utf8())
+    } else {
+        let bytes = stem.as_bytes();
+        let prefix = match bytes.iter().position(u8::is_ascii_lowercase) {
+            None => bytes.len(),
+            Some(0) => return None,
+            Some(1) => 1,
+            Some(index) => index - 1,
+        };
+        (None, prefix)
+    };
+    // An ASCII run lowercases character by character; a non-ASCII first letter may widen.
+    let ascii_run = if lowered.is_none() { replaced } else { 0 };
+    Some(
+        lowered
+            .into_iter()
+            .flatten()
+            .chain(stem[..ascii_run].chars().map(|c| c.to_ascii_lowercase()))
+            .chain(stem[replaced..].chars()),
+    )
 }
 
 /// The property accessor the Java instance method `method` with `parameters` value parameters is
@@ -290,16 +301,20 @@ impl super::JvmLibraries {
             return crate::libraries::PropertySet::default();
         }
 
-        let accessors = hierarchy_inventory(source, receiver, &|internal| {
-            self.cp
-                .find_name(internal)
-                .and_then(|class| class.record_components.clone())
+        let accessors = hierarchy_accessors(source, receiver, property, &|internal| {
+            self.cp.find_name(internal).is_some_and(|class| {
+                class
+                    .record_components
+                    .iter()
+                    .flatten()
+                    .any(|component| &**component == property)
+            })
         });
         let mut overloads = Vec::new();
         for getter_name in accessors.getters(property) {
             let getter_callables =
                 crate::symbol_resolver::members_in_hierarchy(source, receiver, getter_name);
-            for function in getter_callables.functions().iter().cloned() {
+            for function in getter_callables.functions() {
                 if !function.semantic_params().is_empty() {
                     continue;
                 }
@@ -498,16 +513,20 @@ impl super::JvmLibraries {
     }
 }
 
-/// Inventory every method declared through `receiver`'s hierarchy. A Java classifier's synthetic
-/// property pairs a getter and a setter wherever in its supertypes each one is declared, so the
-/// index spans the whole hierarchy rather than one declaring classifier.
-pub(super) fn hierarchy_inventory(
+/// The accessors of `property` among the methods declared through `receiver`'s hierarchy. A Java
+/// classifier's synthetic property pairs a getter and a setter wherever in its supertypes each one
+/// is declared, so the walk spans the whole hierarchy rather than one declaring classifier. Only
+/// the spellings that can bear on `property` are copied: its accessor spellings, and a method named
+/// like it, which a record component reads through.
+pub(super) fn hierarchy_accessors(
     source: &dyn SymbolSource,
     receiver: Ty,
-    record_components: &dyn Fn(crate::types::TypeName) -> Option<Vec<Box<str>>>,
+    property: &str,
+    declares_record_component: &dyn Fn(crate::types::TypeName) -> bool,
 ) -> AccessorInventory {
+    let bears = |method: &str| method == property || declares_accessor_property(method, property);
     let mut methods = Vec::new();
-    let mut components: Vec<Box<str>> = Vec::new();
+    let mut component = false;
     let mut seen = HashSet::default();
     let mut pending = vec![receiver.non_null()];
     while let Some(current) = pending.pop() {
@@ -520,7 +539,7 @@ pub(super) fn hierarchy_inventory(
         let Some(classifier) = source.classifier(internal) else {
             continue;
         };
-        components.extend(record_components(internal).into_iter().flatten());
+        component = component || declares_record_component(internal);
         // This inventory is entered only for a non-Kotlin receiver. Methods inherited by that Java
         // classifier are part of its Java surface even when Kotlin metadata owns the declaration
         // in a superclass (`JavaSubclass : KotlinBase`); the direct Kotlin receiver is rejected at
@@ -529,15 +548,21 @@ pub(super) fn hierarchy_inventory(
             classifier
                 .members
                 .iter()
-                .filter(|member| !member.is_member_extension())
+                .filter(|member| !member.is_member_extension() && bears(&member.name))
                 .map(|member| member.name.clone()),
         );
-        methods.extend(classifier.declared_callable_order.iter().cloned());
+        methods.extend(
+            classifier
+                .declared_callable_order
+                .iter()
+                .filter(|method| bears(method))
+                .cloned(),
+        );
         pending.extend(crate::symbol_resolver::direct_supertypes(source, current));
     }
     let held: HashSet<&str> = methods.iter().map(String::as_str).collect();
     AccessorInventory::from_methods(methods.iter().map(String::as_str))
-        .with_record_components(components.iter().map(|name| &**name), &held)
+        .with_record_components(component.then_some(property), &held)
 }
 
 #[cfg(test)]
@@ -561,6 +586,18 @@ mod tests {
         assert_eq!(accessor_property_name("island"), None);
         assert_eq!(accessor_property_name("get"), None);
         assert_eq!(accessor_property_name("is"), None);
+    }
+
+    #[test]
+    fn a_lookup_matches_the_property_an_accessor_declares() {
+        assert!(declares_accessor_property("getURLPath", "urlPath"));
+        assert!(declares_accessor_property("getID", "id"));
+        assert!(declares_accessor_property("isOpen", "isOpen"));
+        assert!(declares_accessor_property("get\u{c9}tat", "\u{e9}tat"));
+        assert!(!declares_accessor_property("getURLPath", "url"));
+        assert!(!declares_accessor_property("getUrl", "urlPath"));
+        assert!(!declares_accessor_property("isOpen", "open"));
+        assert!(!declares_accessor_property("url", "url"));
     }
 
     #[test]

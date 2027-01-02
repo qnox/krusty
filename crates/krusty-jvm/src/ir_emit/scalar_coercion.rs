@@ -127,15 +127,20 @@ fn required_unbox_accessor(ty: Ty) -> ScalarUnboxAccessor {
 /// is not the `target` the coercion produces (`Long!` read as an `Int`). A generic value that
 /// reaches a template or a concatenation unboxes straight to the consumer's scalar instead.
 pub(super) fn numeric_unbox_source(logical: Ty, target: Ty) -> Option<Ty> {
-    let numeric = |ty: Ty| {
-        matches!(
-            ty,
-            Ty::Byte | Ty::Short | Ty::Int | Ty::Long | Ty::Float | Ty::Double
-        )
-    };
     let source = logical.non_null().canonical_semantic();
-    (logical.is_platform_nullable() && numeric(source) && numeric(target) && source != target)
+    (logical.is_platform_nullable()
+        && is_signed_number(source)
+        && is_signed_number(target)
+        && source != target)
         .then_some(source)
+}
+
+/// Whether `ty` is a scalar a `java/lang/Number` accessor reads.
+pub(super) fn is_signed_number(ty: Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Byte | Ty::Short | Ty::Int | Ty::Long | Ty::Float | Ty::Double
+    )
 }
 
 /// Unbox a `Number` reference through the accessor of the scalar it holds, then convert to
@@ -258,7 +263,8 @@ pub(super) fn unbox_prim(cw: &mut ClassWriter, code: &mut CodeBuilder, target: T
 
 /// Convert the numeric primitive on top of the stack from `from` to `to`.
 pub(super) fn emit_num_conv(from: Ty, to: Ty, code: &mut CodeBuilder) {
-    if from == to {
+    // An unsigned value and its carrier are the same primitive: nothing converts between them.
+    if from == to || from.scalar_value_repr() == to.scalar_value_repr() {
         return;
     }
     let wide = |ty: Ty| match ty {
