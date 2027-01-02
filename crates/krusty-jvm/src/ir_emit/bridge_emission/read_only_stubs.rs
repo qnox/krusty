@@ -501,7 +501,16 @@ fn emit_type_check(
         emit_instance_test(cw, code, role, &class);
     }
     code.ifne(next);
-    super::emit_barrier_outcome(outcome, cw, code);
+    super::emit_barrier_answer(
+        // A stub's barrier never answers with an argument (see `stub_barrier`).
+        &super::BarrierAnswer {
+            outcome,
+            arguments: &[],
+            result: Ty::obj("java/lang/Object"),
+        },
+        cw,
+        code,
+    );
     code.bind(next);
 }
 

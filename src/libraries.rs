@@ -268,6 +268,8 @@ pub enum CollectionBarrierOutcome {
     False,
     NotFound,
     Null,
+    /// The call's own argument at this position (`Map.getOrDefault`'s default value).
+    Argument(u16),
 }
 
 /// The JVM type-safe collection protocol of one exact declaration: the parameters a call through
