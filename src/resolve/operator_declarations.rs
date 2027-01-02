@@ -113,11 +113,14 @@ fn equals_member_facts(
     let Some(owner_header) = index.declaration_header(owner) else {
         return EqualsMemberFacts::default();
     };
-    let anonymous_owner = owner_header.kind == crate::fir::DeclarationKind::EnumEntry
-        || (owner_header.kind == crate::fir::DeclarationKind::Classifier
-            && owner_header
+    // kotlinc's enum entry body is an anonymous object too.
+    let anonymous_owner = owner_header.kind == crate::fir::DeclarationKind::Classifier
+        && (owner_header
+            .flags
+            .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
+            || owner_header
                 .flags
-                .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT));
+                .has(crate::fir::DeclarationFlags::ENUM_ENTRY_CLASS));
     let any_equals_override =
         selected_any_equals_override(index, declaration, active_local_relations);
     let typed_value_class_equals =

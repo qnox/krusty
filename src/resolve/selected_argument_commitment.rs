@@ -14,7 +14,7 @@ const SELECTED_INDEXED_ARGUMENT_MISMATCH: &str =
 ///
 /// The two travel together: a slot vector without its flags, or flags of a different length, is
 /// not a commitment checked FIR can read.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SelectedArgumentCommitment {
     pub slots: Vec<Option<ExprId>>,
     pub declares_default: Vec<bool>,
@@ -115,6 +115,22 @@ pub(super) enum CalleeDeclaration<'p> {
 }
 
 impl<'p> CalleeDeclaration<'p> {
+    /// The type variables the callee declares itself, when its generic signature is known.
+    pub(super) fn own_formals(self) -> Option<&'p [crate::types::TyParamName]> {
+        match self {
+            Self::Function(function) => function
+                .callable
+                .generic_sig
+                .as_ref()
+                .map(|signature| signature.formals.as_slice()),
+            Self::Member { member, .. } | Self::Constructor(member) => member
+                .generic_sig
+                .as_ref()
+                .map(|signature| signature.formals.as_slice()),
+            Self::Signature(_) => None,
+        }
+    }
+
     pub(super) fn member(name: &'p str, member: &'p crate::libraries::LibraryMember) -> Self {
         Self::Member { name, member }
     }
@@ -172,6 +188,14 @@ struct SelectedArgumentSource {
     declared_type: Option<Ty>,
     intersection: Option<super::intersection_inference::InferredIntersection>,
     actual: Ty,
+}
+
+/// The value parameters of a selected subscript operator, as this call applied them, with the
+/// signature that declares them.
+pub(super) struct IndexedOperatorParameters<'a> {
+    pub(super) params: &'a [Ty],
+    pub(super) vararg: Option<usize>,
+    pub(super) signature: Option<&'a crate::libraries::GenericSig>,
 }
 
 impl Checker<'_> {
@@ -719,6 +743,9 @@ impl Checker<'_> {
             source_declared_type,
             source_intersection,
         } = input;
+        if let Some(formals) = callee.own_formals() {
+            self.record_reference_own_formals(argument, formals);
+        }
         self.expect_call_arg_labeled(
             scope,
             ParameterTypeExpectation {
@@ -732,6 +759,11 @@ impl Checker<'_> {
                         .unwrap_or(false)
                         || call_sig
                             .enhanced_params
+                            .get(parameter)
+                            .copied()
+                            .unwrap_or(false)
+                        || call_sig
+                            .java_marked_type_variable_params
                             .get(parameter)
                             .copied()
                             .unwrap_or(false)
@@ -844,6 +876,43 @@ impl Checker<'_> {
                 reopened_solutions: crate::symbol_resolver::GSigBinds::default(),
             },
         );
+        true
+    }
+
+    pub(super) fn expect_indexed_operator_params(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parameters: IndexedOperatorParameters<'_>,
+        set: bool,
+        args: &[ExprId],
+        arg_tys: &[Ty],
+    ) -> bool {
+        let IndexedOperatorParameters {
+            params,
+            vararg: vararg_index,
+            signature,
+        } = parameters;
+        let Some(parameters) =
+            indexed_operator_argument_parameters(params, vararg_index, arg_tys.len(), set)
+        else {
+            return false;
+        };
+        for (source, parameter) in parameters.into_iter().enumerate() {
+            let element = |ty: Ty| match vararg_index == Some(parameter) {
+                true => ty.array_read_elem().unwrap_or(ty),
+                false => ty,
+            };
+            let expected = element(params[parameter]);
+            let declared = super::platform_value_narrowing::declared_operator_parameter(
+                signature,
+                params.len(),
+                parameter,
+            )
+            .map_or(expected, element);
+            let expectation = ParameterTypeExpectation::new(expected, declared);
+            let (argument, actual) = (args[source], arg_tys[source]);
+            self.expect_call_arg_labeled(scope, expectation, argument, actual, false, None);
+        }
         true
     }
 
@@ -1109,6 +1178,105 @@ struct NonVarargExpectation<'a, 'scope> {
     implicit_lambda_label: Option<&'a str>,
     source_declared_type: Option<Ty>,
     source_intersection: Option<super::intersection_inference::InferredIntersection>,
+}
+
+impl Checker<'_> {
+    /// Commit a call argument that adapts to a selected SAM interface, returning `true` when
+    /// SAM commitment handled the argument completely.
+    pub(super) fn commit_selected_sam_argument(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        expected: Ty,
+        actual: Ty,
+        sam: crate::symbol_resolver::SamSignature,
+        implicit_lambda_label: Option<&str>,
+    ) -> bool {
+        self.record_java_variable_result_lambda(argument, sam.java_result_variable_enhanced);
+        let sam_function = Ty::fun_with_shape(
+            sam.params.clone(),
+            sam.ret,
+            sam.context_count,
+            sam.has_receiver,
+            sam.suspend,
+        );
+        if self.callable_reference_types.get(&argument).copied() == Some(sam_function) {
+            if let Some(conversion) = self.sam_conversion_record(scope, argument, actual, sam) {
+                self.resolved_sam_conversions.insert(argument, conversion);
+            }
+            return true;
+        }
+        if self.callable_reference_adapts_to(scope, argument, sam_function) {
+            let recorded = self.sam_conversion_record(scope, argument, actual, sam);
+            self.expr_expected(scope, argument, sam_function);
+            if let Some(recorded) = recorded {
+                self.resolved_sam_conversions.insert(argument, recorded);
+            }
+            return true;
+        }
+        let function = self
+            .expression_function_type_for_sam(
+                scope,
+                argument,
+                actual.non_null(),
+                sam.params.len(),
+                sam.suspend,
+            )
+            .unwrap_or(actual.non_null());
+        if matches!(self.file.expr(argument), Expr::Lambda { .. }) {
+            if self.report_written_lambda_parameter_mismatch(scope, argument, sam_function) {
+                return true;
+            }
+            // Recheck the body if it has not been bound to the selected SAM inputs.
+            let parameters = sam.argument_parameters();
+            let checked = self.expr_types[argument.0 as usize].non_null();
+            let has_selected_inputs = matches!(checked.kind(), TyKind::Fun(signature)
+                if signature.params == parameters
+                    && signature.context_count == sam.context_count
+                    && signature.has_receiver == sam.has_receiver
+                    && signature.suspend == sam.suspend);
+            let accepts_shape = matches!(sam_function.kind(), TyKind::Fun(signature)
+                if self.contextual_lambda_accepts_function_shape(argument, signature));
+            if !has_selected_inputs && accepts_shape {
+                self.check_lambda_with_sam_signature_labeled(
+                    scope,
+                    argument,
+                    &sam,
+                    implicit_lambda_label,
+                );
+                if let Some(conversion) = self.sam_conversion_record(scope, argument, actual, sam) {
+                    self.resolved_sam_conversions.insert(argument, conversion);
+                }
+                return true;
+            }
+            let return_matches = function.fun_ret().is_some_and(|actual_return| {
+                crate::symbol_resolver::sam_return_matches(
+                    &self.fed_source(),
+                    sam.ret,
+                    actual_return,
+                    true,
+                )
+            });
+            if return_matches {
+                if let Some(conversion) = self.sam_conversion_record(scope, argument, actual, sam) {
+                    self.resolved_sam_conversions.insert(argument, conversion);
+                }
+                return true;
+            }
+            if self.report_open_sam_lambda_result_mismatch(scope, argument, function, &sam) {
+                return true;
+            }
+        } else if (!actual.is_nullable() || expected.admits_null())
+            && self.function_value_fits_selected_sam(argument, function, sam_function)
+            && !self.sam_argument_already_implements(argument, actual, expected)
+        {
+            if let Some(conversion) = self.sam_conversion_record(scope, argument, actual, sam) {
+                self.resolved_sam_conversions.insert(argument, conversion);
+            }
+            return true;
+        }
+        false
+    }
 }
 
 fn callback_declaration_at(
