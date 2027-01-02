@@ -98,6 +98,7 @@ impl CallSig {
                 .unwrap_or_default()
                 .into(),
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
+            jvm_default_member: self.jvm_default_member,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }
     }
@@ -149,6 +150,7 @@ impl CallSig {
             result_is_own_type_parameter: self.result_is_own_type_parameter,
             flexible_formal_params: selected(&self.flexible_formal_params, parameters).into(),
             vararg_element_mapped_whole: self.vararg_element_mapped_whole,
+            jvm_default_member: self.jvm_default_member,
             non_stable_parameter_names: self.non_stable_parameter_names,
         }
     }

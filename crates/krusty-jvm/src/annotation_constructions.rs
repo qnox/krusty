@@ -429,6 +429,7 @@ fn annotation_implementation(
             .collect(),
         field_annotations: Vec::new(),
         primary_ctor_annotations: krusty::ir::DeclarationAnnotations::default(),
+        primary_ctor_spellings: None,
         property_annotations: Vec::new(),
         ctor_param_count: members.len() as u32,
         constructor_prefix_count: 0,

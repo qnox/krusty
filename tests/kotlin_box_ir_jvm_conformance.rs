@@ -822,6 +822,14 @@ fn jvm_calls_a_constructor_with_actualized_unsigned_parameters() {
 }
 
 #[test]
+fn default_setter_lines_match_the_written_property_type() {
+    assert_plugin_case_matches_kotlinc(
+        include_str!("box_regressions/defaultSetterTypeLines.kt"),
+        "defaultSetterTypeLines",
+    );
+}
+
+#[test]
 fn local_operator_receiver_assertions_are_byte_identical() {
     let source = krusty::conformance::prepare_test_source(
         include_str!("box_regressions/localOperatorReceiverAssertions.kt"),
@@ -2960,5 +2968,39 @@ fn jvm_class_initialization_follows_the_jvm_order() {
     assert_eq!(
         common::run_box(&classes, &box_class, std::slice::from_ref(&stdlib)),
         Some("OK".to_string())
+    );
+}
+
+#[test]
+fn compose_rejects_a_composable_constructor_parameter_it_does_not_retype() {
+    let source = r#"// WITH_STDLIB
+// WITH_COMPOSE
+import androidx.compose.runtime.Composable
+
+class Plain(content: @Composable () -> Unit) {
+    private val stored: Any = content
+}
+
+class Ordinary(val label: String)
+"#;
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let Err(CompileFailure::Rejected { errors, .. }) = compile_box_case(
+        &source,
+        "composableConstructorParameter",
+        &classpath,
+        Some(jdk.as_path()),
+        &|_| {},
+    ) else {
+        panic!("the Compose transform rejects a composable constructor parameter");
+    };
+    assert_eq!(
+        errors,
+        [
+            "krusty's Compose compiler plugin does not support the composable function type in \
+        `Plain` yet; compile this module with kotlinc"
+        ]
     );
 }

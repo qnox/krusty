@@ -29,6 +29,8 @@ pub(crate) struct SourceContractCandidate {
     params: Vec<String>,
     param_types: Vec<TypeRef>,
     receiver: Option<TypeRef>,
+    /// The class a member function is declared in.
+    dispatch_class: Option<String>,
     description: Description,
 }
 
@@ -45,11 +47,18 @@ pub(crate) fn extract_source_contract_candidates(
     file.decls
         .iter()
         .flat_map(|&parser_declaration| match file.decl(parser_declaration) {
-            Decl::Fun(function) => std::slice::from_ref(function),
-            Decl::Class(class) => class.methods.as_slice(),
-            Decl::Property(_) => &[],
+            Decl::Fun(function) => std::slice::from_ref(function)
+                .iter()
+                .map(|function| (None, function))
+                .collect::<Vec<_>>(),
+            Decl::Class(class) => class
+                .methods
+                .iter()
+                .map(|function| (Some(class.name.as_str()), function))
+                .collect::<Vec<_>>(),
+            Decl::Property(_) => Vec::new(),
         })
-        .filter_map(|function| {
+        .filter_map(|(dispatch_class, function)| {
             let FunBody::Block(body) = function.body else {
                 return None;
             };
@@ -91,6 +100,7 @@ pub(crate) fn extract_source_contract_candidates(
                 params: function.contract_params().map(|p| p.name.clone()).collect(),
                 param_types: function.contract_params().map(|p| p.ty.clone()).collect(),
                 receiver: function.receiver.clone(),
+                dispatch_class: dispatch_class.map(str::to_string),
                 description,
             })
         })
@@ -156,6 +166,7 @@ impl ProductionSignatureSemantics<'_> {
                         params: &candidate.params,
                         name: &candidate.name,
                         has_receiver: candidate.receiver.is_some(),
+                        dispatch_class: candidate.dispatch_class.as_deref(),
                     },
                     &mut binder,
                 )
@@ -368,7 +379,7 @@ impl SignatureDescriptionBinder<'_, '_> {
                     .selected_value(segments)
                     .map_or(Ty::Error, |selected| selected.result.get()),
             },
-            TermKind::Other => Ty::Error,
+            TermKind::Constant(_) | TermKind::Other => Ty::Error,
         }
     }
 

@@ -24,7 +24,9 @@ pub(crate) use intersection_fixation::with_intersection_upper_types;
 mod constructor_result_seed;
 mod postponed_result;
 mod receiver_constraints;
-pub(crate) use receiver_constraints::unify_receiver_from_symbols;
+pub(crate) use receiver_constraints::{
+    fix_receiver_identity_arguments, unify_receiver_from_symbols,
+};
 mod result_classifier_reachability;
 pub(crate) use result_classifier_reachability::result_classifier_reaches;
 use result_classifier_reachability::{matched_result_shapes, return_shape_at_expected_owner};
