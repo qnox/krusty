@@ -150,6 +150,21 @@ impl Checker<'_> {
         // A nullable candidate keeps its own type; only a non-null one is converted.
         let nullable_candidate = candidate.nullable_primitive();
         let candidate_value = nullable_candidate.unwrap_or(candidate);
+        // A subject of a scalar-bounded type parameter is compared as that scalar.
+        let scalar = declared_subject.through_scalar_bound();
+        if scalar != declared_subject && candidate_value.is_builtin_scalar() {
+            let comparison = Ty::promote(scalar, candidate_value).unwrap_or(scalar);
+            self.when_subject_plans.numeric_equalities.insert(
+                condition_expression,
+                WhenSubjectNumericEquality {
+                    subject_unbox: scalar,
+                    subject_widening: (comparison != scalar).then_some(comparison),
+                    candidate_widening: (nullable_candidate.is_none() && comparison != candidate)
+                        .then_some(comparison),
+                },
+            );
+            return;
+        }
         if !candidate_value.is_numeric() {
             return;
         }

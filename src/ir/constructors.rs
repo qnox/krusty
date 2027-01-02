@@ -300,7 +300,7 @@ pub enum IrCapturedReceiver {
     /// written in, or one further out when the capture is in a local class's member.
     Enclosing {
         classifier: TypeName,
-        owner: Option<crate::fir::EnclosingInstanceOwner>,
+        owner: Option<crate::fir::DeclarationId>,
     },
     /// The extension receiver of the named callable with this source name, and whether that
     /// callable is a local function or the declaration the capture is written in.
@@ -423,7 +423,9 @@ pub struct IrCustomSerializerConstruction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IrCustomSerializerConstructorTarget {
-    Module(IrConstructorTarget),
+    /// A constructor of this module, with the declaration the checker selected: a construction in
+    /// another file than the class's is linked to its constructor entry by that declaration.
+    Module(IrConstructorTarget, crate::fir::DeclarationId),
     External(super::IrExternalConstructorTarget),
 }
 

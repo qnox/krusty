@@ -18,14 +18,15 @@ pub(super) fn collect_reachable(exprs: &[IrExpr], root: ExprId, out: &mut HashSe
 
 /// Add every retained lambda inline body reachable from `bodies` as its own lexical value-slot scope.
 /// The standalone `impl_fn` body and the value-producing `inline_body` are distinct expression DAGs,
-/// but both use the lambda implementation's numbering. JVM inline splicing can emit the latter even
+/// but both use the lambda implementation's numbering. Returns the inline bodies added. JVM inline splicing can emit the latter even
 /// when the implementation method is also emitted, so representation rewrites must visit both copies.
 pub(super) fn append_inline_body_scopes(
     ir: &IrFile,
     bodies: &mut Vec<(ExprId, HashMap<u32, Ty>)>,
     slot_types: &[HashMap<u32, Ty>],
     declared: &DeclaredSlots,
-) {
+) -> HashSet<ExprId> {
+    let mut inlined = HashSet::default();
     let mut known_roots: HashSet<ExprId> = bodies.iter().map(|(root, _)| *root).collect();
     let mut cursor = 0;
     while cursor < bodies.len() {
@@ -46,10 +47,12 @@ pub(super) fn append_inline_body_scopes(
                 if let Some(slots) = slot_types.get(*impl_fn as usize) {
                     let slots = declared.of_template(*impl_fn, *inline_body, slots.clone());
                     bodies.push((*inline_body, slots));
+                    inlined.insert(*inline_body);
                 }
             }
         }
     }
+    inlined
 }
 
 /// Like [`collect_reachable], but never descends into a lambda's body — only its captures. Both a
