@@ -12257,14 +12257,15 @@ impl<'a> Checker<'a> {
                     }
                 }
                 // The final classifier-VALUE call-tower level: an object denotes its singleton and
-                // a class with a companion denotes that companion. The common classifier-value
-                // operation records the exact singleton storage handle; invoke selection then uses
-                // the same operator path as every other value. A plain class/enum contributes no
-                // value here and continues to constructor/SAM selection below. The classifier's
-                // associated `operator fun invoke` precedes that value, as `C.f(args)` does for
-                // other names; an inapplicable one joins the reported candidates.
+                // a class with a companion denotes that companion, invoked by the same operator path
+                // as every other value. A plain class/enum continues to constructor/SAM selection
+                // below. The associated `operator fun invoke` precedes the value, as `C.f(args)`
+                // does; an inapplicable one joins the reported candidates.
+                let invoked_classifier = bare_classifier.filter(|&classifier| {
+                    !self.sam_constructor_answers(scope, call, callee, classifier, args, &arg_tys)
+                });
                 let mut inapplicable_classifier_invoke = Vec::new();
-                if let Some(classifier) = bare_classifier {
+                if let Some(classifier) = invoked_classifier {
                     if let Some(ret) = self.classifier_invoke_call(
                         scope,
                         associated_site,
@@ -12287,7 +12288,7 @@ impl<'a> Checker<'a> {
                         self.read_classifier_member(callee, owner, &declared_name)
                     });
                 if let Some(ct) = imported_classifier_value.or_else(|| {
-                    bare_classifier
+                    invoked_classifier
                         .and_then(|internal| self.classifier_value_ty(callee, internal, false))
                 }) {
                     crate::trace_compiler!(
@@ -12324,11 +12325,9 @@ impl<'a> Checker<'a> {
                         InvokeResolution::Absent => {}
                     }
                 }
-                // The final classifier-construction candidate for a functional interface accepts one
-                // expression adaptable to its abstract method. Ordinary constructors, same-named
-                // functions, and companion `invoke` have already had their scope-tower positions, so a
-                // SAM classifier cannot preempt an applicable declaration (`Metric(4)` must select
-                // `fun Metric(Int)`, not reinterpret `4` as a function value).
+                // A functional interface is constructed from one expression adaptable to its abstract
+                // method, after constructors and same-named functions: `Metric(4)` selects
+                // `fun Metric(Int)`.
                 if let Some(internal) = bare_classifier {
                     match self.check_selected_sam_constructor(
                         scope,
@@ -12973,23 +12972,7 @@ impl<'a> Checker<'a> {
                 d
             }
             None if unbound_initializer => Ty::Error,
-            None if is_var => match self.file.expr(init) {
-                Expr::Name(name) => self
-                    .lookup(scope, name)
-                    .map(|local| local.declared_ty)
-                    .filter(|declared| {
-                        *declared != it
-                            && crate::assignable::is_subtype(
-                                &crate::assignable::TyCtx::new(),
-                                self,
-                                it,
-                                *declared,
-                            )
-                    })
-                    .unwrap_or(it.approximate_captures()),
-                _ => it.approximate_captures(),
-            },
-            None => self.smart_cast_initializer_declared_ty(scope, init, it),
+            None => self.inferred_local_type(scope, init, it, is_var),
         };
         if declared.is_none() {
             self.narrow_enhanced_value(bind, init);

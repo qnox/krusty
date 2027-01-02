@@ -57,7 +57,7 @@ impl Checker<'_> {
         (bind, narrowed): (Ty, Ty),
     ) {
         let smart_cast_declared = declared.is_none() && !is_var && bind != narrowed;
-        if smart_cast_declared && bind != narrowed.approximate_captures() {
+        if smart_cast_declared && !bind.is_nullable() && bind != narrowed.approximate_captures() {
             self.local_properties
                 .record_initializer_narrowing(flow_identity, bind);
             scope.narrow_local(name, Some(narrowed));
