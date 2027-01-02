@@ -166,6 +166,50 @@ pub(super) struct PostponedCallConstraints {
     bare_inputs: crate::fx_hash::HashSet<crate::types::TyParamName>,
 }
 
+/// Each declared bound of a solved callee formal, read through `bindings`, with the value solved
+/// for that formal. A bound that still names an unsolved formal of the callee waits for it.
+fn solved_declaration_bounds<'a>(
+    signature: &'a crate::libraries::GenericSig,
+    bindings: &'a crate::symbol_resolver::GSigBinds,
+) -> impl Iterator<Item = (Ty, Ty)> + 'a {
+    let awaits_callee = |bound: Ty| {
+        signature.formals.iter().any(|open| {
+            !bindings.contains_key(open.as_str())
+                && ty_mentions_param(bound, std::slice::from_ref(open))
+        })
+    };
+    signature
+        .formals
+        .iter()
+        .zip(&signature.formal_bounds)
+        .filter_map(|(formal, bounds)| Some((*bindings.get(formal.as_str())?, bounds)))
+        .flat_map(|(actual, bounds)| bounds.iter().map(move |&bound| (bound, actual)))
+        .map(|(bound, actual)| {
+            let bound = crate::symbol_resolver::ty_subst_keep_unbound(bound, bindings);
+            (bound, actual)
+        })
+        .filter(move |&(bound, _)| !awaits_callee(bound))
+}
+
+/// What the declared bounds of the solved callee formals require of a builder's `open` variables:
+/// `<R : T> resume(value: R)` makes whatever solves `R` evidence for `T`. A bound that names no
+/// open variable only limits the value from above and says nothing about what `T` must admit.
+pub(super) fn declared_bound_constraints(
+    source: &dyn SymbolSource,
+    signature: &crate::libraries::GenericSig,
+    bindings: &crate::symbol_resolver::GSigBinds,
+    open: &crate::fx_hash::HashSet<&str>,
+) -> Vec<crate::symbol_resolver::AssignabilityConstraints> {
+    solved_declaration_bounds(signature, bindings)
+        .filter(|(bound, _)| bound.mentions_open_ty_param(&|name| !open.contains(name)))
+        .map(|(bound, actual)| {
+            crate::symbol_resolver::collect_assignability_constraints_from_symbols(
+                source, bound, actual,
+            )
+        })
+        .collect()
+}
+
 impl PostponedCallConstraints {
     pub(super) fn for_call(site: PostponedCallSite, formals: &[crate::types::TyParamName]) -> Self {
         let variables = crate::symbol_resolver::CallSiteVariableMap::for_postponed_call(
@@ -1437,31 +1481,17 @@ impl Checker<'_> {
         signature: &crate::libraries::GenericSig,
         bindings: &crate::symbol_resolver::GSigBinds,
     ) {
-        for (index, formal) in signature.formals.iter().enumerate() {
-            let Some(actual) = bindings.get(formal.as_str()).copied() else {
-                continue;
-            };
-            for &bound in signature.formal_bounds.get(index).into_iter().flatten() {
-                let expected = crate::symbol_resolver::ty_subst_keep_unbound(bound, bindings);
-                let bound_awaits_callee = signature.formals.iter().any(|open| {
-                    !bindings.contains_key(open.as_str())
-                        && ty_mentions_param(expected, std::slice::from_ref(open))
-                });
-                if bound_awaits_callee {
-                    continue;
-                }
-                if !self.receiver_is_assignable(actual, expected)
-                    && !self.nominal_function_bound_admits(actual, expected)
-                    && (self.postponed_call_mentions(actual)
-                        || self.postponed_call_mentions(expected))
-                {
-                    self.expect_assignable(
-                        expected,
-                        actual,
-                        self.call_callee_name_span(call),
-                        "type argument",
-                    );
-                }
+        for (expected, actual) in solved_declaration_bounds(signature, bindings) {
+            if !self.receiver_is_assignable(actual, expected)
+                && !self.nominal_function_bound_admits(actual, expected)
+                && (self.postponed_call_mentions(actual) || self.postponed_call_mentions(expected))
+            {
+                self.expect_assignable(
+                    expected,
+                    actual,
+                    self.call_callee_name_span(call),
+                    "type argument",
+                );
             }
         }
     }
