@@ -121,13 +121,62 @@ impl ClassWriter {
         let mut encode = |visible: bool| -> Vec<Vec<u8>> {
             annotations
                 .iter()
-                .filter(|retained| {
+                .enumerate()
+                .filter(|(_, retained)| {
                     retained.retention != Source && (retained.retention == Binary) != visible
                 })
-                .map(|retained| self.encode_annotation(&retained.annotation))
+                .filter_map(|(index, retained)| {
+                    let application = &retained.annotation;
+                    if !annotations.is_repeatable_method_annotation(application.internal) {
+                        return Some(self.encode_annotation(application));
+                    }
+                    let mut group = annotations
+                        .applications()
+                        .enumerate()
+                        .filter(|(_, item)| item.internal == application.internal);
+                    if group.next().map(|(position, _)| position) != Some(index) {
+                        return None;
+                    }
+                    if group.next().is_none() {
+                        return Some(self.encode_annotation(application));
+                    }
+                    Some(self.encode_repeated_method_annotation(annotations, application.internal))
+                })
                 .collect()
         };
         let visible = encode(true);
         (visible, encode(false))
+    }
+
+    /// The implicit Kotlin repeatable container is a nested annotation class. Its declaration
+    /// may be absent from a common runtime jar, so publish the nesting when we create its use.
+    fn encode_repeated_method_annotation(
+        &mut self,
+        annotations: &crate::ir::DeclarationAnnotations,
+        classifier: crate::types::TypeName,
+    ) -> Vec<u8> {
+        use super::{
+            InnerClassSpec, ACC_ABSTRACT, ACC_ANNOTATION, ACC_INTERFACE, ACC_PUBLIC, ACC_STATIC,
+        };
+        use crate::ir::{AnnoValue, AppliedAnnotation};
+        use crate::jvm::names::owned_classfile_internal_name;
+        let container = classifier.nested_child("Container");
+        self.add_inner_class(InnerClassSpec {
+            inner: owned_classfile_internal_name(container),
+            outer: Some(owned_classfile_internal_name(classifier)),
+            name: Some(container.nested_segment_ref().to_owned()),
+            access: ACC_PUBLIC | ACC_STATIC | ACC_ABSTRACT | ACC_INTERFACE | ACC_ANNOTATION,
+        });
+        let values = annotations
+            .applications()
+            .filter(|item| item.internal == classifier)
+            .cloned()
+            .map(AnnoValue::Annotation)
+            .collect();
+        self.encode_annotation(&AppliedAnnotation {
+            internal: container,
+            values: vec![("value".into(), AnnoValue::Array(values))],
+            written_order: None,
+        })
     }
 }

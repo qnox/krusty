@@ -324,6 +324,9 @@ pub fn validate_release(version: KotlinVersion) -> Result<KotlinVersion, String>
 /// are the releases' own behaviour, not kotlinc defects, so they are not quirks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BundledPlugins {
+    /// Propagate every target marker a composable declares. Before the 2.5 family the
+    /// compiler propagates the first marker alone.
+    pub compose_repeated_target_markers: bool,
     /// The Compose plugin creates each composable singleton in its property's getter on the first
     /// read (from the 2.5 family); before, in the `ComposableSingletons` class initializer.
     pub compose_singletons_in_getter: bool,
@@ -393,6 +396,7 @@ impl ReferenceProfile {
     pub fn bundled_plugins(&self) -> BundledPlugins {
         BundledPlugins {
             compose_singletons_in_getter: self.release >= KotlinVersion::V2_5_0,
+            compose_repeated_target_markers: self.release >= KotlinVersion::V2_5_0,
         }
     }
 

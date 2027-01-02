@@ -115,7 +115,7 @@ pub(super) struct RestartableFunction {
     /// `@ComposableInferredTarget` records.
     pub(super) inferred_target: Option<String>,
     /// The concrete applier the function's own calls need, which `@ComposableTarget` records.
-    pub(super) applier_target: Option<String>,
+    pub(super) applier_targets: Vec<TypeName>,
     /// The 1-based line of the body's opening brace, where the group starts.
     pub(super) opening_line: u32,
     /// The 1-based line of the `fun` keyword, where the group is skipped.
@@ -751,10 +751,30 @@ pub(super) fn record(
             &lambdas[usize::from(declaration.receiver.is_some())..],
             composable_return_arity(ir, declaration.function, composable),
         );
-        targets.insert(
-            declaration.function,
-            target_constraints(ir, source, &lambdas, &sites),
-        );
+        let mut constraints = target_constraints(ir, source, &lambdas, &sites);
+        if let Some(annotations) = ir.function_annotations.get(&declaration.function) {
+            let marker = crate::types::type_name("androidx/compose/runtime/ComposableTargetMarker");
+            for application in annotations.applications() {
+                let classifier = application.internal;
+                let is_marker = runtime.classifier(classifier).is_some_and(|class| {
+                    class
+                        .annotations
+                        .iter()
+                        .any(|meta| meta.annotation == marker)
+                });
+                if is_marker {
+                    constraints.markers.push(classifier);
+                    if !ir
+                        .reference
+                        .bundled_plugins()
+                        .compose_repeated_target_markers
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        targets.insert(declaration.function, constraints);
         let defaults = ir
             .param_defaults(declaration.function)
             .cloned()
@@ -883,7 +903,7 @@ pub(super) fn record(
             }),
             key_meta: options.function_key_meta,
             inferred_target: None,
-            applier_target: None,
+            applier_targets: Vec::new(),
             opening_line: positions.line(body_span.lo) + 1,
             declaration_line: positions.line(span.lo) + 1,
             closing_line: positions.line(body_span.hi.saturating_sub(1)) + 1,
@@ -1001,6 +1021,7 @@ pub(super) fn record(
                     invoked: Vec::new(),
                     calls: forwards,
                     appliers: Vec::new(),
+                    markers: Vec::new(),
                 },
             );
         }
@@ -1191,9 +1212,10 @@ pub(super) fn record(
             for function in &mut functions {
                 let scheme = schemes.get(&function.function);
                 function.inferred_target = scheme.and_then(applier_targets::Scheme::inferred);
-                function.applier_target = scheme
-                    .and_then(applier_targets::Scheme::applier)
-                    .map(str::to_string);
+                function.applier_targets = scheme
+                    .filter(|_| targets[&function.function].markers.is_empty())
+                    .map(|scheme| scheme.appliers().to_vec())
+                    .unwrap_or_default();
             }
             for taker in &mut lambda_takers {
                 taker.inferred_target = schemes
@@ -1441,6 +1463,7 @@ fn target_constraints(
         invoked,
         calls,
         appliers,
+        markers: Vec::new(),
     }
 }
 
@@ -1448,14 +1471,15 @@ fn target_constraints(
 /// `[androidx.compose.ui.UiComposable[androidx.compose.ui.UiComposable]]` names
 /// `androidx.compose.ui.UiComposable`, as does the one-applier scheme `[androidx.compose.ui.UiComposable]`
 /// of a function annotated only `@ComposableTarget`. An open or shared applier (`_`, a number) names none.
-fn library_applier(source: &PluginSourceView<'_>, callee: &Callee) -> Option<String> {
+fn library_applier(source: &PluginSourceView<'_>, callee: &Callee) -> Option<TypeName> {
     let Callee::External { target, .. } = callee else {
         return None;
     };
     let shape = source.checked.dependency_shape(*target)?;
     let scheme = shape.target_scheme?;
     let first = scheme.strip_prefix('[')?.split(['[', ']']).next()?;
-    (!first.is_empty() && first != "_" && first.parse::<u32>().is_err()).then(|| first.to_string())
+    (!first.is_empty() && first != "_" && first.parse::<u32>().is_err())
+        .then(|| crate::types::type_name(&first.replace('.', "/")))
 }
 
 /// `sourceInformation`'s location of a composable call: its line, offset and length.
