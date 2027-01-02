@@ -89,7 +89,9 @@ fn merge(
         ];
         let mut declared = None;
         for candidate in candidates.into_iter().flatten() {
-            let candidate = candidate.canonical_semantic();
+            // A class of another file names its own type parameter, a compiled one its erasure.
+            let candidate =
+                super::representation::parameter_bound_underlying(candidate).canonical_semantic();
             if let Some(existing) = declared {
                 assert_eq!(
                     existing, candidate,

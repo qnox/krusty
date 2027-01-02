@@ -1622,6 +1622,8 @@ kt_double Kotlin_math_Double_withSign(kt_double x, kt_double sign);
 kt_float Kotlin_math_Float_withSign(kt_float x, kt_float sign);
 kt_double Kotlin_math_Double_nextTowards(kt_double x, kt_double to);
 kt_float Kotlin_math_Float_nextTowards(kt_float x, kt_float to);
+kt_boolean Kotlin_math_Double_signBit(kt_double x);
+kt_boolean Kotlin_math_Float_signBit(kt_float x);
 
 /* `countLeadingZeroBits`: the zero bits above the highest set one; the whole width for zero. */
 kt_int kt_count_leading_zero_bits_int(kt_int value);

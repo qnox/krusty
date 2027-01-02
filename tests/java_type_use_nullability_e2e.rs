@@ -463,6 +463,72 @@ fun lambda(): suspend () -> Any = suspend { Values.identity("x") }
 }
 
 #[test]
+fn jspecify_marked_type_variable_result_is_checked_where_it_is_used() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.PACKAGE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "package-info.java",
+            "@org.jspecify.annotations.NullMarked package sample;\n",
+        ),
+        (
+            "Aborts.java",
+            "package sample;\n\
+             public class Aborts {\n\
+             public static <V> V abort(String message) { throw new IllegalStateException(message); }\n\
+             public static String name() { return \"n\"; }\n\
+             }\n",
+        ),
+    ];
+    let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java fixture");
+    let source = r#"import sample.Aborts
+
+fun used(): Int {
+    val value = Aborts.abort<String>("x")
+    return value.length
+}
+
+fun discarded() {
+    Aborts.abort<Unit>("x")
+    println(1)
+}
+
+fun returned(): String = Aborts.abort("x")
+
+fun inTryArm(): String {
+    val value: String =
+        try {
+            Aborts.name()
+        } catch (e: Throwable) {
+            Aborts.abort("arm ${e.message}")
+        }
+    return value
+}
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "MarkedTypeVariableResult",
+        source,
+        "MarkedTypeVariableResultKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the Kotlin facade");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "a marked type-variable result must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
+    );
+}
+
+#[test]
 fn jspecify_method_can_restore_flexibility_inside_a_marked_class() {
     let java = [
         (

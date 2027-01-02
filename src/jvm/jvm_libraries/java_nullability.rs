@@ -575,11 +575,12 @@ fn marked_result(ty: Ty) -> crate::libraries::TypeEnhancement {
     }
 }
 
-/// A marked type variable whose bound admits `null` (`T extends @Nullable Object`) leaves its
-/// result as nullable as the argument chosen for it; one with a not-null bound is not-null.
-fn declares_nullable_type_variable(declared_result: Ty) -> bool {
+/// A marked scope makes an unannotated result not-null, except for a type variable whose bound
+/// admits null: its value takes the nullability of the substitution. A variable with a non-null
+/// bound (`<V> V` in a marked scope is `V : Any`) never holds null.
+fn declared_result_is_not_null_in_marked_scope(declared_result: Ty) -> bool {
     let declared = declared_result.non_null();
-    declared.is_ty_param() && declared.upper_bound_admits_null()
+    !declared.is_ty_param() || !declared.upper_bound_admits_null()
 }
 
 fn java_result_enhancement(
@@ -592,7 +593,7 @@ fn java_result_enhancement(
     if method.return_nullability == Some(JavaNullability::NotNull)
         || (method.return_nullability.is_none()
             && scope == JavaNullnessScope::Marked
-            && !declares_nullable_type_variable(declared_result)
+            && declared_result_is_not_null_in_marked_scope(declared_result)
             && super::super::physical_type::method_return_slot(&method.descriptor).reference)
         || crate::jvm::mapped_builtin_declarations::classpath_jdk_result_is_not_null(
             enhancement_owner,

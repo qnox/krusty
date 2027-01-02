@@ -96,6 +96,15 @@ fn native_official_dependency_type_parameter_result_through_a_star_runs() {
     );
 }
 
+/// A library body calls `Any`'s members on a `KClass`, which declares them itself.
+#[test]
+fn native_official_dependency_calls_any_members_on_a_kclass_runs() {
+    run_native_against_official_producer(
+        include_str!("../box_regressions/multimodule/LibraryCallsAnyMembersOnKClass.kt"),
+        "LibraryCallsAnyMembersOnKClass",
+    );
+}
+
 /// A program's suspend member of an inner class calls a library's inline member on a receiver
 /// typed with the parameter of the generic class around it.
 #[test]
@@ -123,5 +132,25 @@ fn native_official_dependency_abstract_class_member_omits_its_default() {
     run_native_against_official_producer(
         include_str!("../box_regressions/multimodule/OmittedDefaultOfAbstractClassMember.kt"),
         "OmittedDefaultOfAbstractClassMember",
+    );
+}
+
+#[test]
+fn native_official_dependency_inline_writes_a_captured_variable_from_a_lambda() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyInlineWritesACapturedVariableFromALambda.kt"
+        ),
+        "DependencyInlineWritesACapturedVariableFromALambda",
+    );
+}
+
+#[test]
+fn native_official_dependency_inline_calls_a_function_beside_a_class_with_a_private_member() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyInlineCallsFunctionBesideClassWithPrivateMember.kt"
+        ),
+        "DependencyInlineCallsFunctionBesideClassWithPrivateMember",
     );
 }

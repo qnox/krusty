@@ -147,7 +147,7 @@ pub(crate) struct ReceiverMro {
     type_variables: Vec<crate::types::TyParamName>,
 }
 
-fn bind_receiver_type_variables(
+pub(crate) fn bind_receiver_type_variables(
     src: &dyn SymbolSource,
     decl_recv: Ty,
     recv: Ty,
@@ -159,7 +159,10 @@ fn bind_receiver_type_variables(
     let mut bindings = GSigBinds::default();
     unify_ty_from_symbols(src, recv, decl_recv, &mut bindings);
     bindings.retain(|variable, value| {
-        type_variables.iter().any(|formal| formal == variable) && !value.mentions_ty_param()
+        type_variables.iter().any(|formal| formal == variable)
+            // The declared part may still name the callee's own formals (`Sink<List<E>>`),
+            // which the arguments bind later; only a value naming an open variable is cyclic.
+            && !crate::types::ty_mentions_param(*value, type_variables)
     });
     ty_subst_keep_unbound(recv, &bindings)
 }
