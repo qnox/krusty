@@ -47,6 +47,23 @@ pub(super) fn runtime_value_box(
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// Store `value` in the declaration `variable` stands for. Under `-Xkotlinc-native-runtime`, a
+    /// scalar a primitive-typed declaration holds no longer remembers the box it was read out of,
+    /// so storing it into a generic position boxes it again as kotlinc-native does
+    /// (`Quirk::NativeUnboxedScalarIsReboxed`). A generic result handed straight to a generic
+    /// position never reaches a declaration and keeps its box.
+    pub(super) fn bind_declaration(&mut self, variable: Variable, value: Value) {
+        if self
+            .file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
+        {
+            self.unboxed_from.remove(&value);
+        }
+        self.builder.def_var(variable, value);
+    }
+
     /// An expression coerced to the carrier of `target`.
     pub(super) fn coerce(&mut self, arg: u32, target: Ty) -> Result<Option<Value>, Unsupported> {
         let arg = self.smart_cast_operand(arg, target).unwrap_or(arg);
@@ -63,6 +80,7 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(Some(value));
         }
+        let value = self.checked_library_result(arg, value, target)?;
         let source = self.physical_type(arg);
         let Some(boxed) = self.held_box_type(arg, source, target) else {
             return self.convert(value, source, target);
@@ -179,11 +197,20 @@ impl BodyLowering<'_, '_, '_> {
         .is_some()
     }
 
+    /// Learn what the slots of the body rooted at `root` hold, before any read of one is lowered.
+    pub(super) fn record_root_slots(&mut self, root: u32) {
+        self.declared_value_types
+            .extend(self.file.ir.declared_value_slot_types(root));
+        self.erased_value_types
+            .extend(self.file.ir.erased_inline_value_slot_types(root));
+        self.record_guarded_inline_primitive_slots(root);
+    }
+
     /// Inventory scalar inline call-operand bindings initialized directly or transitively from a
     /// guarded reference smart cast so Native keeps the guarded box under
     /// `Quirk::NativeSmartCastReusesGuardedPrimitiveBox` before any downstream consumer queries
     /// `physical_type`.
-    pub(super) fn record_guarded_inline_primitive_slots(&mut self, root: u32) {
+    fn record_guarded_inline_primitive_slots(&mut self, root: u32) {
         if !self
             .file
             .ir
@@ -751,12 +778,12 @@ impl BodyLowering<'_, '_, '_> {
                 // Kotlin promises no identity for a box, so the box a scalar was read out of is
                 // handed back rather than a second one allocated. `-Xjvm-platform-behavior` asks
                 // for the JVM's answers (`Quirk::NativeSmartCastReusesGuardedPrimitiveBox`) and
-                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again
-                // (`Quirk::NativeUnboxedScalarIsReboxed`).
+                // `-Xkotlinc-native-runtime` for kotlinc-native's, which box again a scalar a
+                // primitive-typed declaration held (`Quirk::NativeUnboxedScalarIsReboxed`, see
+                // `bind_declaration`).
                 let reference = self.file.ir.reference;
                 if reference
                     .has(krusty::kotlin_version::Quirk::NativeSmartCastReusesGuardedPrimitiveBox)
-                    && !reference.has(krusty::kotlin_version::Quirk::NativeUnboxedScalarIsReboxed)
                 {
                     if let Some(&(boxed, unboxed_ty)) = self.unboxed_from.get(&value) {
                         if unboxed_ty == ty {

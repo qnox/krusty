@@ -7,6 +7,8 @@ mod active_source;
 mod annotation_constructor_defaults;
 mod body;
 mod body_check;
+#[cfg(test)]
+pub(crate) use body_check::test_support as body_check_test_support;
 pub(crate) use body_check::{
     is_string_plus_call, is_string_plus_extension_callable, ExternalParameterSignature,
     ExternalReceiverParameter,
@@ -102,6 +104,8 @@ pub use type_parameters::*;
 mod body_check_tests;
 #[cfg(test)]
 mod entry_point_tests;
+#[cfg(test)]
+mod enum_entry_tests;
 #[cfg(test)]
 mod index_tests;
 #[cfg(test)]

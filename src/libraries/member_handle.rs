@@ -8,15 +8,19 @@ impl FunctionInfo {
     /// return. Metadata flags that affect emission stay coupled to the selected overload.
     pub fn member_with_return(&self, ret: Ty) -> LibraryMember {
         let mut member = LibraryMember::new(
-            self.callable.name.clone(),
+            self.callable.name.to_string(),
             // Selection has already applied receiver and method type arguments to this Kotlin
             // parameter shape. The ABI shape remains independently available below.
             self.selected_semantic_params(),
             ret,
-            self.callable.descriptor.clone(),
+            self.callable.descriptor.to_string(),
         );
-        member.physical_params = self.callable.physical_params.clone();
-        member.physical_name = self.callable.physical_name.clone();
+        member.physical_params = self.callable.physical_params.to_vec();
+        member.physical_name = self
+            .callable
+            .physical_name
+            .clone()
+            .map(|text| text.to_string());
         member.physical_parameter_plan = self.callable.physical_parameter_plan.clone();
         member.owner = Some(self.callable.owner);
         member.declaration_owner = self.callable.declaration_owner;
@@ -31,7 +35,7 @@ impl FunctionInfo {
         member.result_alias = self.callable.result_alias;
         member.overridden_results = self.callable.overridden_results.clone();
         member.enhanced_result = self.callable.enhanced_result.clone();
-        member.signature = self.callable.signature.clone();
+        member.signature = self.callable.signature.clone().map(|text| text.to_string());
         member.default_values = self.default_values.clone();
         member.default_realization = self.callable.default_realization.clone();
         member.external_default_provider = self.callable.external_default_provider;
@@ -42,8 +46,8 @@ impl FunctionInfo {
         member.inline = self.flags.inline;
         member.inline_body_plan = self.callable.inline_body_plan.clone();
         member.reified = self.flags.reified;
-        member.annotations = self.callable.annotations.clone();
-        member.annotation_applications = self.callable.annotation_applications.clone();
+        member.annotations = self.callable.annotations.to_vec();
+        member.annotation_applications = self.callable.annotation_applications.to_vec();
         member.deprecation = self.callable.deprecation.clone();
         member.visibility = self.visibility;
         member.set_suspend(self.flags.suspend);
