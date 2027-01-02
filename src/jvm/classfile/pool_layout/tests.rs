@@ -762,6 +762,8 @@ fn tied_inner_class_rows_follow_their_classes_pool_order() {
         &TiedInnerRows {
             rows: vec![9, 7, 5],
             declarations: vec![],
+            continuations: vec![],
+            launcher: None,
         },
     );
     assert_eq!(laid_out, table(&[(5, 4), (4, 2), (7, 3), (9, 1)]));
@@ -774,9 +776,24 @@ fn tied_inner_class_rows_follow_their_classes_pool_order() {
         &TiedInnerRows {
             rows: vec![9, 7, 5],
             declarations: vec![9, 5],
+            continuations: vec![],
+            launcher: None,
         },
     );
     assert_eq!(mixed, table(&[(9, 1), (4, 2), (7, 3), (5, 4)]));
+
+    // The continuation and then the launcher leave pool order to lead the other rows.
+    let mut launched = table(&[(9, 1), (4, 2), (7, 3), (5, 4)]);
+    order_tied_rows(
+        &mut launched,
+        &TiedInnerRows {
+            rows: vec![9, 7, 5],
+            declarations: vec![],
+            continuations: vec![7],
+            launcher: Some(9),
+        },
+    );
+    assert_eq!(launched, table(&[(7, 3), (4, 2), (9, 1), (5, 4)]));
 }
 
 #[test]

@@ -4,7 +4,10 @@
 use crate::fir::ClassCaptureIdentity;
 use crate::fx_hash::{HashMap, HashSet};
 
-use super::{ClassId, IrCtorArg, IrCtorParameterProvenance, IrExpr, IrFile, IrLocalPropertyLayout};
+use super::{
+    ClassId, IrAtomicFieldStorage, IrCheckedOperation, IrCtorArg, IrCtorParameterProvenance,
+    IrExpr, IrFile, IrLocalPropertyLayout,
+};
 
 type Removed = HashMap<ClassId, HashSet<u32>>;
 struct Plan {
@@ -77,6 +80,16 @@ fn candidates(ir: &IrFile, captures: &HashSet<(ClassId, u32)>) -> Removed {
             | IrExpr::LateinitInitialized { class, index, .. } => {
                 used.entry(*class).or_default().insert(*index);
             }
+            IrExpr::Checked(operation) => match operation.as_ref() {
+                IrCheckedOperation::AtomicField {
+                    storage: IrAtomicFieldStorage::Instance { class, index, .. },
+                    ..
+                }
+                | IrCheckedOperation::FieldDesignation { class, index, .. } => {
+                    used.entry(*class).or_default().insert(*index);
+                }
+                _ => {}
+            },
             IrExpr::EnclosingInstance { inner: owner, .. } => {
                 opaque.insert(*owner);
             }
@@ -184,11 +197,10 @@ fn enclosing_owner(ir: &IrFile, argument: &IrCtorArg, expected: crate::types::Ty
     else {
         return false;
     };
-    owner.kind == crate::fir::EnclosingInstanceKind::Classifier
-        && *classifier == expected
+    *classifier == expected
         && ir
             .checked_classifier_classes
-            .get(&owner.declaration)
+            .get(owner)
             .and_then(|&id| ir.classes.get(id as usize))
             .is_some_and(|declaration| declaration.fq_name_id() == expected)
 }
@@ -313,6 +325,16 @@ fn physical_indices(ir: &mut IrFile, mut visit: impl FnMut(ClassId, &mut u32, bo
             IrExpr::GetField { class, index, .. }
             | IrExpr::SetField { class, index, .. }
             | IrExpr::LateinitInitialized { class, index, .. } => visit(*class, index, false),
+            IrExpr::Checked(operation) => match operation.as_mut() {
+                IrCheckedOperation::AtomicField {
+                    storage: IrAtomicFieldStorage::Instance { class, index, .. },
+                    ..
+                }
+                | IrCheckedOperation::FieldDesignation { class, index, .. } => {
+                    visit(*class, index, false)
+                }
+                _ => {}
+            },
             _ => {}
         }
     }

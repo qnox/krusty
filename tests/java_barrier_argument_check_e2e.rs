@@ -66,12 +66,12 @@ fun j() = System.getProperty(\"java.version\")\n\
 fun lib(n: Names) = n.contains(j())\n\
 fun base(b: Base) = b.contains(j())\n\
 fun baseIndex(b: Base) = b.indexOf(j())\n\
-fun tree(m: java.util.TreeMap<String, String>): String? = m[j()]\n\
+fun tree(m: java.util.TreeMap<String, String>) = m[j()]\n\
 fun treeKey(m: java.util.TreeMap<String, String>) = m.containsKey(j())\n\
 fun alist(a: ArrayList<String>) = a.indexOf(j())\n\
 fun hset(a: java.util.HashSet<String>) = a.contains(j())\n\
 fun deque(a: java.util.ArrayDeque<String>) = a.remove(j())\n\
-fun chm(a: java.util.concurrent.ConcurrentHashMap<String, String>): String? = a.get(j())\n\
+fun chm(a: java.util.concurrent.ConcurrentHashMap<String, String>) = a.get(j())\n\
 fun chm2(a: java.util.concurrent.ConcurrentHashMap<String, String>) = a.contains(j())\n\
 class Mine : AbstractList<String>() {\n\
 \x20   override val size = 0\n\

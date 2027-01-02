@@ -114,6 +114,15 @@ impl Checker<'_> {
         ret: Ty,
     ) -> IndexedGetThroughIntersection {
         let bounds = self.explicit_receiver_intersection(scope, receiver);
+        // A member the subscript selected through the intersection is dispatched through the
+        // constituent that declares it; an extension keeps the intersection it applies to.
+        let at = match declaring_constituent(&bounds, &selected)
+            .or_else(|| self.exposing_constituent(&bounds, &selected))
+            .filter(|_| selected.kind == crate::libraries::FnKind::Member)
+        {
+            Some(declaring) => self.project_receiver_view(receiver, declaring),
+            None => at,
+        };
         match self.intersection_member_result(&bounds, &selected, None) {
             Some(IntersectionMemberResult::Result {
                 bound,
@@ -141,9 +150,41 @@ impl Checker<'_> {
         }
     }
 
+    /// The one constituent whose own member scope exposes the `selected` declaration: a class
+    /// constituent inheriting a member that no constituent names as its owner.
+    fn exposing_constituent(
+        &self,
+        bounds: &[Ty],
+        selected: &crate::libraries::FunctionInfo,
+    ) -> Option<Ty> {
+        let mut exposing = bounds.iter().copied().filter(|&bound| {
+            self.stable_receiver_callables(bound, &selected.callable.name)
+                .functions()
+                .iter()
+                .any(|candidate| {
+                    candidate.kind == crate::libraries::FnKind::Member
+                        && crate::symbol_resolver::same_callable_declaration(candidate, selected)
+                })
+        });
+        let only = exposing.next()?;
+        exposing.next().is_none().then_some(only)
+    }
+
+    /// The incomparable types a smart cast proved for the value `read` reads; nothing for a
+    /// computed value, whose own inferred type is all it has.
+    pub(super) fn smart_cast_intersection(
+        &self,
+        scope: &CheckerScope<'_>,
+        read: ExprId,
+    ) -> Vec<Ty> {
+        self.flow_read_path(read)
+            .map(|path| self.lookup_intersection_narrowing(scope, &path))
+            .unwrap_or_default()
+    }
+
     /// The constituents of the intersection `receiver` is known to have: its own inferred
     /// intersection, else the incomparable types a smart cast proved for its access path.
-    fn explicit_receiver_intersection(
+    pub(super) fn explicit_receiver_intersection(
         &self,
         scope: &CheckerScope<'_>,
         receiver: ExprId,
@@ -152,9 +193,7 @@ impl Checker<'_> {
         if inferred.len() > 1 {
             return inferred;
         }
-        self.flow_read_path(receiver)
-            .map(|path| self.lookup_intersection_narrowing(scope, &path))
-            .unwrap_or_default()
+        self.smart_cast_intersection(scope, receiver)
     }
 
     fn intersection_member_result(

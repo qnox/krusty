@@ -105,7 +105,9 @@ pub(super) fn realize(
                         .and_then(|slot| source_values.get(&slot))
                         != Some(&element)
             });
-    if has_unplanned_shared_parameter || body_contains_unplanned_shared_cell(ir, body) {
+    if has_unplanned_shared_parameter
+        || body_contains_unplanned_shared_cell(ir, body, &source_values)
+    {
         // Every shared capture parameter must have the matching semantic element type in the
         // source value namespace. Its frame field is then emitted as the existing target-owned
         // shared-cell carrier.
@@ -500,7 +502,11 @@ fn publish_context_override(
         });
 }
 
-fn body_contains_unplanned_shared_cell(ir: &IrFile, body: ExprId) -> bool {
+fn body_contains_unplanned_shared_cell(
+    ir: &IrFile,
+    body: ExprId,
+    source_values: &HashMap<u32, Ty>,
+) -> bool {
     let mut pending = vec![body];
     let mut seen = HashSet::default();
     let mut planned = HashSet::default();
@@ -509,11 +515,17 @@ fn body_contains_unplanned_shared_cell(ir: &IrFile, body: ExprId) -> bool {
             continue;
         }
         if let IrExpr::Variable {
+            index,
             init: Some(initializer),
             ..
         } = ir.expr(expression)
         {
-            if matches!(ir.expr(*initializer), IrExpr::RefNew { .. }) {
+            if let Some(element) = ir.shared_cell_element(*initializer) {
+                if matches!(ir.expr(*initializer), IrExpr::GetField { .. })
+                    && source_values.get(index) != Some(&crate::types::stored_value_ty(element))
+                {
+                    return true;
+                }
                 planned.insert(*initializer);
             }
         }
@@ -524,6 +536,8 @@ fn body_contains_unplanned_shared_cell(ir: &IrFile, body: ExprId) -> bool {
             }
         }
     }
+    // Every fresh cell needs storage. A capture-field read can also be passed
+    // directly to a holder consumer, such as a closure or `RefGet`.
     seen.into_iter().any(|expression| {
         matches!(ir.expr(expression), IrExpr::RefNew { .. }) && !planned.contains(&expression)
     })
@@ -551,6 +565,15 @@ fn frame_declared_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypePara
             .into_iter()
             .flatten(),
     );
+    // An inner class names the parameters of the classes around it, which it captures without
+    // declaring: each is declared by the class that owns it.
+    if let Some(owner) = ir
+        .functions
+        .get(function as usize)
+        .and_then(|function| function.dispatch_receiver)
+    {
+        declared.extend(ir.captured_class_type_parameters(owner));
+    }
     // A parameter only the lambda's captured values name is still the frame's to declare.
     declared.extend(
         ir.recorded_lambda_closure_type_parameters(function)

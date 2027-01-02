@@ -8,6 +8,8 @@
 //! the Java class's own supertypes (`Deque<E>.contains(element: E)`, `HashMap<K, V>.get(key: K): V?`). The provider applies the same rule
 //! while the method is still a classfile member, so core resolution sees one Kotlin declaration
 //! shape whichever classifier, Java or Kotlin, declared it.
+//!
+//! An override takes the declaration's result nullability unless Java annotates the method's result.
 
 use super::java_nullability::java_type_nullability;
 use super::{parse_class_gsig, JvmLibraries};
@@ -24,6 +26,7 @@ pub(super) struct JavaMethod<'a> {
     pub(super) name: &'a str,
     pub(super) descriptor: &'a str,
     pub(super) parameter_nullability: &'a [Option<JavaNullability>],
+    pub(super) return_nullability: Option<JavaNullability>,
 }
 
 /// A Java method read as the override of a type-safe builtin declaration.
@@ -137,6 +140,7 @@ impl JvmLibraries {
                 name,
                 descriptor: &erased,
                 parameter_nullability: &[],
+                return_nullability: None,
             },
         )?;
         takes_erasure_of(descriptor, &applied.params).then_some((declaration, erased))
@@ -212,7 +216,9 @@ impl JvmLibraries {
             })
             .collect::<Vec<_>>();
         let hidden = is_shadowed_by_explicit_declaration(class, &method, &params);
-        let ret = Some(ty_subst(result, &bindings)).filter(|ret| ret.is_nullable());
+        // An annotation on the Java method's own result states its nullability instead.
+        let ret = Some(ty_subst(result, &bindings))
+            .filter(|ret| ret.is_nullable() && method.return_nullability.is_none());
         Some(TypeSafeOverride {
             params,
             ret,
