@@ -829,13 +829,10 @@ impl Emitter<'_> {
             } else {
                 target
             };
-            // Only where the smart cast's own type is not what is asked for: the cast to it would
-            // be followed by a second one.
-            (uncast_smart_casts
-                && !krusty::jvm::names::same_type_descriptor(self.value_ty(body), target))
-            .then(|| self.uncast_for_declared_consumer(body))
-            .flatten()
-            .map(|operand| (target, operand))
+            uncast_smart_casts
+                .then(|| self.reference_slot_operand(body, target))
+                .flatten()
+                .map(|operand| (target, operand))
         }) {
             // A smart cast is kotlinc's implicit cast, which its consumer materializes at its own
             // type: the arm's value is cast once, to what the conditional's consumer needs.
@@ -886,6 +883,12 @@ impl Emitter<'_> {
                     // A join that erases to `Object` takes a suspension point's result as it
                     // is: kotlinc narrows it only for a consumer that needs a narrower type.
                     Ty::obj("java/lang/Object")
+                } else if let Some(uncast) = uncast_smart_casts
+                    .then(|| self.reference_slot_operand(body, ir_ty_to_jvm(&result_ty)))
+                    .flatten()
+                {
+                    kept_box = true;
+                    self.emit_consumed_operand(uncast, code)
                 } else {
                     self.emit_value(body, code);
                     self.value_ty(body)
