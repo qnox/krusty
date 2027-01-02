@@ -22553,6 +22553,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         symbolic_signature_inference: false,
         postponed_call_constraints: Vec::new(),
         postponed_argument_depth: 0,
+        unshaped_argument: None,
         omit_unshaped_any_receiver_type: 0,
         expected_provenance: Default::default(),
         conditional_flow: conditional_branch::ConditionalFlowState::default(),
@@ -24484,6 +24485,8 @@ struct Checker<'a> {
     /// constraints, but it cannot finalize an inference diagnostic; the selected argument check
     /// immediately following overload selection owns that decision.
     postponed_argument_depth: usize,
+    /// The argument being checked before its call's parameter is selected: no consumer reaches it yet.
+    unshaped_argument: Option<ExprId>,
     /// Diagnostic-recovery depth for a lambda whose selected generic call could not determine its
     /// input type. Such an input is checked as `Any` only to expose body errors; kotlinc does not
     /// print that recovery placeholder as an explicit receiver type.
@@ -33702,6 +33705,9 @@ impl<'a> Checker<'a> {
             self.expr_inner(scope, e, expected, value_required)
         });
         let t = self.completed_call_result(e, t, expected, provenance.declared);
+        if !provenance.declared {
+            self.narrow_inferred_conditional(e, t, expected);
+        }
         self.mark_own_entry_receiver_used(scope, e);
         if !self.postponed_context_sensitive_names.contains(&e) {
             expression_finalization::finalize(self, scope, e, t);
@@ -33764,49 +33770,6 @@ impl<'a> Checker<'a> {
 
     fn arg_tys(&mut self, scope: &CheckerScope<'_>, args: &[ExprId]) -> Vec<Ty> {
         args.iter().map(|&a| self.expr(scope, a)).collect()
-    }
-
-    /// Contextually type the arguments of the sole concrete callable on a lexical tower rung.
-    ///
-    /// This is still applicability checking, not selection by syntax: the caller uses it only when
-    /// the rung contains one candidate, and the ordinary scorer may reject the resulting types. An
-    /// open callee-owned formal cannot provide a concrete expectation, so such signatures decline
-    /// this path and retain the neutral argument probe.
-    fn concrete_lexical_candidate_arg_tys(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        call: ExprId,
-        args: &[ExprId],
-        arg_names: Option<&[Option<String>]>,
-        signature: &Signature,
-    ) -> Option<Vec<Ty>> {
-        let context_count = signature.context_count.min(signature.params.len());
-        let parameter_indices = (context_count..signature.params.len()).collect::<Vec<_>>();
-        let call_sig = signature.call_sig().select_parameters(&parameter_indices);
-        let argument_map = call_argument_parameter_indices(
-            args.len(),
-            parameter_indices.len(),
-            arg_names,
-            self.file.call_has_trailing_lambda.contains(&call.0),
-            &call_sig,
-        )?;
-        let mut types = Vec::with_capacity(args.len());
-        for (source, (&argument, &parameter)) in args.iter().zip(&argument_map).enumerate() {
-            let declared = *signature.params.get(context_count + parameter)?;
-            let packed = argument_parameter_mapping::is_packed_vararg_argument(
-                call_sig.vararg_index,
-                parameter,
-                arg_names,
-                source,
-                self.file.is_spread_arg(argument),
-            );
-            let expected = argument_parameter_mapping::packed_vararg_element(declared, packed);
-            if !Self::type_is_lexically_fixed(scope, expected) {
-                return None;
-            }
-            types.push(self.expr_result(scope, argument, Some(expected), true));
-        }
-        Some(types)
     }
 
     /// Exact function signature of a value expression. Callable references retain this separately

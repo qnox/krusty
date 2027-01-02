@@ -604,11 +604,19 @@ impl BodyFirChecker<'_> {
         cause: OriginId,
     ) -> Result<Option<FirConversion>, BodyCheckFailure> {
         if let Some(site) = self.info.platform_narrowings.get(&expression).copied() {
-            if site.position == PlatformNarrowing::Declaration
-                && is_value_boundary(self.file.expr(expression))
-                && !merges_into_any(self.file.expr(expression), target.get())
+            if matches!(
+                site.position,
+                PlatformNarrowing::Declaration | PlatformNarrowing::UnnamedArms
+            ) && is_value_boundary(self.file.expr(expression))
+                && !(site.merges_into_any
+                    && merges_into_any(self.file.expr(expression), target.get()))
             {
-                self.guard_platform_conditional(expression, value, target)?;
+                self.guard_platform_conditional(
+                    expression,
+                    value,
+                    target,
+                    site.position == PlatformNarrowing::Declaration,
+                )?;
             } else {
                 // kotlinc checks a value that is already a subtype of the declared type as its
                 // own non-null type, except an array: the check hands its array on as the
@@ -895,6 +903,7 @@ impl BodyFirChecker<'_> {
         source: ExprId,
         value: crate::fir::FirExprId,
         target: ResolvedTy,
+        named: bool,
     ) -> Result<(), BodyCheckFailure> {
         match self.file.expr(source).clone() {
             Expr::If {
@@ -917,8 +926,10 @@ impl BodyFirChecker<'_> {
                         return Err(self.failure(None, BodyCheckFailureKind::UnsupportedCallShape));
                     }
                 };
-                let then_value = self.guard_platform_branch(then_branch, then_value, target)?;
-                let else_value = self.guard_platform_branch(else_branch, else_value, target)?;
+                let then_value =
+                    self.guard_platform_branch(then_branch, then_value, target, named)?;
+                let else_value =
+                    self.guard_platform_branch(else_branch, else_value, target, named)?;
                 let FirExprKind::Conditional {
                     then_branch,
                     else_branch,
@@ -953,7 +964,7 @@ impl BodyFirChecker<'_> {
                 let guarded = arms
                     .iter()
                     .zip(values)
-                    .map(|(arm, value)| self.guard_platform_branch(arm.body, value, target))
+                    .map(|(arm, value)| self.guard_platform_branch(arm.body, value, target, named))
                     .collect::<Result<Vec<_>, _>>()?;
                 let FirExprKind::When { branches, .. } = &mut self
                     .body
@@ -980,7 +991,7 @@ impl BodyFirChecker<'_> {
                         return Err(self.failure(None, BodyCheckFailureKind::UnsupportedCallShape));
                     }
                 };
-                let guarded = self.guard_platform_branch(rhs, rhs_value, target)?;
+                let guarded = self.guard_platform_branch(rhs, rhs_value, target, named)?;
                 let FirExprKind::Elvis { rhs, .. } = &mut self
                     .body
                     .expr_mut(value)
@@ -1010,11 +1021,13 @@ impl BodyFirChecker<'_> {
                         return Err(self.failure(None, BodyCheckFailureKind::UnsupportedCallShape));
                     }
                 };
-                let body_value = self.guard_platform_branch(body, body_value, target)?;
+                let body_value = self.guard_platform_branch(body, body_value, target, named)?;
                 let catch_values = catches
                     .iter()
                     .zip(catch_values)
-                    .map(|(clause, value)| self.guard_platform_branch(clause.body, value, target))
+                    .map(|(clause, value)| {
+                        self.guard_platform_branch(clause.body, value, target, named)
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 let FirExprKind::Try {
                     body,
@@ -1051,7 +1064,7 @@ impl BodyFirChecker<'_> {
                         return Err(self.failure(None, BodyCheckFailureKind::UnsupportedCallShape));
                     }
                 };
-                let guarded = self.guard_platform_branch(trailing, result, target)?;
+                let guarded = self.guard_platform_branch(trailing, result, target, named)?;
                 let FirExprKind::Block { result, .. } = &mut self
                     .body
                     .expr_mut(value)
@@ -1084,10 +1097,11 @@ impl BodyFirChecker<'_> {
         source: ExprId,
         value: crate::fir::FirExprId,
         target: ResolvedTy,
+        named: bool,
     ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
         match self.file.expr(source).clone() {
             Expr::If { .. } | Expr::When { .. } | Expr::Elvis { .. } | Expr::Try { .. } => {
-                self.guard_platform_conditional(source, value, target)?;
+                self.guard_platform_conditional(source, value, target, named)?;
                 Ok(value)
             }
             // A block produces its value through its trailing expression, past its statements and
@@ -1099,7 +1113,7 @@ impl BodyFirChecker<'_> {
                 ..
             } => {
                 if is_value_boundary(self.file.expr(trailing)) {
-                    self.guard_platform_conditional(source, value, target)?;
+                    self.guard_platform_conditional(source, value, target, named)?;
                     return Ok(value);
                 }
                 if !self.info.produces_unchecked_java_value(trailing) {
@@ -1113,10 +1127,40 @@ impl BodyFirChecker<'_> {
             _ if !self.info.produces_unchecked_java_value(source) => Ok(value),
             _ => {
                 let cause = self.expression_origin(source)?;
-                let conversion = self.platform_producer_conversion(source, value, cause, target);
+                let conversion = if named {
+                    self.platform_producer_conversion(source, value, cause, target)
+                } else {
+                    self.platform_narrowing_conversion(None, cause, target)
+                };
                 Ok(self.body.add_implicit_conversion(value, target, conversion))
             }
         }
+    }
+
+    fn guard_receiver_platform_narrowing(
+        &mut self,
+        receiver: ExprId,
+        value: crate::fir::FirExprId,
+        target: ResolvedTy,
+    ) -> Result<bool, BodyCheckFailure> {
+        let Some(site) = self.info.platform_narrowings.get(&receiver).copied() else {
+            return Ok(false);
+        };
+        if matches!(
+            site.position,
+            PlatformNarrowing::Declaration | PlatformNarrowing::UnnamedArms
+        ) && is_value_boundary(self.file.expr(receiver))
+            && !(site.merges_into_any && merges_into_any(self.file.expr(receiver), target.get()))
+        {
+            self.guard_platform_conditional(
+                receiver,
+                value,
+                target,
+                site.position == PlatformNarrowing::Declaration,
+            )?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// A member access's explicit dispatch `receiver`. Resolution commits a Java value received by
@@ -1134,9 +1178,11 @@ impl BodyFirChecker<'_> {
                 .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
             let received = self.info.semantic_ty(receiver).platform_lower_bound();
             let target = self.resolved_type(span, received)?;
-            let cause = self.expression_origin(receiver)?;
-            checked.conversion =
-                Some(self.platform_producer_conversion(receiver, checked.value, cause, target));
+            if !self.guard_receiver_platform_narrowing(receiver, checked.value, target)? {
+                let cause = self.expression_origin(receiver)?;
+                checked.conversion =
+                    Some(self.platform_producer_conversion(receiver, checked.value, cause, target));
+            }
         }
         Ok(checked)
     }
@@ -1161,9 +1207,11 @@ impl BodyFirChecker<'_> {
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
         let received = self.info.semantic_ty(receiver).platform_lower_bound();
         let target = self.resolved_type(span, received)?;
-        let cause = self.expression_origin(receiver)?;
-        checked.conversion =
-            Some(self.extension_receiver_conversion(receiver, checked.value, cause, target));
+        if !self.guard_receiver_platform_narrowing(receiver, checked.value, target)? {
+            let cause = self.expression_origin(receiver)?;
+            checked.conversion =
+                Some(self.extension_receiver_conversion(receiver, checked.value, cause, target));
+        }
         Ok(())
     }
 
@@ -1202,10 +1250,17 @@ impl BodyFirChecker<'_> {
                 .file
                 .expr_span(receiver)
                 .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
-            let target = self.resolved_type(span, parameter)?;
-            let cause = self.expression_origin(call)?;
-            checked.conversion =
-                Some(self.extension_receiver_conversion(receiver, checked.value, cause, target));
+            let guard_target = self.resolved_type(span, parameter.platform_lower_bound())?;
+            if !self.guard_receiver_platform_narrowing(receiver, checked.value, guard_target)? {
+                let target = self.resolved_type(span, parameter)?;
+                let cause = self.expression_origin(call)?;
+                checked.conversion = Some(self.extension_receiver_conversion(
+                    receiver,
+                    checked.value,
+                    cause,
+                    target,
+                ));
+            }
         }
         Ok(checked)
     }

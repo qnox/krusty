@@ -308,12 +308,14 @@ impl Checker<'_> {
         implicit_label: Option<&str>,
     ) -> Ty {
         self.postponed_argument_depth += 1;
+        let outer_argument = self.unshaped_argument.replace(expression);
         let ty = match self.file.expr(expression).clone() {
             Expr::Lambda { params, body } => {
                 self.expr_inner_lambda(scope, expression, None, params, body, implicit_label)
             }
             _ => self.expr(scope, expression),
         };
+        self.unshaped_argument = outer_argument;
         self.postponed_argument_depth -= 1;
         ty
     }

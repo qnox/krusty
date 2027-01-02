@@ -20,6 +20,11 @@ use crate::types::{Ty, TyKind};
 pub enum PlatformNarrowing {
     /// A property/local with an explicit type, a return, an assignment.
     Declaration,
+    /// The arms of a `try` no declared type reaches: each is checked where it produces its value,
+    /// without the name of its producer.
+    UnnamedArms,
+    /// A conditional no declared type reaches, committed to the type its own arms give it.
+    Inferred,
     /// A value argument (including the parameter of a non-null-typed lambda), a default argument,
     /// or an extension call's explicit receiver.
     Argument,
@@ -32,6 +37,10 @@ pub enum PlatformNarrowing {
 pub struct PlatformNarrowingSite {
     pub position: PlatformNarrowing,
     pub widens_to_expected: bool,
+    /// The value merges into `Any` when checked against `Any`: only a conditional led by a non-null
+    /// arm that carries an enhanced Java arm checks its arms individually against `Any`, while a
+    /// plain unannotated Java arm merges into `Any` and is checked once after the join.
+    pub merges_into_any: bool,
 }
 
 /// The applied and declared types of one selected parameter.
@@ -126,6 +135,21 @@ impl Checker<'_> {
         if self.resolved_constants.contains_key(&e) || !expected_type_rejects_null(expected) {
             return false;
         }
+        // A conditional the declared type does not reach is typed by its arms. One led by a non-null
+        // arm is non-null, so each platform arm is checked where it produces its value; one led by a
+        // platform arm is flexible and its value is checked once after the join.
+        let non_null_led = self.conditional_led_by_platform(e) == Some(false);
+        let position = match position {
+            // An arm kotlinc enhanced is coerced where it is produced once the conditional is typed
+            // by a non-null first arm, whichever consumer takes it; a plain Java value handed to
+            // an argument is checked after the join.
+            PlatformNarrowing::Argument if non_null_led && self.has_enhanced_result(e) => {
+                self.arm_checks(e)
+            }
+            PlatformNarrowing::Inferred if non_null_led => self.arm_checks(e),
+            PlatformNarrowing::Inferred => PlatformNarrowing::Argument,
+            other => other,
+        };
         let own = self.expr_types[e.0 as usize].non_null();
         let widens_to_expected = own.is_reference()
             && own != expected.non_null()
@@ -139,6 +163,7 @@ impl Checker<'_> {
             PlatformNarrowingSite {
                 position,
                 widens_to_expected,
+                merges_into_any: !(non_null_led && self.has_enhanced_result(e)),
             },
         );
         true
@@ -153,6 +178,136 @@ impl Checker<'_> {
             argument,
             PlatformNarrowing::Argument,
         );
+    }
+
+    /// How the arms of the conditional `e` are checked when each is coerced where it is produced: a
+    /// `try` leaves its arms unnamed.
+    fn arm_checks(&self, e: ExprId) -> PlatformNarrowing {
+        if matches!(self.file.expr(e), Expr::Try { .. }) {
+            PlatformNarrowing::UnnamedArms
+        } else {
+            PlatformNarrowing::Declaration
+        }
+    }
+
+    /// Whether the first arm of the `if`, `when`, `try` or elvis `e` is a Java value, `None` for any
+    /// other node.
+    fn conditional_led_by_platform(&self, e: ExprId) -> Option<bool> {
+        let first = match self.file.expr(e) {
+            Expr::If { then_branch, .. } => *then_branch,
+            Expr::When { arms, .. } => arms.first()?.body,
+            Expr::Elvis { lhs, .. } => *lhs,
+            Expr::Try { body, .. } => *body,
+            _ => return None,
+        };
+        Some(
+            self.expr_types[first.0 as usize].is_platform_nullable()
+                || self.has_enhanced_result(first),
+        )
+    }
+
+    /// Whether `e`, reached through blocks, is an arm of the conditional being checked around it:
+    /// the outermost conditional commits its arms, so a nested one is guarded in place by it.
+    fn is_conditional_arm(&self, e: ExprId) -> bool {
+        let mut child = e;
+        for frame in self
+            .conditional_flow
+            .expectation_frames
+            .iter()
+            .rev()
+            .skip(1)
+        {
+            let parent = frame.expression();
+            return match self.file.expr(parent) {
+                Expr::Block { trailing, .. } if *trailing == Some(child) => {
+                    child = parent;
+                    continue;
+                }
+                Expr::If {
+                    then_branch,
+                    else_branch,
+                    ..
+                } => child == *then_branch || *else_branch == Some(child),
+                Expr::When { arms, .. } => arms.iter().any(|arm| arm.body == child),
+                Expr::Try { body, catches, .. } => {
+                    child == *body || catches.iter().any(|catch| catch.body == child)
+                }
+                Expr::Elvis { rhs, .. } => child == *rhs,
+                _ => false,
+            };
+        }
+        false
+    }
+
+    /// Whether `e` is the written receiver of the member access being checked around it.
+    fn is_member_receiver(&self, e: ExprId) -> bool {
+        self.conditional_flow
+            .expectation_frames
+            .iter()
+            .rev()
+            .nth(1)
+            .is_some_and(|frame| {
+                let member = match self.file.expr(frame.expression()) {
+                    Expr::Call { callee, .. } => *callee,
+                    _ => frame.expression(),
+                };
+                matches!(self.file.expr(member), Expr::Member { receiver, .. } if *receiver == e)
+            })
+    }
+
+    /// A conditional no declared type reaches whose arms include a Java value.
+    ///
+    /// kotlinc types the conditional by its arms and coerces each arm to that type in fir2ir. One
+    /// led by a non-null arm is non-null, so every Java arm is checked where it produces its value;
+    /// one led by a Java arm stays flexible and its value is checked once after the join. A `try`
+    /// checks its arms without a name, an elvis commits its right side, and a conditional handed to
+    /// a consumer that accepts `null` keeps a flexible lead as it is. The declared type of an
+    /// inferred function or property is then the non-null type (`is_committed_conditional`).
+    pub(super) fn narrow_inferred_conditional(
+        &mut self,
+        e: ExprId,
+        joined: Ty,
+        expected: Option<Ty>,
+    ) {
+        if joined.is_nullable() && !joined.is_platform_nullable() {
+            return;
+        }
+        let arms: Vec<ExprId> = match self.file.expr(e) {
+            Expr::If {
+                then_branch,
+                else_branch: Some(else_branch),
+                ..
+            } => vec![*then_branch, *else_branch],
+            Expr::When { arms, .. } => arms.iter().map(|arm| arm.body).collect(),
+            Expr::Try { body, catches, .. } => std::iter::once(*body)
+                .chain(catches.iter().map(|catch| catch.body))
+                .collect(),
+            Expr::Elvis { lhs, rhs } => vec![*lhs, *rhs],
+            _ => return,
+        };
+        let platform = |checker: &Self, arm: ExprId| {
+            checker.expr_types[arm.0 as usize].is_platform_nullable()
+                || checker.has_enhanced_result(arm)
+        };
+        if !arms.iter().any(|&arm| platform(self, arm)) || self.is_conditional_arm(e) {
+            return;
+        }
+        // A flexible conditional handed to a consumer that accepts `null` is not committed, and
+        // neither is one passed as an argument: the parameter it is bound to decides whether its
+        // value is checked after the join, once that parameter is selected.
+        // The same holds for a receiver, whose callable's receiver type decides.
+        if (expected.is_some_and(|ty| ty.is_nullable() || ty.is_platform_nullable())
+            || self.unshaped_argument == Some(e)
+            || self.is_member_receiver(e))
+            && platform(self, arms[0])
+        {
+            return;
+        }
+        // An elvis whose left side is a Java value yields it as it is.
+        if matches!(self.file.expr(e), Expr::Elvis { .. }) && platform(self, arms[0]) {
+            return;
+        }
+        self.narrow_platform_value(joined, e, PlatformNarrowing::Inferred);
     }
 
     /// The value of a `return` in expression position (`x ?: return java()`) leaving the
@@ -373,6 +528,9 @@ impl Checker<'_> {
                         .iter()
                         .any(|clause| self.branch_has_enhanced_result(clause.body));
             }
+            // An elvis produces its value through its left side when that is not null, and its
+            // right side commits the Java value kotlinc checks.
+            Expr::Elvis { rhs, .. } => return self.branch_has_enhanced_result(*rhs),
             // `when (val x = ...)` is a block declaring the subject before the `when`.
             Expr::Block { .. } => {
                 let produced = super::conditional_branch::branch_value_expression(self.file, e);
