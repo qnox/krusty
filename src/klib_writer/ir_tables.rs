@@ -84,6 +84,7 @@ impl IrTables {
         let (inner, nullability) =
             match (self.definitely_not_null_original(ty, parameters), ty.kind()) {
                 (Some(original), _) => (original, 2),
+                (None, TyKind::DefinitelyNotNull(inner)) => (inner, 2),
                 (None, TyKind::Nullable(inner)) => (inner, 0),
                 (None, _) => (ty, 1),
             };
@@ -567,4 +568,52 @@ pub(super) fn leb128(mut value: u64, bytes: &mut Vec<u8>) {
 pub(super) struct ParameterNames<'a> {
     pub(super) own: Option<&'a str>,
     pub(super) arguments: &'a [Option<&'a str>],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::IrTypeParameter;
+    use crate::types::TypeVariance;
+
+    #[test]
+    fn definitely_not_null_type_parameter_is_supported_encoded_and_erased() {
+        let param_ty = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let dnn_ty = param_ty.marked_definitely_not_null();
+        let kclass_dnn = Ty::obj_args("kotlin/reflect/KClass", &[dnn_ty]);
+        let declared = [IrTypeParameter {
+            name: "T".to_owned(),
+            semantic_name: "T".to_owned(),
+            bounds: vec![(Ty::nullable(Ty::obj("kotlin/Any")), false)],
+            erased_upper_bound: Some(Ty::nullable(Ty::obj("kotlin/Any"))),
+            variance: TypeVariance::Invariant,
+            reified: true,
+            captured_from_enclosing: false,
+        }];
+        assert!(super::super::body_tree::supported_type(dnn_ty, &declared));
+        assert!(super::super::body_tree::supported_type(
+            kclass_dnn, &declared
+        ));
+
+        let erased = super::super::prepared_inline::erase(
+            dnn_ty,
+            &[("T".to_owned(), Ty::nullable(Ty::obj("kotlin/Any")))],
+        );
+        assert_eq!(erased, Ty::obj("kotlin/Any"));
+
+        let mut tables = IrTables::default();
+        let param_symbol = symbol(0, TYPE_PARAMETER_SYMBOL);
+        let dnn_index = tables.ty(dnn_ty, &[(param_ty, param_symbol)]);
+        let plain_index = tables.ty(param_ty, &[(param_ty, param_symbol)]);
+        assert_ne!(dnn_index, plain_index);
+
+        let dnn_bytes = &tables.types[dnn_index as usize];
+        // IrSimpleType field 5 -> classifier (field 2 = param_symbol), nullability (field 3 = 2).
+        let mut expected_simple = Pb::new();
+        expected_simple.field_varint(2, param_symbol);
+        expected_simple.field_varint(3, 2);
+        let mut expected = Pb::new();
+        expected.field_message(5, &expected_simple);
+        assert_eq!(dnn_bytes, &expected.canonical().into_bytes());
+    }
 }
