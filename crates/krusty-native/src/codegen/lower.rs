@@ -36,10 +36,12 @@ pub use unsupported::Unsupported;
 mod construct_names;
 mod dispatch;
 mod dominated_checks;
+mod enclosing_function;
 mod entry;
 mod enums;
 mod equality;
 mod exceptions;
+use enclosing_function::enclosing_function_name;
 mod expression_types;
 mod extended_classes;
 mod frame_objects;
@@ -1268,6 +1270,11 @@ pub(super) struct PendingFinally {
 }
 
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
+    /// The function this body is being lowered for; see [`enclosing_function_name`].
+    fn lowered_function(&self) -> String {
+        enclosing_function_name(self.file.ir, &self.scope)
+    }
+
     /// How a semantic type is carried in this file; see [`FileLowering::carrier`].
     fn carrier(&self, ty: Ty) -> Carrier {
         self.file.carrier(ty)
@@ -1606,7 +1613,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return Ok(());
                 }
                 let Some(&(variable, ty)) = self.values.get(&var) else {
-                    return Err("an assignment to an undeclared local".into());
+                    return Err(format!(
+                        "an assignment to the undeclared local {var} in {}",
+                        self.lowered_function()
+                    )
+                    .into());
                 };
                 let value = self.coerce(value, ty)?;
                 if self.terminated {
@@ -2013,7 +2024,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     return Ok(None);
                 }
                 let Some(&(variable, _)) = self.values.get(&slot) else {
-                    return Err("a read of an undeclared local".into());
+                    return Err(format!(
+                        "a read of the undeclared local {slot} in {}",
+                        self.lowered_function()
+                    )
+                    .into());
                 };
                 Ok(Some(self.builder.use_var(variable)))
             }
