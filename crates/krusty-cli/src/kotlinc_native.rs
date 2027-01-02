@@ -20,8 +20,10 @@ use krusty_native::{NativeCompileOptions, NativeProduct, NativeSource, NativeTar
 use crate::cli::LanguageArgument;
 
 /// The shared compiler arguments other than the language settings that a native compilation
-/// honors: the multiplatform fragment structure, the opt-ins and the compiler plugins.
+/// honors: the multiplatform fragment structure, the opt-ins, the compiler plugins and the report
+/// of a failed compilation's warnings.
 const SHARED_ARGUMENTS: &[&str] = &[
+    "-Xreport-all-warnings",
     "-Xplugin",
     "-Xcompiler-plugin",
     "-P",
@@ -59,6 +61,8 @@ Options:
         differs from it, or only in the quirks named (krusty's own)
     -Xkotlinc-native-runtime[=<quirk>,...] -> reproduce the details of kotlinc-native's runtime
         that krusty's faster runtime leaves out, or only the ones named (krusty's own)
+    -Xnative-parallel -> let the program's threads run on several cores (krusty's own; off by
+        default while it is built; today a program's threads still take turns)
     -help, -h -> usage info
 The language settings, -opt-in, -Xmulti-platform, the -Xfragments structure and the compiler
 plugin options are read as kotlinc reads them.
@@ -84,6 +88,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut target = None;
     let mut library = false;
     let mut nopack = false;
+    let mut parallel = false;
     let mut module_name = None;
     let mut fixes = QuirkFixes::NONE;
     let mut arguments = arguments.iter();
@@ -124,6 +129,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
                 }
             },
             "-nopack" => nopack = true,
+            "-Xnative-parallel" => parallel = true,
             "-output" | "-o" => output = Some(PathBuf::from(value()?)),
             "-target" => target = Some(value()?),
             "-module-name" => module_name = Some(value()?),
@@ -177,6 +183,12 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             )
         })?,
     };
+    if parallel && target.konan_name() != Some("linux_x64") {
+        return Err(format!(
+            "-Xnative-parallel is supported on linux_x64 only, not {}",
+            target.konan_name().unwrap_or("this target")
+        ));
+    }
     if !has_sources {
         return Err("no source files".to_string());
     }
@@ -222,6 +234,8 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.libraries = libraries;
     options.plugins = read.plugins;
     options.worker_threads = read.worker_threads;
+    options.report_all_warnings = read.report_all_warnings;
+    options.parallel = parallel;
     options.output = output;
     options.module_name = module_name;
     options.separate_fragment_libraries = read.separate_fragment_libraries.clone();
@@ -238,6 +252,30 @@ mod tests {
 
     fn arguments(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn native_parallel_is_refused_where_it_is_not_supported() {
+        assert_eq!(
+            parse(&arguments("-target linux_arm64 -Xnative-parallel a.kt")).unwrap_err(),
+            "-Xnative-parallel is supported on linux_x64 only, not linux_arm64"
+        );
+    }
+
+    #[test]
+    fn native_parallel_is_off_unless_asked_for() {
+        let Invocation::Compile(plain) =
+            parse(&arguments("-target linux_x64 a.kt")).expect("parses")
+        else {
+            panic!("a compilation")
+        };
+        assert!(!plain.parallel);
+        let Invocation::Compile(parallel) =
+            parse(&arguments("-target linux_x64 -Xnative-parallel a.kt")).expect("parses")
+        else {
+            panic!("a compilation")
+        };
+        assert!(parallel.parallel);
     }
 
     #[test]

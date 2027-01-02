@@ -147,6 +147,45 @@ pub(super) fn check_byte_splice_body(
 }
 
 impl Emitter<'_> {
+    /// kotlinc's inliner maps each checked type argument of an inline call with its own arguments,
+    /// `@InlineOnly` callees included, so a nested class that is only an argument (`takeIf` at
+    /// `List<Outer.Nested>`) earns its `InnerClasses` row. `key` is the call, or the frame marker
+    /// of a call the compiler expanded. Each class is read off the checked type, in the order a
+    /// generic signature names them; the signature formatter is not asked, because its internal
+    /// checks decline the whole file.
+    pub(super) fn map_inline_type_arguments(&mut self, key: ExprId) {
+        let Some(arguments) = self.ir.inline_call_type_arguments.get(&key) else {
+            return;
+        };
+        let mut pending = arguments
+            .iter()
+            .rev()
+            .map(|(_, argument)| *argument)
+            .collect::<Vec<_>>();
+        while let Some(ty) = pending.pop() {
+            match ty.kind() {
+                krusty::types::TyKind::Obj(_, nested) => {
+                    let descriptor = krusty::jvm::names::type_descriptor(ty);
+                    self.cw.map_inline_callee_signature(&descriptor);
+                    pending.extend(nested.as_slice().iter().rev().copied());
+                }
+                // A wrapper names no class itself: its bound is what a signature spells.
+                krusty::types::TyKind::Nullable(inner)
+                | krusty::types::TyKind::PlatformNullable(inner)
+                | krusty::types::TyKind::MutabilityFlexible(inner)
+                | krusty::types::TyKind::InProjection(inner)
+                | krusty::types::TyKind::OutProjection(inner)
+                | krusty::types::TyKind::RawProjection(inner) => pending.push(inner),
+                // A function type is spelled by its parameters and result.
+                krusty::types::TyKind::Fun(function) => {
+                    pending.push(function.ret);
+                    pending.extend(function.params.iter().rev().copied());
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Splice a static inline call. Privacy for `@InlineOnly` is the defining class's bit, including
     /// a multifile part the facade extends.
     pub(super) fn try_splice_static_inline(
@@ -1009,6 +1048,20 @@ impl Emitter<'_> {
         if !target.inline_only {
             self.cw.map_inline_callee_signature(target.descriptor);
         }
+        self.map_inline_type_arguments(call_expression);
+        // kotlinc's `InlineCodegen` maps the call's instantiated return type through the type
+        // mapper even when the callee is `@InlineOnly` or returns erased `Object` that the caller
+        // immediately widens to a supertype, so a nested class named only there still gets an
+        // `InnerClasses` row.
+        if let Some(result_ty) = self.ir.checked_type(call_expression) {
+            let jvm_ret = ir_ty_to_jvm(&result_ty);
+            if !matches!(jvm_ret, Ty::Unit | Ty::Nothing | Ty::Null | Ty::Error)
+                && (!self.is_value_class_ty(&result_ty) || result_ty.is_nullable())
+            {
+                self.cw
+                    .map_inline_callee_signature(&type_descriptor(jvm_ret));
+            }
+        }
         // The lambda's body is the caller's own code, and kotlinc's type mapper maps the type of
         // each parameter it declares even though the inliner binds it beside copied instructions.
         for lambda in lambdas {
@@ -1126,6 +1179,13 @@ impl Emitter<'_> {
                 target.inline_only,
                 args[index],
             );
+            // The cast kotlinc builds around an erased local states its line where the value is
+            // read, ahead of the temporary it is stored to.
+            if self.reads_local_through_cast(args[index]) {
+                if let Some(line) = self.expression_start_line(call_expression) {
+                    code.mark_line(line);
+                }
+            }
             if omits_line {
                 code.line_mapper().open_no_line_scope();
             }
@@ -1163,7 +1223,7 @@ impl Emitter<'_> {
         // ordinary arguments are movable evaluates them where the copied body loads them: kotlinc
         // generated that code, with its lines, before the call marked its own, and the call's
         // entry stands ahead of them (see `CodeBuilder::mark_in_place_call_line`).
-        let call_mark = self.expression_start_line(call_expression, code);
+        let call_mark = self.expression_start_line(call_expression);
         let marks_in_place = supplies.contains(&Supply::InPlace);
         let in_place_mark = marks_in_place.then(|| {
             let pc = code.bytes.len().min(usize::from(u16::MAX)) as u16;
@@ -1221,6 +1281,7 @@ impl Emitter<'_> {
             .ir
             .inline_copy_provenance(call_expression)
             .map_or(0, <[_]>::len);
+        self.map_reified_argument_classes(reified);
         let mut lines = CallLines {
             emitter: self,
             body,
@@ -1634,7 +1695,12 @@ impl Emitter<'_> {
         inline_only: bool,
         argument: u32,
     ) -> bool {
-        inline_only
+        // A suspension's result bound to a temporary before the call is stored into the parameter
+        // straight from the resumption: kotlinc has no read of it to give a line.
+        matches!(
+            self.ir.expr(argument),
+            IrExpr::GetValue(read) if self.is_suspension_result_temporary(*read)
+        ) || inline_only
             && !self.is_extension_receiver_argument(
                 call_expression,
                 leading_non_argument_operands,
@@ -1659,35 +1725,10 @@ impl Emitter<'_> {
                 {
                     current = *inner;
                 }
-                IrExpr::Call {
-                    callee,
-                    dispatch_receiver: None,
-                    args,
-                } if matches!(callee.as_ref(), Callee::Static { name, .. } if name == "box-impl")
-                    && args.len() == 1
-                    && self.ir.source_line(current).is_none() =>
-                {
-                    current = args[0];
-                }
-                IrExpr::Call {
-                    callee,
-                    dispatch_receiver: Some(receiver),
-                    args,
-                } if matches!(callee.as_ref(), Callee::Virtual { name, .. } if name == "unbox-impl")
-                    && args.is_empty()
-                    && self.ir.source_line(current).is_none() =>
-                {
-                    match self.ir.expr(*receiver) {
-                        IrExpr::TypeOp {
-                            op: IrTypeOp::Cast,
-                            arg,
-                            ..
-                        } if self.ir.source_line(*receiver).is_none() => {
-                            current = *arg;
-                        }
-                        _ => return false,
-                    }
-                }
+                IrExpr::Call { .. } => match self.value_class_wrapper_operand(current) {
+                    Some(operand) => current = operand,
+                    None => return false,
+                },
                 IrExpr::Block {
                     stmts,
                     value: Some(when_id),
@@ -1753,6 +1794,41 @@ impl Emitter<'_> {
             && type_operand.scalar_value_repr().is_none()
     }
 
+    /// Whether `value` is the receiver or a declared parameter of the function being emitted.
+    fn is_parameter_of_current_function(&self, value: u32) -> bool {
+        let Some(function) = self.function else {
+            return false;
+        };
+        let function = &self.ir.functions[function as usize];
+        let receiver = u32::from(function.dispatch_receiver.is_some());
+        value < receiver + function.params.len() as u32
+    }
+
+    /// Whether `argument` reads a local the platform erased, whose declared type differs from the
+    /// slot it lives in: kotlinc reads it through a cast node, which writes nothing when the
+    /// consumer takes the erased type.
+    fn reads_local_through_cast(&self, argument: u32) -> bool {
+        let argument = self.reference_local_operand(argument).unwrap_or(argument);
+        let IrExpr::GetValue(value) = self.ir.expr(argument) else {
+            return false;
+        };
+        let Some(&(_, local)) = self.slots.get(value) else {
+            return false;
+        };
+        // Only a parameter of the method being written: the platform erased it. A local an
+        // inlined callee declares reads as the callee's own erased bytecode does, with no cast.
+        if !self.is_parameter_of_current_function(*value) {
+            return false;
+        }
+        self.ir.logical_type(argument).is_some_and(|logical| {
+            let read = ir_ty_to_jvm(&stored_value_ty(logical));
+            read.is_reference()
+                && logical.scalar_value_repr().is_none()
+                && !self.is_value_class_ty(&logical)
+                && !krusty::jvm::names::same_type_descriptor(local, read)
+        })
+    }
+
     /// kotlinc's `isLocalWithNoBoxing`: the local and the parameter are both primitive or both
     /// references, and no value class is boxed or unboxed between them.
     fn local_needs_no_boxing(&self, argument: u32, parameter: Ty) -> bool {
@@ -1766,12 +1842,15 @@ impl Emitter<'_> {
         if primitive(local) || primitive(parameter) {
             return local == parameter;
         }
+        if self.reads_local_through_cast(argument) {
+            return false;
+        }
         local.scalar_value_repr().is_none() && parameter.scalar_value_repr().is_none()
     }
 
     /// Whether `argument` is the continuation this emission reads from its own local, rather than
     /// a fake continuation or one the CPS pass bound to a value.
-    fn reads_continuation_local(&self, argument: u32) -> bool {
+    pub(super) fn reads_continuation_local(&self, argument: u32) -> bool {
         matches!(self.ir.expr(argument), IrExpr::CurrentContinuation)
             && self.continuation_slot.is_some()
             && !self.is_fake_continuation(argument)
@@ -2156,6 +2235,24 @@ impl Emitter<'_> {
         }
     }
 
+    /// kotlinc maps each reified type argument through its type mapper when it expands the call,
+    /// so a nested class an argument names gets its `InnerClasses` row even though the only
+    /// constant naming it is the copied body's specialized `ldc`.
+    fn map_reified_argument_classes(
+        &mut self,
+        reified: &krusty::jvm::reified_arguments::ReifiedArguments,
+    ) {
+        let outer = self.cw.set_copying(false);
+        for argument in reified.classes.values() {
+            if let krusty::jvm::reified_arguments::ReifiedArgument::Class { internal, .. } =
+                argument
+            {
+                self.cw.class_ref(internal);
+            }
+        }
+        self.cw.set_copying(outer);
+    }
+
     fn write_inlined_instruction(&mut self, insn: &Insn, labels: &[Label], code: &mut CodeBuilder) {
         let delta = word_delta(insn).expect("an inlined body's stack was already followed");
         match insn {
@@ -2506,6 +2603,7 @@ mod tests {
             bootstrap_methods: Vec::new(),
             jumps_after_line: Vec::new(),
             dead_lines: Vec::new(),
+            inline_local_ranges: Vec::new(),
         }
     }
 

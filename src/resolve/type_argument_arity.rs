@@ -10,6 +10,7 @@
 //! The outermost type of an `is`/`as` target may be written bare (`x is Box`): its arguments come
 //! from the operand's type, so only the arguments nested inside it are checked here.
 
+use super::expression_qualifiers::QualifierBinding;
 use super::{candidate_display, function_type_ref_shape, Checker, ExprId};
 use crate::ast::TypeRef;
 use crate::diag::{names, NamedMessage, Span};
@@ -87,6 +88,86 @@ impl Checker<'_> {
             span,
             wrong_type_argument_count_message(expected, declaration),
         );
+    }
+}
+
+impl Checker<'_> {
+    /// Report the first segment of a callable reference's left side whose type argument count is
+    /// wrong: written arguments must match the segment's own parameters, and a segment enclosing an
+    /// inner class cannot be left bare when a later one writes arguments. Returns whether it
+    /// reported.
+    pub(super) fn report_reference_chain_arity(
+        &mut self,
+        segments: &[(ExprId, QualifierBinding, bool)],
+    ) -> bool {
+        let written = |checker: &Self, segment: ExprId| {
+            checker
+                .file
+                .call_type_args
+                .get(&segment.0)
+                .map_or(0, |list| list.arguments.len())
+        };
+        // A typealias applies its own parameters, which the alias application checks.
+        let classifier = |checker: &Self, index: usize| match segments.get(index) {
+            Some(&(_, QualifierBinding::Classifier(internal), false)) => {
+                let internal = checker.libraries.canonical_source_type_name(internal);
+                checker
+                    .fed_source()
+                    .classifier(internal)
+                    .map(|declaration| (internal, declaration))
+            }
+            _ => None,
+        };
+        let mut inner_chain_written = false;
+        for (index, &(segment, ..)) in segments.iter().enumerate() {
+            let Some((internal, declaration)) = classifier(self, index) else {
+                inner_chain_written = false;
+                continue;
+            };
+            if declaration.outer_instance.is_none() {
+                inner_chain_written = false;
+            }
+            let count = written(self, segment);
+            let expected = declaration.own_type_parameter_count;
+            if count == expected {
+                if count > 0 {
+                    inner_chain_written = true;
+                }
+                continue;
+            }
+            if count == 0 {
+                let encloses_inner = classifier(self, index + 1)
+                    .is_some_and(|(_, next)| next.outer_instance.is_some());
+                let later_written = segments[index + 1..]
+                    .iter()
+                    .any(|&(later, ..)| written(self, later) > 0);
+                let required_by_outer = declaration.outer_instance.is_some() && inner_chain_written;
+                if !(encloses_inner && later_written) && !required_by_outer {
+                    continue;
+                }
+            }
+            let list = self.file.call_type_args.get(&segment.0);
+            let span = match (list, self.file.expr(segment)) {
+                (Some(list), _) => list.span,
+                (None, crate::ast::Expr::Member { name, .. }) => {
+                    self.file.member_name_span(segment, name)
+                }
+                (None, _) => self.file.expr_spans[segment.0 as usize],
+            };
+            // The written name: a local class's identity does not carry it.
+            let name = match self.file.expr(segment) {
+                crate::ast::Expr::Name(name) | crate::ast::Expr::Member { name, .. } => name,
+                _ => internal.nested_segment_ref(),
+            };
+            let display = candidate_display::classifier_header_display(name, &declaration);
+            report_wrong_type_argument_count(
+                self.diags,
+                span,
+                wrong_type_argument_count_message(expected, &display),
+            );
+            return true;
+        }
+        false
     }
 }
 
@@ -258,9 +339,12 @@ impl Checker<'_> {
                 return;
             };
             let components = shape.params.iter().zip(signature.params.iter().copied());
-            let ret = shape.ret.map(|ret| (ret, signature.ret));
-            for (index, (component, resolved)) in components.chain(ret).enumerate() {
+            for (index, (component, resolved)) in components.enumerate() {
                 self.check_finalized_type_arity(component, resolved, spelled.arg(index));
+            }
+            if let Some(ret) = shape.ret {
+                let spelled = spelled.function_result(signature.params.len(), signature.suspend);
+                self.check_finalized_type_arity(ret, signature.ret, spelled);
             }
             return;
         }
@@ -298,104 +382,13 @@ impl Checker<'_> {
             return true;
         }
         self.type_argument_arity.rejected.insert(reference.span);
-        let span = application_span(self.file, reference);
-        self.report_classifier_type_argument_count(classifier, &declaration, span);
-        false
-    }
-
-    /// Check the arguments written on one classifier segment of a callable-reference left-hand
-    /// side. Once a segment of an inner chain writes arguments, each segment of the chain must
-    /// write exactly its own. Reports on the written list, or on the segment's name when there is
-    /// none, and returns whether the count matches.
-    pub(super) fn check_reference_lhs_arity(
-        &mut self,
-        expression: ExprId,
-        classifier: TypeName,
-    ) -> bool {
-        let Some(declaration) = self.fed_source().classifier(classifier) else {
-            return true;
-        };
-        let list = self.file.call_type_args.get(&expression.0);
-        let written = list.map_or(0, |list| list.arguments.len());
-        if written == declaration.own_type_parameter_count {
-            return true;
-        }
-        let span = match (list, self.file.expr(expression)) {
-            (Some(list), _) => list.span,
-            (None, crate::ast::Expr::Member { name, .. }) => {
-                self.file.member_name_span(expression, name)
-            }
-            (None, _) => self.span(expression),
-        };
-        self.report_classifier_type_argument_count(classifier, &declaration, span);
-        false
-    }
-
-    fn report_classifier_type_argument_count(
-        &mut self,
-        classifier: TypeName,
-        declaration: &crate::libraries::LibraryType,
-        span: Span,
-    ) {
-        let display = self.classifier_header_with_captures(classifier, declaration);
+        let display =
+            candidate_display::classifier_access_display_from_shape(classifier, &declaration);
         report_wrong_type_argument_count(
             self.diags,
-            span,
-            wrong_type_argument_count_message(declaration.own_type_parameter_count, &display),
+            application_span(self.file, reference),
+            wrong_type_argument_count_message(expected, &display),
         );
-    }
-
-    /// kotlinc's rendering of a classifier declaration with the type parameters it captures, each
-    /// as `Outer(P)`: those of its inner-class outers, then those the outermost one takes from an
-    /// enclosing function.
-    fn classifier_header_with_captures(
-        &self,
-        classifier: TypeName,
-        declaration: &crate::libraries::LibraryType,
-    ) -> String {
-        let mut captured = Vec::new();
-        let mut enclosing = vec![(
-            declaration.type_params.clone(),
-            declaration.own_type_parameter_count,
-        )];
-        let mut outer = declaration.outer_instance;
-        while let Some(shape) = outer.and_then(|owner| self.fed_source().classifier(owner)) {
-            let own = shape.own_type_parameter_count;
-            captured.extend(shape.type_params.iter().take(own).cloned());
-            enclosing.push((shape.type_params.clone(), own));
-            outer = shape.outer_instance;
-        }
-        // What a function's local classifier takes from the function follows the outers' own.
-        for (parameters, own) in enclosing {
-            for parameter in parameters.iter().skip(own) {
-                if !captured.contains(parameter) {
-                    captured.push(parameter.clone());
-                }
-            }
-        }
-        let captured = captured
-            .iter()
-            .map(|parameter| {
-                format!(
-                    "Outer({})",
-                    crate::types::type_parameter_source_name(parameter)
-                )
-            })
-            .collect::<Vec<_>>();
-        candidate_display::classifier_header_display(
-            &self.classifier_source_simple_name(classifier),
-            declaration,
-            &captured,
-        )
-    }
-
-    fn classifier_source_simple_name(&self, classifier: TypeName) -> String {
-        self.resolved_index
-            .and_then(|index| index.declaration_name(index.classifier_declaration(classifier)?))
-            .and_then(|name| name.rsplit('.').next())
-            .map_or_else(
-                || classifier.nested_segment_ref().to_string(),
-                str::to_string,
-            )
+        false
     }
 }

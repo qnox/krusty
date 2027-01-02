@@ -181,7 +181,7 @@ static kt_boolean kt_recursive_ktype_read(const KTypeOfObject *type) {
     if (type->header.type != &kt_type_recursive_ktype) {
         return 0;
     }
-    const char message[] = "Type parameters with recursive bounds are not yet supported in reflection";
+    static const char message[] = "Type parameters with recursive bounds are not yet supported in reflection";
     kt_illegal_state(kt_string_utf8(message, (kt_int)(sizeof(message) - 1)));
     return 1;
 }

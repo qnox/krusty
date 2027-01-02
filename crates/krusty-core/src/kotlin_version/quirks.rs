@@ -406,6 +406,15 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// Constant folding reaches through an operation over a constant `&&`, `||` or conditional
+    /// (`!(NO && true)`), so a `when` branch behind it is dead to codegen and writes no class.
+    /// From 2.5 kotlinc keeps such a branch.
+    OperationOverConstantBranchIsFolded {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// The JVM optimizer's constant-condition elimination leaves a `goto` that carries a known
     /// `int` to an `if<cond>` jumping there, instead of sending it straight to the branch that
     /// constant takes: a materialized Boolean is tested again (`iconst_1; goto L; …; L: ifne`).
@@ -456,6 +465,15 @@ quirks! {
     InlineReferenceTargetOpensItsOwnFrame {
         since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
+    /// A property reference an inline call takes always takes a number in the lambda sequence and
+    /// leaves its property's name free. From 2.5 it is named like a function reference: it claims
+    /// the property's name, and takes a number only when that name is already taken.
+    InlinedPropertyReferenceTakesNoName {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [Jvm],
     }
@@ -515,6 +533,16 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [Jvm],
+    }
+    /// A `fun interface` constructed through a generic `typealias` does not check an inferred
+    /// alias argument against the interface parameter's bound, so `Alias { "text" }` compiles for
+    /// `typealias Alias<E> = Numbered<E>` over `Numbered<T : Number>`. The JVM program fails to
+    /// link at runtime; Native and Wasm construct the instance.
+    AliasSamConstructorSkipsInferredBound {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm, Native, WasmJs, WasmWasi],
     }
     /// The JVM backend of kotlinc 2.4 cannot lower a callable reference that binds more than one
     /// value into its carrier: two or more context arguments, or a bound receiver together with a
@@ -899,9 +927,9 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
-    /// Kotlin/Native's `listOf(element)` is `arrayListOf(element)`: a one-element list, and the
-    /// `toList()` of a one-element collection, is an `ArrayList`, so a cast to `MutableList`
-    /// passes and `add` grows it, where `listOf(a, b)` on the same platform is no `MutableList`.
+    /// Kotlin/Native's `listOf(element)` is `arrayListOf(element)`: a one-element list is an
+    /// `ArrayList`, so a cast to `MutableList` passes and `add` grows it, where `listOf(a, b)` on
+    /// the same platform is no `MutableList`.
     /// krusty's Native runtime answers the read-only list it answers for every other `listOf`.
     SingleElementListIsArrayList {
         since: None,
@@ -909,11 +937,22 @@ quirks! {
         kind: NativeRuntime,
         platforms: [Native],
     }
-    /// Kotlin/Native boxes a scalar again each time one is stored into a generic position, even
-    /// when the scalar was just read out of a box: an element read from a list and written back
-    /// into another is a new object. Kotlin promises no identity for a boxed scalar, so krusty's
+    /// Kotlin/Native boxes a scalar that a declaration of a primitive type held again each time it
+    /// is stored into a generic position, even when the scalar was just read out of a box. A
+    /// generic result handed straight to a generic position keeps its box. Kotlin promises no identity for a boxed scalar, so krusty's
     /// Native runtime hands the box it read back instead of allocating a second one.
     NativeUnboxedScalarIsReboxed {
+        since: None,
+        fixed_in: None,
+        kind: NativeRuntime,
+        platforms: [Native],
+    }
+    /// Kotlin/Native's `Iterable<T>.toList()` runs the standard library's body: it asks a
+    /// collection its `size`, answers an `ArrayList` copy for two elements or more, and copies a
+    /// list that is already read-only. krusty's Native runtime answers its read-only list: the
+    /// receiver itself when the runtime made it read-only, and otherwise one exact copy, so a cast
+    /// of the result to `MutableList` fails and `toList()` of a `listOf` answers the same object.
+    IterableToListRunsTheStandardLibraryBody {
         since: None,
         fixed_in: None,
         kind: NativeRuntime,
@@ -934,9 +973,9 @@ quirks! {
     /// back answers the same box (`===`). krusty's Native runtime keeps the numbers of an
     /// `ArrayList<Int>` in a primitive array and boxes the one element a read answers, so a box
     /// that was added is not the box that comes back. Kotlin promises nothing about the identity
-    /// of a boxed number.
+    /// of a boxed number. kotlinc-native 2.4.21 allocates a second box here.
     NativeListKeepsBoxedInts {
-        since: None,
+        since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: NativeRuntime,
         platforms: [Native],
@@ -1029,6 +1068,16 @@ quirks! {
     WasmReentersSingletonConstruction {
         since: None,
         fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// Kotlin/Wasm publishes an object's instance before its constructor runs and leaves it there
+    /// when the constructor throws, so only the first read fails and the next ones answer the
+    /// half-built object. From 2.5 a companion object's failure is its class's, but an `object`
+    /// declaration still behaves this way. The language rule fails every read.
+    WasmPublishesObjectWhoseInitializerFailed {
+        since: None,
+        fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
     }
@@ -1178,6 +1227,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// kotlinc-native 2.4 types a variable by the values stored in it, so `===` between two `Any`
+    /// variables that each hold an `Int` (`val one: Any = f(); val other: Any = f(); one === other`)
+    /// compares the numbers and answers true for two boxes. So it does for any other primitive and
+    /// for a value class. kotlinc on the JVM, kotlinc-wasm and kotlinc-native from 2.5.0 compare
+    /// the boxes.
+    NativeIdentityComparesHeldScalarsByValue {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Native],
+    }
     /// `val x: Int = f()!!` over `fun <T> f() = 1L as T` reads the erased result as the exact
     /// wrapper on kotlinc-native (debug mode) and kotlinc-wasm, so the `Long` throws
     /// `ClassCastException`. kotlinc on the JVM null-checks the object and reads it through
@@ -1306,7 +1366,8 @@ quirks! {
     /// kotlinc on the JVM keeps no null check on a cast of a nullable boxed value class to a
     /// non-null supertype (`ic as Any` with `ic: ICInt?`): a `null` passes as the `Any` result,
     /// where Kotlin/Native throws `NullPointerException`, as the language rule for a cast to a
-    /// non-null type says. Fixed, the cast keeps its null check.
+    /// non-null type says. The same goes for a cast back from a nullable supertype
+    /// (`ic as Any? as ICInt`). Fixed, the cast keeps its null check.
     NullableBoxedValueClassCastToSupertypeKeepsNull {
         since: None,
         fixed_in: None,

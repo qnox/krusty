@@ -26,6 +26,12 @@ pub(super) fn java_field_type(
     } else {
         annotated
     };
+    // A `@NullMarked` container makes the field's own type not-null, but kotlinc leaves the types
+    // written inside it flexible.
+    if scope == JavaNullnessScope::Marked && !ty.is_ty_param() {
+        let nullability = nullability.or(Some(JavaNullability::NotNull));
+        return java_qualified_type(ty, nullability, qualifiers, JavaNullnessScope::Unmarked);
+    }
     java_qualified_type(ty, nullability, qualifiers, scope)
 }
 
@@ -171,7 +177,12 @@ fn apply_java_nullability(ty: Ty, nullability: Option<JavaNullability>) -> Ty {
         // reads `Array<out T>` as its upper bound, so `Array<out String>` overrides
         // `String @NotNull []`.
         Some(JavaNullability::NotNull) => {
-            let ty = ty.definitely_non_null();
+            // A type variable keeps the wrapper rather than a tightened bound, which would read
+            // like a declared `T : Any` and let a flexible `T!` argument through it.
+            let ty = match ty.kind() {
+                TyKind::TyParam(..) | TyKind::Var(..) => ty.contributed_through_nullable_formal(),
+                _ => ty.definitely_non_null(),
+            };
             if java_type_keeps_flexible_upper_bound(ty) {
                 Ty::mutability_flexible(ty)
             } else {
@@ -471,6 +482,25 @@ pub(super) fn publish_call(
             })
             .collect();
     }
+    if scope == JavaNullnessScope::Marked {
+        let declared_params = member
+            .generic_sig
+            .as_ref()
+            .map(|signature| signature.params.as_slice())
+            .filter(|params| params.len() == member.params.len())
+            .unwrap_or(&member.params);
+        member.call_sig.java_marked_type_variable_params = declared_params
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                parameter.is_ty_param()
+                    && annotations.get(index).copied().flatten().is_none()
+                    && physical_params
+                        .get(index + enclosing_prefix)
+                        .is_some_and(|physical| physical.is_reference())
+            })
+            .collect();
+    }
     member.call_sig.java_warning_nonnull_params = (0..member.params.len())
         .map(|index| {
             physical_params
@@ -503,7 +533,13 @@ pub(super) fn publish_call(
         java_result_enhancement(owner, enhancement_owner, method, scope, declared_result);
     if scope == JavaNullnessScope::Marked {
         if let Some(signature) = &member.generic_sig {
-            member.enhanced_result.marks = marked_result(signature.ret).declared();
+            let marks = marked_result(signature.ret);
+            member.enhanced_result.marks =
+                if method.return_nullability.is_none() && signature.ret.non_null().is_ty_param() {
+                    marks
+                } else {
+                    marks.declared()
+                };
         }
     }
     member.enhanced_result.marks = std::mem::take(&mut member.enhanced_result.marks)
@@ -539,6 +575,18 @@ fn marked_result(ty: Ty) -> crate::libraries::TypeEnhancement {
     }
 }
 
+/// A marked scope makes an unannotated result not-null, except for a type variable whose bound
+/// admits null: its value takes the nullability of the substitution. A variable with a non-null
+/// bound (`<V> V` in a marked scope is `V : Any`) never holds null.
+fn declared_result_is_not_null_in_marked_scope(declared_result: Ty) -> bool {
+    match declared_result.non_null().kind() {
+        TyKind::TyParam(_, bound) => {
+            !bound.is_nullable() && !matches!(bound.kind(), TyKind::PlatformNullable(_))
+        }
+        _ => true,
+    }
+}
+
 fn java_result_enhancement(
     owner: TypeName,
     enhancement_owner: TypeName,
@@ -549,7 +597,7 @@ fn java_result_enhancement(
     if method.return_nullability == Some(JavaNullability::NotNull)
         || (method.return_nullability.is_none()
             && scope == JavaNullnessScope::Marked
-            && !declared_result.non_null().is_ty_param()
+            && declared_result_is_not_null_in_marked_scope(declared_result)
             && super::super::physical_type::method_return_slot(&method.descriptor).reference)
         || crate::jvm::mapped_builtin_declarations::classpath_jdk_result_is_not_null(
             enhancement_owner,
@@ -588,7 +636,7 @@ mod tests {
         );
         assert_eq!(
             java_type_nullability(Ty::ty_param("E", any), Some(JavaNullability::NotNull)),
-            Ty::ty_param("E", any),
+            Ty::ty_param("E", Ty::nullable(any)).contributed_through_nullable_formal(),
             "`@NotNull E` stays `E & Any`"
         );
     }

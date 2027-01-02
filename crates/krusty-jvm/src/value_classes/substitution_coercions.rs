@@ -15,17 +15,55 @@
 //! checks the erased reference directly with `ifnull`/`ifnonnull`: a null-safe unbox (`UnboxNull`)
 //! leaves `null` as `null` and a non-null box as non-null, so it is never materialized here.
 
-use super::BoxOp;
+use super::{erase, BoxOp, Under};
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{ExprId, IrBinOp, IrConst, IrExpr, IrFile, IrTypeOp};
+use krusty::types::TypeName;
 
 /// Drop every value-class conversion of a coercion kotlinc never materializes: an `unbox-impl`
 /// its consumer boxes straight back, one of a value nothing consumes, and a null-safe unbox
 /// of a value only compared against `null`.
-pub(super) fn drop_unmaterialized(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
+pub(super) fn drop_unmaterialized(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile, under: &Under) {
+    drop_carrier_coercions_over_boxes(ops, ir, under);
     drop_rebox_round_trips(ops, ir);
     drop_discarded_unboxes(ops, ir);
     drop_null_comparison_unboxes(ops, ir);
+}
+
+/// Bypass each coercion to a value class's carrier whose operand is boxed into that class. Such a
+/// coercion came from a type parameter bounded by the class: the box is taken beneath it, so the
+/// value above it is the box, which the carrier's `checkcast` would reject.
+fn drop_carrier_coercions_over_boxes(ops: &[(ExprId, BoxOp)], ir: &mut IrFile, under: &Under) {
+    let boxed: HashMap<ExprId, TypeName> = ops
+        .iter()
+        .filter_map(|&(operand, op)| match op {
+            BoxOp::Box(value_class) | BoxOp::BoxNull(value_class) => Some((operand, value_class)),
+            _ => None,
+        })
+        .collect();
+    if boxed.is_empty() {
+        return;
+    }
+    for coercion in 0..ir.exprs.len() as ExprId {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = ir.exprs[coercion as usize]
+        else {
+            continue;
+        };
+        let Some(carrier) = boxed
+            .get(&arg)
+            .and_then(|value_class| under.get(value_class))
+        else {
+            continue;
+        };
+        if type_operand.non_null() == erase(carrier, under).non_null() {
+            bypass_coercion(ir, coercion, arg);
+        }
+    }
 }
 
 /// Drop each `unbox-impl` of a coercion's operand that the coercion's consumer immediately boxes
@@ -46,12 +84,7 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
         let (BoxOp::Box(value_class) | BoxOp::BoxNull(value_class)) = op else {
             continue;
         };
-        let IrExpr::TypeOp {
-            op: IrTypeOp::ImplicitCoercion,
-            arg,
-            ..
-        } = ir.exprs[coercion as usize]
-        else {
+        let Some((arg, through_cast)) = reboxed_operand(ir, &uses, coercion) else {
             continue;
         };
         // A generic result crosses the declaration's read and then the consumer's: the unbox may
@@ -59,13 +92,12 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
         // uses.
         let mut operand = arg;
         loop {
+            let unboxes_null = unboxes.contains(&(operand, BoxOp::UnboxNull(value_class)));
             let unbox = match op {
+                // A cast that kept no check boxes back whatever its operand unboxed, null included.
+                BoxOp::Box(_) if through_cast && unboxes_null => BoxOp::UnboxNull(value_class),
                 BoxOp::Box(_) => BoxOp::Unbox(value_class),
-                BoxOp::BoxNull(_)
-                    if unboxes.contains(&(operand, BoxOp::UnboxNull(value_class))) =>
-                {
-                    BoxOp::UnboxNull(value_class)
-                }
+                BoxOp::BoxNull(_) if unboxes_null => BoxOp::UnboxNull(value_class),
                 BoxOp::BoxNull(_) => BoxOp::Unbox(value_class),
                 _ => unreachable!("guarded box operation"),
             };
@@ -98,6 +130,42 @@ fn drop_rebox_round_trips(ops: &mut Vec<(ExprId, BoxOp)>, ir: &mut IrFile) {
         }
     }
     ops.retain(|operation| !identities.contains(operation));
+}
+
+/// The operand a coercion behind `boxed` reads through. A cast of a value already of the value
+/// class realizes as such a coercion under a statement-less block: kotlinc leaves that box where
+/// it is, so a consumer of the box sees neither the `checkcast` nor the pair of conversions.
+/// The flag says the coercion stood behind such a cast.
+fn reboxed_operand(
+    ir: &IrFile,
+    uses: &HashMap<ExprId, usize>,
+    boxed: ExprId,
+) -> Option<(ExprId, bool)> {
+    let coercion = through_blocks(ir, uses, boxed);
+    let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = ir.exprs[coercion as usize]
+    else {
+        return None;
+    };
+    Some((through_blocks(ir, uses, arg), coercion != boxed))
+}
+
+/// The expression a chain of statement-less blocks yields, each link having no other reader.
+fn through_blocks(ir: &IrFile, uses: &HashMap<ExprId, usize>, mut id: ExprId) -> ExprId {
+    while let IrExpr::Block {
+        stmts,
+        value: Some(value),
+    } = &ir.exprs[id as usize]
+    {
+        if !stmts.is_empty() || uses.get(value).copied() != Some(1) {
+            break;
+        }
+        id = *value;
+    }
+    id
 }
 
 /// The operand of `expression` when it is an implicit coercion nothing else reads.

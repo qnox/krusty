@@ -23,18 +23,6 @@ pub(super) fn validate(file: &File, diagnostics: &mut DiagSink) {
             Decl::Fun(function) => validate_function(function, false, diagnostics),
             Decl::Property(_) => {}
             Decl::Class(class) => {
-                let mut constructor_parameters = crate::fx_hash::HashSet::default();
-                for parameter in &class.props {
-                    if !constructor_parameters.insert(parameter.name.as_str()) {
-                        diagnostics.error(
-                            class.span,
-                            format!(
-                                "conflicting declaration: constructor parameter '{}' is declared more than once",
-                                parameter.name
-                            ),
-                        );
-                    }
-                }
                 for diagnostic in crate::declaration_validation::enum_constructor_diagnostics(class)
                 {
                     diagnostics.error(diagnostic.span, diagnostic.message.to_string());
@@ -54,11 +42,6 @@ pub(super) fn validate(file: &File, diagnostics: &mut DiagSink) {
                         }
                     }
                     validate_interface_block_members(file, class, diagnostics);
-                }
-                for entry in &class.enum_entries {
-                    for function in &entry.methods {
-                        validate_function(function, true, diagnostics);
-                    }
                 }
             }
         }
@@ -318,13 +301,6 @@ fn validate_expect_class(file: &File, class: &crate::ast::ClassDecl, diagnostics
                     class.span,
                     "internal error: an init block in an expect classifier has no `init` keyword",
                 ),
-            }
-        }
-    }
-    for entry in &class.enum_entries {
-        for function in &entry.methods {
-            if !matches!(function.body, crate::ast::FunBody::None) {
-                diagnostics.error(function.signature_span, body_message());
             }
         }
     }

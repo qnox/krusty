@@ -2,6 +2,7 @@
 
 use super::layered_tables::Shared;
 use super::signature::ResolvedModuleIndex;
+use super::ExternalMemberFacts;
 use super::{
     BodyOwnerId, CallableId, DeclarationId, FirBody, ResolvedCallableHeader, SourceFileId,
 };
@@ -78,12 +79,7 @@ pub struct InlineBodyStore {
     /// that owns those defaults. They must be templates before the defaults are lowered.
     default_dependencies:
         Shared<std::collections::BTreeMap<CallableId, (BodyOwnerId, Vec<CallableId>)>>,
-    builtin_implementations: Shared<
-        crate::fx_hash::HashMap<
-            crate::fir::ExternalCallableId,
-            Box<[crate::fir::BuiltinImplementation]>,
-        >,
-    >,
+    external_member_facts: Shared<ExternalMemberFacts>,
 }
 
 type InlineBodies = std::collections::BTreeMap<CallableId, FirBody>;
@@ -95,12 +91,7 @@ type InlineBodies = std::collections::BTreeMap<CallableId, FirBody>;
 pub struct DefaultArgumentStore {
     pub(crate) checked_parameters: RetainedCheckedParameters,
     bodies: std::collections::BTreeMap<CallableId, Vec<FirBody>>,
-    builtin_implementations: Shared<
-        crate::fx_hash::HashMap<
-            crate::fir::ExternalCallableId,
-            Box<[crate::fir::BuiltinImplementation]>,
-        >,
-    >,
+    external_member_facts: Shared<ExternalMemberFacts>,
 }
 
 impl InlineBodyStore {
@@ -118,7 +109,7 @@ impl InlineBodyStore {
             local_bodies: InlineBodies::new(),
             defaults: self.defaults.fork(),
             default_dependencies: self.default_dependencies.fork(),
-            builtin_implementations: self.builtin_implementations.fork(),
+            external_member_facts: self.external_member_facts.fork(),
         }
     }
 
@@ -133,6 +124,13 @@ impl InlineBodyStore {
         })
     }
 
+    pub(crate) fn record_external_member_facts(
+        &mut self,
+        facts: &ExternalMemberFacts,
+    ) -> Result<(), crate::fir::ExternalCallableId> {
+        self.external_member_facts.merge(facts)
+    }
+
     pub(crate) fn record_builtin_implementations(
         &mut self,
         facts: &crate::fx_hash::HashMap<
@@ -140,16 +138,12 @@ impl InlineBodyStore {
             Box<[crate::fir::BuiltinImplementation]>,
         >,
     ) -> Result<(), crate::fir::ExternalCallableId> {
-        merge_builtin_implementations(&mut self.builtin_implementations, facts)
+        self.external_member_facts
+            .merge_builtin_implementations(facts)
     }
 
-    pub(crate) fn builtin_implementations(
-        &self,
-    ) -> &crate::fx_hash::HashMap<
-        crate::fir::ExternalCallableId,
-        Box<[crate::fir::BuiltinImplementation]>,
-    > {
-        &self.builtin_implementations
+    pub(crate) fn external_member_facts(&self) -> &ExternalMemberFacts {
+        &self.external_member_facts
     }
 
     pub fn insert(&mut self, callable: ResolvedCallableHeader, body: FirBody) {
@@ -192,10 +186,8 @@ impl InlineBodyStore {
         &mut self,
         defaults: &DefaultArgumentStore,
     ) -> Result<(), crate::fir::ExternalCallableId> {
-        merge_builtin_implementations(
-            &mut self.builtin_implementations,
-            &defaults.builtin_implementations,
-        )?;
+        self.external_member_facts
+            .merge(&defaults.external_member_facts)?;
         assert!(!self.forked, "Pass 1 retains defaults before any fork");
         for (callable, fragments) in &defaults.bodies {
             if self.bodies.contains_key(callable) {
@@ -322,7 +314,7 @@ impl DefaultArgumentStore {
                     .checked_parameters
                     .split_off(SourceFileId::from_raw(source as u32)),
                 bodies: std::collections::BTreeMap::new(),
-                builtin_implementations: self.builtin_implementations.fork(),
+                external_member_facts: self.external_member_facts.fork(),
             })
             .collect::<Vec<_>>();
         for (callable, fragments) in self.bodies {
@@ -341,23 +333,15 @@ impl DefaultArgumentStore {
         parts
     }
 
-    pub(crate) fn record_builtin_implementations(
+    pub(crate) fn record_external_member_facts(
         &mut self,
-        facts: &crate::fx_hash::HashMap<
-            crate::fir::ExternalCallableId,
-            Box<[crate::fir::BuiltinImplementation]>,
-        >,
+        facts: &ExternalMemberFacts,
     ) -> Result<(), crate::fir::ExternalCallableId> {
-        merge_builtin_implementations(&mut self.builtin_implementations, facts)
+        self.external_member_facts.merge(facts)
     }
 
-    pub(crate) fn builtin_implementations(
-        &self,
-    ) -> &crate::fx_hash::HashMap<
-        crate::fir::ExternalCallableId,
-        Box<[crate::fir::BuiltinImplementation]>,
-    > {
-        &self.builtin_implementations
+    pub(crate) fn external_member_facts(&self) -> &ExternalMemberFacts {
+        &self.external_member_facts
     }
 
     pub(crate) fn default_bodies_mut(&mut self) -> impl Iterator<Item = &mut FirBody> {
@@ -465,26 +449,4 @@ impl DefaultArgumentStore {
                 .map(|body| std::mem::size_of::<CallableId>() + body.storage_payload_bytes())
                 .sum::<usize>()
     }
-}
-
-fn merge_builtin_implementations(
-    destination: &mut crate::fx_hash::HashMap<
-        crate::fir::ExternalCallableId,
-        Box<[crate::fir::BuiltinImplementation]>,
-    >,
-    source: &crate::fx_hash::HashMap<
-        crate::fir::ExternalCallableId,
-        Box<[crate::fir::BuiltinImplementation]>,
-    >,
-) -> Result<(), crate::fir::ExternalCallableId> {
-    for (&identity, facts) in source {
-        if let Some(existing) = destination.get(&identity) {
-            if existing != facts {
-                return Err(identity);
-            }
-        } else {
-            destination.insert(identity, facts.clone());
-        }
-    }
-    Ok(())
 }

@@ -24,6 +24,21 @@ fn classes_declared_inside_a_local_classs_member_classes_are_kotlincs() {
     common::expect_box_same_as_kotlinc(source, "LocalClassMemberClassifiersRun");
 }
 
+// PLATFORM-SPECIFIC: compare every JVM class of the minimal local inner class case with kotlinc's.
+#[test]
+fn anonymous_object_in_local_inner_class_method_is_kotlincs() {
+    let source =
+        "fun g(): Any { class A { inner class B { fun c() = object {} } }; return A().B().c() }\n";
+    for class in [
+        "LocalInnerAnonymousKt",
+        "LocalInnerAnonymousKt$g$A",
+        "LocalInnerAnonymousKt$g$A$B",
+        "LocalInnerAnonymousKt$g$A$B$c$1",
+    ] {
+        common::assert_class_matches_kotlinc("LocalInnerAnonymous", source, class);
+    }
+}
+
 /// The classes the krusty executable writes for `source`, with no compiler plugin, as the
 /// reference compiler runs. The in-process module helper switches every built-in plugin on, and
 /// under one krusty keeps the unread capture fields of a class in an `inner` class.

@@ -2072,7 +2072,16 @@ pub fn splice_unified_with_omitted(
             ));
         }
     }
+    let host_has_finally = host_handlers
+        .iter()
+        .any(|&(_, _, _, catch_type)| catch_type == 0);
     handlers.extend(host_handlers);
+    if host_has_finally {
+        // kotlinc's `InternalFinallyBlockInliner.processInlineFunFinallyBlocks` sorts the inlined
+        // call's try/catch entries by `(handler, start, end)` whenever the inlined body has a
+        // `finally` (catch-all) handler.
+        handlers.sort_by_key(|&(start, end, handler, _)| (handler, start, end));
+    }
     let falls_through = caller_continuation_reachable(&final_insns, &offs, &handlers)?;
     // Relocate the dependency's debug locals: its byte offsets become instruction indices, travel
     // through the same `old2new` every branch target does, and come back as absolute offsets; its
@@ -2563,6 +2572,7 @@ mod tests {
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
             jumps_after_line: Vec::new(),
+            inline_local_ranges: Vec::new(),
             dead_lines: Vec::new(),
         };
         let mut cw = ClassWriter::new("T", "java/lang/Object");
@@ -2591,6 +2601,7 @@ mod tests {
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
             jumps_after_line: Vec::new(),
+            inline_local_ranges: Vec::new(),
             dead_lines: Vec::new(),
         };
         let mut cw = ClassWriter::new("T", "java/lang/Object");
@@ -2900,6 +2911,7 @@ mod tests {
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
             jumps_after_line: Vec::new(),
+            inline_local_ranges: Vec::new(),
             dead_lines: Vec::new(),
         };
         assert!(!is_reified_inline(&body));

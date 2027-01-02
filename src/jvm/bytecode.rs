@@ -80,10 +80,6 @@ pub enum CodegenMarker {
     Mark = 1,
     BeforeInlineCall = 2,
     AfterInlineCall = 3,
-    /// An opening marker whose stack slots were reserved in the emitter before the inline
-    /// lambda's frame marker was allocated. It is an internal transport distinction: both forms
-    /// decode to stack-normalization boundaries and are removed before the class is written.
-    BeforeInlineCallWithReservedLocals = 4,
     /// Save the non-empty operand stack before entering a `try` region.
     SaveStackBeforeTry = 5,
     /// Reload the saved operand stack on entry to a `try` body or its typed `catch` handlers.
@@ -98,7 +94,6 @@ impl CodegenMarker {
             1 => CodegenMarker::Mark,
             2 => CodegenMarker::BeforeInlineCall,
             3 => CodegenMarker::AfterInlineCall,
-            4 => CodegenMarker::BeforeInlineCallWithReservedLocals,
             5 => CodegenMarker::SaveStackBeforeTry,
             6 => CodegenMarker::RestoreStackInTryCatch,
             _ => return None,
@@ -111,9 +106,6 @@ impl CodegenMarker {
             CodegenMarker::Mark => ("mark", "(I)V"),
             CodegenMarker::BeforeInlineCall => ("beforeInlineCall", "()V"),
             CodegenMarker::AfterInlineCall => ("afterInlineCall", "()V"),
-            CodegenMarker::BeforeInlineCallWithReservedLocals => {
-                ("beforeInlineCallWithReservedLocals", "()V")
-            }
             CodegenMarker::SaveStackBeforeTry => ("saveStackBeforeTry", "()V"),
             CodegenMarker::RestoreStackInTryCatch => ("restoreStackInTryCatch", "()V"),
         }
@@ -137,9 +129,7 @@ impl InlineCallBracket {
             return None;
         }
         match CodegenMarker::from_operand(*operands.first()?)? {
-            CodegenMarker::BeforeInlineCall | CodegenMarker::BeforeInlineCallWithReservedLocals => {
-                Some(InlineCallBracket::Open)
-            }
+            CodegenMarker::BeforeInlineCall => Some(InlineCallBracket::Open),
             CodegenMarker::AfterInlineCall => Some(InlineCallBracket::Close),
             CodegenMarker::Mark
             | CodegenMarker::SaveStackBeforeTry
