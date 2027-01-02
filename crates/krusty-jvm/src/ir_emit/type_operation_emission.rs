@@ -306,10 +306,10 @@ impl Emitter<'_> {
             self.emit_implicit_coercion(arg, type_operand, physical_arg, code);
             return;
         }
-        // kotlinc marks a written cast's operand once it is evaluated, ahead of its conversion.
-        if matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
-            && self.ir.written_casts.contains(&expression)
-        {
+        // kotlinc lowers a non-null cast (`TypeOperatorLowering`) with a temporary variable and
+        // check ahead of its conversion, marking the evaluated operand's line before boxing and the
+        // cast's own line at the check; a nullable `as T?` stays unlowered and marks neither.
+        if op == IrTypeOp::CastNonNull && self.ir.written_casts.contains(&expression) {
             self.mark_initializer_start(arg, code);
         }
         match op {
@@ -363,7 +363,6 @@ impl Emitter<'_> {
                         semantic_scalar_adapter(semantic_arg, physical_arg),
                     );
                 }
-                self.mark_written_cast_check(expression, code);
                 // Only a written `as` asks `TypeIntrinsics`; a compiler-inserted narrowing (an
                 // `as?` after its `is`) is kotlinc's implicit cast, a plain `checkcast`.
                 if let Some(intrinsic) = self.written_cast_intrinsic(expression, type_operand) {
@@ -794,9 +793,25 @@ impl Emitter<'_> {
             return;
         }
 
+        // Checked IR facts suppress a guard before its message/method constants are interned.
+        // Facts that arise only in emitted control flow remain the responsibility of the finished
+        // classfile CFG pass.
+        let check = self.non_null_cast_check(expression, arg, physical_arg);
         // A source scalar first crosses the reference boundary as its own box. A cast to another
         // scalar must then fail the target wrapper check instead of becoming a numeric conversion.
         if physical_arg.is_jvm_scalar() {
+            // An inlined operand leaves the line forgotten; kotlinc re-marks the operand's own line
+            // before boxing it for the cast's null-check temporary, keeping the cast's row at the
+            // `checkcast` that follows.
+            let operand = self.slot_operand(arg);
+            if check != NonNullCastCheck::Unchecked
+                && (crate::line_numbers::realizes_inlined_call(self.ir, operand)
+                    || crate::line_numbers::is_bytecode_inlined_call(self.ir, operand))
+            {
+                if let Some(line) = self.ir.source_line(operand).filter(|&line| line != 0) {
+                    self.mark_expression_line(operand, line, code);
+                }
+            }
             box_prim_free(
                 self.cw,
                 code,
@@ -810,10 +825,6 @@ impl Emitter<'_> {
         } else {
             Some(krusty::jvm::names::instanceof_internal_name(physical_arg))
         };
-        // Checked IR facts suppress a guard before its message/method constants are interned.
-        // Facts that arise only in emitted control flow remain the responsibility of the finished
-        // classfile CFG pass.
-        let check = self.non_null_cast_check(expression, arg, physical_arg);
         if check != NonNullCastCheck::Unchecked {
             let reread = check == NonNullCastCheck::Reread;
             // kotlinc binds the operand to a temporary that the check and the cast both read, and
