@@ -608,6 +608,7 @@ impl Message {
             params: Vec::new(),
             ret,
             owner: None,
+            stray_argument_end: false,
         }))
     }
 }

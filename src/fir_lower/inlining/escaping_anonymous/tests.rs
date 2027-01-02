@@ -379,6 +379,8 @@ fn a_lambda_parameter_captured_by_a_nested_lambda_is_not_consumed() {
         params: Vec::new(),
         ret: Ty::String,
         owner: None,
+
+        stray_argument_end: false,
     });
     let unit = ir.add_expr(IrExpr::UnitInstance);
     let captured = ir.add_expr(IrExpr::GetValue(1));

@@ -178,6 +178,7 @@ mod tests {
             params: Vec::new(),
             ret: Ty::Unit,
             owner: None,
+            stray_argument_end: false,
         })
     }
 
