@@ -92,11 +92,7 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         if expected.get() == Ty::Unit {
             // kotlinc relates a discarded tail that is a postponed variable to the `Unit` result.
-            if let Some(anchor) = self.headers.declarations.anchor(declaration) {
-                let scope = crate::fir::SignatureScope {
-                    owner: declaration,
-                    source: anchor.source,
-                };
+            if let Some(scope) = self.headers.declarations.scope(declaration) {
                 let variables = self.active_postponed_type_variables(scope);
                 let bound = super::super::postponed_constraints::unit_coerced_tail_bound(
                     actual.get(),
@@ -109,20 +105,12 @@ impl ProductionSignatureSemantics<'_> {
         if expected.get().mentions_ty_param() {
             // The tail is a lower bound of the variables the expectation names, so the builder
             // frame solves them from the body and the tail together.
-            if let Some(anchor) = self.headers.declarations.anchor(declaration) {
-                let scope = crate::fir::SignatureScope {
-                    owner: declaration,
-                    source: anchor.source,
-                };
+            if let Some(scope) = self.headers.declarations.scope(declaration) {
                 // A variable of a call inside the tail that nothing has solved yet is not a type
                 // the builder can see; the tail is completed against the frame's solution.
-                let mut unsolved = crate::fx_hash::HashSet::default();
-                crate::types::collect_type_parameters(actual.get(), &mut unsolved);
-                let mut fixed = crate::fx_hash::HashSet::default();
-                self.extend_with_declared_type_parameters(declaration, &mut fixed);
-                let unsolved = unsolved
+                let unsolved = self
+                    .undeclared_type_parameters(declaration, actual.get())
                     .into_iter()
-                    .filter(|name| !fixed.contains(name))
                     .map(crate::types::TyParamName::new)
                     .collect::<Vec<_>>();
                 self.record_scoped_call_constraints(
