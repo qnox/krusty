@@ -30,7 +30,6 @@ coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/tailCallOptimizations/crossinline.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast2.kt

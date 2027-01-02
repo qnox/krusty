@@ -49,6 +49,28 @@ fn a_facade_function_is_the_part_its_forwarder_names_like_kotlinc() {
     assert_consumer_matches_kotlinc(&[("A.kt", PRIVATE_PART), ("B.kt", PUBLIC_PART)], PICK_MAIN);
 }
 
+/// An `@InlineOnly` function is a private static of its part and the facade forwards nothing to
+/// it, yet it is a public declaration of the facade's package.
+const INLINE_ONLY_PART: &str = "@file:JvmName(\"Api\")\n\
+    @file:JvmMultifileClass\n\
+    @file:Suppress(\"INVISIBLE_MEMBER\", \"INVISIBLE_REFERENCE\")\n\
+    package dependency\n\
+    @kotlin.internal.InlineOnly\n\
+    inline fun <T> T.tagged(tag: String): String = \"$tag:$this\"\n\
+    fun first(): String = \"a\"\n";
+
+const INLINE_ONLY_MAIN: &str = "package consumer\n\
+    import dependency.tagged\n\
+    fun box(): String {\n\
+    \x20 val value = \"x\".tagged(\"only\")\n\
+    \x20 return if (value == \"only:x\") \"OK\" else \"F:$value\"\n\
+    }\n";
+
+#[test]
+fn an_unforwarded_inline_only_extension_of_a_part_resolves_like_kotlinc() {
+    assert_consumer_matches_kotlinc(&[("A.kt", INLINE_ONLY_PART)], INLINE_ONLY_MAIN);
+}
+
 const PLAIN: &str = "package dependency\n\
     fun plain(value: String): String = \"plain:$value\"\n";
 

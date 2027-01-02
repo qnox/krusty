@@ -107,10 +107,7 @@ pub(super) struct LambdaReturnScopes {
     active_inlined: Vec<bool>,
     /// The lambda whose individual value returns are being collected, with those returns.
     collected_returns: Option<(ExprId, Vec<Ty>)>,
-    /// Valueless and valued exits already bound to each lambda. The key is the lambda expression
-    /// the return resolved to, so two literals that share a label do not share an exit set.
-    exits: HashMap<ExprId, LambdaExitForms>,
-    /// Open lambda results fixed to `Unit` while their owning body was checked once.
+    /// Lambdas a valueless `return@label` leaves while their result is open: each returns `Unit`.
     unit_from_exits: HashSet<ExprId>,
     /// The callable reference being selected is the value of a lambda whose result type is still
     /// being inferred. kotlinc converts a reference to a suspend function type only where the
@@ -149,7 +146,6 @@ impl Default for LambdaReturnScopes {
             bounded_literals: HashSet::default(),
             active_inlined: Vec::new(),
             collected_returns: None,
-            exits: HashMap::default(),
             unit_from_exits: HashSet::default(),
             reference_is_inferred_result: false,
             contextual_java_sam_constructor: None,
@@ -177,14 +173,6 @@ pub(super) struct LambdaReturnFrame {
     label_depth: usize,
     chain_depth: usize,
     previous_expected: Option<Ty>,
-}
-
-/// Exits bound to one lambda. A valueless exit contributes `Unit`. A valued exit is a real result
-/// and is joined with the tail.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct LambdaExitForms {
-    valueless: bool,
-    valued: bool,
 }
 
 impl LambdaReturnScopes {
@@ -314,7 +302,6 @@ impl LambdaReturnScopes {
                 None => self.expected_types.remove(&lambda),
             },
         };
-        self.exits.remove(&lambda);
         self.unit_from_exits.remove(&lambda);
         if let Some(label) = label {
             self.labels.push((label, lambda));
@@ -338,40 +325,13 @@ impl LambdaReturnScopes {
         self.active_bodies.truncate(frame.chain_depth);
         self.active_constraints.truncate(frame.chain_depth);
         self.active_inlined.truncate(frame.chain_depth);
-        self.exits.remove(&lambda);
         self.unit_from_exits.remove(&lambda);
     }
 
-    /// Record one resolved exit of `lambda`. `valueless` is a bare `return@label`.
-    pub(super) fn record_lambda_exit(&mut self, lambda: ExprId, valueless: bool) {
-        let forms = self.exits.entry(lambda).or_default();
-        if valueless {
-            forms.valueless = true;
-        } else {
-            forms.valued = true;
-        }
-    }
-
-    /// Whether `body` is the owning body of the active lambda and semantic return binding has
-    /// established that its still-open result has only valueless exits.
-    fn open_body_has_only_valueless_exits(&self, body: ExprId) -> Option<ExprId> {
-        let lambda = *self.active_chain.last()?;
-        if self.active_bodies.last() != Some(&body)
-            || !self
-                .active_constraints
-                .last()
-                .is_some_and(|constraint| constraint.is_open())
-        {
-            return None;
-        }
-        self.exits
-            .get(&lambda)
-            .is_some_and(|forms| forms.valueless && !forms.valued)
-            .then_some(lambda)
-    }
-
+    /// The valueless exits of `lambda` fix its result: every exit is checked against `Unit`.
     fn mark_unit_from_exits(&mut self, lambda: ExprId) {
         self.unit_from_exits.insert(lambda);
+        self.expected_types.insert(lambda, Ty::Unit);
     }
 
     fn take_unit_from_exits(&mut self, lambda: ExprId) -> bool {
@@ -771,8 +731,20 @@ impl Checker<'_> {
         result_constraint: LambdaResultConstraint,
     ) -> (Ty, bool) {
         self.report_return_in_implicit_expression_body(lambda, body);
-        let checked = self.check_lambda_body(scope, body, coerce_return_to_unit, result_constraint);
         let unit_from_exits = self.lambda_returns.take_unit_from_exits(lambda);
+        let checked = self.check_lambda_body(
+            scope,
+            body,
+            coerce_return_to_unit || unit_from_exits,
+            coerce_return_to_unit,
+            result_constraint,
+        );
+        let open_value = (unit_from_exits && !coerce_return_to_unit)
+            .then(|| self.open_last_value_join(body, result_constraint))
+            .flatten();
+        if let Some(joined) = open_value {
+            return (joined, false);
+        }
         let enhanced_head = self.record_lambda_result_enhancement(
             lambda,
             body,
@@ -794,6 +766,23 @@ impl Checker<'_> {
             checked
         };
         (checked, unit_from_exits)
+    }
+
+    /// The type of a lambda with valueless exits whose last value is still open, which joins their
+    /// `Unit`. A declared `Unit` result keeps it from joining.
+    fn open_last_value_join(
+        &mut self,
+        body: ExprId,
+        result_constraint: LambdaResultConstraint,
+    ) -> Option<Ty> {
+        if result_constraint == LambdaResultConstraint::Bounded(Ty::Unit) {
+            return None;
+        }
+        let value = super::conditional_branch::branch_value_expression(self.file, body);
+        if self.value_settling(value) != super::result_settling::Settling::Open {
+            return None;
+        }
+        super::result_settling::open_value_joined_with_unit(self.expr_types[value.0 as usize])
     }
 
     /// [`Self::record_labelled_lambda_exit`] for the `return` statement `statement`.
@@ -852,7 +841,6 @@ impl Checker<'_> {
     ) {
         if labelled {
             if let ReturnTarget::Lambda(lambda) = target {
-                self.lambda_returns.record_lambda_exit(lambda, valueless);
                 if valueless {
                     self.lambda_returns
                         .valueless_exit_spans
@@ -890,32 +878,6 @@ impl Checker<'_> {
         for exit in exits {
             self.expect_assignable(tail, Ty::Unit, exit, "return");
         }
-    }
-
-    /// Check the trailing expression of an open lambda as a `Unit` statement once semantic return
-    /// binding has established that all exits from this exact lambda are valueless.
-    pub(super) fn type_open_lambda_unit_tail(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        body: ExprId,
-        expression: ExprId,
-    ) -> Option<Ty> {
-        let lambda = self
-            .lambda_returns
-            .open_body_has_only_valueless_exits(body)?;
-        self.lambda_returns.mark_unit_from_exits(lambda);
-        // The exits make the result `Unit`, so the tail is discarded. That `Unit` is not an
-        // expectation of the tail: kotlinc still infers a tail call from its own arguments.
-        let inserted = self.lambda_returns.unit_coerced_tails.insert(expression);
-        let tail = self.expr_statement(scope, expression);
-        if inserted {
-            self.lambda_returns.unit_coerced_tails.remove(&expression);
-        }
-        Some(match tail {
-            Ty::Nothing => Ty::Nothing,
-            Ty::Error => Ty::Error,
-            _ => Ty::Unit,
-        })
     }
 
     /// Record the receiver's declaration property while checking the source lambda.
@@ -1168,13 +1130,16 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         body: ExprId,
         coerce_return_to_unit: bool,
+        unit_is_declared: bool,
         result_constraint: LambdaResultConstraint,
     ) -> Ty {
         if coerce_return_to_unit {
             let result = super::conditional_branch::branch_value_expression(self.file, body);
             let inserted = self.lambda_returns.unit_coerced_tails.insert(result);
             let mut values = Vec::new();
-            super::conditional_branch::unit_expected_values(self.file, result, &mut values);
+            if unit_is_declared {
+                super::conditional_branch::unit_expected_values(self.file, result, &mut values);
+            }
             values.retain(|&value| self.lambda_returns.declared_unit_values.insert(value));
             let tail = self.expr_statement(scope, body);
             for value in values {
@@ -1260,6 +1225,14 @@ impl Checker<'_> {
         if let Some(reference) = self.file.anon_fun_ret.get(&e.0).cloned() {
             result_constraint = LambdaResultConstraint::Fixed(self.type_ref_ty(scope, &reference));
         }
+        let unit_from_exits = self.valueless_returns_fix_unit(body, &label, result_constraint);
+        // The tail is discarded, not expected to be `Unit`: kotlinc still infers a tail call from
+        // its own arguments. A bound no longer types the body.
+        if unit_from_exits
+            && matches!(result_constraint, LambdaResultConstraint::Bounded(bound) if bound != Ty::Unit)
+        {
+            result_constraint = LambdaResultConstraint::Open;
+        }
         let frame = self.lambda_returns.enter_lambda(
             e,
             body,
@@ -1267,6 +1240,9 @@ impl Checker<'_> {
             result_constraint,
             inlined_argument,
         );
+        if unit_from_exits {
+            self.lambda_returns.mark_unit_from_exits(e);
+        }
         crate::trace_compiler!(
             "resolve",
             "lambda return scope enter expression={e:?} label={label:?}"
@@ -1799,45 +1775,5 @@ mod tests {
 
         assert!(!scopes.leaves_its_frame(ReturnTarget::Function));
         scopes.leave_lambda(inlined, inlined_frame);
-    }
-
-    #[test]
-    fn same_label_exits_follow_the_resolved_lambda_and_do_not_leak() {
-        let outer = ExprId(1);
-        let inner = ExprId(2);
-        let outer_body = ExprId(11);
-        let inner_body = ExprId(12);
-        let mut scopes = LambdaReturnScopes::default();
-        let outer_frame = scopes.enter_lambda(
-            outer,
-            outer_body,
-            Some("label".into()),
-            LambdaResultConstraint::Open,
-            true,
-        );
-
-        let inner_frame = scopes.enter_lambda(
-            inner,
-            inner_body,
-            Some("label".into()),
-            LambdaResultConstraint::Open,
-            true,
-        );
-        let ReturnTarget::Lambda(resolved) = scopes.target(Some("label")).unwrap() else {
-            panic!("the inner label resolves to a lambda");
-        };
-        assert_eq!(resolved, inner);
-        scopes.record_lambda_exit(resolved, true);
-        assert_eq!(
-            scopes.open_body_has_only_valueless_exits(inner_body),
-            Some(inner)
-        );
-        assert_eq!(scopes.open_body_has_only_valueless_exits(outer_body), None);
-        scopes.record_lambda_exit(outer, false);
-
-        scopes.leave_lambda(inner, inner_frame);
-        assert_eq!(scopes.open_body_has_only_valueless_exits(outer_body), None);
-        scopes.leave_lambda(outer, outer_frame);
-        assert_eq!(scopes.open_body_has_only_valueless_exits(outer_body), None);
     }
 }

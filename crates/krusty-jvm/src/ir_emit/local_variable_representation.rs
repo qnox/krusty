@@ -1097,6 +1097,9 @@ impl Emitter<'_> {
                 .flatten()
             {
                 self.mark_expression_line(initializer, line, code);
+            } else if let Some(answer) = self.folded_safe_call_answer(initializer) {
+                // The folded comparison's initializer starts at the chain's innermost selector.
+                self.write_start_site(answer, crate::line_numbers::visit_folded_answer, code);
             } else {
                 self.mark_initializer_start(initializer, code);
             }
@@ -1133,6 +1136,29 @@ impl Emitter<'_> {
         }
     }
 
+    /// The `null` a safe call's comparison folded into its guard replaced, when `initializer` is
+    /// that guard: the chain's innermost selector, whose line kotlinc's initializer mark takes.
+    fn folded_safe_call_answer(&self, initializer: ExprId) -> Option<ExprId> {
+        match self.ir.expr(initializer) {
+            IrExpr::When {
+                origin: krusty::ir::IrWhenOrigin::SafeCallEquality { .. },
+                ..
+            } => self
+                .safe_call_chains
+                .folded_answer_lines
+                .get(&initializer)
+                .copied(),
+            // The links of a chain nest: the comparison folds into the innermost guard.
+            IrExpr::When { branches, .. } => branches
+                .iter()
+                .find_map(|(_, result)| self.folded_safe_call_answer(*result)),
+            IrExpr::Block {
+                value: Some(value), ..
+            } => self.folded_safe_call_answer(*value),
+            _ => None,
+        }
+    }
+
     /// The value beneath the smart casts of an operand an inline call hands over at an erased type:
     /// one stored into an inline type parameter's `Object` slot, or one an inlined lambda receives
     /// through `invoke`'s `Object`. kotlinc materializes a smart cast only for a consumer that needs
@@ -1156,7 +1182,7 @@ impl Emitter<'_> {
         }
         self.consumed_implicit_cast_operand(initializer)
             .or_else(|| {
-                let active = self.active_safe_call_selector.as_ref()?;
+                let active = self.safe_call_chains.active_safe_call_selector.as_ref()?;
                 if !matches!(
                     self.ir.expr(active.expression),
                     IrExpr::Block { stmts, .. } if stmts.contains(&declaration)

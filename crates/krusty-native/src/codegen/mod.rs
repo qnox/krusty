@@ -617,6 +617,8 @@ impl CraneliftBackend {
                 return None;
             }
         };
+        let singleton_slot_exports =
+            crate::symbols::singleton_slot_exports(&file.dependency_exports, &instances);
         for (entry, symbol) in instances {
             let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
                 &file.ir, entry, None,
@@ -756,6 +758,7 @@ impl CraneliftBackend {
             value_classes,
             dependency_exports,
             instance_reads,
+            singleton_slot_exports,
             dependency_interface_numbers,
             class_model,
             class_slots,
@@ -957,6 +960,7 @@ impl Backend for CraneliftBackend {
             value_classes,
             dependency_exports,
             instance_reads,
+            singleton_slot_exports,
             mut dependency_interface_numbers,
             class_model,
             class_slots,
@@ -1008,6 +1012,7 @@ impl Backend for CraneliftBackend {
                 dependency_symbols: &state.dependency_symbols,
                 dependency_default_entries: &state.dependency_default_entries,
                 dependency_instances: &instance_reads,
+                singleton_slot_exports: &singleton_slot_exports,
                 dependency_interface_numbers: &mut dependency_interface_numbers,
                 unimplementable_interface_members: &mut state.unimplementable_interface_members,
                 program_declarations: &mut state.program_declarations,
