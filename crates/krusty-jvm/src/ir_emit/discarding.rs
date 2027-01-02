@@ -49,6 +49,32 @@ impl Emitter<'_> {
         )
     }
 
+    /// kotlinc splices a library inline function's body and then reads its result at the call's
+    /// type, so a generic result typed as a scalar is unboxed, inside the call's frame, even when
+    /// nothing consumes it.
+    pub(super) fn unbox_library_inline_result(
+        &mut self,
+        block: u32,
+        value: u32,
+        code: &mut CodeBuilder,
+    ) {
+        if code.is_dead() || !self.ir.external_inline_expansions.contains(&block) {
+            return;
+        }
+        let Some(result) = self
+            .ir
+            .logical_type(block)
+            .map(|logical| super::ir_ty_to_jvm(&logical))
+            .filter(|result| result.is_jvm_scalar())
+        else {
+            return;
+        };
+        let physical = self.value_ty(value);
+        if physical.is_reference() {
+            self.adapt_physical_operand_for(value, physical, result, code);
+        }
+    }
+
     /// Pop the `words` a discarded statement pushed, and remember the line it was dropped on.
     fn drop_pushed_value(&mut self, statement: u32, words: i32, code: &mut CodeBuilder) {
         if words > 0 {
@@ -78,7 +104,12 @@ impl Emitter<'_> {
     ) {
         // A discarded `Unit` is no code at all, so it marks no line either.
         // An `if` dispatching through a type switch marks its line on the switch instead.
-        if !matches!(node, IrExpr::UnitInstance) && self.if_type_switch_line(expression).is_none() {
+        let active_chain = if !matches!(node, IrExpr::UnitInstance)
+            && self.if_type_switch_line(expression).is_none()
+        {
+            // A folded chain of safe calls writes its innermost selector's line first, as when its
+            // value is used.
+            let active_chain = self.mark_safe_call_chain_start(expression, code);
             if crate::line_numbers::marks_line_at_start(self.ir, expression) {
                 self.mark_expression_start(expression, code);
             } else if crate::line_numbers::marks_line_before_operands(
@@ -88,8 +119,21 @@ impl Emitter<'_> {
             ) {
                 self.mark_line_before_operands(expression, code);
             }
-        }
+            active_chain
+        } else {
+            None
+        };
         self.mark_suspend_call_line(expression, code);
+        self.emit_discarding_node_body(expression, node, code);
+        self.finish_safe_call_chain(active_chain);
+    }
+
+    fn emit_discarding_node_body(
+        &mut self,
+        expression: u32,
+        node: &IrExpr,
+        code: &mut CodeBuilder,
+    ) {
         if self.emit_discarded_safe_call(expression, node, code) {
             return;
         }
