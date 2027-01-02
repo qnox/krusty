@@ -932,3 +932,28 @@ fn body_local_inferred_overrides_across_files_run_like_kotlinc() {
         differences.join("\n\n")
     );
 }
+
+/// With `NOTHING_TO_OVERRIDE` suppressed the member stays an ordinary one, so one that takes an
+/// inherited declaration's JVM signature is still an accidental override.
+#[test]
+fn a_suppressed_nothing_to_override_still_reports_an_accidental_override() {
+    assert_complete_errors(
+        &[(
+            "Main.kt",
+            r#"open class B {
+    open fun f(x: List<Any>) {}
+}
+
+class D : B() {
+    @Suppress("NOTHING_TO_OVERRIDE")
+    override fun f(x: List<String>) {}
+}
+"#,
+        )],
+        &[
+            "Main.kt:6:5: accidental override: The following declarations have the same JVM signature (f(Ljava/util/List;)V):",
+            "|     fun f(x: List<Any>): Unit defined in D",
+            "|     fun f(x: List<String>): Unit defined in D",
+        ],
+    );
+}
