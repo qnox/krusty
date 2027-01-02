@@ -29,6 +29,7 @@ fn report_inapplicable_callable_candidates(
         trailing_lambda,
         mapping_error_reported,
         explicit_type_args,
+        expected_result,
     } = site;
     // An argument that is already an error explains a candidate that does not apply. It does
     // not explain a callee that names nothing: that is still an unresolved reference.
@@ -149,6 +150,13 @@ fn report_inapplicable_callable_candidates(
                     args,
                     Checker::generic_callable_header(name, candidate),
                 );
+                if let (Some(contradictions), Some(expected)) =
+                    (argument_contradiction.as_mut(), expected_result)
+                {
+                    contradictions.infer_from_expected(
+                        &checker.expected_result_evidence(signature, expected),
+                    );
+                }
                 let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
                     &source,
                     signature,

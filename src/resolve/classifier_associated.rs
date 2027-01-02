@@ -364,6 +364,7 @@ impl Checker<'_> {
                 trailing_lambda: self.file.call_has_trailing_lambda.contains(&call.0),
                 mapping_error_reported: false,
                 explicit_type_args,
+                expected_result: expected,
             },
             candidates,
         );

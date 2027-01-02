@@ -272,6 +272,22 @@ impl ArgumentContradictions {
         })
     }
 
+    /// The expected result infers the formals it binds, so none of them is uninferred and the
+    /// arguments are rejected against what it bound them to.
+    pub(super) fn infer_from_expected(&mut self, expected: &GSigBinds) {
+        let mut inferred = GSigBinds::default();
+        for (formal, uninferred) in &mut self.formals {
+            if let Some(&bound) = expected.get(formal.as_str()) {
+                if std::mem::take(uninferred) {
+                    inferred.insert(*formal, bound);
+                }
+            }
+        }
+        for (_, parameter) in &mut self.mismatches {
+            *parameter = crate::types::ty_subst_keep_unbound_closed(*parameter, &inferred);
+        }
+    }
+
     pub(super) fn first_argument(&self) -> usize {
         self.first_argument
     }

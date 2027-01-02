@@ -233,6 +233,9 @@ impl ConstraintPosition {
 
 #[derive(Default)]
 struct CallInferenceConstraints {
+    /// The formal of each `T & Any` position a possibly-null value was passed at, with the
+    /// argument that passed it.
+    nullable_rejections: Vec<(String, usize)>,
     lower: GSigBinds,
     lower_inputs: crate::fx_hash::HashMap<String, Vec<(Ty, ConstraintOrigin)>>,
     /// The `T & Any` inputs that a nullable position made from a `T` or `T?` argument. Only these
@@ -911,9 +914,55 @@ impl CallInferenceConstraints {
         rejected
     }
 
+    /// An argument that puts a possibly-null value at a `T & Any` position is rejected whole, so
+    /// nothing it wrote is evidence. When that leaves `T` with none, `T` cannot be inferred, and
+    /// neither can any other formal the argument alone constrained.
+    fn drop_rejected_evidence(&mut self, signature: &GenericSig) -> Vec<GenericBoundViolation> {
+        let mut violations = Vec::new();
+        for (name, argument) in std::mem::take(&mut self.nullable_rejections) {
+            let other = |origin: ConstraintOrigin| origin != ConstraintOrigin::Argument(argument);
+            let evidenced = self
+                .lower_inputs
+                .get(&name)
+                .is_some_and(|inputs| inputs.iter().any(|&(_, origin)| other(origin)));
+            if evidenced {
+                continue;
+            }
+            // A written lambda parameter type bounds `T` from above and so infers it.
+            let bounded = self
+                .upper
+                .get(&name)
+                .and_then(|upper| upper.first().copied());
+            for (index, formal) in signature.formals.iter().enumerate() {
+                let formal = formal.as_str();
+                let only_here = self
+                    .lower_inputs
+                    .get(formal)
+                    .map_or(formal == name, |inputs| {
+                        inputs.iter().all(|&(_, origin)| !other(origin))
+                    });
+                if !only_here {
+                    continue;
+                }
+                self.lower.remove(formal);
+                self.lower_inputs.remove(formal);
+                self.invariant_arguments.remove(formal);
+                let bounded = bounded.filter(|_| formal == name);
+                violations.push(GenericBoundViolation {
+                    argument,
+                    expected: bounded.unwrap_or_else(|| Ty::obj("kotlin/Any")),
+                    actual: Ty::obj("kotlin/Any"),
+                    formal: index,
+                    uninferred: bounded.is_none(),
+                });
+            }
+        }
+        violations
+    }
+
     fn solve(mut self, source: &dyn SymbolSource, signature: &GenericSig) -> InferredCallBindings {
         self.propagate_declaration_bounds(source, signature);
-        let mut bound_violations = Vec::new();
+        let mut bound_violations = self.drop_rejected_evidence(signature);
         // Lower bounds and the declaration's upper bounds are one constraint system. A raw join may
         // be wider than the declared bound (`Int` + `Double` joins to `Any` in the nominal fallback,
         // while `<T : Number>` has the valid and more precise solution `Number`). Retain every lower
@@ -1169,6 +1218,13 @@ fn flexible_lower_bound(precise: bool, bound: Ty, actual: Ty, position: Constrai
     actual
 }
 
+/// Whether a value of the written type `actual` can be `null`: a nullable type, or a type
+/// parameter none of whose bounds excludes it.
+fn may_be_null(source: &dyn SymbolSource, actual: Ty) -> bool {
+    matches!(actual.kind(), TyKind::Nullable(_) | TyKind::TyParam(..))
+        && !resolution_subtype(source, actual, Ty::obj("kotlin/Any"))
+}
+
 fn collect_call_inference_constraints(
     source: &dyn SymbolSource,
     shape: Ty,
@@ -1201,6 +1257,17 @@ fn collect_call_inference_constraints(
         // constrains its variable from the non-null actual, like the nullable occurrence above.
         // A nullable actual constrains nothing: `Optional.of(maybeNull)` leaves the variable
         // uninferred and reports the mismatch, as kotlinc does.
+        TyKind::DefinitelyNotNull(inner)
+            if matches!(position, ConstraintPosition::Lower) && may_be_null(source, actual) =>
+        {
+            if let (Some(name), ConstraintOrigin::Argument(argument)) =
+                (inner.ty_param_name(), origin)
+            {
+                constraints
+                    .nullable_rejections
+                    .push((name.to_string(), argument));
+            }
+        }
         TyKind::DefinitelyNotNull(_) if matches!(actual.kind(), TyKind::Nullable(_)) => {}
         TyKind::DefinitelyNotNull(inner) => {
             // A flexible actual already stands for its non-null face: `String! <: T & Any` fixes
