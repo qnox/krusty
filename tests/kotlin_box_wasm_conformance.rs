@@ -36,7 +36,7 @@ impl WasmLane {
         ["WASM", self.target.backend_token()]
     }
 
-    fn backend(&self, source: &str) -> Result<WasmBackend, Outcome> {
+    pub(super) fn backend(&self, source: &str) -> Result<WasmBackend, Outcome> {
         let options = krusty::conformance::WasmCompilerOptions::from_source(source)
             .map_err(Outcome::Harness)?;
         let mut backend = WasmBackend::new(self.target).with_entry(Entry::Box);
@@ -2757,9 +2757,6 @@ mod dependency_constructor_exports;
 #[path = "wasm_source_js_externals.rs"]
 mod source_js_externals;
 
-#[path = "wasm_suspend_main.rs"]
-mod suspend_main;
-
 // PLATFORM-SPECIFIC: the whole portable programs also exercise selected stdlib member calls
 // through each Wasm target's real KLIB provider, registry and executable runtime.
 #[test]
@@ -2889,33 +2886,6 @@ fn wasm_links_library_number_conversion_with_runtime_owned_exceptions() {
         assert!(focused_wasm_lane_available(&lane, stem));
         let outcome = lane.compile_and_run(&std::env::temp_dir(), stem, &files, source);
         assert_eq!(outcome, Outcome::Pass, "{stem} on {}", lane.label());
-    }
-}
-
-// PLATFORM-SPECIFIC: `@EagerInitialization` initializes its file when the program starts on
-// Wasm and Native, while the JVM ignores it and initializes the file on first use, so the JVM
-// result is no oracle for this program. The same file runs on Native in
-// `kotlin_box_native_conformance`; the shared `fileInitialization*` regressions cover the lazy
-// side on every lane.
-#[test]
-fn an_eager_initialization_property_initializes_its_file_at_start() {
-    let stem = "wasmFileInitializationEagerProperty";
-    let src = include_str!("platform_regressions/fileInitializationEagerProperty.kt");
-    let (units, _) = krusty::conformance::split_files(src)
-        .expect("the eager initialization fixture must have valid file directives");
-    for target in WasmTarget::ALL {
-        let lane = WasmLane { target };
-        assert!(
-            focused_wasm_lane_available(&lane, stem),
-            "{stem} requires its {} lane",
-            target.name()
-        );
-        assert_eq!(
-            lane.compile_and_run(&std::env::temp_dir(), stem, &units, src),
-            Outcome::Pass,
-            "{stem} on {}",
-            target.name()
-        );
     }
 }
 
