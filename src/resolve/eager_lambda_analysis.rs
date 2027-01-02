@@ -456,30 +456,15 @@ impl Checker<'_> {
     }
 
     /// The function type a candidate expecting `expected` gives the argument `argument`, when that
-    /// argument is a lambda literal: a function type itself, or the method of a functional
-    /// interface.
+    /// argument is a lambda literal: a function type itself, a `FunctionN` classifier, or the
+    /// method of a functional interface.
     fn eager_lambda_expectation(&self, argument: ExprId, expected: Ty) -> Option<&'static FnSig> {
         if !matches!(self.file.expr(argument), Expr::Lambda { .. })
             || self.file.anon_fun_lambdas.contains(&argument.0)
         {
             return None;
         }
-        let function = {
-            let interface = expected.non_null();
-            match interface.kind() {
-                TyKind::Fun(function) => return Some(function),
-                _ => self.semantic_sam_signature(interface)?,
-            }
-        };
-        match Ty::fun_with_shape(
-            function.params,
-            function.ret,
-            function.context_count,
-            function.has_receiver,
-            function.suspend,
-        )
-        .kind()
-        {
+        match self.functional_parameter_shape(expected)?.kind() {
             TyKind::Fun(function) => Some(function),
             _ => None,
         }
@@ -587,7 +572,9 @@ impl Checker<'_> {
     }
 
     /// Run `check` over `lambda` as a probe and read its results. The probe's diagnostics are
-    /// dropped.
+    /// dropped, and so is what it constrains an enclosing call's postponed variables to: the
+    /// expectation it checks against may still name the probed callee's own type parameters,
+    /// which are not types those variables can be bounded by.
     fn probe_lambda_results(
         &mut self,
         lambda: ExprId,
@@ -595,7 +582,9 @@ impl Checker<'_> {
     ) -> LambdaResults {
         let checkpoint = self.diags.diags.len();
         self.lambda_returns.collect_returns(lambda);
+        let constraints = self.postponed_call_constraints.clone();
         check(self);
+        self.postponed_call_constraints = constraints;
         let mut returns = self.lambda_returns.take_collected_returns();
         self.diags.diags.truncate(checkpoint);
         // A labelled `return` without a value, in expression position, returns `Unit`.

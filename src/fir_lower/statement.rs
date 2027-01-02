@@ -53,7 +53,7 @@ impl BodyLowering<'_> {
                 // `SharedVariablesLowering` does for a declaration without an initializer
                 // (`lateinit` included): its `element` keeps the field's default.
                 let init = if self.shared_local_type(*target).is_some() {
-                    Some(self.shared_cell_new(*ty, init))
+                    Some(self.shared_cell_new(*ty, init.filter(|_| !*deferred)))
                 } else if *lateinit && init.is_none() {
                     Some(self.ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null)))
                 } else {
@@ -472,10 +472,15 @@ impl BodyLowering<'_> {
             self.settle_class_name(declaration, class);
         }
         self.local_class_captures.insert(classifier, values);
-        Ok(self.ir.add_expr(IrExpr::Block {
-            stmts: Vec::new(),
-            value: None,
-        }))
+        Ok(self
+            .ir
+            .add_expr(match self.ir.checked_classifier_classes.get(&declaration) {
+                Some(&class) => IrExpr::LocalClassDeclaration(class),
+                None => IrExpr::Block {
+                    stmts: Vec::new(),
+                    value: None,
+                },
+            }))
     }
 
     /// Record a local class's first-use capture order for the JVM backend. The class keeps its
