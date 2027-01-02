@@ -279,9 +279,6 @@ impl Body<'_> {
                     .into(),
             ));
         }
-        if member_extension {
-            return None;
-        }
         if target_owns_call(self.ir, self.callables, id, fact) {
             return None;
         }

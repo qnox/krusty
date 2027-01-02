@@ -391,7 +391,6 @@ impl CallableRegistry {
                     };
                     if access.receiver.is_some()
                         && access.dispatches()
-                        && !access.callable.is_member_extension()
                         && !super::lower::library_members::target_owns_call(
                             ir,
                             callables,
