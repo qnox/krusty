@@ -8,15 +8,15 @@
 //! one capture, while any other receiver expression (`h!!`, a call, a property of another value)
 //! captures anew each time it is evaluated, so two reads of it are unrelated types.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::types::{CaptureId, Ty, TyKind, TypeName};
 
 pub(in crate::resolve) mod projection_capture;
 
 use super::scope::PathRoot;
-use crate::ast::Expr;
+use crate::ast::{Expr, File};
 
 use super::{Checker, CheckerScope, ExprId};
 
@@ -34,16 +34,62 @@ enum CaptureSite {
 /// The captures made while checking one file, so a re-check of the same receiver finds the capture
 /// the first check made.
 #[derive(Default)]
-pub(super) struct ReceiverCaptures(RefCell<Made>);
+pub(super) struct ReceiverCaptures(RefCell<Made>, OnceCell<HashSet<ExprId>>);
 
 #[derive(Default)]
 struct Made {
     next: u32,
     declarations: HashMap<u32, super::lexical_bindings::LexicalValueDeclaration>,
     ids: HashMap<(CaptureSite, TypeName, usize, Ty), CaptureId>,
+    /// The argument calls whose results kept their captures.
+    kept_results: HashSet<ExprId>,
 }
 
 impl ReceiverCaptures {
+    /// Whether `expression` is written as a value argument of a call.
+    fn is_call_argument(&self, file: &File, expression: ExprId) -> bool {
+        self.1
+            .get_or_init(|| {
+                file.expr_arena
+                    .iter()
+                    .filter_map(|node| match node {
+                        Expr::Call { args, .. }
+                        | Expr::SafeCall {
+                            args: Some(args), ..
+                        } => Some(args),
+                        _ => None,
+                    })
+                    .flatten()
+                    .copied()
+                    .collect()
+            })
+            .contains(&expression)
+    }
+
+    /// Keep the capture of `call`'s result when it is written as an argument, and say whether
+    /// it was.
+    pub(super) fn keep_as_argument(&self, file: &File, call: ExprId) -> bool {
+        let argument = self.is_call_argument(file, call);
+        if argument {
+            self.0.borrow_mut().kept_results.insert(call);
+        }
+        argument
+    }
+
+    /// Whether an argument of `call` kept its captured result.
+    pub(super) fn kept_an_argument(&self, file: &File, call: ExprId) -> bool {
+        let (Expr::Call { args, .. }
+        | Expr::SafeCall {
+            args: Some(args), ..
+        }) = file.expr(call)
+        else {
+            return false;
+        };
+        let made = self.0.borrow();
+        args.iter()
+            .any(|argument| made.kept_results.contains(argument))
+    }
+
     /// Record the declaration the lexical value with flow identity `flow` was written by.
     pub(super) fn note_declaration(
         &self,

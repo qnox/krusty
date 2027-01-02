@@ -35,7 +35,8 @@ use crate::ir::{
 };
 use crate::kt_string::KtString;
 use crate::libraries::{SemanticPlatform, TypeKind};
-use crate::plugin_ir::{classifier_type_name, ty_from_identity, EncodedModule, ModuleIrEncoder};
+use crate::plugin_ir::{EncodedModule, ModuleIrEncoder};
+use crate::plugin_types::{classifier_type_name, ty_from_identity};
 use crate::symbol_resolver::SourceOracle;
 use crate::symbol_source::{CompositeSource, SymbolSource};
 use crate::types::{Ty, TypeName};
@@ -1172,6 +1173,10 @@ impl BodyDecoder<'_, '_> {
             Constant::FloatBits(bits) => (IrConst::Float(f32::from_bits(*bits)), Ty::Float),
             Constant::DoubleBits(bits) => (IrConst::Double(f64::from_bits(*bits)), Ty::Double),
             Constant::Char(value) => (IrConst::Char(*value), Ty::Char),
+            Constant::UByte(value) => (IrConst::UByte(*value), Ty::UByte),
+            Constant::UShort(value) => (IrConst::UShort(*value), Ty::UShort),
+            Constant::UInt(value) => (IrConst::UInt(*value), Ty::UInt),
+            Constant::ULong(value) => (IrConst::ULong(*value), Ty::ULong),
             Constant::String(value) => {
                 (IrConst::String(KtString::from(value.as_str())), Ty::String)
             }
