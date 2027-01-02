@@ -727,6 +727,7 @@ impl Checker<'_> {
                             crate::symbol_resolver::ExpectedResult::new(
                                 &expected_bindings,
                                 expected,
+                                &constraints.invariantly_fixed,
                             ),
                             |actual, bound| self.receiver_is_assignable(actual, bound),
                         );
@@ -864,6 +865,35 @@ impl Checker<'_> {
                         classifier.type_param_bounds(),
                         &bindings,
                     );
+                // A Java constructor declares its parameters with flexible occurrences of the
+                // class variables, so a variable an argument solved is flexible in the
+                // constructed type: `Box(value)` is a `Box<String!>`. A written type argument
+                // is taken as written. A JDK constructor the builtins declare in Kotlin
+                // (`AtomicReference<T>(value: T)`) has no flexible occurrence.
+                let result_arguments = if classifier.is_kotlin {
+                    result_arguments
+                } else {
+                    let solved_by_argument = |formal: &String| {
+                        actuals.iter().any(|&(_, parameter, _, _)| {
+                            mentions_flexibly(signature.params[parameter], formal)
+                        })
+                    };
+                    result_arguments
+                        .into_iter()
+                        .zip(classifier.type_params())
+                        .enumerate()
+                        .map(|(index, (argument, formal))| {
+                            let written = explicit_type_arguments
+                                .get(index)
+                                .is_some_and(|written| *written != Ty::Error);
+                            if written || argument.is_nullable() || !solved_by_argument(formal) {
+                                argument
+                            } else {
+                                Ty::platform_nullable(argument)
+                            }
+                        })
+                        .collect()
+                };
                 member.ret = Ty::obj_args_name(internal, &result_arguments);
                 member.params = signature
                     .params
@@ -1296,6 +1326,22 @@ impl Checker<'_> {
             outer_formals,
             false,
         )
+    }
+}
+
+/// Whether `ty` has a flexible occurrence of the type parameter `formal`.
+fn mentions_flexibly(ty: Ty, formal: &String) -> bool {
+    match ty.kind() {
+        crate::types::TyKind::PlatformNullable(inner) => {
+            ty_mentions_param(inner, std::slice::from_ref(formal))
+        }
+        crate::types::TyKind::Obj(_, arguments) => arguments
+            .iter()
+            .any(|&argument| mentions_flexibly(argument, formal)),
+        crate::types::TyKind::Nullable(inner)
+        | crate::types::TyKind::InProjection(inner)
+        | crate::types::TyKind::OutProjection(inner) => mentions_flexibly(inner, formal),
+        _ => false,
     }
 }
 

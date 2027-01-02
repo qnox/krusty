@@ -334,6 +334,7 @@ impl BodyLowering<'_> {
         Ok(Some(
             self.ir
                 .add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
+                    lifting: None,
                     target: IrCallableReferenceTarget::Property(Box::new(
                         IrPropertyFunctionReference {
                             target: target.clone(),

@@ -1670,6 +1670,9 @@ pub struct File {
     /// and is discarded with the active body AST after checking.
     pub statement_annotations: crate::fx_hash::HashMap<StmtId, Vec<UseSiteAnnotation>>,
     pub expression_annotations: crate::fx_hash::HashMap<ExprId, Vec<UseSiteAnnotation>>,
+    /// Grammar errors after which kotlinc's parser still builds the whole tree, so the frontend
+    /// goes on to check it and reports the semantic errors beside them.
+    pub recovered_syntax_errors: Vec<(Span, &'static str)>,
     /// Number of source lines, including a final empty line after a trailing newline.
     pub source_line_count: u32,
     pub decls: Vec<DeclId>,
@@ -1811,6 +1814,9 @@ pub struct File {
     /// Exact parser identities of `::class` expressions. A backticked callable named `class` is a
     /// different syntax form and is intentionally absent.
     pub class_literal_references: crate::fx_hash::HashSet<u32>,
+    /// `ExprId`s of `Expr::Name` expressions written with backticks (such as `` `this` ``).
+    /// Backticked identifiers are ordinary names and never the `this`/`super` keywords.
+    pub escaped_name_exprs: crate::fx_hash::HashSet<u32>,
     /// Dot spans for member expressions with trivia between `.` and the member name.
     pub non_adjacent_member_dot_spans: Vec<(u32, Span)>,
     /// `ExprId`s of `Expr::Call`s whose LAST argument is a SYNTACTIC trailing lambda (`f(a) { … }` /
@@ -1928,7 +1934,7 @@ pub struct File {
     pub generated_class_sequence_starts: crate::fx_hash::HashMap<Vec<String>, u32>,
     /// Lifting provenance of each lambda literal, by expression id, from the file's local-function
     /// naming walk.
-    pub lambda_lifting_sites: crate::fx_hash::HashMap<u32, LiftingSite>,
+    pub expression_lifting_sites: crate::fx_hash::HashMap<u32, LiftingSite>,
     /// Lifting provenance of each local function declaration, by statement id.
     pub local_function_lifting_sites: crate::fx_hash::HashMap<StmtId, LiftingSite>,
     /// Generation provenance of each local delegated property, by statement id.
@@ -2135,12 +2141,13 @@ impl File {
         self.anon_fun_context_count = Default::default();
         self.callable_reference_provenance = Default::default();
         self.generated_class_sequence_starts = Default::default();
-        self.lambda_lifting_sites = Default::default();
+        self.expression_lifting_sites = Default::default();
         self.local_function_lifting_sites = Default::default();
         self.local_delegates = Default::default();
         self.anon_fun_receivers = Default::default();
         self.suspend_lambdas = Default::default();
         self.unescaped_underscore_names.clear();
+        self.escaped_name_exprs = Default::default();
         self.lambda_labels = Default::default();
         self.lambda_call_labels = Default::default();
         self.destructuring = Default::default();
@@ -2149,6 +2156,10 @@ impl File {
         self.anon_fun_ret = Default::default();
         self.file_annotations = Default::default();
         self.spread_arg_stars = Default::default();
+    }
+
+    pub fn is_escaped_name_expr(&self, id: ExprId) -> bool {
+        self.escaped_name_exprs.contains(&id.0)
     }
 
     pub fn expr_span(&self, id: ExprId) -> Option<Span> {
