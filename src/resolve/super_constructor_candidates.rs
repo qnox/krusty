@@ -136,7 +136,7 @@ impl Checker<'_> {
                     external_identity: selected.external_identity,
                 },
                 context_count: constructor.context_count,
-                param_names: call_sig.param_names,
+                param_names: call_sig.param_names.to_vec(),
                 defaults: call_sig.param_defaults.to_vec(),
                 vararg: call_sig.vararg_index,
                 supports_default_abi: selected.stable_declaration.is_some() || supports_default_abi,

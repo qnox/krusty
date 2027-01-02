@@ -822,6 +822,14 @@ fn jvm_calls_a_constructor_with_actualized_unsigned_parameters() {
 }
 
 #[test]
+fn default_setter_lines_match_the_written_property_type() {
+    assert_plugin_case_matches_kotlinc(
+        include_str!("box_regressions/defaultSetterTypeLines.kt"),
+        "defaultSetterTypeLines",
+    );
+}
+
+#[test]
 fn local_operator_receiver_assertions_are_byte_identical() {
     let source = krusty::conformance::prepare_test_source(
         include_str!("box_regressions/localOperatorReceiverAssertions.kt"),

@@ -709,7 +709,9 @@ impl CallInferenceConstraints {
             let upper = self.upper.clone();
             for (formal, bounds) in signature.formals.iter().zip(&signature.formal_bounds) {
                 for bound in bounds {
-                    if matches!(bound.non_null().kind(), TyKind::Obj(..))
+                    // A function type is a classifier bound like any other: `T : (A) -> R`
+                    // reads `A` and `R` from the function `T` is bound to.
+                    if matches!(bound.non_null().kind(), TyKind::Obj(..) | TyKind::Fun(_))
                         && crate::types::ty_mentions_param(*bound, &signature.formals)
                         && !crate::types::ty_mentions_param(*bound, std::slice::from_ref(formal))
                     {
@@ -1268,14 +1270,14 @@ fn collect_call_inference_constraints(
         }
         TyKind::DefinitelyNotNull(_) if matches!(actual.kind(), TyKind::Nullable(_)) => {}
         TyKind::DefinitelyNotNull(inner) => {
-            collect_call_inference_constraints(
-                source,
-                inner,
-                actual.non_null(),
-                position,
-                origin,
-                constraints,
-            );
+            // A flexible actual already stands for its non-null face: `String! <: T & Any` fixes
+            // `T` to `String!`, as kotlinc keeps the platform type of a bounded `T : Any`.
+            let face = if actual.is_platform_nullable() {
+                actual
+            } else {
+                actual.non_null()
+            };
+            collect_call_inference_constraints(source, inner, face, position, origin, constraints);
         }
         TyKind::PlatformNullable(inner) => {
             let actual = constraints.through_nullable_formal(actual, origin);

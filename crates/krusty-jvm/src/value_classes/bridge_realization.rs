@@ -81,10 +81,7 @@ pub(super) fn realize(
                 b.erased_ret,
                 callable_under,
             );
-            if b.target_name.is_none()
-                && target_mentions_vc
-                && b.kind != krusty::ir::BridgeKind::PropertyGetter
-            {
+            if b.target_name.is_none() && target_mentions_vc {
                 let mut mangle_params = b.concrete_params.clone();
                 if mangle_params.len() == 1
                     && mangle_params[0].is_nullable()
@@ -94,7 +91,8 @@ pub(super) fn realize(
                                 && matches!(
                                     parameter.check,
                                     krusty::ir::CollectionBarrierCheck::Instance {
-                                        admits_null: false
+                                        admits_null: false,
+                                        ..
                                     }
                                 )
                         })
@@ -219,10 +217,25 @@ pub(super) fn realize(
                 if !name_is_physical {
                     naming.mangle_by_supertype(b);
                 }
-                for p in b.erased_params.iter_mut() {
+                // Its arguments cross as any other target's do: converted where the two sides
+                // hold them differently, and the target takes their carriers.
+                if !owner_is_value || lowered_member_target.is_none() {
+                    if let Some(parameters) = bridge_parameters::unbox_arguments(b, callable_under)
+                    {
+                        adapter.parameters = parameters;
+                    }
+                }
+                for p in b
+                    .erased_params
+                    .iter_mut()
+                    .chain(b.concrete_params.iter_mut())
+                {
                     *p = erase(p, callable_under);
                 }
+                // A suspend bridge hands the override's `Object` result on as it is: it is `null`,
+                // and kotlinc returns it without converting.
                 if let Some(plan) = bridge_returns::plan_unboxing(b, erased_ret_vc, callable_under)
+                    .filter(|_| !b.suspends)
                 {
                     adapter.result = Some(BridgeResultAdapter::Unbox(plan));
                     b.erased_ret = erase(&b.erased_ret, callable_under);

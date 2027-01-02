@@ -75,8 +75,8 @@ pub use crate::{
     existing_type_name_nested_child, insert_type_name_in, same, type_name, type_name_child,
     type_name_from, type_name_from_multifile_facade, type_name_nested_child, InternalName,
     TypeName, KOTLIN_ARRAY, KOTLIN_BOOLEAN, KOTLIN_BYTE, KOTLIN_CHAR, KOTLIN_DOUBLE, KOTLIN_FLOAT,
-    KOTLIN_INT, KOTLIN_LONG, KOTLIN_NOTHING, KOTLIN_SHORT, KOTLIN_STRING, KOTLIN_UBYTE,
-    KOTLIN_UINT, KOTLIN_ULONG, KOTLIN_UNIT, KOTLIN_USHORT,
+    KOTLIN_FUNCTION, KOTLIN_INT, KOTLIN_LONG, KOTLIN_NOTHING, KOTLIN_SHORT, KOTLIN_STRING,
+    KOTLIN_UBYTE, KOTLIN_UINT, KOTLIN_ULONG, KOTLIN_UNIT, KOTLIN_USHORT,
 };
 pub use primitive_arrays::{prim_array_element, prim_array_name, primitive_array_creator_element};
 use std::fmt;
@@ -1062,7 +1062,7 @@ impl Ty {
 
     /// The containment walk all three questions share: the type itself, a nullability/projection wrapper's
     /// inner type, a reference type's arguments, and a function type's parameters and return.
-    fn mentions_marker(self, marker: &dyn Fn(Ty) -> bool) -> bool {
+    pub fn mentions_marker(self, marker: &dyn Fn(Ty) -> bool) -> bool {
         if marker(self) {
             return true;
         }

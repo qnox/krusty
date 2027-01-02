@@ -38,17 +38,19 @@ pub(super) struct ModuleTable {
 
 /// The table types built so far from the current module's plan, by class, and the dependency
 /// classes' of the whole program. A new plan starts with only the dependency classes'.
-/// A plan's table types by class, or why a class has none.
-type TableSet = HashMap<TypeName, Result<ModuleTable, Unsupported>>;
-
 #[derive(Default)]
 pub(super) struct ModuleTables {
-    tables: TableSet,
+    /// The table types of the current plan. A class the plan has no table for is asked again: a
+    /// support unit plans the program module before it lays out the library classes the module
+    /// extends.
+    tables: HashMap<TypeName, ModuleTable>,
     /// The plan `tables` belongs to: a source module's name, or `None` for a support unit's.
     source_module: Option<String>,
     /// The tables of the source module a support unit's plan interrupted, by its name.
-    suspended: Option<(String, TableSet)>,
-    published: TableSet,
+    suspended: Option<(String, HashMap<TypeName, ModuleTable>)>,
+    /// The table types of the plan's dependency classes an earlier unit laid out, or why one has
+    /// none.
+    published: HashMap<TypeName, Result<ModuleTable, Unsupported>>,
     dependencies: HashMap<TypeName, ModuleTable>,
     /// The interface member numbers the current module's files take beyond the plan's: the
     /// members of interfaces KLIB units installed, numbered alike in every file.
@@ -186,7 +188,7 @@ impl ModuleTables {
         objects: &ObjectRoot,
     ) -> Option<Result<ModuleTable, Unsupported>> {
         if let Some(table) = self.tables.get(&class) {
-            return Some(table.clone());
+            return Some(Ok(table.clone()));
         }
         let planned = plan.table(class)?;
         let table = match planned {
@@ -202,7 +204,9 @@ impl ModuleTables {
             }
             Err(reason) => Err(reason.to_owned()),
         };
-        self.tables.insert(class, table.clone());
+        if let Ok(table) = &table {
+            self.tables.insert(class, table.clone());
+        }
         Some(table)
     }
 
@@ -344,19 +348,15 @@ mod tests {
     fn typed(tables: &mut ModuleTables, class: TypeName, table_type: u32) {
         tables.tables.insert(
             class,
-            Ok(ModuleTable {
+            ModuleTable {
                 table_type,
                 slot_types: vec![None],
-            }),
+            },
         );
     }
 
     fn table_type(tables: &ModuleTables, class: TypeName) -> Option<u32> {
-        tables
-            .tables
-            .get(&class)
-            .and_then(|table| table.as_ref().ok())
-            .map(|table| table.table_type)
+        tables.tables.get(&class).map(|table| table.table_type)
     }
 
     #[test]

@@ -94,6 +94,41 @@ fn an_annotation_on_a_declaration_its_targets_do_not_list_is_rejected_like_kotli
 }
 
 #[test]
+fn an_annotation_on_a_typealias_is_checked_like_kotlinc() {
+    let source = "@Target(AnnotationTarget.CLASS)
+annotation class OnlyClass
+
+class Real
+
+@OnlyClass
+typealias Rejected = Real
+
+@Unknown
+typealias Missing = Real
+";
+    let stdlib = common::stdlib_jar();
+    let result = common::compiler_diagnostics(
+        &[("TypealiasTargets.kt", source)],
+        std::slice::from_ref(&stdlib),
+    );
+    assert_ne!(result.krusty_code, 0, "krusty silently accepted source");
+    let mut krusty_errors = errors(&result.krusty_stderr);
+    krusty_errors.extend(errors(&result.krusty_stdout));
+    let kotlinc_errors = errors(&result.reference_stderr);
+    assert_eq!(krusty_errors, kotlinc_errors);
+    assert_eq!(
+        krusty_errors
+            .iter()
+            .map(|error| (error.line, error.column, error.message.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (6, 1, "this annotation is not applicable to target 'typealias'. Applicable targets: class"),
+            (9, 2, "unresolved reference 'Unknown'."),
+        ]
+    );
+}
+
+#[test]
 fn illegal_annotation_targets_keep_their_named_source_diagnostic() {
     let source = r#"@Target(AnnotationTarget.VALUE_PARAMETER)
 annotation class ParameterOnly(val number: Int)
