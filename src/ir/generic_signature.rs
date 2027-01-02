@@ -115,7 +115,8 @@ pub fn erased_occurrence(ty: Ty) -> Option<Ty> {
     let mut current = ty;
     loop {
         match current.kind() {
-            TyKind::Nullable(inner) => {
+            // A Java value's `V!` is kotlinc's flexible type; its mangling reads it as `V?`.
+            TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) => {
                 nullable = true;
                 current = inner;
             }
