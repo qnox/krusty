@@ -59,6 +59,8 @@ pub(super) struct TransformedSuspensions {
     /// The `nop` of a copied body's closing line, owed to the fall-through return that follows:
     /// kotlinc writes the function's own closing line before it.
     owed_closing_nop: Option<usize>,
+    /// Unnamed local value slots bound directly from an erased suspension point in this function.
+    result_temporaries: HashSet<u32>,
 }
 
 /// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
@@ -123,6 +125,32 @@ impl Emitter<'_> {
     /// The declared result of `e` when it is a suspension point the transformer takes.
     pub(super) fn transformed_result(&self, e: ExprId) -> Option<Ty> {
         self.transformed_suspensions.results.get(&e).copied()
+    }
+
+    /// Track whether local value `index` is currently bound from an unnamed erased suspension
+    /// point within the function being emitted.
+    pub(super) fn record_suspension_result_temporary(
+        &mut self,
+        index: u32,
+        named: bool,
+        initializer: Option<ExprId>,
+    ) {
+        if !named && initializer.is_some_and(|init| self.erased_suspension_point(init).is_some()) {
+            self.transformed_suspensions
+                .result_temporaries
+                .insert(index);
+        } else {
+            self.transformed_suspensions
+                .result_temporaries
+                .remove(&index);
+        }
+    }
+
+    /// Whether `index` was bound in this function as an unnamed suspension result temporary.
+    pub(super) fn is_suspension_result_temporary(&self, index: u32) -> bool {
+        self.transformed_suspensions
+            .result_temporaries
+            .contains(&index)
     }
 
     /// Write continuation read `e` as kotlinc's fake continuation, when it is one: the transformer
@@ -495,13 +523,10 @@ impl Emitter<'_> {
     fn emit_spilled_platform_check(
         &mut self,
         operand: ExprId,
-        check: &krusty::ir::NullCheck,
+        message: &str,
         line: u32,
         code: &mut CodeBuilder,
     ) {
-        let krusty::ir::NullCheck::Named { message, .. } = check else {
-            unreachable!("only a named platform check follows a suspension result");
-        };
         let ty = self.value_ty(operand);
         let temp = self
             .frame
@@ -536,15 +561,34 @@ impl Emitter<'_> {
             crate::ir_emit::load(ty, slot, code);
             return;
         }
+        // The point marks where it starts before its operands, and so does a source `!!` over it,
+        // as any intrinsic call. Every other wrapper writes nothing of its own.
+        let marks_start = match self.ir.expr(e) {
+            IrExpr::NotNullAssert { check, .. } => matches!(check, krusty::ir::NullCheck::Source),
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                ..
+            }
+            | IrExpr::Block { value: Some(_), .. } => self.transformed_result(e).is_some(),
+            _ => true,
+        };
+        if marks_start {
+            self.mark_expression_start(e, code);
+        }
         match self.ir.expr(e) {
             IrExpr::NotNullAssert { operand, check } => {
                 let (operand, check) = (*operand, check.clone());
                 let marks_before = code.line_marks().len();
                 self.emit_erased_suspension(operand, code);
-                if let Some(line) = self.line_before_checked_suspension(operand, marks_before, code)
-                {
-                    self.emit_spilled_platform_check(operand, &check, line, code);
-                    return;
+                // Only kotlinc's own named check keeps a temporary over the suspension result;
+                // a source `!!` checks a duplicate of the value, on whatever line it stands.
+                if let krusty::ir::NullCheck::Named { message, .. } = &check {
+                    if let Some(line) =
+                        self.line_before_checked_suspension(operand, marks_before, code)
+                    {
+                        self.emit_spilled_platform_check(operand, message, line, code);
+                        return;
+                    }
                 }
                 self.emit_null_assertion_check(e, operand, &check, code);
                 return;
@@ -563,7 +607,6 @@ impl Emitter<'_> {
             }
             _ => {}
         }
-        self.mark_expression_start(e, code);
         self.open_transformed_suspension(e, code);
         let node = self.ir.expr(e).clone();
         self.emit_value_node(e, &node, code);
@@ -802,6 +845,7 @@ impl Emitter<'_> {
             kept_for_inlining: false,
             inlined_order: Vec::new(),
             owed_closing_nop: None,
+            result_temporaries: HashSet::default(),
         };
         self.suspend_lambda_parameter_reads = machine
             .lambda
