@@ -240,53 +240,14 @@ fun test(x: C<Long?>): Int = x.foo(x)\n";
     assert_eq!(common::compiler_errors(&diagnostics.reference_stderr), []);
     assert_eq!(common::compiler_errors(&diagnostics.krusty_stderr), []);
 
-    let warning_headers = |stderr: &str| -> Vec<(String, usize, usize, String, String)> {
-        stderr
-            .lines()
-            .filter_map(|line| {
-                let (location, rest) = line.split_once(": warning: ")?;
-                let mut fields = location.rsplitn(3, ':');
-                let column = fields.next()?.trim().parse().ok()?;
-                let line_no = fields.next()?.trim().parse().ok()?;
-                let path = fields.next()?.trim();
-                let file = std::path::Path::new(path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(path)
-                    .to_string();
-                let rest = rest.strip_prefix('[')?;
-                let (factory, message) = rest.split_once("] ")?;
-                Some((
-                    file,
-                    line_no,
-                    column,
-                    factory.to_string(),
-                    message.trim().to_string(),
-                ))
-            })
-            .collect()
-    };
-
-    let reference = warning_headers(&diagnostics.reference_stderr);
-    let krusty = warning_headers(&diagnostics.krusty_stderr);
     assert_eq!(
-        reference,
-        vec![(
-            "Kt51016Single.kt".to_string(),
-            5,
-            32,
-            "INFERRED_TYPE_VARIABLE_INTO_POSSIBLE_EMPTY_INTERSECTION".to_string(),
-            "Type argument for type parameter 'S' has possible incompatible upper bounds: Long?, C<Long?>? (final class and interface: kotlin/Long, C<kotlin/Long?>).".to_string(),
-        )]
+        common::compiler_warnings(&diagnostics.reference_stderr),
+        [common::CompilerError {
+            file: "Kt51016Single.kt".into(),
+            line: 5,
+            column: 32,
+            message: "[INFERRED_TYPE_VARIABLE_INTO_POSSIBLE_EMPTY_INTERSECTION] Type argument for type parameter 'S' has possible incompatible upper bounds: Long?, C<Long?>? (final class and interface: kotlin/Long, C<kotlin/Long?>).".into(),
+        }]
     );
-    assert_eq!(
-        krusty,
-        vec![(
-            "Kt51016Single.kt".to_string(),
-            5,
-            32,
-            "INFERRED_TYPE_VARIABLE_INTO_POSSIBLE_EMPTY_INTERSECTION".to_string(),
-            "Type argument for type parameter 'S' has possible incompatible upper bounds: C<Long?>, Long (final class and interface).".to_string(),
-        )]
-    );
+    diagnostics.assert_identical_stderr("Kt51016Single.kt");
 }

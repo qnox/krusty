@@ -1681,6 +1681,46 @@ fn inferred_empty_intersections_recognizes_pre_met_contravariant_intersection() 
         reported[0].solution,
         Ty::intersection(&[iface_ty, final_ty])
     );
+    assert_eq!(reported[0].display_bounds, vec![iface_ty, final_ty]);
+    assert!(!reported[0].nullable);
+
+    // When `S`'s bound depends on `T` (`<T, S : T?>`), the receiver's upper bound precedes the
+    // substituted bound and nullable bounds retain `?` on both display parts.
+    let t = crate::types::TyParamName::new("T");
+    let dependent_sig = GenericSig {
+        formals: vec![t, s],
+        formal_bounds: vec![
+            vec![],
+            vec![Ty::nullable(Ty::ty_param(
+                "T",
+                Ty::nullable(Ty::obj("kotlin/Any")),
+            ))],
+        ],
+        receiver: None,
+        params: Vec::new(),
+        ret: Ty::Unit,
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let final_nullable = Ty::nullable(final_ty);
+    let iface_nullable = Ty::nullable(iface_ty);
+    let mut dependent_binds = GSigBinds::default();
+    dependent_binds.insert(t, iface_ty);
+    dependent_binds.insert(s, Ty::intersection(&[final_nullable, iface_nullable]));
+    let dependent_reported = inferred_empty_intersections(
+        &FinalAndInterface,
+        &dependent_sig,
+        &dependent_binds,
+        &[("S".to_string(), final_nullable)],
+        &[],
+        false,
+    );
+    assert_eq!(dependent_reported.len(), 1);
+    assert_eq!(
+        dependent_reported[0].display_bounds,
+        vec![final_nullable, iface_nullable]
+    );
+    assert_eq!(dependent_reported[0].incompatible, [final_ty, iface_ty]);
+    assert!(dependent_reported[0].nullable);
 
     let mut nothing_override = GSigBinds::default();
     nothing_override.insert(s, Ty::Nothing);

@@ -8,8 +8,10 @@ use super::{resolution_subtype, GSigBinds};
 pub(crate) struct InferredEmptyIntersection {
     pub formal: TyParamName,
     pub solution: Ty,
+    pub display_bounds: Vec<Ty>,
     pub incompatible: [Ty; 2],
     pub kind: EmptyIntersectionKind,
+    pub nullable: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,26 +50,40 @@ pub(crate) fn inferred_empty_intersections(
                 adjusted
             });
             let bound_bindings = adjusted_bindings.as_ref().unwrap_or(bindings);
-            let bounds = declared
-                .iter()
-                .map(|&bound| ty_subst_keep_unbound_closed(bound, bound_bindings))
-                .filter(|bound| !bound.is_semantic_top())
-                .collect::<Vec<_>>();
-            if bounds.is_empty() || bounds.iter().any(|bound| bound.mentions_ty_param()) {
+            // Independent declared bounds are collected before call constraints, whereas bounds
+            // that mention another type parameter are substituted only after that parameter fixes.
+            let mut concrete_bounds = Vec::new();
+            let mut dependent_bounds = Vec::new();
+            for &raw_bound in declared {
+                let bound = ty_subst_keep_unbound_closed(raw_bound, bound_bindings);
+                if bound.is_semantic_top() {
+                    continue;
+                }
+                if bound.mentions_ty_param() {
+                    return None;
+                }
+                if raw_bound.mentions_ty_param() {
+                    dependent_bounds.push(bound);
+                } else {
+                    concrete_bounds.push(bound);
+                }
+            }
+            if concrete_bounds.is_empty() && dependent_bounds.is_empty() {
                 return None;
             }
-            if bounds
+            if concrete_bounds
                 .iter()
+                .chain(&dependent_bounds)
                 .all(|&bound| resolution_subtype(source, *argument_upper, bound))
             {
                 return None;
             }
-            let solution = Ty::intersection(
-                &bounds
-                    .into_iter()
-                    .chain(std::iter::once(*argument_upper))
-                    .collect::<Vec<_>>(),
-            );
+            let ordered_bounds = concrete_bounds
+                .into_iter()
+                .chain(std::iter::once(*argument_upper))
+                .chain(dependent_bounds)
+                .collect::<Vec<_>>();
+            let solution = Ty::intersection(&ordered_bounds);
             if let Some(current) = current {
                 // `meet_upper_constrained_bindings` can already fold unsatisfied declaration
                 // bounds into `bindings[formal]` in `[argument_upper, bounds...]` order before
@@ -79,18 +95,26 @@ pub(crate) fn inferred_empty_intersections(
                     return None;
                 }
             }
+            let nullable = solution.is_nullable();
             let TyKind::Intersection(parts) = solution.non_null().kind() else {
                 return None;
             };
-            let (kind, incompatible) = incompatible_pair(source, &parts.parts())?;
+            let parts = parts.parts();
+            let (kind, incompatible) = incompatible_pair(source, &parts)?;
             if forbid_definitely_empty && kind == EmptyIntersectionKind::IncompatibleClasses {
                 return None;
             }
+            let display_bounds = parts
+                .iter()
+                .map(|&ty| if nullable { Ty::nullable(ty) } else { ty })
+                .collect::<Vec<_>>();
             Some(InferredEmptyIntersection {
                 formal: *formal,
                 solution,
+                display_bounds,
                 incompatible,
                 kind,
+                nullable,
             })
         })
         .collect()
