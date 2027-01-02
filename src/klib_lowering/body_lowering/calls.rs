@@ -126,16 +126,11 @@ impl BodyLowering<'_> {
             }
             BuiltinCallDisposition::Dependency => {
                 let signature = crate::libraries::KlibDeclarationSignature::Public(callee.clone());
-                if let Some((classifier, member)) =
-                    self.linker.implicit_enum_member(self.ir, &signature)?
-                {
-                    return self.implicit_enum_member(classifier, member, access, ty);
+                if let Some(expr) = self.try_enum_call(&signature, access, ty)? {
+                    return Ok(expr);
                 }
                 if let Some(suspension) = self.linker.unintercepted_suspension(&signature)? {
                     return self.unintercepted_suspension_call(suspension, access, ty);
-                }
-                if let Some(reflection) = self.linker.enum_reflection(&signature)? {
-                    return self.enum_reflection_call(reflection, access, ty);
                 }
                 if let Some(intrinsic) = self.linker.continuation_intrinsic(&signature)? {
                     return self.continuation_intrinsic_call(intrinsic, access, ty);
@@ -1630,6 +1625,46 @@ impl BodyLowering<'_> {
         ))
     }
 
+    /// Lower the operands of a single-type-parameter top-level intrinsic call, returning the
+    /// resolved type argument together with its instantiated operands.
+    pub(super) fn single_type_argument_operands(
+        &mut self,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+        formal: crate::types::TyParamName,
+        declared_params: &[Ty],
+        declared_result: Ty,
+        shape_error: &str,
+    ) -> Lowered<(Ty, CallOperands)> {
+        let [Some(type_argument)] = access.type_arguments.as_slice() else {
+            return Err(mismatch(shape_error));
+        };
+        let type_argument = self.semantic(*type_argument)?;
+        let mut bindings = crate::fx_hash::HashMap::default();
+        bindings.insert(formal, type_argument);
+        let substitute = |ty: Ty| crate::types::ty_subst_formals(ty, &[formal], &bindings);
+        let params = declared_params
+            .iter()
+            .map(|&ty| substitute(ty))
+            .collect::<Vec<_>>();
+        let operands = self.call_operands(
+            access,
+            ty,
+            CalleeShape {
+                receiver: None,
+                params: &params,
+                ret: substitute(declared_result),
+                declared_result,
+                context_count: 0,
+                class_type_parameters: &[],
+                parameter_defaults: &[],
+                vararg: None,
+                declaration: None,
+            },
+        )?;
+        Ok((type_argument, operands))
+    }
+
     /// A call of Native's `getContinuation<T>()` or `returnIfSuspended<T>(argument)`, which
     /// kotlinc's inliner leaves where `suspendCoroutineUninterceptedOrReturn` was expanded. The
     /// first is the body's own continuation; the second makes its operand the suspension point
@@ -1641,35 +1676,13 @@ impl BodyLowering<'_> {
         ty: Ty,
     ) -> Lowered<ExprId> {
         use super::super::continuation_intrinsics::ContinuationIntrinsic;
-        let [Some(type_argument)] = access.type_arguments.as_slice() else {
-            return Err(mismatch(
-                "a continuation intrinsic call has another type-argument shape",
-            ));
-        };
-        let type_argument = self.semantic(*type_argument)?;
-        let mut bindings = crate::fx_hash::HashMap::default();
-        bindings.insert(selected.formal, type_argument);
-        let substitute = |ty: Ty| crate::types::ty_subst_formals(ty, &[selected.formal], &bindings);
-        let params = selected
-            .params
-            .iter()
-            .map(|&ty| substitute(ty))
-            .collect::<Vec<_>>();
-        let result = substitute(selected.result);
-        let operands = self.call_operands(
+        let (_, operands) = self.single_type_argument_operands(
             access,
             ty,
-            CalleeShape {
-                receiver: None,
-                params: &params,
-                ret: result,
-                declared_result: selected.result,
-                context_count: 0,
-                class_type_parameters: &[],
-                parameter_defaults: &[],
-                vararg: None,
-                declaration: None,
-            },
+            selected.formal,
+            &selected.params,
+            selected.result,
+            "a continuation intrinsic call has another type-argument shape",
         )?;
         match (selected.operation, operands.args.as_slice()) {
             (ContinuationIntrinsic::Current, []) => {
@@ -1687,67 +1700,6 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// A call of `enumValueOf<T>(name)` or `enumValues<T>()`: the common
-    /// operation on the enum the type argument names, which inline specialization binds when the
-    /// argument is a reified parameter of the body.
-    fn enum_reflection_call(
-        &mut self,
-        selected: super::super::enum_reflection::EnumReflectionCall,
-        access: &KlibIrMemberAccess,
-        ty: Ty,
-    ) -> Lowered<ExprId> {
-        use super::super::enum_reflection::EnumReflection;
-        let [Some(type_argument)] = access.type_arguments.as_slice() else {
-            return Err(mismatch(
-                "an enum reflection call has another type-argument shape",
-            ));
-        };
-        let classifier = self.semantic(*type_argument)?;
-        let mut bindings = crate::fx_hash::HashMap::default();
-        bindings.insert(selected.formal, classifier);
-        let substitute = |ty: Ty| crate::types::ty_subst_formals(ty, &[selected.formal], &bindings);
-        let params = selected
-            .params
-            .iter()
-            .map(|&ty| substitute(ty))
-            .collect::<Vec<_>>();
-        let result = substitute(selected.result);
-        let operands = self.call_operands(
-            access,
-            ty,
-            CalleeShape {
-                receiver: None,
-                params: &params,
-                ret: result,
-                declared_result: selected.result,
-                context_count: 0,
-                class_type_parameters: &[],
-                parameter_defaults: &[],
-                vararg: None,
-                declaration: None,
-            },
-        )?;
-        let operation = match selected.operation {
-            EnumReflection::ValueOf => IrIntrinsic::EnumValueOf {
-                classifier,
-                inline_dependency: None,
-            },
-            EnumReflection::Values => IrIntrinsic::EnumValues {
-                classifier,
-                inline_dependency: None,
-            },
-        };
-        let call = self.ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Intrinsic {
-                operation,
-                ret: operands.ret,
-            }),
-            dispatch_receiver: None,
-            args: operands.args,
-        });
-        Ok(self.typed(call, operands.ret))
-    }
-
     /// `interceptedIntrinsic<T>(cont)`, expanded as kotlinc's `BuiltInsLowering` expands it:
     /// `cont` evaluated once, then `if (cont is CoroutineImpl) (cont as CoroutineImpl).intercepted()
     /// else cont`, the member call linked as any call of it a body makes.
@@ -1758,34 +1710,13 @@ impl BodyLowering<'_> {
         ty: Ty,
     ) -> Lowered<ExprId> {
         let selected = expansion.call;
-        let [Some(type_argument)] = access.type_arguments.as_slice() else {
-            return Err(mismatch(
-                "a continuation interception has another type-argument shape",
-            ));
-        };
-        let type_argument = self.semantic(*type_argument)?;
-        let mut bindings = crate::fx_hash::HashMap::default();
-        bindings.insert(selected.formal, type_argument);
-        let substitute = |ty: Ty| crate::types::ty_subst_formals(ty, &[selected.formal], &bindings);
-        let params = selected
-            .params
-            .iter()
-            .map(|&ty| substitute(ty))
-            .collect::<Vec<_>>();
-        let operands = self.call_operands(
+        let (_, operands) = self.single_type_argument_operands(
             access,
             ty,
-            CalleeShape {
-                receiver: None,
-                params: &params,
-                ret: substitute(selected.result),
-                declared_result: selected.result,
-                context_count: 0,
-                class_type_parameters: &[],
-                parameter_defaults: &[],
-                vararg: None,
-                declaration: None,
-            },
+            selected.formal,
+            &selected.params,
+            selected.result,
+            "a continuation interception has another type-argument shape",
         )?;
         let (&[continuation], &[continuation_type]) =
             (operands.args.as_slice(), operands.params.as_slice())
@@ -3009,15 +2940,15 @@ pub(super) struct StarReduction {
     serialized: Option<Vec<Ty>>,
 }
 
-struct CallOperands {
+pub(super) struct CallOperands {
     receiver: Option<ExprId>,
     /// The supplied arguments, in parameter order.
-    args: Vec<ExprId>,
+    pub(super) args: Vec<ExprId>,
     /// The parameters the call leaves to their defaults, in order.
     omitted: Vec<u32>,
     receiver_type: Option<Ty>,
     params: Vec<Ty>,
-    ret: Ty,
+    pub(super) ret: Ty,
     /// The precise result of a call serialized at the approximation of an intersection.
     approximated: bool,
 }

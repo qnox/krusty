@@ -22,6 +22,22 @@ pub(super) enum EnumReflection {
     Values,
 }
 
+impl EnumReflection {
+    /// The common intrinsic corresponding to this reflection operation on `classifier`.
+    pub(super) fn into_intrinsic(self, classifier: Ty) -> crate::ir::IrIntrinsic {
+        match self {
+            Self::ValueOf => crate::ir::IrIntrinsic::EnumValueOf {
+                classifier,
+                inline_dependency: None,
+            },
+            Self::Values => crate::ir::IrIntrinsic::EnumValues {
+                classifier,
+                inline_dependency: None,
+            },
+        }
+    }
+}
+
 /// The selected declaration's generic call shape: its one type parameter, and its parameters and
 /// result in terms of it.
 pub(crate) struct EnumReflectionCall {
