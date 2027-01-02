@@ -49,8 +49,8 @@ pub struct CollectionBarrierParameter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CollectionBarrierCheck {
     /// The type's JVM class is narrower than `Object`: an `instanceof` test, which `null` passes
-    /// when the type admits it.
-    Instance { admits_null: bool },
+    /// when the type admits it. `tested` decides whether kotlinc asks `TypeIntrinsics` instead.
+    Instance { admits_null: bool, tested: Ty },
     /// The type erases to `Object`: only `null` can fail it, when the type rejects `null`.
     Presence { admits_null: bool },
 }

@@ -183,6 +183,57 @@ impl Checker<'_> {
         })
     }
 
+    /// The signature of `call` when its bare result formal was only completed from the
+    /// unconstrained producer a lambda argument returns (`run { m() }`, whose result is the
+    /// provisional `Nothing` of `m()`'s variable). Its result is as open to a sibling or an
+    /// expectation as an unbound call's.
+    pub(super) fn lambda_completed_result_signature(
+        &self,
+        call: ExprId,
+    ) -> Option<std::borrow::Cow<'_, GenericSig>> {
+        let Expr::Call { args, .. } = self.file.expr(call) else {
+            return None;
+        };
+        if self
+            .file
+            .call_type_args
+            .get(&call.0)
+            .is_some_and(|arguments| !arguments.is_empty())
+        {
+            return None;
+        }
+        let signature = self.selected_result_signature(call)?;
+        let formal = signature.ret.non_null().ty_param_name()?;
+        let index = signature
+            .formals
+            .iter()
+            .position(|candidate| candidate.as_str() == formal)?;
+        let solution = self
+            .selected_call_type_arguments(call)?
+            .get(index)
+            .copied()
+            .flatten()?;
+        (self.lambda_result_completes_unconstrained_producer(args, solution)
+            && self.lambda_producers_return_bare_formal(args))
+        .then_some(signature)
+    }
+
+    /// Whether a lambda's unbound terminal call returns its formal itself (`produce()`: `T`), not a
+    /// nullable or wrapped form (`valueOfOrNull(it)`: `E?`). A bare result formal takes a sibling
+    /// branch's type as its solution; `E?` has no solution of that form, so the join of the
+    /// branches is left to the conditional itself.
+    fn lambda_producers_return_bare_formal(&self, arguments: &[ExprId]) -> bool {
+        self.lambda_terminal_values(arguments)
+            .into_iter()
+            .any(|call| {
+                self.unbound_call_result_signature(call)
+                    .is_some_and(|signature| {
+                        let ret = signature.ret;
+                        !ret.is_nullable() && ret.ty_param_name().is_some()
+                    })
+            })
+    }
+
     /// Record a source constructor call's inferred declaration-order `bindings`, where a type
     /// parameter nothing bound is still `Ty::Error`. The captured type parameters of an inner or
     /// local classifier follow in normalized classifier order, as the dependency record does; they

@@ -514,7 +514,7 @@ fn property_target_is_internal(
 
 /// The common-IR function implementing `edge`: a compiler-generated forwarder's own function, or the
 /// function lowered from the selected source declaration.
-pub(super) fn implementation_function(
+pub(crate) fn implementation_function(
     ir: &IrFile,
     edge: &krusty::ir::IrFunctionOverride,
 ) -> Option<krusty::ir::FunId> {
@@ -872,7 +872,13 @@ fn superclass_method_bridges(
                 .non_null()
                 .obj_internal()
                 .is_some_and(|n| crate::value_classes::is_boxed_value_class(ir, n));
-            if base_params == own_params && !vc_ret && !internal_name_bridge {
+            // `vc_ret` misses a `Nothing?` override of a member returning a value class: only the
+            // overridden member is named for that result.
+            if base_params == own_params
+                && !vc_ret
+                && !value_class_return_difference
+                && !internal_name_bridge
+            {
                 continue;
             }
         }
@@ -1039,6 +1045,14 @@ fn property_bridges(
                 None => return Err(SkipReason::Bridges),
             }
         };
+        let target_logical_getter = match edge.implementation.checked() {
+            Some(krusty::fir::ResolvedPropertyOverrideTarget::External(target))
+                if edge.implementation_getter.is_none() =>
+            {
+                external_function_name(ir, callables, target)?
+            }
+            _ => target_getter.clone(),
+        };
         let sees_internal = sees_internal_member(
             superclasses.classpath,
             edge.overridden_owner,
@@ -1115,7 +1129,7 @@ fn property_bridges(
                 }
                 _ => false,
             }
-            && bridge_getter == target_getter
+            && bridge_getter == target_logical_getter
             && !internal_getter_bridge
             && !internal_setter_bridge
         {
@@ -1130,7 +1144,7 @@ fn property_bridges(
         }
         let bridge_descriptor =
             method_descriptor(&descriptor_params, bridge_erasure(getter_results.declared));
-        if bridge_getter != target_getter
+        if bridge_getter != target_logical_getter
             && inherited::inherits_final_special_bridge(
                 ir,
                 target.superclass_chain,

@@ -82,6 +82,7 @@ impl IrClass {
             field_annotations: Vec::new(),
             property_annotations: Vec::new(),
             primary_ctor_annotations: DeclarationAnnotations::default(),
+            primary_ctor_spellings: None,
             annotation_retention: None,
         }
     }
@@ -218,6 +219,7 @@ impl IrClass {
             field_annotations: Vec::new(),
             property_annotations: Vec::new(),
             primary_ctor_annotations: DeclarationAnnotations::default(),
+            primary_ctor_spellings: None,
             annotation_retention: None,
         }
     }
