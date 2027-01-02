@@ -1351,6 +1351,7 @@ impl BodyLowering<'_> {
                     },
                     explicit_suspend: source_lambda.explicit_suspend(),
                     restricted_receiver: source_lambda.restricted_receiver(),
+                    enhanced_result: source_lambda.enhanced_result(),
                     result_spelling: source_lambda.result_spelling().clone(),
                 },
             );
@@ -2236,6 +2237,7 @@ pub(crate) struct LambdaOriginSpec {
     pub form: crate::ir::IrLambdaForm,
     pub explicit_suspend: bool,
     pub restricted_receiver: bool,
+    pub enhanced_result: bool,
     pub result_spelling: crate::ir::Spelled,
 }
 
@@ -2276,6 +2278,7 @@ pub(crate) fn record_lambda_origin(
         form,
         explicit_suspend,
         restricted_receiver,
+        enhanced_result,
         result_spelling,
     } = spec;
     let lambda_prefix = |enclosing: &str, binding: Option<&str>| {
@@ -2319,6 +2322,7 @@ pub(crate) fn record_lambda_origin(
             form,
             explicit_suspend,
             restricted_receiver,
+            enhanced_result,
             result_spelling,
             class_provenance: None,
             deep_copy: false,

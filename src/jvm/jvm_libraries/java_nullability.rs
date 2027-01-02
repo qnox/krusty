@@ -579,12 +579,8 @@ fn marked_result(ty: Ty) -> crate::libraries::TypeEnhancement {
 /// admits null: its value takes the nullability of the substitution. A variable with a non-null
 /// bound (`<V> V` in a marked scope is `V : Any`) never holds null.
 fn declared_result_is_not_null_in_marked_scope(declared_result: Ty) -> bool {
-    match declared_result.non_null().kind() {
-        TyKind::TyParam(_, bound) => {
-            !bound.is_nullable() && !matches!(bound.kind(), TyKind::PlatformNullable(_))
-        }
-        _ => true,
-    }
+    let declared = declared_result.non_null();
+    !declared.is_ty_param() || !declared.upper_bound_admits_null()
 }
 
 fn java_result_enhancement(

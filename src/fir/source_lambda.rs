@@ -18,6 +18,7 @@ pub struct FirSourceLambda {
     explicit_suspend: bool,
     suspend: bool,
     restricted_receiver: bool,
+    enhanced_result: bool,
     binding_name: Option<Box<str>>,
     label: Option<Box<str>>,
     result_spelling: crate::spelling::Spelled,
@@ -32,6 +33,7 @@ impl FirSourceLambda {
         explicit_suspend: bool,
         suspend: bool,
         restricted_receiver: bool,
+        enhanced_result: bool,
         binding_name: Option<impl Into<Box<str>>>,
         label: Option<impl Into<Box<str>>>,
     ) -> Self {
@@ -45,6 +47,7 @@ impl FirSourceLambda {
             explicit_suspend,
             suspend,
             restricted_receiver,
+            enhanced_result,
             binding_name: binding_name.map(Into::into),
             label,
             result_spelling: crate::spelling::Spelled::default(),
@@ -75,6 +78,11 @@ impl FirSourceLambda {
     /// Whether the lambda is suspending, by the modifier or by its checked function type.
     pub const fn suspend(&self) -> bool {
         self.suspend
+    }
+
+    /// Whether the lambda's result is an enhanced Java value.
+    pub const fn enhanced_result(&self) -> bool {
+        self.enhanced_result
     }
 
     /// Whether a suspend lambda's extension receiver directly declares `RestrictsSuspension`.

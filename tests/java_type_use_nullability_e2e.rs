@@ -422,6 +422,47 @@ fun first(input: Items): String = input.values().get(0)
 }
 
 #[test]
+fn lambda_result_of_a_marked_type_variable_is_published_as_enhanced() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "Values.java",
+            "package sample;\n\
+             @org.jspecify.annotations.NullMarked public final class Values {\n\
+                 public static <T> T identity(T value) { return value; }\n\
+             }\n",
+        ),
+    ];
+    let sources = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&sources, &[]).expect("compile the Java fixture");
+    let source = r#"import sample.Values
+
+fun lambda(): suspend () -> Any = suspend { Values.identity("x") }
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "MarkedLambdaResult",
+        source,
+        "MarkedLambdaResultKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the Kotlin facade");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "a lambda over a marked type variable result must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
+    );
+}
+
+#[test]
 fn jspecify_marked_type_variable_result_is_checked_where_it_is_used() {
     let java = [
         (
@@ -763,6 +804,62 @@ fun keepBoxed(other: Other) { other.useBoxed(other.boxedValue()) }
         compared.krusty,
         compared.reference,
     );
+}
+
+#[test]
+fn enhanced_null_marked_type_variable_lambdas_without_explicit_return_type_match_kotlinc() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target({ElementType.TYPE, ElementType.PACKAGE}) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "Values.java",
+            "package sample;\n\
+             import org.jspecify.annotations.NullMarked;\n\
+             @NullMarked public class Values {\n\
+                 public static <T> T identity(T value) { return value; }\n\
+                 public static <T extends CharSequence> T bounded(T value) { return value; }\n\
+             }\n",
+        ),
+    ];
+    let java = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&java, &[]).expect("compile Values.java");
+    let source = r#"import sample.Values
+
+fun a() = { Values.identity("x") }
+fun b() = { Values.bounded("x") }
+fun d() = { x: Int -> if (x > 0) Values.identity("x") else "y" }
+fun f() = fun() = Values.identity("x")
+fun n() = suspend { Values.identity("x") }
+fun g() = Values.identity("x")
+val v = { Values.identity("x") }
+val c: () -> String = { Values.identity("x") }
+fun e(): () -> String = { Values.identity("x") }
+"#;
+    for class_name in [
+        "EnhancedNullMarkedTypeVariableLambdaKt",
+        "EnhancedNullMarkedTypeVariableLambdaKt$n$1",
+    ] {
+        let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+            "EnhancedNullMarkedTypeVariableLambda",
+            source,
+            class_name,
+            std::slice::from_ref(&library),
+            "1.8",
+            &[],
+        )
+        .unwrap_or_else(|| panic!("both compilers must emit {class_name}"));
+        assert!(
+            compared.krusty_bytes == compared.reference_bytes,
+            "{class_name} must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+            compared.krusty,
+            compared.reference,
+        );
+    }
 }
 
 fn marked_type_variable_fixture_java() -> std::path::PathBuf {

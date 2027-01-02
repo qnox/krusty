@@ -34,6 +34,8 @@ pub struct LambdaBodyFacts {
     pub inferred_result: Ty,
     /// The suspend lambda's extension receiver directly declares `RestrictsSuspension`.
     pub restricted_receiver: bool,
+    /// The result is a Java value enhanced to not-null that the lambda publishes as a platform type.
+    pub enhanced_result: bool,
     /// The source attributes (`@ParameterName` of a reflective result) the lambda's checked
     /// function type keeps.
     pub result_spelling: crate::spelling::Spelled,
@@ -817,7 +819,17 @@ impl Checker<'_> {
         coerce_return_to_unit: bool,
     ) -> Ty {
         self.report_valueless_exits_in_tail_literal(lambda, body, tail);
-        self.lambda_ret_ty(scope, lambda, body, tail, coerce_return_to_unit)
+        let inferred = self.lambda_ret_ty(scope, lambda, body, tail, coerce_return_to_unit);
+        self.lambda_body_facts.insert(
+            lambda,
+            LambdaBodyFacts {
+                inferred_result: inferred,
+                restricted_receiver: false,
+                enhanced_result: self.lambda_result_is_enhanced(lambda, inferred),
+                result_spelling: Default::default(),
+            },
+        );
+        inferred
     }
 
     fn record_labelled_lambda_exit(
@@ -924,6 +936,7 @@ impl Checker<'_> {
             LambdaBodyFacts {
                 inferred_result: inferred,
                 restricted_receiver: false,
+                enhanced_result: self.lambda_result_is_enhanced(lambda, inferred),
                 result_spelling: Default::default(),
             },
         );
@@ -1591,6 +1604,11 @@ impl Checker<'_> {
         signature: &'static crate::types::FnSig,
         label: Option<&str>,
     ) -> Ty {
+        if self.checking_inferred_body_expectation() {
+            return self.check_lambda_with_open_function_type_labeled(
+                scope, lambda, signature, false, label,
+            );
+        }
         if !self.checking_under_lower_bound()
             && self.lambda_returns.bounded_literals.contains(&lambda)
             && Checker::type_is_lexically_fixed(scope, signature.ret)

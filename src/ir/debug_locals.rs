@@ -255,6 +255,9 @@ pub struct IrLambdaOrigin {
     pub explicit_suspend: bool,
     /// Whether a suspend lambda's extension receiver directly declares `RestrictsSuspension`.
     pub restricted_receiver: bool,
+    /// Whether the body's result is a Java value enhanced to not-null: kotlinc publishes the
+    /// lambda's result with `EnhancedNullability` rather than as a platform type.
+    pub enhanced_result: bool,
     /// The source attributes (`@ParameterName` of a reflective result) the lambda's checked
     /// function type keeps, for the metadata of the class a suspend lambda compiles to.
     pub result_spelling: crate::spelling::Spelled,

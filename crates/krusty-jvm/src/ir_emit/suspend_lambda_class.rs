@@ -564,6 +564,7 @@ fn lambda_metadata(
             receiver,
             parameters: &parameters,
             result: signature.ret,
+            enhanced_result: lambda.enhanced_result,
             result_spelling: &lambda.result_spelling,
             type_parameters: &lambda.type_parameters,
             local_classifiers: &local_classifiers,

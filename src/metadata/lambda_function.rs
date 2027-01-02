@@ -11,6 +11,7 @@ use crate::metadata::type_encoder::{
     encode_metadata_type_parameter, encode_type, MetadataTypeParameter, StringTable,
     TypeParameterRef, TypeParameters,
 };
+use crate::spelling::Spelled;
 use crate::types::{Ty, TypeName};
 
 /// kotlinc's name for a lambda literal (`{ … }`).
@@ -56,6 +57,9 @@ pub struct LambdaFunction<'a> {
     /// Each value parameter's metadata name and type, in order.
     pub parameters: &'a [(&'a str, Ty)],
     pub result: Ty,
+    /// The result is an enhanced Java value: published as its not-null type with
+    /// `EnhancedNullability`, not as a platform type.
+    pub enhanced_result: bool,
     /// The source attributes the result's occurrences keep (`@ParameterName` of a reflective
     /// result's type arguments).
     pub result_spelling: &'a crate::spelling::Spelled,
@@ -135,10 +139,21 @@ pub fn build(lambda: &LambdaFunction<'_>) -> Result<(Vec<u8>, Vec<String>), Stri
     let mut function = Pb::new();
     // Interned in the order kotlinc's serializer visits them.
     function.field_varint(2, strings.local(lambda.function_name) as u64); // Function.name = 2
+    let (result_type, result_spelling) = if lambda.enhanced_result {
+        (
+            lambda.result.non_null(),
+            Spelled {
+                enhanced_nullability: true,
+                ..lambda.result_spelling.clone()
+            },
+        )
+    } else {
+        (lambda.result, lambda.result_spelling.clone())
+    };
     let result = crate::metadata::type_encoder::encode_spelled_type(
         &mut strings,
-        lambda.result,
-        lambda.result_spelling,
+        result_type,
+        &result_spelling,
         &parameters,
     )
     .unwrap_or_else(|error| panic!("invalid lambda metadata type: {error}"));

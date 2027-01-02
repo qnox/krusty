@@ -1061,6 +1061,15 @@ impl Checker<'_> {
             .is_some_and(ExpectationFrame::is_lower_bound)
     }
 
+    /// Whether the expectation was inherited from an expression-bodied declaration with no written
+    /// return type, which guides inference without imposing a declared lambda contract.
+    pub(super) fn checking_inferred_body_expectation(&self) -> bool {
+        self.conditional_flow
+            .expectation_frames
+            .last()
+            .is_some_and(ExpectationFrame::is_inferred_body)
+    }
+
     /// What the propagated expectation of the expression about to be checked inherits from the
     /// expression being checked. A block's result, a conditional's branches and an elvis's
     /// operands are closed against the same declaration, so a conditional there keeps its literal
@@ -1081,6 +1090,7 @@ impl Checker<'_> {
                 | Expr::Elvis { .. }
         );
         let lower_bound = frame.is_lower_bound() && branching;
+        let inferred_body = frame.is_inferred_body() && branching;
         // An elvis that was itself handed the declaration closes its own operands like any
         // expression; it forwards only a declaration written on it.
         let forwarded = match expression {
@@ -1096,6 +1106,7 @@ impl Checker<'_> {
         provenance.inherited |= forwarded && !block_result;
         provenance.open_bound |= forwarded && open_bound;
         provenance.lower_bound |= lower_bound;
+        provenance.inferred_body |= inferred_body;
     }
 
     /// Recheck a branch whose selected generic call has an unbound result formal, using a sibling's
@@ -1206,6 +1217,7 @@ pub(super) struct ExpectationFrame {
     /// result), so the value is not closed against it: a literal arm still adapts to its sibling.
     open_bound: bool,
     lower_bound: bool,
+    inferred_body: bool,
 }
 
 /// Where a propagated expectation comes from. A declared one is a declaration's, an assignment
@@ -1219,6 +1231,7 @@ pub(super) struct ExpectationProvenance {
     pub(super) inherited: bool,
     pub(super) open_bound: bool,
     pub(super) lower_bound: bool,
+    pub(super) inferred_body: bool,
 }
 
 impl ExpectationProvenance {
@@ -1245,6 +1258,10 @@ impl ExpectationFrame {
         self.lower_bound
     }
 
+    pub(super) fn is_inferred_body(&self) -> bool {
+        self.inferred_body
+    }
+
     pub(super) fn new(expression: ExprId, provenance: ExpectationProvenance) -> Self {
         Self {
             expression,
@@ -1252,6 +1269,7 @@ impl ExpectationFrame {
             inherited: provenance.inherited,
             open_bound: provenance.open_bound && (provenance.declared || provenance.inherited),
             lower_bound: provenance.lower_bound,
+            inferred_body: provenance.inferred_body,
         }
     }
 }

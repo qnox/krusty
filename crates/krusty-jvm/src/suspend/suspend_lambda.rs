@@ -117,7 +117,8 @@ pub(super) fn route(
         krusty::trace_compiler!("suspend", "suspend lambda fid={fid}: no source form");
         return Routed::Failed;
     };
-    let (form, explicit_suspend) = (origin.form, origin.explicit_suspend);
+    let (form, explicit_suspend, enhanced_result) =
+        (origin.form, origin.explicit_suspend, origin.enhanced_result);
     let result_spelling = origin.result_spelling.clone();
     let deep_copy = origin.deep_copy;
     let superclass = if origin.restricted_receiver {
@@ -283,6 +284,7 @@ pub(super) fn route(
             type_parameters: ir.lambda_type_parameters(fid).to_vec(),
             form,
             explicit_suspend,
+            enhanced_result,
             result_spelling,
             deep_copy,
         },
