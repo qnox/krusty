@@ -31,6 +31,19 @@ pub(super) fn ir_sam_frames(
 
 use super::BodyLowering;
 
+/// The first position a SAM adapter takes in a lifting sequence.
+const ADAPTER_POSITIONS: u32 = 1 << 31;
+
+/// Where a SAM adapter's lifted method is counted.
+struct SamLiftingParent {
+    sequence: crate::ir::IrLiftingSequence,
+    /// The path of the callable whose body contains the adapter.
+    path: Vec<crate::fir::FirLiftingStep>,
+    declaration: crate::fir::DeclarationId,
+    in_parameter_default: bool,
+    member_start: u32,
+}
+
 impl BodyLowering<'_> {
     /// kotlinc builds a function reference converted to a Java functional interface as the
     /// interface's own implementation (`FunctionReferenceLowering` with a SAM super type): the
@@ -262,8 +275,13 @@ impl BodyLowering<'_> {
     /// frontier is the value the adapter wraps; later source callables keep their positions and
     /// take the next number.
     fn place_sam_adapter_in_lifting_sequence(&mut self, function: crate::ir::FunId) {
-        let Some((sequence, parent_path, declaration, in_parameter_default)) =
-            self.sam_adapter_lifting_parent()
+        let Some(SamLiftingParent {
+            sequence,
+            path: parent_path,
+            declaration,
+            in_parameter_default,
+            member_start,
+        }) = self.sam_adapter_lifting_parent()
         else {
             return;
         };
@@ -271,30 +289,47 @@ impl BodyLowering<'_> {
             .ir
             .lifted_functions
             .iter()
-            .filter(|(_, (existing, _))| existing == &sequence)
+            .filter(|(_, (existing, _))| {
+                *existing == sequence
+                    || (sequence.owner.numbers_as_a_whole()
+                        && existing.source == sequence.source
+                        && existing.owner == sequence.owner)
+            })
             .filter_map(|(_, (_, site))| site.path.last().map(|step| step.position))
             .collect::<crate::fx_hash::HashSet<_>>();
-        let owner_is_local = in_local_classifier(self.index, self.body);
+        // The sequences numbered with the adapter's own: they share positions and orders.
+        let numbered_together = |other: &crate::ir::IrLiftingSequence| {
+            *other == sequence
+                || (sequence.owner.numbers_as_a_whole()
+                    && other.source == sequence.source
+                    && other.owner == sequence.owner)
+        };
+        let group = || {
+            self.ir
+                .lifting_sequences
+                .iter()
+                .filter(|(other, _)| numbered_together(other))
+                .flat_map(|(_, entries)| entries.iter())
+        };
+        let frontier = group()
+            .filter(|(position, _)| lowered.contains(position))
+            .map(|(_, entry)| entry.order)
+            .max();
+        let order = frontier.map_or_else(
+            Default::default,
+            crate::lifting_provenance::LiftingOrder::after,
+        );
+        // Positions apart from the frontend's, which a body registered later may still record.
+        let position = group()
+            .map(|(&position, _)| position.saturating_add(1))
+            .max()
+            .unwrap_or(0)
+            .max(ADAPTER_POSITIONS);
         let entries = self
             .ir
             .lifting_sequences
             .entry(sequence.clone())
             .or_default();
-        let frontier = entries
-            .iter()
-            .filter(|(position, _)| lowered.contains(position))
-            .map(|(_, entry)| entry.order)
-            .max();
-        let order = frontier.map_or(0, |order| order.saturating_add(1));
-        for entry in entries.values_mut() {
-            if entry.order >= order {
-                entry.order = entry.order.saturating_add(1);
-            }
-        }
-        let position = entries
-            .keys()
-            .next_back()
-            .map_or(0, |key| key.saturating_add(1));
         let parent_position = parent_path.last().map(|step| step.position);
         let container = parent_position
             .and_then(|position| entries.get(&position))
@@ -308,7 +343,6 @@ impl BodyLowering<'_> {
         entries.insert(
             position,
             crate::ir::IrLiftingEntry {
-                owner_is_local,
                 kind: crate::lifting_provenance::LiftingCallableKind::Lambda,
                 name: None,
                 lifted: true,
@@ -330,11 +364,11 @@ impl BodyLowering<'_> {
                 sequence.clone(),
                 crate::fir::FirLiftingSite {
                     owner: sequence.owner.clone(),
-                    owner_is_local,
                     container: sequence.container.clone(),
                     path: path.into(),
                     lifted: true,
                     in_parameter_default,
+                    member_start,
                 },
             ),
         );
@@ -346,53 +380,52 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// The sequence the adapter shares, and the path of the callable whose body contains it.
-    fn sam_adapter_lifting_parent(
-        &self,
-    ) -> Option<(
-        crate::ir::IrLiftingSequence,
-        Vec<crate::fir::FirLiftingStep>,
-        crate::fir::DeclarationId,
-        bool,
-    )> {
+    /// The sequence the adapter shares, and where the callable whose body contains it is lifted.
+    fn sam_adapter_lifting_parent(&self) -> Option<SamLiftingParent> {
         let declaration = crate::fir::DeclarationId::from_raw(self.body.owner().raw());
-        let source = self.index.declaration_anchor(declaration)?.source;
+        let anchor = self.index.declaration_anchor(declaration)?;
+        let source = anchor.source;
+        let parent = |sequence, path, in_parameter_default, member_start| SamLiftingParent {
+            sequence,
+            path,
+            declaration,
+            in_parameter_default,
+            member_start,
+        };
+        let sequence_of = |site: &crate::fir::FirLiftingSite| crate::ir::IrLiftingSequence {
+            source,
+            owner: site.owner.clone(),
+            container: site.container.clone(),
+        };
         if let Some(site) = self.body.lifting_site() {
-            return Some((
-                crate::ir::IrLiftingSequence {
-                    source,
-                    owner: site.owner.clone(),
-                    container: site.container.clone(),
-                },
+            return Some(parent(
+                sequence_of(site),
                 site.path.to_vec(),
-                declaration,
                 // An adapter inside a default's lambda is lifted with that default.
                 site.in_parameter_default,
+                site.member_start,
             ));
         }
         let mut nested = Vec::new();
         self.body.collect_lifting_sites(&mut nested);
         if let Some(site) = nested.first() {
-            return Some((
-                crate::ir::IrLiftingSequence {
-                    source,
-                    owner: site.owner.clone(),
-                    container: site.container.clone(),
-                },
+            return Some(parent(
+                sequence_of(site),
                 Vec::new(),
-                declaration,
                 false,
+                site.member_start,
             ));
         }
-        Some((
+        Some(parent(
             crate::ir::IrLiftingSequence {
                 source,
                 owner: lifting_owner_label(self.index, self.body),
                 container: lifting_container_label(self.index, self.body, declaration),
             },
             Vec::new(),
-            declaration,
             false,
+            // No site names the member, and this owner is not one numbered as a whole.
+            0,
         ))
     }
 
@@ -408,34 +441,19 @@ impl BodyLowering<'_> {
     }
 }
 
-/// Whether `body` is written in a local class or an anonymous object.
-fn in_local_classifier(
-    index: &crate::fir::ResolvedModuleIndex,
-    body: &crate::fir::FirBody,
-) -> bool {
-    body.lexical_class_owner()
-        .and_then(|owner| index.declaration_header(owner))
-        .is_some_and(|header| {
-            header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
-                || header
-                    .flags
-                    .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
-        })
-}
-
 /// The frontend's lifting owner for a declaration that lifts nothing else: a file member, or
 /// `class:<name>` for a classifier member. A body that already lifts a callable keeps that
 /// callable's owner instead.
 fn lifting_owner_label(
     index: &crate::fir::ResolvedModuleIndex,
     body: &crate::fir::FirBody,
-) -> Box<str> {
+) -> crate::lifting_provenance::LiftingOwner {
     match body
         .lexical_class_owner()
         .and_then(|owner| index.declaration_name(owner))
     {
-        Some(name) => format!("class:{name}").into(),
-        None => "file".into(),
+        Some(name) => crate::lifting_provenance::LiftingOwner::Class(name.to_string().into()),
+        None => crate::lifting_provenance::LiftingOwner::File,
     }
 }
 

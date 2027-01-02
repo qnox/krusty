@@ -6,15 +6,15 @@
 /// for a callable kotlinc turns into a class of its own (a suspend lambda), which takes no place.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FirLiftingSite {
-    pub owner: Box<str>,
-    /// See [`crate::ast::LiftingSite::owner_is_local`].
-    pub owner_is_local: bool,
+    pub owner: crate::lifting_provenance::LiftingOwner,
     pub container: Box<str>,
     pub path: Box<[FirLiftingStep]>,
     pub lifted: bool,
     /// Whether a function's parameter default writes the callable (see
     /// [`crate::ast::LiftingSite::in_parameter_default`]).
     pub in_parameter_default: bool,
+    /// See [`crate::ast::LiftingSite::member_start`].
+    pub member_start: u32,
 }
 
 /// One enclosing local callable of a [`FirLiftingSite`]: its semantic role, optional source name,
@@ -29,8 +29,7 @@ pub struct FirLiftingStep {
 impl FirLiftingSite {
     pub fn from_source(site: &crate::ast::LiftingSite, lifted: bool) -> Self {
         Self {
-            owner: site.owner.as_str().into(),
-            owner_is_local: site.owner_is_local,
+            owner: site.owner.clone(),
             container: site.container.as_str().into(),
             path: site
                 .path
@@ -43,6 +42,7 @@ impl FirLiftingSite {
                 .collect(),
             lifted,
             in_parameter_default: site.in_parameter_default,
+            member_start: site.member_start,
         }
     }
 

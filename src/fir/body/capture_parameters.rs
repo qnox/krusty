@@ -385,6 +385,17 @@ fn closure_of(
                             depth: *depth,
                             path: path.clone(),
                         }),
+                        FirLocalClassCaptureSource::ConstructorCapture {
+                            owner,
+                            field,
+                            site: FirConstructorCaptureSite::Captured { enclosing_depth },
+                        } => Some(CaptureKey::Value {
+                            supplier: supplier(*enclosing_depth)?,
+                            source: FirCaptureSource::ConstructorPrefix {
+                                owner: *owner,
+                                field: *field,
+                            },
+                        }),
                         _ => None,
                     })
                     .collect();

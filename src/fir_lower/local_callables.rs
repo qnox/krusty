@@ -2164,9 +2164,8 @@ pub(super) fn record_lifting_sites(
                 lifted: site.lifted,
                 scope,
                 container,
-                order: step.position,
+                order: crate::lifting_provenance::LiftingOrder::of_source(step.position),
                 added_member: None,
-                owner_is_local: site.owner_is_local,
             },
         );
     }

@@ -659,7 +659,15 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
                 .unwrap_or(u32::MAX)
         });
     }
-    let sequence_rank = |sequence| sequences.iter().position(|&s| s == sequence);
+    // The sequences of an owner numbered as a whole rank as one: their positions already run in
+    // source order across them.
+    let sequence_rank = |sequence: &krusty::ir::IrLiftingSequence| {
+        if sequence.owner.numbers_as_a_whole() {
+            Some(0)
+        } else {
+            sequences.iter().position(|&s| s == sequence)
+        }
+    };
     let site = |function: &u32| &ir.lifted_functions[function];
     let is_lambda = |function: &u32| is_lifted_lambda(ir, *function);
     let (mut local_functions, lambdas): (Vec<u32>, Vec<u32>) = slots
@@ -690,6 +698,8 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
         });
         match (body.is_empty(), owner) {
             (false, Some(owner)) => (1, owner),
+            // A whole-numbered owner lifts member by member, in source order.
+            _ if sequence.owner.numbers_as_a_whole() => (0, lambda_site.member_start as usize),
             // Overloads share a sequence, yet each one's lambdas belong to its own declaration:
             // they follow the declared members in source order.
             _ => (
@@ -802,7 +812,10 @@ fn popup_body_order(
         ir.lifting_sequences
             .get(sequence)
             .and_then(|entries| entries.get(&step.position))
-            .map_or(step.position, |entry| entry.order)
+            .map_or_else(
+                || krusty::lifting_provenance::LiftingOrder::of_source(step.position),
+                |entry| entry.order,
+            )
     };
     for (left_step, right_step) in left.iter().zip(right) {
         if left_step.position != right_step.position {
