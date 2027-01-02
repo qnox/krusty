@@ -392,6 +392,10 @@ impl Emitter<'_> {
         if selector_diverges {
             code.record_dead_goto(emission.end, null_path);
         } else {
+            let selector_exit_line = self.folded_selector_exit_line(expression);
+            if selector_exit_line != 0 {
+                self.mark_expression_line(expression, selector_exit_line, code);
+            }
             code.goto(emission.end);
         }
         self.bind(null_path, code);
@@ -973,6 +977,21 @@ impl Emitter<'_> {
                 origin: krusty::ir::IrWhenOrigin::SafeCallGuard { chain_line, .. },
                 ..
             } => *chain_line,
+            _ => 0,
+        }
+    }
+
+    /// The elvis's start line when `expression` is a head safe-call guard folded into an elvis,
+    /// else `0`.
+    fn folded_selector_exit_line(&self, expression: u32) -> u32 {
+        match self.ir.expr(expression) {
+            IrExpr::When {
+                origin:
+                    krusty::ir::IrWhenOrigin::SafeCallGuard {
+                        selector_exit_line, ..
+                    },
+                ..
+            } => *selector_exit_line,
             _ => 0,
         }
     }

@@ -219,6 +219,7 @@ impl BodyLowering<'_> {
             origin: crate::ir::IrWhenOrigin::SafeCallGuard {
                 guarded_local: local.index,
                 chain_line: 0,
+                selector_exit_line: 0,
             },
         });
         self.ir.whens.exhaustive.insert(guarded, ty);
