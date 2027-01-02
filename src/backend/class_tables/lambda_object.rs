@@ -52,6 +52,9 @@ pub struct LambdaObject {
     /// The object is also a function type's instance, called through the invoke slot every
     /// function value declares.
     pub function_invoke: bool,
+    /// The function types whose `invoke` a default of this module answers, each as its arity
+    /// (a suspend one's continuation included) and the default.
+    pub function_defaults: Vec<(usize, CallableId)>,
 }
 
 /// Place the checked plan of `target` in the module's interface numbers, as file `ir` names
@@ -212,6 +215,18 @@ pub fn lambda_object(
         method,
         any_slot,
         function_invoke,
+        function_defaults: target
+            .default_methods
+            .iter()
+            .filter(|frame| frame.answers_function_invoke)
+            .filter_map(|frame| match frame.method {
+                Some(IrSamMethod::Module(callable)) => Some((
+                    frame.parameters.len() + usize::from(target.suspend),
+                    callable,
+                )),
+                _ => None,
+            })
+            .collect(),
     })
 }
 

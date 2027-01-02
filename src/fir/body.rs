@@ -134,6 +134,8 @@ pub struct FirSamMethodFrame {
     pub method: Option<FirSamMethod>,
     pub parameters: Box<[ResolvedTy]>,
     pub result: ResolvedTy,
+    /// See [`crate::ir::IrSamMethodFrame::answers_function_invoke`].
+    pub answers_function_invoke: bool,
 }
 
 /// A function-value conversion applied to the value a SAM conversion wraps, with the fields of
