@@ -81,6 +81,15 @@ impl CollectionOverrideSignatures {
         self.by_function.get(&function).copied()
     }
 
+    /// Whether `function` is signed with its checked parameters erased to `Object`, a signature
+    /// kotlinc keeps even where it spells the descriptor back.
+    pub(super) fn erases_checked_parameters(&self, function: FunId) -> bool {
+        matches!(
+            self.policy(function),
+            Some(OverrideSignature::ErasedCheckedParameters(_))
+        )
+    }
+
     /// The policy of the declaration an inherited interface member overrides.
     pub(super) fn inherited_policy(
         &self,
@@ -110,7 +119,7 @@ fn declaration_policy(
     owner: TypeName,
     name: &str,
     descriptor: &str,
-    keeps_erased: bool,
+    keeps_erased: impl FnOnce(&[u16]) -> bool,
 ) -> Option<OverrideSignature> {
     overridden_declaration_policy(classpath, owner, |owner| {
         collection_signature_policy_for_declaration(
@@ -130,9 +139,9 @@ fn declaration_policy(
                 MappedBuiltinMemberKind::Function,
             )
         })?;
-        keeps_erased.then_some(OverrideSignature::ErasedCheckedParameters(
-            type_safe.checked_parameters,
-        ))
+        keeps_erased(type_safe.checked_parameters).then_some(
+            OverrideSignature::ErasedCheckedParameters(type_safe.checked_parameters),
+        )
     })
 }
 
@@ -174,7 +183,13 @@ pub(super) fn select(ir: &IrFile, classpath: &Classpath) -> CollectionOverrideSi
                 edge.overridden_owner,
                 &edge.name,
                 &descriptor,
-                jvm_tys(&ir.functions[function as usize].params) == declared_parameters,
+                |checked| {
+                    let parameters = jvm_tys(&ir.functions[function as usize].params);
+                    checked.iter().all(|&index| {
+                        let index = usize::from(index);
+                        parameters.get(index) == declared_parameters.get(index)
+                    })
+                },
             );
             if let Some(policy) = policy {
                 result.by_function.insert(function, policy);
@@ -195,7 +210,7 @@ pub(super) fn select(ir: &IrFile, classpath: &Classpath) -> CollectionOverrideSi
             .into_iter()
             .flatten()
             .find_map(|entry| {
-                declaration_policy(classpath, entry.classifier, &key.1, &key.2, true)
+                declaration_policy(classpath, entry.classifier, &key.1, &key.2, |_| true)
             });
         if let Some(policy) = policy {
             result.by_inherited.insert(key, policy);

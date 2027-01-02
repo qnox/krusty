@@ -61,7 +61,7 @@ pub(super) fn declared_collection_barrier_role(
         Failure::False => Outcome::False,
         Failure::Null => Outcome::Null,
         Failure::NotFound => Outcome::NotFound,
-        Failure::Argument(_) => return None,
+        Failure::Argument(index) => Outcome::Argument(index),
     };
     Some(crate::libraries::CollectionBarrier {
         checked_parameters: policy.checked_parameters,

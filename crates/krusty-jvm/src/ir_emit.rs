@@ -3472,10 +3472,7 @@ fn emit_placed_method(
     ));
     let reserved_sig = method_signatures::written_signature(
         access,
-        method_signatures::SignatureKeeping {
-            when_synthetic: method_signatures::keeps_signature_when_synthetic(ir, fid),
-            descriptor_spelling: method_signatures::keeps_signature_spelling_descriptor(ir, fid),
-        },
+        override_result_emission::placed_method_signature_keeping(ir, env, fid),
         &reserved_desc,
         reserved_sig,
     );
