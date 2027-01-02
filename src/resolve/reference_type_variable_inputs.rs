@@ -100,6 +100,10 @@ impl Checker<'_> {
             shape,
             type_variable_inputs: self.reference_type_variable_inputs_resolving(&shape.params),
             integer_literal_bounds: crate::fir::IntegerLiteralBounds::empty(),
+            open_result_declared: self
+                .active_open_reference_declared_shape
+                .filter(|(argument, _)| self.active_callable_reference == Some(*argument))
+                .map(|(_, declared)| declared),
         }
     }
 

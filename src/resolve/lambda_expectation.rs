@@ -52,6 +52,7 @@ impl<'a> FunctionLambdaInputLayout<'a> {
 pub(super) struct MemberReferenceShape {
     pub(super) signature: crate::libraries::GenericSig,
     pub(super) parameter_indices: Vec<usize>,
+    pub(super) typed_arguments: Vec<bool>,
     pub(super) postponed: LambdaCallShape,
 }
 
@@ -74,6 +75,15 @@ impl MemberReferenceShape {
         Some(Self {
             signature: signature.clone(),
             parameter_indices: indices.to_vec(),
+            typed_arguments: args
+                .iter()
+                .map(|&argument| {
+                    !matches!(
+                        file.expr(argument),
+                        Expr::Lambda { .. } | Expr::CallableRef { .. }
+                    )
+                })
+                .collect(),
             postponed: LambdaCallShape {
                 generic_formals: signature.formals.clone(),
                 fixed_input_bindings: bindings.clone(),

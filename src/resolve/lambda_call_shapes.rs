@@ -5,6 +5,8 @@
 //! against. Selecting the callable is left to call resolution once the lambdas are checked.
 
 use super::member_extension_selection::MemberExtensionLambdaShape;
+pub(super) mod open_reference_result;
+
 use super::*;
 use crate::types::TyKind;
 
@@ -773,6 +775,14 @@ impl Checker<'_> {
         }
         let generic_params = generic.as_ref().map(|(params, _)| params);
         let callable_params = overload.semantic_params();
+        let lower_bounded = argument_shapes.as_ref().map_or_else(Vec::new, |shapes| {
+            let typed = shapes
+                .iter()
+                .zip(arg_tys)
+                .map(|(&declared, actual)| (declared, actual.is_some()))
+                .collect::<Vec<_>>();
+            open_reference_result::lower_bounded_formals(&semantic, type_args, &typed)
+        });
         argument_map
             .iter()
             .enumerate()
@@ -798,6 +808,11 @@ impl Checker<'_> {
                                 argument_expr,
                                 expected,
                                 declared.map(|declared| (declared, unbound_formals.as_slice())),
+                            ) || self.reference_fits_with_open_result(
+                                scope,
+                                argument_expr,
+                                (declared, &lower_bounded),
+                                expected,
                             );
                         };
                         let Some(expected) = expected else {
@@ -1243,48 +1258,37 @@ impl Checker<'_> {
                     })
             })
             .collect::<Vec<_>>();
+        let lower_bounded = open_reference_result::lower_bounded_formals(
+            &semantic,
+            type_args,
+            &argument_parameters
+                .iter()
+                .zip(arg_tys)
+                .map(|(&declared, actual)| (declared, actual.is_some()))
+                .collect::<Vec<_>>(),
+        );
         let expected_types = argument_parameters
             .iter()
-            .map(|&argument_parameter| {
+            .enumerate()
+            .map(|(argument, &argument_parameter)| {
+                // A callable reference contributes its result to the variable it returns, so
+                // what other arguments bound it to from below does not fix that position.
+                let is_reference = args
+                    .get(argument)
+                    .is_some_and(|&arg| matches!(self.file.expr(arg), Expr::CallableRef { .. }));
                 Some(argument_parameter)
                     .map(|parameter| {
-                        let wrapper = match parameter.kind() {
-                            TyKind::Nullable(_) => Some(Ty::nullable as fn(Ty) -> Ty),
-                            TyKind::PlatformNullable(_) => {
-                                Some(Ty::platform_nullable as fn(Ty) -> Ty)
-                            }
-                            TyKind::MutabilityFlexible(_) => {
-                                Some(Ty::mutability_flexible as fn(Ty) -> Ty)
-                            }
-                            _ => None,
-                        };
-                        let TyKind::Fun(function) = parameter.non_null().kind() else {
-                            return crate::symbol_resolver::ty_subst_keep_unbound(
-                                parameter,
-                                &expectation_binds,
-                            );
-                        };
                         // Receiver and ordinary-argument constraints already determine the callable
                         // INPUT shape used to select a reference (`List<Int>.map(::Boxed)` expects an
                         // `Int`, not the declaration's still-symbolic `T`). A covariant receiver may
-                        // leave the callable RESULT widenable, so substitute that position only from
-                        // the bindings proven fixed above (`(() -> Nothing).recover { "OK" }`).
-                        let callable = function.with_components(
-                            function
-                                .params
-                                .iter()
-                                .map(|parameter| {
-                                    crate::symbol_resolver::ty_subst_keep_unbound(
-                                        *parameter, &binds,
-                                    )
-                                })
-                                .collect(),
-                            crate::symbol_resolver::ty_subst_keep_unbound(
-                                function.ret,
-                                &expectation_binds,
-                            ),
-                        );
-                        wrapper.map_or(callable, |wrap| wrap(callable))
+                        // leave the callable RESULT widenable, and for a callable reference any
+                        // formal only bound from below stays open for its result contribution.
+                        open_reference_result::substitute_reference_parameter(
+                            parameter,
+                            &binds,
+                            &expectation_binds,
+                            if is_reference { &lower_bounded } else { &[] },
+                        )
                     })
                     // A still-symbolic result (`(String) -> R`) is already an authoritative
                     // callable shape: its input selects the reference/lambda overload, while the

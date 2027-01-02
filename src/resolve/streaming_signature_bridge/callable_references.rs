@@ -608,11 +608,11 @@ impl ProductionSignatureSemantics<'_> {
                 let source = self.source_over(&module);
                 let oracle = crate::symbol_resolver::SourceOracle(&source);
                 let context = crate::assignable::TyCtx::new();
-                let reference_expectation = reference_selection::InstanceReferenceExpectation {
-                    shape: expected_function,
-                    type_variable_inputs: reference_selection::TypeVariableInputs::NONE,
-                    integer_literal_bounds,
-                };
+                let reference_expectation =
+                    reference_selection::InstanceReferenceExpectation::with_integer_literal_bounds(
+                        expected_function,
+                        integer_literal_bounds,
+                    );
                 let selected = reference_selection::select_adapted_instance_candidate(
                     reference_selection::ReferenceSource::new(&source, self.table.reference()),
                     &members,
