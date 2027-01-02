@@ -9,7 +9,9 @@ use super::declaration_specificity::{
     discriminate_generics, retain_fixed_arity_among_equally_specific,
     unique_by_declaration_specificity,
 };
-use super::overload_selection::low_priority_in_overload_resolution;
+use super::overload_selection::{
+    infer_call_bindings_adapting_integer_literals, low_priority_in_overload_resolution,
+};
 use super::separately_mapped_selection::{
     select_separately_mapped, MappedDeclaration, SeparatelyMapped,
 };
@@ -565,9 +567,10 @@ impl SymbolResolver<'_> {
         let semantic = o.semantic_signature();
         let mut bindings = seeded_gsig_binds(&semantic, type_args);
         let value_count = semantic.params.len().saturating_sub(o.context_count);
-        let inferred = infer_generic_call_bindings_from_symbols(
+        let inferred = infer_call_bindings_adapting_integer_literals(
             &self.src,
             &semantic,
+            None,
             args.iter()
                 .enumerate()
                 .filter_map(|(argument_index, argument)| {
@@ -594,6 +597,7 @@ impl SymbolResolver<'_> {
                         parameter,
                         argument.inference_type(&self.src, expected),
                         whole_array,
+                        argument,
                     ))
                 }),
             o.call_sig.vararg_index,

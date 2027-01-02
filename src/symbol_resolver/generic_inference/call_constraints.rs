@@ -45,6 +45,34 @@ pub(crate) fn integer_literal_adapts_to_existing_bindings(
         })
 }
 
+/// The type an integer literal argument takes when the other inputs only bound its formal from
+/// above: `500` against `A` with `B : Comparable<A>` and `B = Long` is a `Long`. `A` has no lower
+/// bound of its own, and the literal's `Int` would contradict the bound `Long` gives it.
+pub(crate) fn integer_literal_upper_bound_target(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    literal: (usize, Ty, bool),
+    vararg_index: Option<usize>,
+    preliminary: &InferredCallBindings,
+    adapts_to: impl Fn(Ty) -> bool,
+) -> Option<Ty> {
+    let constrained =
+        infer_generic_call_constraints_from_symbols(source, signature, [literal], vararg_index);
+    let mut formals = constrained.bindings.keys();
+    let (Some(formal), None) = (formals.next(), formals.next()) else {
+        return None;
+    };
+    if preliminary.bindings.contains_key(formal) {
+        return None;
+    }
+    preliminary
+        .upper_bounds
+        .get(formal.as_str())?
+        .iter()
+        .map(|bound| bound.non_null())
+        .find(|&bound| adapts_to(bound))
+}
+
 /// Infer value-argument constraints together with the callable's semantic extension receiver.
 /// Receiver evidence participates in the same declaration-bound graph but has no source-argument
 /// ordinal, so it cannot be misreported as an argument mismatch.

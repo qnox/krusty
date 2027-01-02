@@ -113,17 +113,28 @@ impl Checker<'_> {
                 // result expectation bounds its formal by a type the literal adapts to
                 // (`List<UShort?>`, `Array<Short?>`), it constrains the formal as that type,
                 // joining the other evidence (`null`) under the same expected upper bound.
-                if let Some(target) = literal.bindings.keys().find_map(|formal| {
+                let expected_target = literal.bindings.keys().find_map(|formal| {
                     expected_literal_targets
                         .as_ref()
                         .and_then(|targets| targets.get(formal))
                         .copied()
                         .filter(|&target| adapts_to(target.non_null()))
-                }) {
-                    if literal.bindings.len() == 1 {
-                        actual.1 = self.integer_literal_semantic_type(target.non_null());
-                        return Some(actual);
-                    }
+                });
+                let contextual_target = expected_target
+                    .filter(|_| literal.bindings.len() == 1)
+                    .or_else(|| {
+                        crate::symbol_resolver::integer_literal_upper_bound_target(
+                            &source,
+                            signature,
+                            actual,
+                            vararg_index,
+                            &preliminary,
+                            adapts_to,
+                        )
+                    });
+                if let Some(target) = contextual_target {
+                    actual.1 = self.integer_literal_semantic_type(target.non_null());
+                    return Some(actual);
                 }
                 // When a literal is the only evidence for a directly declared type
                 // parameter, its scalar upper bound is its contextual type. This keeps
