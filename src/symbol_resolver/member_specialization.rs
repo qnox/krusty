@@ -1,9 +1,10 @@
 //! Receiver-bound specialization of declared member signatures.
 
+use super::overload_selection::infer_call_bindings_adapting_integer_literals;
 use super::{
-    infer_call_bindings_adapting_integer_literals, merge_call_argument_bindings,
-    merge_specialized_return, seed_undeclared_return_bindings, seeded_gsig_binds, ty_subst,
-    ty_subst_keep_unbound, unify_receiver_from_symbols, CallArgKind, CallSig, GSigBinds,
+    merge_call_argument_bindings, merge_specialized_return, seed_undeclared_return_bindings,
+    seeded_gsig_binds, ty_subst, ty_subst_keep_unbound, unify_receiver_from_symbols, CallArgKind,
+    CallSig, GSigBinds,
 };
 use crate::libraries::{
     FunctionInfo, GenericSig, InlineBodyPlan, InlineCollectionAppend, InlineCollectionCapacity,

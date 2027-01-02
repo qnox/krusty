@@ -9,7 +9,9 @@ use super::declaration_specificity::{
     discriminate_generics, retain_fixed_arity_among_equally_specific,
     unique_by_declaration_specificity,
 };
-use super::overload_selection::low_priority_in_overload_resolution;
+use super::overload_selection::{
+    infer_call_bindings_adapting_integer_literals, low_priority_in_overload_resolution,
+};
 use super::separately_mapped_selection::{
     select_separately_mapped, MappedDeclaration, SeparatelyMapped,
 };

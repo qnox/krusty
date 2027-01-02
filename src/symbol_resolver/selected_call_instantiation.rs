@@ -11,7 +11,9 @@
 //!
 //! Extracted from the resolver root, which is migration debt that may not grow.
 
-use super::overload_selection::select_separately_mapped_receiver_overload;
+use super::overload_selection::{
+    infer_call_bindings_adapting_integer_literals, select_separately_mapped_receiver_overload,
+};
 use super::*;
 use crate::types::TyKind;
 
