@@ -347,9 +347,7 @@ impl BodyLowering<'_, '_, '_> {
         cleanup: u32,
         handlers_at_entry: usize,
     ) -> Result<(), Unsupported> {
-        let saved = self
-            .runtime_call_unchecked("kt_pending_exception", &[], any(), &[])?
-            .expect("the pending exception is a reference");
+        let saved = self.load_pending_exception()?;
         self.runtime_call_unchecked("kt_clear_pending", &[], Ty::Unit, &[])?;
 
         // Not popped from `finallys`: this runs AFTER the `try` left that stack, so the block is no
@@ -362,9 +360,7 @@ impl BodyLowering<'_, '_, '_> {
         }
 
         // Did the `finally` raise one of its own? Then it wins and the saved one is gone.
-        let replaced = self
-            .runtime_call_unchecked("kt_pending_exception", &[], any(), &[])?
-            .expect("the pending exception is a reference");
+        let replaced = self.load_pending_exception()?;
         let resume = self.builder.create_block();
         let carry_on = self.builder.create_block();
         self.builder
@@ -567,9 +563,7 @@ impl BodyLowering<'_, '_, '_> {
 
         self.continue_in(dispatch);
         self.builder.seal_block(dispatch);
-        let thrown = self
-            .runtime_call_unchecked("kt_pending_exception", &[], any(), &[])?
-            .expect("the pending exception is a reference");
+        let thrown = self.load_pending_exception()?;
         let matched = self
             .runtime_call_unchecked(
                 "kt_is_instance",
@@ -672,9 +666,7 @@ impl BodyLowering<'_, '_, '_> {
         // edge into it exists by now.
         self.continue_in(dispatch);
         self.builder.seal_block(dispatch);
-        let thrown = self
-            .runtime_call_unchecked("kt_pending_exception", &[], any(), &[])?
-            .expect("the pending exception is a reference");
+        let thrown = self.load_pending_exception()?;
         for catch in catches {
             // A reified catch keeps its semantic type parameter in common IR. Native runtime
             // dispatch, like the JVM exception table, tests that parameter's declaration bound.
@@ -931,5 +923,99 @@ impl BodyLowering<'_, '_, '_> {
     /// same runtime entry point a lone `"$x"` reaches.
     fn render(&mut self, value: Value) -> Result<Option<Value>, Unsupported> {
         self.runtime_call("kt_to_string", &[any()], Ty::String, &[value])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use krusty::compilation_target::CompilationTarget;
+    use krusty::diag::DiagSink;
+    use krusty::features::{LangFeatures, Session};
+    use krusty::frontend::{analyze_source_set_streaming, PlatformProvider, SourceInput};
+    use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+    use krusty::kotlin_version::KotlinVersion;
+    use krusty::language_version::LanguageVersion;
+    use object::read::{Object, ObjectSection, ObjectSymbol, RelocationTarget};
+
+    fn referenced_symbols(source: &str, parallel: bool) -> Vec<String> {
+        let target = crate::NativeTarget::new(crate::Arch::X86_64, crate::Os::Linux);
+        let stdlib = krusty::toolchain::kotlin_stdlib_klib_or_reason(CompilationTarget::Native)
+            .unwrap_or_else(|reason| panic!("Native stdlib must be provisioned: {reason}"));
+        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+            stdlib,
+            KlibStdlibSemantics::Native,
+        )])
+        .expect("open Native stdlib");
+        let lang = LanguageVersion::default_for(KotlinVersion::V2_5_0);
+        let features = LangFeatures::for_release(KotlinVersion::V2_5_0, lang, lang);
+        let inputs = [SourceInput::kotlin(source).with_file_stem("Sample")];
+        let platform = PlatformProvider::new(CompilationTarget::Native, Box::new(libraries));
+        let mut diags = DiagSink::new();
+        let analysis = analyze_source_set_streaming(
+            &inputs,
+            platform,
+            &Session::new(features, "sample"),
+            &mut diags,
+        );
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        let stems = vec!["Sample".to_string()];
+        let backend = crate::CraneliftBackend::new(target)
+            .with_parallel(parallel)
+            .with_entry(crate::Entry::Main)
+            .verified();
+        let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+        assert_eq!(diags.diags.len(), 0, "{:?}", diags.diags);
+        let mut symbols = Vec::new();
+        for (name, bytes) in artifacts {
+            if !name.ends_with(".o") {
+                continue;
+            }
+            let elf = object::read::elf::ElfFile64::<object::LittleEndian>::parse(bytes.as_slice())
+                .expect("ELF object");
+            for section in elf.sections() {
+                for (_, reloc) in section.relocations() {
+                    if let RelocationTarget::Symbol(symbol) = reloc.target() {
+                        if let Ok(sym_name) = elf.symbol_by_index(symbol).and_then(|s| s.name()) {
+                            symbols.push(sym_name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        symbols
+    }
+
+    #[test]
+    fn parallel_exceptions_read_thread_block_not_global_pending_slot() {
+        let src = r#"
+fun probe(x: Int): String {
+    try {
+        if (x == 0) throw IllegalStateException("boom")
+    } catch (e: IllegalStateException) {
+        return e.message ?: "empty"
+    } finally {
+        if (x < 0) return "neg"
+    }
+    return "ok"
+}
+fun main() { println(probe(0)) }
+"#;
+        let parallel_syms = referenced_symbols(src, true);
+        assert!(
+            parallel_syms
+                .iter()
+                .any(|s| s == "kt_thread_block_preserved"),
+            "expected kt_thread_block_preserved under parallel mode, got: {parallel_syms:?}"
+        );
+        assert!(
+            !parallel_syms.iter().any(|s| s == "kt_pending"),
+            "parallel mode must not reference global kt_pending, got: {parallel_syms:?}"
+        );
+
+        let sequential_syms = referenced_symbols(src, false);
+        assert!(
+            sequential_syms.iter().any(|s| s == "kt_pending"),
+            "sequential mode should read kt_pending, got: {sequential_syms:?}"
+        );
     }
 }
