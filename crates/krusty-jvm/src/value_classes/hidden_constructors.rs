@@ -13,7 +13,9 @@
 
 use krusty::fx_hash::{HashMap, HashSet};
 
-use krusty::ir::{ClassId, ExprId, IrClass, IrConstructorAccess, IrFile, IrSecondaryCtor};
+use krusty::ir::{
+    ClassId, CtorDelegateTarget, ExprId, IrClass, IrConstructorAccess, IrFile, IrSecondaryCtor,
+};
 use krusty::types::{Ty, TypeName, Visibility};
 
 /// Whether `class`'s primary constructor is `private` without its class hiding it.
@@ -89,6 +91,8 @@ pub(super) fn mark_secondary(
         constructor.vc_params = true;
     }
 }
+
+use super::member_names;
 
 /// Per primary-constructor slot of `class`, whether a value class there selects the hidden
 /// constructor. A captured `var` never does: the constructor takes its holder, not its value.
@@ -220,5 +224,61 @@ impl PrimaryConstructorSelection {
                 !self.holder_slots.contains(&(owner, slot)) && is_value_class(parameter)
             }),
         }
+    }
+}
+
+/// Record every constructor delegation that selects a constructor hidden by a value-class
+/// parameter, while the selected parameters still have their declared types. The target may be
+/// another file's or a dependency's, which only its selected parameters describe here.
+pub(super) fn record_delegations(ir: &mut IrFile, callable_under: &super::Under) {
+    let hides = |parameters: &[Ty]| {
+        parameters
+            .iter()
+            .any(|parameter| member_names::requires_mangling(parameter, callable_under))
+    };
+    let target_hides = |owner: TypeName, ordinal: u32, parameters: &[Ty]| {
+        let declared = ir
+            .class_id_by_name(owner)
+            .map(|class| &ir.classes[class as usize]);
+        match (declared, ordinal.checked_sub(1)) {
+            (Some(_), None) => ir.has_value_param_ctor_of(owner),
+            (Some(class), Some(secondary)) => class
+                .secondary_ctors
+                .get(secondary as usize)
+                .is_some_and(|constructor| constructor.vc_params),
+            (None, _) => hides(parameters),
+        }
+    };
+    let mut hidden = Vec::new();
+    for class in ir.classes.iter().filter(|class| !class.is_value) {
+        if target_hides(
+            class.superclass,
+            class.super_ctor.ordinal,
+            &class.super_ctor_params,
+        ) {
+            hidden.push((class.fq_name, None));
+        }
+        for (ordinal, constructor) in (0..).zip(&class.secondary_ctors) {
+            let (owner, target, parameters) = match &constructor.delegate {
+                CtorDelegateTarget::This {
+                    target,
+                    target_params,
+                    ..
+                } => (class.fq_name, target, target_params),
+                CtorDelegateTarget::Super {
+                    owner,
+                    target,
+                    target_params,
+                    ..
+                } => (*owner, target, target_params),
+                CtorDelegateTarget::ImplicitEnumBase => continue,
+            };
+            if target_hides(owner, target.ordinal, parameters) {
+                hidden.push((class.fq_name, Some(ordinal)));
+            }
+        }
+    }
+    for (class, constructor) in hidden {
+        ir.mark_value_class_parameter_delegation(class, constructor);
     }
 }

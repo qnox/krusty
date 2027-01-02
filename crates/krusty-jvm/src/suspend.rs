@@ -110,7 +110,7 @@ use krusty::ir::{
 use krusty::kt_string::KtString;
 use krusty::libraries::InlineKind;
 use krusty::types::{type_name, Ty, TypeName};
-use tail_forward::{record_return_adaptations, rewrite_forward_body, tail_forward};
+use tail_forward::{apply_tail_forward, tail_forward, ForwardSite, TailForward};
 use value_liveness::{kills_value, pending_reads_after};
 
 const I32_MIN: i32 = i32::MIN;
@@ -196,6 +196,7 @@ pub(crate) fn lower_suspend(
         suspended_result_returns,
         intrinsic_probe_continuations,
         specialized_lambda_classes,
+        super_accessors,
     } = facts;
     let mut outputs = MachineOutputs {
         continuation_metadata,
@@ -230,6 +231,9 @@ pub(crate) fn lower_suspend(
             continue;
         }
         let body = ir.functions[fid as usize].body;
+        // A super accessor only hands its continuation to the member it names: the member's answer
+        // is the accessor's own, neither adapted nor resumed here.
+        let accessor_call = super_accessors.invocation_of(fid);
         // A pure TAIL-CALL forward (`suspend fun f(…) = g(…)` where `g` is the sole suspension) needs NO
         // state machine — kotlinc forwards `$completion` to the callee and returns its result. Detect it on
         // the RAW body, before splice/hoist/desugar reshape the tail suspension into a bound resume point.
@@ -237,7 +241,7 @@ pub(crate) fn lower_suspend(
         // `$completion` in below. When it matches, the splice/hoist/desugar normalizations are all skipped.
         // A suspend lambda the transformer takes becomes a class of its own; it has no tail-call
         // form.
-        if let Some(b) = body {
+        if let (Some(b), None) = (body, accessor_call) {
             let route = bytecode_machine::Route {
                 facade,
                 suspend_set: &suspend_set,
@@ -254,7 +258,7 @@ pub(crate) fn lower_suspend(
         // kotlinc's transformer builds the machine of the shapes it takes from the finished
         // bytecode, a tail-call forward included: it returns early for one, after boxing through
         // the coroutine helpers.
-        if let Some(b) = body {
+        if let (Some(b), None) = (body, accessor_call) {
             let route = bytecode_machine::Route {
                 facade,
                 suspend_set: &suspend_set,
@@ -269,6 +273,9 @@ pub(crate) fn lower_suspend(
             }
         }
         let forward = body.and_then(|b| {
+            if let Some(call) = accessor_call {
+                return Some(TailForward::Delegated(call));
+            }
             tail_forward(
                 ir,
                 fid,
@@ -548,40 +555,13 @@ pub(crate) fn lower_suspend(
         }
 
         if let (Some(forward), Some(b)) = (forward, body) {
-            // Forward this function's `$completion` (value-index `p_old`) into every tail callee and
-            // return each `Object` directly, without a state machine, exactly as kotlinc does.
-            for &call in forward.calls() {
-                let cont = ir.add_expr(IrExpr::GetValue(p_old));
-                // A generated call that enters its line only where its operands begin (a
-                // reference carrier's `invoke`) enters it at the continuation it now reads too.
-                if let Some(line) = ir.dispatch_line(call) {
-                    ir.set_source_line(cont, line);
-                }
-                if !append_continuation(ir, call, cont, outputs.default_call_operands) {
-                    return false;
-                }
-            }
-            // Checked expression bodies carry one source-oriented grouping block around the actual
-            // statements. Normalize that transparent wrapper now that the forward decision has been
-            // made; the call ids remain stable and `rewrite_forward_body` can rewrite the function's
-            // physical tails in one place.
-            splice_return_blocks(ir, b);
-            let returned =
-                rewrite_forward_body(ir, b, &suspend_set, orig_rets[fid as usize], &forward);
-            record_return_adaptations(
-                ir,
-                fid,
-                &forward,
-                &suspend_set,
-                returned,
-                orig_rets[fid as usize],
-                outputs.suspended_result_returns,
-            );
-            // The body may hold EARLY returns besides the forwarded tail (`if (n == 0) return true;
-            // return odd(n - 1)`) — the CPS method returns `Object`, so a primitive early return must
-            // box exactly as in a leaf body (kotlinc boxes it and keeps the tail-call shape). The tail
-            // return's coercion is an identity on the callee's already-`Object` result.
-            if !box_returns(ir, b) {
+            let site = ForwardSite {
+                function: fid,
+                body: b,
+                completion: p_old,
+                declared_return: orig_rets[fid as usize],
+            };
+            if !apply_tail_forward(ir, site, &forward, &suspend_set, &mut outputs) {
                 return false;
             }
         } else if emit_time_machine {
