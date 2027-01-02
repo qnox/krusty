@@ -1200,45 +1200,74 @@ pub(super) fn parameter_plan_admitting(
 /// candidate whose own inferred signature may currently be under computation.
 /// Applicability and specificity predicates shared by bound and unbound instance callable-reference
 /// selection.
+pub(super) trait InstanceReferenceRuleSet {
+    fn is_assignable(&self, actual: Ty, target: Ty) -> bool;
+    fn admits(&self, expected: Ty, target: Ty) -> bool;
+    fn shape_at_least_as_specific(&self, left_params: &[Ty], right_params: &[Ty]) -> bool;
+}
+
 pub(super) struct InstanceReferenceRules<A, V, S> {
     pub(super) is_assignable: A,
     pub(super) admits: V,
     pub(super) shape_at_least_as_specific: S,
 }
 
-/// Pure subtyping [`InstanceReferenceRules`] for callers without postponed-argument evidence.
-pub(super) fn subtype_instance_reference_rules<'a>(
-    context: &'a crate::assignable::TyCtx,
-    oracle: &'a dyn crate::assignable::TypeOracle,
-) -> InstanceReferenceRules<
-    impl FnMut(Ty, Ty) -> bool + 'a,
-    impl FnMut(Ty, Ty) -> bool,
-    impl FnMut(&[Ty], &[Ty]) -> bool + 'a,
-> {
-    InstanceReferenceRules {
-        is_assignable: move |actual, target| {
-            crate::assignable::is_subtype(context, oracle, actual, target)
-        },
-        admits: |_, _| true,
-        shape_at_least_as_specific: move |left_params: &[Ty], right_params: &[Ty]| {
-            left_params.len() == right_params.len()
-                && left_params.iter().zip(right_params).all(|(left, right)| {
-                    crate::assignable::is_subtype(context, oracle, *left, *right)
-                })
-        },
+impl<A, V, S> InstanceReferenceRuleSet for InstanceReferenceRules<A, V, S>
+where
+    A: Fn(Ty, Ty) -> bool,
+    V: Fn(Ty, Ty) -> bool,
+    S: Fn(&[Ty], &[Ty]) -> bool,
+{
+    fn is_assignable(&self, actual: Ty, target: Ty) -> bool {
+        (self.is_assignable)(actual, target)
+    }
+
+    fn admits(&self, expected: Ty, target: Ty) -> bool {
+        (self.admits)(expected, target)
+    }
+
+    fn shape_at_least_as_specific(&self, left_params: &[Ty], right_params: &[Ty]) -> bool {
+        (self.shape_at_least_as_specific)(left_params, right_params)
     }
 }
 
-fn select_adapted_bound_instance_candidate<
-    A: FnMut(Ty, Ty) -> bool,
-    V: FnMut(Ty, Ty) -> bool,
-    S: FnMut(&[Ty], &[Ty]) -> bool,
->(
+/// Pure subtyping [`InstanceReferenceRuleSet`] for callers without postponed-argument evidence.
+pub(super) struct SubtypeInstanceReferenceRules<'a> {
+    context: &'a crate::assignable::TyCtx,
+    oracle: &'a dyn crate::assignable::TypeOracle,
+}
+
+impl InstanceReferenceRuleSet for SubtypeInstanceReferenceRules<'_> {
+    fn is_assignable(&self, actual: Ty, target: Ty) -> bool {
+        crate::assignable::is_subtype(self.context, self.oracle, actual, target)
+    }
+
+    fn admits(&self, _expected: Ty, _target: Ty) -> bool {
+        true
+    }
+
+    fn shape_at_least_as_specific(&self, left_params: &[Ty], right_params: &[Ty]) -> bool {
+        left_params.len() == right_params.len()
+            && left_params.iter().zip(right_params).all(|(left, right)| {
+                crate::assignable::is_subtype(self.context, self.oracle, *left, *right)
+            })
+    }
+}
+
+/// Pure subtyping [`InstanceReferenceRuleSet`] for callers without postponed-argument evidence.
+pub(super) fn subtype_instance_reference_rules<'a>(
+    context: &'a crate::assignable::TyCtx,
+    oracle: &'a dyn crate::assignable::TypeOracle,
+) -> SubtypeInstanceReferenceRules<'a> {
+    SubtypeInstanceReferenceRules { context, oracle }
+}
+
+fn select_adapted_bound_instance_candidate(
     reference: ReferenceSource<'_>,
     overloads: &[FunctionInfo],
     bind_contexts: bool,
     expected: InstanceReferenceExpectation<'_>,
-    mut rules: InstanceReferenceRules<A, V, S>,
+    rules: impl InstanceReferenceRuleSet,
 ) -> Option<(FunctionInfo, Vec<AdaptedRefArgument>, Vec<Ty>)> {
     let source = reference.source;
     let profile = reference.profile;
@@ -1273,7 +1302,7 @@ fn select_adapted_bound_instance_candidate<
                     type_variable_inputs,
                     profile,
                 },
-                &mut rules.is_assignable,
+                |actual, target| rules.is_assignable(actual, target),
             )
             .ok()?;
             let plan = parameter_plan_admitting(
@@ -1286,8 +1315,8 @@ fn select_adapted_bound_instance_candidate<
                 },
                 &expected.params,
                 integer_literal_bounds,
-                &mut rules.is_assignable,
-                &mut rules.admits,
+                |actual, target| rules.is_assignable(actual, target),
+                |expected, target| rules.admits(expected, target),
             )?;
             if !is_compatible(
                 &expected.params,
@@ -1295,7 +1324,7 @@ fn select_adapted_bound_instance_candidate<
                 candidate.callable.suspend,
                 expected,
                 true,
-                &mut rules.is_assignable,
+                |actual, target| rules.is_assignable(actual, target),
             ) {
                 return None;
             }
@@ -1336,7 +1365,9 @@ fn select_adapted_bound_instance_candidate<
             },
         )
         .collect::<Vec<_>>();
-    let maximal = maximal_adapted_references(&specificity, rules.shape_at_least_as_specific);
+    let maximal = maximal_adapted_references(&specificity, |left, right| {
+        rules.shape_at_least_as_specific(left, right)
+    });
     let [selected] = maximal.as_slice() else {
         return None;
     };
@@ -1348,18 +1379,13 @@ fn select_adapted_bound_instance_candidate<
 /// `Classifier::member`: its leading contextual input supplies the dispatch receiver, while the
 /// returned argument plan owns only declaration value parameters. Bound and unbound callers share
 /// this entry point so they cannot drift into different specialization or overload-selection rules.
-pub(super) fn select_adapted_instance_candidate<
-    'a,
-    A: FnMut(Ty, Ty) -> bool,
-    V: FnMut(Ty, Ty) -> bool,
-    S: FnMut(&[Ty], &[Ty]) -> bool,
->(
+pub(super) fn select_adapted_instance_candidate<'a>(
     reference: ReferenceSource<'_>,
     overloads: &[FunctionInfo],
     bind_contexts: bool,
     unbound_receiver: Option<Ty>,
     expected: impl Into<InstanceReferenceExpectation<'a>>,
-    mut rules: InstanceReferenceRules<A, V, S>,
+    rules: impl InstanceReferenceRuleSet,
 ) -> Option<(FunctionInfo, Vec<AdaptedRefArgument>, Vec<Ty>)> {
     let InstanceReferenceExpectation {
         shape: expected,
@@ -1377,8 +1403,8 @@ pub(super) fn select_adapted_instance_candidate<
                 expected_receiver,
                 receiver,
                 integer_literal_bounds,
-                &mut rules.is_assignable,
-            ) || !(rules.admits)(expected_receiver, receiver)
+                |actual, target| rules.is_assignable(actual, target),
+            ) || !rules.admits(expected_receiver, receiver)
             {
                 return None;
             }
