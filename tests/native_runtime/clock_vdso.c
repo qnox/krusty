@@ -33,8 +33,16 @@ void kt_program_entry(void) {
         first[0] = now[0];
         first[1] = now[1];
     }
+    long posix_now[2] = {0, 0};
+    DRIVER_CHECK(clock_gettime(1, (struct timespec *)posix_now) == 0 &&
+                     nanos(posix_now) >= nanos(first),
+                 "clock_gettime did not advance past the monotonic read");
     long refused[2] = {0, 0};
     DRIVER_CHECK(kt_sys_clock_gettime(12345, refused) < 0, "an unknown clock was answered");
+    uintptr_t bottom = 0;
+    kt_runtime_init(&bottom);
+    kt_gc_collect();
+    Kotlin_native_internal_GC_collect(NULL);
     driver_say("OK\n");
     exit(0);
 }
