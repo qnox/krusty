@@ -749,7 +749,7 @@ impl Checker<'_> {
         let Some(stable_ty) = self.stable_path_ty(scope, &path, self.span(expression)) else {
             return;
         };
-        let Some(narrowed) = self.proven_narrowed_ty(scope, Some(stable_ty), ty) else {
+        let Some(narrowed) = self.proven_narrowed_ty(scope, &path.root, stable_ty, ty) else {
             return;
         };
         // Replace the stable type only when the cast refines it. `x: R as Any` and
@@ -757,7 +757,7 @@ impl Checker<'_> {
         // An unrelated cast written as its own statement still reaches later reads
         // through the block's cast walk.
         if self.receiver_is_assignable(narrowed, stable_ty)
-            && !self.receiver_is_assignable(stable_ty, narrowed)
+            && !self.proof_covers(path.root.clone(), stable_ty, narrowed)
         {
             self.apply_narrowing_unchecked(scope, &path, narrowed);
         }
