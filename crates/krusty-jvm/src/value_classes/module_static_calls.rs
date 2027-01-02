@@ -66,6 +66,7 @@ pub(super) fn realize(
                     type_parameters: &callable.type_parameters,
                     result: &callable.result,
                     suspend: callable.flags.has(krusty::fir::DeclarationFlags::SUSPEND),
+                    written: super::module_members::writes_jvm_name(callable),
                 },
                 member_names::ModuleCallOwner {
                     // A `companion { }` block member is a static member of its value class.

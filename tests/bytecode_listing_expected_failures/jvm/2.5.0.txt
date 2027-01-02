@@ -64,7 +64,6 @@ inlineClasses/jvmExposeBoxed/directive/valueClassSecondaryConstructor.kt
 inlineClasses/jvmExposeBoxed/sealedConstructor.kt
 inlineClasses/jvmExposeBoxed/valueClassSecondaryConstructor.kt
 inlineClasses/jvmExposeBoxed/valueClassSecondaryConstructorNoArg.kt
-inlineClasses/jvmName.kt
 inlineClasses/nullabilityAnnotationsOnInlineClassMembers.kt
 inlineClasses/publishedApiAnnotationOnInlineClassConstructor.kt
 inlineClasses/substitutedTypeParameterArray.kt

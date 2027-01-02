@@ -761,11 +761,13 @@ pub(super) fn function_assertions(
     // `-impl`) with a copy whose extension receiver is an ordinary parameter, named as the
     // receiver's local variable. Its guard then quotes that name rather than `<this>`. A lambda's
     // implementation takes its receiver as such a parameter too (`$this$<label>`).
-    let mangled = ir
-        .vc_declared_sigs
-        .get(&function)
-        .zip(ir.functions.get(function as usize))
-        .is_some_and(|((declared, ..), physical)| *declared != physical.name);
+    // A function `@JvmName` renames keeps that name, but kotlinc mangles it before writing it.
+    let mangled = ir.value_class_mangle_suffixes.contains_key(&function)
+        || ir
+            .vc_declared_sigs
+            .get(&function)
+            .zip(ir.functions.get(function as usize))
+            .is_some_and(|((declared, ..), physical)| *declared != physical.name);
     let sam_mangled_extension = sam_extension_lambda(ir, function)
         .filter(|(lambda, _)| {
             lambda.sam_reference && ir.value_class_mangle_suffixes.contains_key(&function)

@@ -143,7 +143,11 @@ fn realize_reference(
                     fr.declaration_suspend,
                 )
             }
-            None if keeps_source_name => reflection_base.to_string(),
+            // A name already recorded is one `@JvmName` wrote for the declaration, or a local
+            // member that keeps its source name.
+            None if fr.reflection_name.is_some() || keeps_source_name => {
+                reflection_base.to_string()
+            }
             None => vc_mangle(
                 reflection_base,
                 &target_decl_params,

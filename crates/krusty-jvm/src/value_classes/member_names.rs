@@ -182,6 +182,8 @@ pub(super) struct ModuleCallSignature<'a> {
     pub(super) type_parameters: &'a [krusty::ir::IrCallableTypeParameter],
     pub(super) result: &'a Ty,
     pub(super) suspend: bool,
+    /// `@JvmName` writes the name.
+    pub(super) written: bool,
 }
 
 /// Where a same-module callable is declared, and whether the call reaches its `$default` form.
@@ -206,6 +208,7 @@ pub(super) fn module_call_jvm_name(
         type_parameters,
         result,
         suspend,
+        written,
     } = signature;
     let ModuleCallOwner {
         value_class_member: owner_is_value_class_member,
@@ -238,7 +241,9 @@ pub(super) fn module_call_jvm_name(
     for &(index, replacement) in &replacements {
         mangling_parameters[index] = replacement;
     }
-    let mangled = if owner_is_value_class_member {
+    let mangled = if written && !owner_is_value_class_member {
+        base.to_owned()
+    } else if owner_is_value_class_member {
         vc_member_impl_name(base, &mangling_parameters, result, under, suspend)
     } else {
         vc_mangle_once(
@@ -256,6 +261,21 @@ pub(super) fn module_call_jvm_name(
         mangled
     };
     (name, replacements)
+}
+
+/// Value-class helper methods synthesized by this pass rather than declared by Kotlin source.
+pub(super) fn is_synthesized_vc_method(name: &str) -> bool {
+    matches!(
+        name,
+        "box-impl"
+            | "unbox-impl"
+            | "constructor-impl"
+            | "equals-impl0"
+            | "equals-impl"
+            | "hashCode-impl"
+            | "toString-impl"
+            | "<init>"
+    )
 }
 
 /// kotlinc's name for a function whose JVM signature mentions a value class: `base-<hash>` (a
@@ -404,6 +424,7 @@ mod tests {
                 type_parameters: &type_parameters,
                 result: &Ty::Unit,
                 suspend: false,
+                written: false,
             },
             super::ModuleCallOwner {
                 value_class_member: false,
