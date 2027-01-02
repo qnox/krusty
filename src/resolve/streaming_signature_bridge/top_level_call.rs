@@ -28,6 +28,56 @@ pub(super) enum SelectedTopLevelCall {
     SamConstructor(crate::types::TypeName, SelectedAlias),
 }
 
+pub(super) struct SelectedCallableArguments<'a> {
+    pub(super) separate_types: Option<Vec<Vec<crate::types::Ty>>>,
+    pub(super) candidates: &'a [crate::libraries::FunctionInfo],
+    pub(super) fallback_types: &'a [crate::types::Ty],
+    pub(super) arguments: &'a [crate::fir::ResolvedSigCallArgument<'a>],
+    pub(super) trailing_lambda: bool,
+}
+
+impl SelectedTopLevelCall {
+    pub(super) fn from_selected_callable(
+        selected: crate::libraries::FunctionInfo,
+        callable: crate::libraries::LibraryCallable,
+        captures: Option<&crate::resolve::receiver_capture::projection_capture::CallCaptures<'_>>,
+        inputs: SelectedCallableArguments<'_>,
+    ) -> (Self, Vec<crate::types::Ty>) {
+        let callable =
+            crate::resolve::receiver_capture::projection_capture::publish_captured_callable(
+                captures, callable,
+            );
+        let (parameter_by_argument, selected_types) =
+            crate::resolve::selected_literal_arguments::separate_with_slots(
+                super::ProductionSignatureSemantics::selected_argument_parameters(
+                    &selected,
+                    inputs.arguments,
+                    inputs.trailing_lambda,
+                ),
+                inputs.separate_types,
+                inputs.candidates,
+                selected.stable_declaration,
+                inputs.fallback_types,
+                inputs.arguments,
+                &callable.params,
+            );
+        (
+            Self::Callable {
+                parameter_by_argument,
+                source: selected.source_key,
+                declaration: selected.stable_declaration,
+                selection: Box::new(
+                    crate::resolve::selected_result_publication::SelectedSignature::of_call(
+                        &selected, &callable,
+                    ),
+                ),
+                callable: Box::new(callable),
+            },
+            selected_types,
+        )
+    }
+}
+
 pub(super) type SelectedAlias = Option<Box<crate::libraries::AliasExpansion>>;
 
 impl super::ProductionSignatureSemantics<'_> {

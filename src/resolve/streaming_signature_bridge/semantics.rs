@@ -10,6 +10,7 @@ use super::top_level_call::SelectedTopLevelCall;
 use super::*;
 use crate::fir::SigCallArgumentProbe as Probe;
 use crate::resolve::implicit_rungs::ImplicitRung;
+use crate::resolve::selected_literal_arguments as literal_arguments;
 use crate::resolve::selected_result_aliases::SelectionInputs;
 use crate::resolve::selected_result_publication::whole_array_arguments;
 use crate::resolve::selected_result_publication::{
@@ -1278,32 +1279,17 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             );
             match selection {
                 crate::symbol_resolver::TopLevelSelection::Selected((selected, callable)) => {
-                    let callable = projected::publish_captured_callable(captures.as_ref(), callable);
-                    // The selected declaration's own mapped argument types under separate mappings.
-                    let selected_types = separate_types
-                        .and_then(|separate| {
-                            candidates
-                                .iter()
-                                .zip(separate)
-                                .find(|(candidate, _)| {
-                                    candidate.stable_declaration == selected.stable_declaration
-                                })
-                                .map(|(_, types)| types)
-                        })
-                        .unwrap_or_else(|| selected_argument_types.clone());
-                    return Some((
-                        SelectedTopLevelCall::Callable {
-                            parameter_by_argument: Self::selected_argument_parameters(
-                                &selected,
-                                arguments,
-                                trailing_lambda,
-                            ),
-                            source: selected.source_key,
-                            declaration: selected.stable_declaration,
-                            selection: Box::new(SelectedSignature::of_call(&selected, &callable)),
-                            callable: Box::new(callable),
+                    return Some(SelectedTopLevelCall::from_selected_callable(
+                        selected,
+                        callable,
+                        captures.as_ref(),
+                        super::top_level_call::SelectedCallableArguments {
+                            separate_types,
+                            candidates: &candidates,
+                            fallback_types: &selected_argument_types,
+                            arguments,
+                            trailing_lambda,
                         },
-                        selected_types,
                     ));
                 }
                 // A bottom-typed argument is applicable to every parameter, so an inferred
@@ -1476,9 +1462,13 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                                 receiver: None,
                                 signature: &signature,
                                 arguments: &selected_argument_types,
-                                argument_kinds: (!trailing_lambda
-                                    && arguments.iter().all(|argument| argument.name.is_none()))
-                                .then_some(argument_kinds.as_slice()),
+                                argument_kinds: literal_arguments::adapt_positional_kinds(
+                                    &argument_kinds,
+                                    arguments,
+                                    &selected_argument_types,
+                                    trailing_lambda,
+                                )
+                                .as_deref(),
                                 explicit_type_arguments: &resolved_type_arguments,
                                 expected: expected.map(crate::fir::ResolvedTy::get),
                             },
@@ -2514,7 +2504,12 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             let parameters = projected::published_parameters(captures.as_ref(), parameters);
             let returned = Self::open_result(&selected, &type_arguments, declared_expected, result);
             let postponed_bindings = projected.selected_bindings(&selected);
-            let argument_types = mapped.selected_types(&selected);
+            let (parameter_by_argument, argument_types) = literal_arguments::with_slots(
+                Self::selected_argument_parameters(&selected, arguments, trailing_lambda),
+                mapped.selected_types(&selected),
+                arguments,
+                &parameters,
+            );
             selected_constructor.set(selected.constructor.is_some());
             if selected_constructor.get() {
                 *selected_alias.borrow_mut() = selected.constructor_alias().cloned();
@@ -2524,7 +2519,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     &selected,
                     result,
                     parameters,
-                    Self::selected_argument_parameters(&selected, arguments, trailing_lambda),
+                    parameter_by_argument,
                     whole_array_arguments(arguments),
                     type_arguments.as_slice().into(),
                 );
