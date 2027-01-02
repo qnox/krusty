@@ -1206,6 +1206,29 @@ pub(super) struct InstanceReferenceRules<A, V, S> {
     pub(super) shape_at_least_as_specific: S,
 }
 
+/// Pure subtyping [`InstanceReferenceRules`] for callers without postponed-argument evidence.
+pub(super) fn subtype_instance_reference_rules<'a>(
+    context: &'a crate::assignable::TyCtx,
+    oracle: &'a dyn crate::assignable::TypeOracle,
+) -> InstanceReferenceRules<
+    impl FnMut(Ty, Ty) -> bool + 'a,
+    impl FnMut(Ty, Ty) -> bool,
+    impl FnMut(&[Ty], &[Ty]) -> bool + 'a,
+> {
+    InstanceReferenceRules {
+        is_assignable: move |actual, target| {
+            crate::assignable::is_subtype(context, oracle, actual, target)
+        },
+        admits: |_, _| true,
+        shape_at_least_as_specific: move |left_params: &[Ty], right_params: &[Ty]| {
+            left_params.len() == right_params.len()
+                && left_params.iter().zip(right_params).all(|(left, right)| {
+                    crate::assignable::is_subtype(context, oracle, *left, *right)
+                })
+        },
+    }
+}
+
 fn select_adapted_bound_instance_candidate<
     A: FnMut(Ty, Ty) -> bool,
     V: FnMut(Ty, Ty) -> bool,
