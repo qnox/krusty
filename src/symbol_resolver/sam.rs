@@ -209,11 +209,15 @@ impl SamSignature {
 }
 
 /// The function type a lambda has against `target`: `target` itself when it is a function type,
-/// otherwise the function shape of the functional interface's abstract method.
+/// its normalized function shape when it is a `FunctionN` classifier, otherwise the function shape
+/// of the functional interface's abstract method.
 pub(crate) fn function_shape(source: &dyn SymbolSource, target: Ty) -> Option<Ty> {
     let target = target.non_null();
     if target.is_fun() {
         return Some(target);
+    }
+    if let Some(function) = super::declared_function_type(source, target) {
+        return Some(function);
     }
     Some(semantic_sam_signature(source, target)?.function_shape())
 }
@@ -571,7 +575,7 @@ fn property_default_frames(property: &crate::libraries::PropertyInfo) -> Vec<Sam
     let frame = |accessor: &crate::libraries::LibraryCallable| {
         accessor.external_identity.map(|identity| SamMethodFrame {
             declaration: Some(SamMethodDeclaration::External(identity)),
-            parameters: accessor.params.clone(),
+            parameters: accessor.params.to_vec(),
             result: accessor.ret,
         })
     };
@@ -828,7 +832,8 @@ mod tests {
             vec![crate::fir::ResolvedParameterIdentity::ContextValue {
                 ordinal: 0,
                 source_name: "context".into(),
-            }];
+            }]
+            .into();
         assert!(sam_parameter_identities(&member).is_some());
     }
 }

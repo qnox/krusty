@@ -599,6 +599,24 @@ impl BodyLowering<'_, '_, '_> {
                             self.iteration_protocol_member(ty, signature).is_some()
                         })
                 });
+                // So does a member that a library class the runtime's collections stand for has
+                // from its abstract superclass.
+                if let Some(receiver) = dispatch_receiver.filter(|_| defaults.is_empty()) {
+                    if let Some(result) = self.inherited_collection_member(
+                        *target,
+                        signature,
+                        realization,
+                        super::implementor_dispatch::InterfaceMemberCall {
+                            receiver,
+                            args,
+                            ret: *ret,
+                            physical: &realization.physical_params,
+                        },
+                        params,
+                    ) {
+                        return result;
+                    }
+                }
                 if !runtime_protocol_member {
                     if let Some(result) =
                         self.published_dependency_member_call(dispatch::PublishedDependencyCall {
@@ -826,9 +844,21 @@ impl BodyLowering<'_, '_, '_> {
                                 if let Some(realized) = realized {
                                     return realized;
                                 }
-                                if let Some(realized) =
-                                    self.iteration_member(site, signature, receiver, args, *ret)
-                                {
+                                if let Some(realized) = self.iteration_member(
+                                    site,
+                                    signature,
+                                    receiver,
+                                    args,
+                                    *ret,
+                                    realization
+                                        .owner_is_interface
+                                        .then(|| realization.member_slot_identity())
+                                        .flatten()
+                                        .or_else(|| {
+                                            realization.overridden_interface_slots.first().cloned()
+                                        })
+                                        .map(|identity| (identity, params.as_slice())),
+                                ) {
                                     return realized;
                                 }
                                 if let Some(realized) = self
@@ -923,9 +953,18 @@ impl BodyLowering<'_, '_, '_> {
                         ) {
                             return realized;
                         }
-                        if let Some(realized) =
-                            self.iteration_member(site, signature, receiver, args, *ret)
-                        {
+                        if let Some(realized) = self.iteration_member(
+                            site,
+                            signature,
+                            receiver,
+                            args,
+                            *ret,
+                            realization
+                                .owner_is_interface
+                                .then(|| realization.member_slot_identity())
+                                .flatten()
+                                .map(|identity| (identity, params.as_slice())),
+                        ) {
                             return realized;
                         }
                         if let Some(realized) =
