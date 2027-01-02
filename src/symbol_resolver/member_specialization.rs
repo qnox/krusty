@@ -9,6 +9,7 @@ use crate::libraries::{
     FunctionInfo, GenericSig, InlineBodyPlan, InlineCollectionAppend, InlineCollectionCapacity,
     InlineIterationTraversal, LibraryCallable, LibraryMember, PropertyInfo,
 };
+use crate::symbol_resolver::SemanticPlatform;
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
@@ -97,6 +98,65 @@ pub(super) fn bind_member_return(
         },
     )
     .0
+}
+
+/// The type arguments that leave every formal of `member` unbound in its result.
+pub(super) fn symbolic_formals(member: &FunctionInfo) -> Vec<Ty> {
+    let Some(signature) = member.generic_sig.as_ref() else {
+        return Vec::new();
+    };
+    signature
+        .formals
+        .iter()
+        .enumerate()
+        .map(|(index, formal)| {
+            let bound = signature
+                .formal_bounds
+                .get(index)
+                .and_then(|bounds| bounds.first())
+                .copied()
+                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+            Ty::ty_param(formal, bound)
+        })
+        .collect()
+}
+
+/// The logical result of the member `o` selected on `recv`, with the type variables it bound.
+pub(super) fn bound_member_return_tracking(
+    lib: &dyn SemanticPlatform,
+    source: &dyn SymbolSource,
+    o: &FunctionInfo,
+    recv: Ty,
+    args: &[CallArgKind],
+    type_args: &[Ty],
+) -> (Ty, GSigBinds) {
+    let (ret, bindings) = bind_function_member_return_tracking(source, o, recv, args, type_args);
+    let ret = o.ret.apply(
+        o.generic_sig
+            .as_ref()
+            .map_or(ret, |sig| sig.apply_return_policy(lib, ret)),
+    );
+    (ret, bindings)
+}
+
+/// Bind a super-call's selected member to its declared result with symbolic member formals; the
+/// checker binds the member's own formals at the call.
+pub(super) fn bound_super_member(
+    lib: &dyn SemanticPlatform,
+    source: &dyn SymbolSource,
+    selected: &FunctionInfo,
+    recv: Ty,
+    args: &[CallArgKind],
+) -> LibraryMember {
+    let (ret, _) = bound_member_return_tracking(
+        lib,
+        source,
+        selected,
+        recv,
+        args,
+        &symbolic_formals(selected),
+    );
+    selected.member_with_return(ret)
 }
 
 pub(super) fn bind_function_member_return_tracking(

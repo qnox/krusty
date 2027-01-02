@@ -2729,7 +2729,7 @@ fn an_implementation_without_actual_is_named_actual_missing() {
 
 /// A common and a platform fragment named to both compilers with the fragment arguments they share,
 /// so the module a diagnostic spells is the fragment's own name on both sides.
-fn named_fragment_reports(
+pub(super) fn named_fragment_reports(
     stem: &str,
     common_source: &str,
     platform_source: &str,
