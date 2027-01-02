@@ -262,7 +262,7 @@ fn emit_reference_copy(
 /// Whether this vararg lowers via `Arrays.copyOf(Object[], int)` or
 /// `SpreadBuilder.toArray(Object[])`, leaving an erased `Object[]` on the stack for the
 /// enclosing consumer to narrow only when its target type requires a specific array class.
-pub(super) fn produces_erased_reference_spread(
+pub(crate) fn produces_erased_reference_spread(
     ir: &IrFile,
     array_type: &Ty,
     elements: &[u32],
@@ -765,7 +765,7 @@ mod tests {
         let set_value = erased_generic_call(&mut ir, fizz, set_arg);
         let store = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::Intrinsic {
-                operation: IrIntrinsic::ArraySet,
+                operation: IrIntrinsic::array_set(),
                 ret: Ty::Unit,
             }),
             dispatch_receiver: Some(target_array),

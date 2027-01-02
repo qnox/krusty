@@ -542,6 +542,14 @@ fn a_file_private_class_binds_to_the_name_its_provider_publishes() {
             super::super::same_library_class::classifier_name(module, &signature).unwrap()
         ))
     );
+    // The name alone finds the class again, in its own module only.
+    let name = super::super::same_library_class::classifier_name(module, &signature).unwrap();
+    let named = |module| {
+        super::super::same_library_class::local_class_named(bodies, module, name)
+            .map(|(_, class)| class.base.symbol.signature.clone())
+    };
+    assert_eq!(named(module), Some(signature.clone()));
+    assert_eq!(named("other"), None);
     assert_eq!(
         super::super::private_signature_classes::provider_name(bodies, module, &signature),
         Some(crate::types::type_name("fixture/Hidden"))
@@ -2354,6 +2362,57 @@ fn official_klib_materialized_suspend_members_keep_their_continuation_signature(
         panic!("the owner's private interface bound");
     };
     assert_eq!(member_formal.bounds, [(*bound, true)]);
+}
+
+#[test]
+fn an_installed_class_records_the_checked_suspend_interface_carrier() {
+    let source = r#"
+        package fixture
+        interface Task {
+            fun size(): Int
+            suspend fun collect()
+        }
+        private class Collector : Task {
+            override fun size(): Int = 1
+            override suspend fun collect() {}
+        }
+        fun task(): Task = Collector()
+    "#;
+    let Some((unit, lowered)) = lower_fixture_function("suspend-interface-carrier", source, "task")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    validated(ir);
+    let edges = ir.function_overrides.values().flatten().collect::<Vec<_>>();
+    assert_eq!(edges.len(), 2);
+    for (name, suspend, result) in [("size", false, Ty::Int), ("collect", true, Ty::Unit)] {
+        let edge = edges.iter().find(|edge| edge.name == name).unwrap();
+        assert!(edge.overridden_is_interface);
+        assert_eq!(edge.suspend, suspend);
+        assert!(edge.declared_parameters.is_empty());
+        assert_eq!(edge.declared_result, result);
+        assert!(edge.implementation_parameters.is_empty());
+        assert_eq!(edge.implementation_result, result);
+        let (parameters, physical_result) = crate::backend::class_tables::module_slots::carried(
+            &edge.declared_parameters,
+            edge.declared_result,
+            edge.suspend,
+        );
+        if suspend {
+            let (continuation, completion) = crate::types::continuation_passing(result);
+            assert_eq!(parameters.as_ref(), &[continuation]);
+            assert_eq!(physical_result, completion);
+        } else {
+            assert!(parameters.is_empty());
+            assert_eq!(physical_result, result);
+        }
+        let method = edge
+            .implementation_function
+            .expect("installed implementation");
+        assert_eq!(ir.suspend_funs.contains(&method), suspend);
+    }
 }
 
 #[test]

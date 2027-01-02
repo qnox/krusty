@@ -20,6 +20,12 @@ impl super::ReprCtx<'_> {
         ) || self
             .types
             .declared_non_null(id, &self.exprs[id as usize], self.under)
+            // A captured local's cell holds what its checked type says.
+            || matches!(self.exprs[id as usize], IrExpr::RefGet { .. })
+                && self
+                    .physical
+                    .logical(id)
+                    .is_some_and(|ty| matches!(ty.kind(), TyKind::Obj(..)))
     }
 }
 
@@ -33,8 +39,14 @@ fn operand_nonnull(
     constructs_value_class: &dyn Fn(ExprId) -> bool,
     id: ExprId,
 ) -> bool {
-    let non_null_ty = |t: &Ty| matches!(t.kind(), TyKind::Obj(..));
+    let non_null_ty = |t: &Ty| matches!(t.kind(), TyKind::Obj(..)) || t.is_unsigned();
     match &exprs[id as usize] {
+        IrExpr::Const(
+            krusty::ir::IrConst::UByte(_)
+            | krusty::ir::IrConst::UShort(_)
+            | krusty::ir::IrConst::UInt(_)
+            | krusty::ir::IrConst::ULong(_),
+        ) => true,
         // An array allocation is a fresh non-null reference. Treating `newarray` as nullable
         // dropped the `box-impl` a null-safe coercion to a supertype has to emit.
         IrExpr::New { .. } | IrExpr::NewArray { .. } | IrExpr::Vararg { .. } => true,
@@ -47,6 +59,15 @@ fn operand_nonnull(
         // The same read as a property: its declared type is what says whether the value can be null.
         IrExpr::PropertyRead { ty, .. } => non_null_ty(ty),
         IrExpr::NotNullAssert { .. } => true,
+        // A `try` completes with its body's value or a handler's.
+        IrExpr::Try { .. } => krusty::ir::selected_values(&exprs[id as usize]).all(|branch| {
+            let mut tails = Vec::new();
+            krusty::ir::value_tails(exprs, branch, &mut tails);
+            tails.into_iter().all(|tail| {
+                matches!(exprs[tail as usize], IrExpr::Throw { .. })
+                    || operand_nonnull(exprs, rets, fields, slots, constructs_value_class, tail)
+            })
+        }),
         // A successful cast to a non-null reference has a non-null result; `CastNonNull` states the
         // same contract directly. This matters for a non-null generic value class whose unboxed
         // carrier itself may contain null (`Ag<T>(null)` is still not a null `Ag<T>`).
@@ -93,6 +114,8 @@ fn operand_nonnull(
             )
             .is_some_and(non_null_ty),
         IrExpr::GetValue(i) => slots.get(i).is_some_and(non_null_ty),
+        // A captured mutable unsigned local is read at its declared type.
+        IrExpr::RefGet { elem, .. } => elem.is_unsigned(),
         IrExpr::InvokeFunction { ret, .. } => non_null_ty(ret),
         IrExpr::Block { value: Some(v), .. } => {
             operand_nonnull(exprs, rets, fields, slots, constructs_value_class, *v)

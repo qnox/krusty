@@ -37,6 +37,7 @@ impl Checker<'_> {
     ) {
         let source = self.fed_source();
         let signature = context.signature;
+        let builder_bounds = self.builder_receiver_formal_bounds(context, inputs, bindings);
         for input in inputs {
             let PostponedProducerInput {
                 argument,
@@ -84,6 +85,7 @@ impl Checker<'_> {
             )
             .filter(|_| open_formal.is_none());
             let mut expectation_bindings = bindings.clone();
+            expectation_bindings.extend(builder_bounds.iter().map(|(&formal, &ty)| (formal, ty)));
             if let Some(formal) = result_formal {
                 expectation_bindings.remove(formal);
             }
@@ -210,5 +212,54 @@ impl Checker<'_> {
                 inferred_nested,
             );
         }
+    }
+}
+
+impl Checker<'_> {
+    /// The call's formals that only producer arguments reach and whose declared bound is a type
+    /// the builder receiver is applied to (`Inv<T>.yieldAll<S : T>(Inv<S>)`), each with the
+    /// bound it is fixed at. Outside a builder such a formal has no information and is reported.
+    fn builder_receiver_formal_bounds(
+        &self,
+        context: &PostponedProducerContext<'_>,
+        inputs: &[PostponedProducerInput],
+        bindings: &crate::symbol_resolver::GSigBinds,
+    ) -> crate::symbol_resolver::GSigBinds {
+        let signature = context.signature;
+        let calls = &self.postponed_diagnostics.builder_receiver_calls;
+        if signature
+            .formal_bounds
+            .iter()
+            .flatten()
+            .any(|&bound| self.postponed_call_mentions(bound))
+        {
+            calls.borrow_mut().insert(context.call);
+        }
+        let mut fixed = crate::symbol_resolver::GSigBinds::default();
+        if !calls.borrow().contains(&context.call) {
+            return fixed;
+        }
+        for (index, formal) in signature.formals.iter().enumerate() {
+            let own = &signature.formals[index..=index];
+            let formal = crate::types::TyParamName::new(formal);
+            if bindings.contains_key(&formal) {
+                continue;
+            }
+            let Some(&bound) = signature
+                .formal_bounds
+                .get(index)
+                .and_then(|bounds| bounds.first())
+            else {
+                continue;
+            };
+            let only_producers = signature.params.iter().enumerate().all(|(parameter, &ty)| {
+                !ty_mentions_param(ty, own)
+                    || inputs.iter().any(|input| input.parameter == parameter)
+            });
+            if only_producers && !ty_mentions_param(bound, &signature.formals) {
+                fixed.insert(formal, bound);
+            }
+        }
+        fixed
     }
 }

@@ -95,7 +95,7 @@ fn stamps_the_release_and_every_compiler_checksum_into_the_module() {
 
     assert_eq!(
         tar(&["-tzf"], &archive),
-        "BUILD.bazel\nLICENSE\nMODULE.bazel\nREADME.md\ndefs.bzl\nextensions.bzl\ntoolchain.bzl\n"
+        "BUILD.bazel\nLICENSE\nMODULE.bazel\nREADME.md\nTHIRD_PARTY_NOTICES.md\ndefs.bzl\nextensions.bzl\ntoolchain.bzl\n"
     );
     let module = root().join("tools/krusty-bazel");
     for file in [

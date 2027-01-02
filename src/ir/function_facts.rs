@@ -88,6 +88,10 @@ pub struct FunctionFacts {
     /// the member's dispatch receiver as its first parameter, so a call of the member reaches it
     /// with the receiver ahead of the arguments.
     pub forwards_receiver: bool,
+    /// How the body uses each parameter, from `IrFile::compute_function_flows`. `None` reads as
+    /// unknown: a consumer then assumes every parameter escapes and is written. A copy of the function
+    /// does not inherit it: the copy's body may differ, so the pass runs again over it.
+    pub flow: Option<super::FunctionFlow>,
 }
 
 impl FunctionFacts {
