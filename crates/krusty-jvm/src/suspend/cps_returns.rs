@@ -2,6 +2,8 @@
 //! ends in one.
 
 use super::{object_ty, stmt_diverges};
+use krusty::backend::coroutines::expr_calls_suspend;
+use krusty::fx_hash::HashSet;
 use krusty::ir::{for_each_child, ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::types::Ty;
 
@@ -80,7 +82,7 @@ pub(super) fn ensure_tail_return(ir: &mut IrFile, body: ExprId, unit_ret: bool) 
     added_returns
 }
 
-/// Put a `Unit` return into each live arm of a terminal safe call.
+/// Put a `Unit` return into each live arm of a terminal safe call whose other arm returns.
 ///
 /// The frontend's null-guard identity is the semantic distinction from an arbitrary conditional;
 /// wrapper blocks and checked coercions merely carry that identity to the function tail.
@@ -100,6 +102,15 @@ fn return_unit_from_safe_call_arms(ir: &mut IrFile, mut expression: ExprId) -> O
     let IrExpr::When { branches, origin } = ir.exprs[expression as usize].clone() else {
         return None;
     };
+    // Only a selected arm that already returns, the tail suspension call kotlinc's tail-call
+    // lowering returns, makes the other arm return on its own. A safe call without one joins its
+    // arms ahead of a shared return.
+    let suspend_set: HashSet<u32> = ir.suspend_funs.iter().copied().collect();
+    if !branches.iter().any(|(_, branch)| {
+        stmt_diverges(ir, *branch) || expr_calls_suspend(ir, *branch, &suspend_set)
+    }) {
+        return None;
+    }
     let mut returns = Vec::with_capacity(branches.len());
     let branches = branches
         .into_iter()
@@ -305,8 +316,25 @@ fn collect_tail_calls(
                 recurse(arg, None, false, found);
             }
         }
+        // A call's result can cross two checked reads: the declaration's own, then the substituted
+        // type's. kotlinc returns the callee's result as it is through every one of them.
+        &IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if coerces_tail_call(ir, arg, tail_calls) => {
+            if let Some(slot) = slot.filter(|_| !immediate_return) {
+                found.push((expression, slot));
+            }
+        }
         _ => {}
     }
+}
+
+/// Whether `expression` is a tail call under one or more implicit coercions.
+fn coerces_tail_call(ir: &IrFile, expression: ExprId, tail_calls: &[ExprId]) -> bool {
+    let produced = crate::call_result_boundaries::through_implicit_coercions(ir, expression);
+    produced != expression && tail_calls.contains(&produced)
 }
 
 /// kotlinc's `findTailCall` over one block's statements: the first `return`, unless it is a `Unit`
@@ -363,13 +391,26 @@ mod tests {
     fn return_unit_from_safe_call_arms_skips_elvis_guards() {
         let mut ir = IrFile::with_package(None);
         let cond_plain = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
-        let arm_plain = ir.add_expr(IrExpr::UnitInstance);
+        let selected_unit = ir.add_expr(IrExpr::UnitInstance);
+        let arm_plain = ir.add_expr(IrExpr::Return(Some(selected_unit)));
         let fallback_plain = ir.add_expr(IrExpr::UnitInstance);
         let plain_when = ir.add_expr(IrExpr::When {
             branches: vec![(Some(cond_plain), arm_plain), (None, fallback_plain)],
             origin: IrWhenOrigin::Synthesized,
         });
         ir.null_guards.insert(plain_when);
+
+        let joined_arm = ir.add_expr(IrExpr::UnitInstance);
+        let joined_fallback = ir.add_expr(IrExpr::UnitInstance);
+        let joined_when = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond_plain), joined_arm), (None, joined_fallback)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        ir.null_guards.insert(joined_when);
+        assert!(
+            return_unit_from_safe_call_arms(&mut ir, joined_when).is_none(),
+            "arms that neither return join ahead of one shared return"
+        );
 
         let cond_elvis = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
         let arm_elvis = ir.add_expr(IrExpr::UnitInstance);
@@ -384,7 +425,55 @@ mod tests {
         assert!(return_unit_from_safe_call_arms(&mut ir, elvis_when).is_none());
         let plain_returns = return_unit_from_safe_call_arms(&mut ir, plain_when)
             .expect("plain safe call guard adds terminal returns");
-        assert_eq!(plain_returns.len(), 2);
+        assert_eq!(
+            plain_returns.len(),
+            1,
+            "the arm that does not return gets one"
+        );
+    }
+
+    #[test]
+    fn a_tail_call_under_two_coercions_is_returned_from_its_branch() {
+        let mut ir = IrFile::with_package(None);
+        let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let call = dummy_call(&mut ir, Ty::obj("demo/Value"));
+        let declared = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            call,
+            Ty::obj("demo/Value"),
+        ));
+        let substituted = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::ImplicitCoercion,
+            declared,
+            Ty::obj("demo/Value"),
+        ));
+        let other = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let branch = ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: Some(substituted),
+        });
+        let when_expr = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond), branch), (None, other)],
+            origin: IrWhenOrigin::If,
+        });
+        let ret = ir.add_expr(IrExpr::Return(Some(when_expr)));
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![ret],
+            value: None,
+        });
+
+        return_tail_calls(&mut ir, body, &[call], false, None);
+        let IrExpr::When { branches, .. } = ir.expr(when_expr) else {
+            panic!("expected when");
+        };
+        let IrExpr::Block {
+            value: Some(returned),
+            ..
+        } = ir.expr(branches[0].1)
+        else {
+            panic!("expected a block ending in a return");
+        };
+        assert!(matches!(ir.expr(*returned), IrExpr::Return(Some(value)) if *value == substituted));
     }
 
     #[test]

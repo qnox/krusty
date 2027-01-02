@@ -908,6 +908,7 @@ pub(super) fn realize_super_calls(
             realization,
             descriptor,
             declaration,
+            delegated_results,
             defaults,
             source_member,
         } = *callee
@@ -966,9 +967,15 @@ pub(super) fn realize_super_calls(
         // class declares: `super<Base>@Outer.value` died at its first read with a
         // `NoSuchMethodError`. `kind` remains the semantic fact for targets that need it;
         // nothing about the JVM spelling is derived from it.
-        if let krusty::ir::IrSuperCallKind::PropertyGetter(property) = kind {
+        if let (krusty::ir::IrSuperCallKind::PropertyGetter(property), None) =
+            (kind, &delegated_results)
+        {
             property_realizations.record_super_getter(raw as ExprId, property);
         }
+        let boxed_result = delegated_results
+            .as_ref()
+            .filter(|_| !ir.suspend_calls.contains_key(&(raw as ExprId)))
+            .and_then(crate::override_results::boxed_forwarder_result);
         // A class that inherits the selected declaration as a specialized default answers the
         // call with its typed forwarder; its erased entry is a bridge back to that forwarder.
         let specialized = match (declaration, interface, &realization) {
@@ -984,6 +991,21 @@ pub(super) fn realize_super_calls(
             _ => None,
         };
         let (name, descriptor, source) = match specialized {
+            // An interface-delegation forwarder has a signature of its own, by which it is named,
+            // and is no realization of the selected declaration either. A property's accessor is
+            // named by its declared signature: no callable of its own identifies it.
+            _ if delegated_results.is_some()
+                || (descriptor.is_empty() && kind != krusty::ir::IrSuperCallKind::Function) =>
+            {
+                let (name, descriptor) = crate::value_classes::member_entry(
+                    ir,
+                    &name,
+                    &ir.call_declared_params[&(raw as ExprId)],
+                    &ret,
+                    ir.suspend_calls.contains_key(&(raw as ExprId)),
+                );
+                (name, descriptor, None)
+            }
             // A value-class-specialized forwarder is not the selected declaration's own
             // realization: it no longer names that declaration as its source, and its
             // arguments and result are represented for the substituted signature.
@@ -1004,6 +1026,19 @@ pub(super) fn realize_super_calls(
             ),
             None => (name, descriptor, source),
         };
+        let accessed_property = match kind {
+            krusty::ir::IrSuperCallKind::PropertyGetter(target) => Some((target, false)),
+            krusty::ir::IrSuperCallKind::PropertySetter(target) => Some((target, true)),
+            krusty::ir::IrSuperCallKind::Function => None,
+        }
+        .filter(|_| delegated_results.is_none())
+        .map(
+            |(target, write)| krusty::ir::IrModuleMemberAccess::Property {
+                target,
+                write,
+                selected_parameters: params.clone().into_boxed_slice(),
+            },
+        );
         if through_accessor {
             let selected = SuperAccessors::select(
                 ir,
@@ -1094,6 +1129,12 @@ pub(super) fn realize_super_calls(
                 if decl_line != 0 && !suspends {
                     ir.mark_dispatch_line(invocation, decl_line);
                 }
+                if let Some(result) = boxed_result {
+                    property_realizations.record_boxed_super_call(invocation, result);
+                }
+                if let Some(access) = accessed_property {
+                    ir.module_member_accesses.insert(invocation, access);
+                }
                 // The bridge forwards its own parameters, which are the declaration's.
                 ir.call_declared_params
                     .insert(invocation, params.clone().into_boxed_slice());
@@ -1169,6 +1210,12 @@ pub(super) fn realize_super_calls(
                 args: bridge_call_arguments,
             };
         } else {
+            if let Some(result) = boxed_result {
+                property_realizations.record_boxed_super_call(raw as ExprId, result);
+            }
+            if let Some(access) = accessed_property {
+                ir.module_member_accesses.insert(raw as ExprId, access);
+            }
             // The `invokespecial` leaves what its descriptor returns, the reference slot that a
             // checked result is asserted at before it is unboxed.
             let left = krusty::jvm::physical_type::method_return_operand_ty(&descriptor)

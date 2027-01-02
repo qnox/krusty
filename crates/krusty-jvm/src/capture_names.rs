@@ -85,19 +85,38 @@ fn class_captures_with_prefix(
     class: &IrClass,
     prefix_local_capture: bool,
 ) -> Vec<Option<CaptureNames>> {
-    let mut names = class
-        .ctor_args
+    // Receivers are spelled in the constructor's physical order, so that several enclosing
+    // instances number `this$0`, `this$1` among themselves.
+    let physical =
+        super::ir_emit::capture_order::physical(ir, class, (0..class.ctor_args.len()).collect());
+    let receivers = physical
         .iter()
-        .map(|argument| {
-            let capture = argument.capture.as_ref()?;
-            let (names, uses_receiver_lvt) =
-                class_capture(ir, class, capture, prefix_local_capture);
-            let field = names.field.clone();
-            let numbers_field = argument.field_index.is_some() || capture.receiver.is_some();
-            Some((names, numbers_field, field, uses_receiver_lvt))
-        })
+        .filter_map(|&identity| class.ctor_args[identity].capture.as_ref()?.receiver.clone())
         .collect::<Vec<_>>();
-    let physical = super::ir_emit::capture_order::physical(ir, class, (0..names.len()).collect());
+    let mut receiver_ordinals = 0..;
+    let mut names = class.ctor_args.iter().map(|_| None).collect::<Vec<_>>();
+    for &identity in &physical {
+        let argument = &class.ctor_args[identity];
+        let Some(capture) = argument.capture.as_ref() else {
+            continue;
+        };
+        let ordinal = capture
+            .receiver
+            .is_some()
+            .then(|| receiver_ordinals.next())
+            .flatten();
+        let (spelled, uses_receiver_lvt) = class_capture(
+            ir,
+            class,
+            capture,
+            &receivers,
+            ordinal,
+            prefix_local_capture,
+        );
+        let field = spelled.field.clone();
+        let numbers_field = argument.field_index.is_some() || capture.receiver.is_some();
+        names[identity] = Some((spelled, numbers_field, field, uses_receiver_lvt));
+    }
     let mut parameter_taken = HashSet::default();
     let mut field_taken = HashSet::default();
     for identity in physical {
@@ -138,9 +157,11 @@ fn class_capture(
     ir: &IrFile,
     class: &IrClass,
     capture: &IrConstructorCapture,
+    receivers: &[IrCapturedReceiver],
+    ordinal: Option<usize>,
     prefix_local_capture: bool,
 ) -> (CaptureNames, bool) {
-    let Some(receiver) = &capture.receiver else {
+    let Some(ordinal) = ordinal else {
         return (CaptureNames::value(&capture.source_name, false), false);
     };
     let container = class
@@ -148,8 +169,8 @@ fn class_capture(
         .and_then(|enclosure| super::lifted_names::enclosure_root(ir, enclosure));
     receiver_capture_entry(
         ir,
-        std::slice::from_ref(receiver),
-        0,
+        receivers,
+        ordinal,
         ReceiverSite {
             container,
             written_in: None,

@@ -213,12 +213,6 @@ fn class_owns_signature_default(class: &ClassDecl) -> bool {
             .iter()
             .flat_map(|constructor| &constructor.params)
             .any(|parameter| parameter.default.is_some())
-        || class
-            .enum_entries
-            .iter()
-            .flat_map(|entry| &entry.methods)
-            .flat_map(|method| &method.params)
-            .any(|parameter| parameter.default.is_some())
 }
 
 /// Whether `class` declares any `inline` member whose checked FIR Pass 1 must construct.
@@ -230,16 +224,6 @@ fn class_owns_inline_body(class: &ClassDecl) -> bool {
                     .setter
                     .as_ref()
                     .is_some_and(|setter| setter.is_inline)
-        })
-        || class.enum_entries.iter().any(|entry| {
-            entry.methods.iter().any(FunDecl::is_inline)
-                || entry.props.iter().any(|property| {
-                    property.getter_inline
-                        || property
-                            .setter
-                            .as_ref()
-                            .is_some_and(|setter| setter.is_inline)
-                })
         })
 }
 
@@ -306,11 +290,6 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
                 for constructor in &class.secondary_ctors {
                     retain_parameter_defaults(&mut retained, file, &constructor.params);
                 }
-                for entry in &class.enum_entries {
-                    for method in &entry.methods {
-                        retain_parameter_defaults(&mut retained, file, &method.params);
-                    }
-                }
                 let has_inline_body = class_owns_inline_body(class);
                 if class_owns_signature_default(class) || has_inline_body {
                     // Checking any signature default of this class re-enters it in
@@ -360,21 +339,6 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
                 }
                 for property in &class.body_props {
                     retain_pass_one_property(&mut retained, file, property);
-                }
-                for entry in &class.enum_entries {
-                    for method in &entry.methods {
-                        if method.is_inline() {
-                            retained.function(file, method);
-                        }
-                    }
-                    for property in &entry.props {
-                        retain_pass_one_property(&mut retained, file, property);
-                    }
-                    for step in &entry.init_order {
-                        if let ClassInit::Block(body) = step {
-                            retained.span_only_expressions.insert(*body);
-                        }
-                    }
                 }
                 for step in &class.init_order {
                     if let ClassInit::Block(body) = step {
@@ -520,15 +484,10 @@ fn declaration_annotation_arguments(declaration: &Decl) -> impl Iterator<Item = 
             .chain(type_alias_annotation_arguments(&class.type_aliases))
     });
     let entries = constructors.into_iter().flat_map(|class| {
-        class.enum_entries.iter().flat_map(|entry| {
-            entry
-                .annotation_args
-                .iter()
-                .flatten()
-                .copied()
-                .chain(entry.methods.iter().flat_map(function_annotation_arguments))
-                .chain(entry.props.iter().flat_map(property_annotation_arguments))
-        })
+        class
+            .enum_entries
+            .iter()
+            .flat_map(|entry| entry.annotation_args.iter().flatten().copied())
     });
     let functions = functions.iter().flat_map(function_annotation_arguments);
     let properties = properties.iter().flat_map(property_annotation_arguments);
@@ -728,17 +687,6 @@ fn remap_class(class: &mut ClassDecl, expressions: &HashMap<ExprId, ExprId>) {
         }
         for argument in &mut entry.args {
             *argument = mapped_expr(expressions, *argument);
-        }
-        for method in &mut entry.methods {
-            remap_function(method, expressions);
-        }
-        for property in &mut entry.props {
-            remap_property(property, expressions);
-        }
-        for initializer in &mut entry.init_order {
-            if let ClassInit::Block(body) = initializer {
-                *body = mapped_expr(expressions, *body);
-            }
         }
     }
     for delegation in &mut class.interface_delegations {
@@ -1165,6 +1113,10 @@ pub(super) fn compact(file: &mut File) {
     );
     file.operator_token_spans =
         remap_u32_map(std::mem::take(&mut file.operator_token_spans), &expressions);
+    file.membership_token_spans = remap_u32_map(
+        std::mem::take(&mut file.membership_token_spans),
+        &expressions,
+    );
     file.nullable_callable_ref_receivers = remap_u32_set(
         std::mem::take(&mut file.nullable_callable_ref_receivers),
         &expressions,
@@ -1186,6 +1138,8 @@ pub(super) fn compact(file: &mut File) {
         &expressions,
     );
     file.infix_calls = remap_u32_set(std::mem::take(&mut file.infix_calls), &expressions);
+    file.lambda_only_calls =
+        remap_u32_set(std::mem::take(&mut file.lambda_only_calls), &expressions);
     file.call_type_args = remap_u32_map(std::mem::take(&mut file.call_type_args), &expressions);
     file.parenthesized_expression_spans = remap_u32_map(
         std::mem::take(&mut file.parenthesized_expression_spans),
@@ -1231,6 +1185,8 @@ pub(super) fn compact(file: &mut File) {
     file.lambda_call_labels =
         remap_u32_map(std::mem::take(&mut file.lambda_call_labels), &expressions);
     file.base_arg_names = remap_u32_map(std::mem::take(&mut file.base_arg_names), &expressions);
+    file.base_arg_name_spans =
+        remap_u32_map(std::mem::take(&mut file.base_arg_name_spans), &expressions);
     file.anon_fun_ret = remap_u32_map(std::mem::take(&mut file.anon_fun_ret), &expressions);
     file.spread_arg_stars = remap_u32_map(std::mem::take(&mut file.spread_arg_stars), &expressions);
 
@@ -1720,9 +1676,15 @@ var subject: Int = 0
         };
         let entry = &class.enum_entries[0];
         assert_eq!(entry.args, vec![MISSING_EXPR]);
-        assert_eq!(entry.props[0].init, Some(MISSING_EXPR));
-        assert_eq!(entry.props[1].init, Some(MISSING_EXPR));
-        let prop = &entry.props[2];
+        assert_eq!(
+            file.enum_entry_properties(entry)[0].init,
+            Some(MISSING_EXPR)
+        );
+        assert_eq!(
+            file.enum_entry_properties(entry)[1].init,
+            Some(MISSING_EXPR)
+        );
+        let prop = &file.enum_entry_properties(entry)[2];
         let Some(FunBody::Expr(getter_root)) = prop.getter else {
             panic!("expected inline expression getter");
         };
@@ -1764,14 +1726,23 @@ var subject: Int = 0
             })
             .expect("enum declaration");
         let entry = &enum_decl.enum_entries[0];
-        assert!(matches!(entry.methods[0].body, FunBody::Expr(MISSING_EXPR)));
-        assert_eq!(entry.props[0].init, Some(MISSING_EXPR));
-        let setter = entry.props[0].setter.as_ref().unwrap();
+        assert!(matches!(
+            file.enum_entry_methods(entry)[0].body,
+            FunBody::Expr(MISSING_EXPR)
+        ));
+        assert_eq!(
+            file.enum_entry_properties(entry)[0].init,
+            Some(MISSING_EXPR)
+        );
+        let setter = file.enum_entry_properties(entry)[0]
+            .setter
+            .as_ref()
+            .unwrap();
         let retained = [
-            entry.methods[0].annotation_args[0][0],
-            entry.methods[0].params[0].annotation_args[0][0],
-            entry.props[0].annotation_args[0][0],
-            entry.props[0].getter_annotations[0].arguments[0],
+            file.enum_entry_methods(entry)[0].annotation_args[0][0],
+            file.enum_entry_methods(entry)[0].params[0].annotation_args[0][0],
+            file.enum_entry_properties(entry)[0].annotation_args[0][0],
+            file.enum_entry_properties(entry)[0].getter_annotations[0].arguments[0],
             setter.annotations[0].arguments[0],
             setter.param_annotations[0].arguments[0],
         ];
@@ -1831,8 +1802,8 @@ var subject: Int = 0
             crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
         let original_block = match file.decl(file.decls[0]) {
-            Decl::Class(class) => class.enum_entries[0]
-                .init_order
+            Decl::Class(class) => file
+                .enum_entry_init_order(&class.enum_entries[0])
                 .iter()
                 .find_map(|step| match step {
                     ClassInit::Block(block) => Some(*block),
@@ -1851,8 +1822,8 @@ var subject: Int = 0
         let Decl::Class(class) = file.decl(file.decls[0]) else {
             panic!("expected enum class");
         };
-        let compacted_block = class.enum_entries[0]
-            .init_order
+        let compacted_block = file
+            .enum_entry_init_order(&class.enum_entries[0])
             .iter()
             .find_map(|step| match step {
                 ClassInit::Block(block) => Some(*block),
