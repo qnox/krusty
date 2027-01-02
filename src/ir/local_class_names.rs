@@ -1930,29 +1930,25 @@ impl super::IrFile {
             .for_each(|value| *value = ty(*value, names));
         self.inline_declared_types_mut()
             .for_each(|value| *value = ty(*value, names));
-        self.whens
-            .exhaustive
-            .values_mut()
-            .for_each(|value| *value = ty(*value, names));
-        self.suspend_calls
-            .values_mut()
-            .for_each(|value| *value = ty(*value, names));
+        for values in [
+            &mut self.whens.exhaustive,
+            &mut self.suspend_calls,
+            &mut self.ext_call_source_receiver,
+            &mut self.call_declared_ret,
+            &mut self.property_declaration_types,
+        ] {
+            values
+                .values_mut()
+                .for_each(|value| *value = ty(*value, names));
+        }
         self.suspend_call_overridden_results
             .values_mut()
             .flat_map(|results| results.iter_mut())
             .for_each(|value| *value = ty(*value, names));
-        self.ext_call_source_receiver
-            .values_mut()
-            .for_each(|value| *value = ty(*value, names));
-        self.dispatch_classes
+        self.member_dispatch
+            .classes
             .values_mut()
             .for_each(|value| *value = remapped_name(*value, names));
-        self.call_declared_ret
-            .values_mut()
-            .for_each(|value| *value = ty(*value, names));
-        self.property_declaration_types
-            .values_mut()
-            .for_each(|value| *value = ty(*value, names));
         for values in self.call_declared_params.values_mut() {
             tys(values, names);
         }
@@ -1962,13 +1958,14 @@ impl super::IrFile {
         for (_, value) in self.property_accessor_jvm_realizations.values_mut() {
             *value = ty(*value, names);
         }
-        for (parameters, result) in self.lambda_sam_signature.values_mut() {
-            tys(parameters, names);
-            *result = ty(*result, names);
-        }
-        for (parameters, result) in self.lambda_sam_jvm_signature.values_mut() {
-            tys(parameters, names);
-            *result = ty(*result, names);
+        for signatures in [
+            &mut self.lambda_sam_signature,
+            &mut self.lambda_sam_jvm_signature,
+        ] {
+            for (parameters, result) in signatures.values_mut() {
+                tys(parameters, names);
+                *result = ty(*result, names);
+            }
         }
         for origin in self.lambda_origins.values_mut() {
             origin
@@ -1979,12 +1976,12 @@ impl super::IrFile {
                 local_class_name_provenance(provenance, names);
             }
         }
-        self.callable_reference_names
-            .values_mut()
-            .for_each(|value| name(value, names));
-        self.lambda_class_names
-            .values_mut()
-            .for_each(|value| name(value, names));
+        for values in [
+            &mut self.callable_reference_names,
+            &mut self.lambda_class_names,
+        ] {
+            values.values_mut().for_each(|value| name(value, names));
+        }
         self.function_facts
             .iter_mut()
             .filter_map(|facts| facts.declared_spellings.as_mut())
@@ -2125,7 +2122,7 @@ fn remap_expression_facts(ir: &mut super::IrFile, expression: ExprId, names: &Id
     if let Some(owner) = ir.expression_owners.get_mut(&expression) {
         name(owner, names);
     }
-    if let Some(owner) = ir.dispatch_classes.get_mut(&expression) {
+    if let Some(owner) = ir.member_dispatch.classes.get_mut(&expression) {
         name(owner, names);
     }
     if let Some(value) = ir.suspend_calls.get_mut(&expression) {

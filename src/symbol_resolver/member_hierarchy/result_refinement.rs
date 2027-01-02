@@ -1,6 +1,6 @@
 //! How the results of two declarations in one member family compare.
 
-use super::function_input_shapes_match;
+use super::{function_declaration_owner, function_input_shapes_match};
 use crate::libraries::FunctionInfo;
 use crate::symbol_resolver::resolution_subtype;
 use crate::symbol_source::SymbolSource;
@@ -88,7 +88,7 @@ pub(super) fn side_by_side_result_order(
     existing: &FunctionInfo,
 ) -> Option<Ordering> {
     if candidate.receiver_rank != existing.receiver_rank
-        || candidate.callable.owner == existing.callable.owner
+        || function_declaration_owner(candidate) == function_declaration_owner(existing)
         || !function_input_shapes_match(source, existing, candidate)
     {
         return None;

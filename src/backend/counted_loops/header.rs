@@ -278,8 +278,13 @@ impl Realizer<'_> {
                 if !is_non_negative_size_owner(declaration_owner, &property.name, true) {
                     return false;
                 }
-                let Some(receiver_class) =
-                    self.ir.dispatch_classes.get(&expr).copied().or_else(|| {
+                let Some(receiver_class) = self
+                    .ir
+                    .member_dispatch
+                    .classes
+                    .get(&expr)
+                    .copied()
+                    .or_else(|| {
                         self.ir
                             .checked_type(*receiver)
                             .and_then(|ty| ty.non_null().kotlin_class_internal())

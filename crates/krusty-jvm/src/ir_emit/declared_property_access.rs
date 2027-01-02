@@ -51,7 +51,11 @@ impl Emitter<'_> {
                     *target,
                     selected_accessor,
                     operation.interface,
-                    self.ir.dispatch_classes.get(&operation.expression).copied(),
+                    self.ir
+                        .member_dispatch
+                        .classes
+                        .get(&operation.expression)
+                        .copied(),
                 ),
         }
     }
@@ -69,7 +73,11 @@ impl Emitter<'_> {
                 .local_property_write_access(
                     operation.expression,
                     *target,
-                    self.ir.dispatch_classes.get(&operation.expression).copied(),
+                    self.ir
+                        .member_dispatch
+                        .classes
+                        .get(&operation.expression)
+                        .copied(),
                 )
                 .expect("a realized local member property write has exact JVM access"),
         }

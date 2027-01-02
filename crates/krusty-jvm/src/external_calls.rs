@@ -1520,7 +1520,7 @@ fn realize_expressions(
                             callable.physical_owner,
                             callable.owner_is_interface,
                             crate::member_dispatch::VirtualReceiver {
-                                dispatch: ir.dispatch_classes.get(&expression).copied(),
+                                dispatch: ir.member_dispatch.classes.get(&expression).copied(),
                                 value_type: ir.ext_call_source_receiver.get(&expression).copied(),
                                 annotation_construction: annotation_receiver,
                                 semantic_role,
@@ -1658,7 +1658,7 @@ fn realize_expressions(
                                 callable.physical_owner,
                                 callable.owner_is_interface,
                                 crate::member_dispatch::VirtualReceiver {
-                                    dispatch: ir.dispatch_classes.get(&expression).copied(),
+                                    dispatch: ir.member_dispatch.classes.get(&expression).copied(),
                                     value_type: ir
                                         .ext_call_source_receiver
                                         .get(&expression)
@@ -1716,7 +1716,7 @@ fn realize_expressions(
                                 callable.physical_owner,
                                 callable.owner_is_interface,
                                 crate::member_dispatch::VirtualReceiver {
-                                    dispatch: ir.dispatch_classes.get(&expression).copied(),
+                                    dispatch: ir.member_dispatch.classes.get(&expression).copied(),
                                     value_type: ir
                                         .ext_call_source_receiver
                                         .get(&expression)

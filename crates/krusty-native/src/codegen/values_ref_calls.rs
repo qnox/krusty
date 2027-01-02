@@ -186,7 +186,7 @@ fn rewrite(
         });
         ir.set_logical_type(call, pointer);
         ir.call_declared_ret.insert(call, pointer);
-        ir.dispatch_classes.insert(
+        ir.member_dispatch.classes.insert(
             call,
             parameter
                 .non_null()
@@ -254,7 +254,9 @@ fn rewrite(
     });
     ir.set_logical_type(clear, Ty::Unit);
     ir.call_declared_ret.insert(clear, Ty::Unit);
-    ir.dispatch_classes.insert(clear, bridge.scope.classifier);
+    ir.member_dispatch
+        .classes
+        .insert(clear, bridge.scope.classifier);
     // The scope is cleared however the call ends: a `getPointer` or a later argument that throws
     // still releases what the scope pinned or allocated.
     let guarded = typed(

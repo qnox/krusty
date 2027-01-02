@@ -1234,6 +1234,7 @@ impl BodyLowering<'_> {
             dispatch_class: Self::static_class(Some(call.receiver)),
             extension_receiver: None,
             arguments: &arguments,
+            fake_override_siblings: &[],
             source_line: None,
         })
     }

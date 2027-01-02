@@ -3,6 +3,7 @@
 mod applied_formal_bounds;
 mod bound_inner_aliases;
 mod bound_inner_constructors;
+mod covariant_overrides;
 #[cfg(test)]
 mod family_memo_tests;
 mod java_accessor_overrides;
@@ -11,6 +12,7 @@ mod nested_classifier_path_tests;
 mod override_inputs;
 mod parameter_enhancement;
 mod receiver_parameter_overrides;
+use covariant_overrides::retain_covariant_inherited_overrides;
 pub(crate) use override_inputs::inherited_override_inputs;
 use override_inputs::with_plain_vararg_array;
 pub(crate) use receiver_parameter_overrides::extension_overrides_receiver_parameter;
@@ -1115,8 +1117,8 @@ fn overrides_in_family(
             owners_share_intersection_component(
                 source,
                 parts,
-                implementation.callable.owner,
-                inherited.callable.owner,
+                function_declaration_owner(implementation),
+                function_declaration_owner(inherited),
             )
         })
         && function_override_input_slots_match(source, inherited, implementation)
@@ -1161,14 +1163,20 @@ pub(crate) fn function_declaration_identity(
         .unwrap_or_else(|| declaration_identity(declaration))
 }
 
+/// The semantic classifier declaring `declaration`, falling back to its physical owner when
+/// none was recorded.
+pub(super) fn function_declaration_owner(declaration: &FunctionInfo) -> TypeName {
+    match declaration.callable.declaration_owner {
+        Some(crate::types::SemanticCallableOwner::Classifier(owner)) => owner,
+        _ => declaration.callable.owner,
+    }
+}
+
 /// The exact semantic identity of one declaration in a member family: its declaring classifier,
 /// Kotlin name, and declared receiver, parameter and result types before use-site substitution.
 fn declaration_identity(declaration: &FunctionInfo) -> crate::types::OverriddenDeclaration {
     let callable = &declaration.callable;
-    let owner = match callable.declaration_owner {
-        Some(crate::types::SemanticCallableOwner::Classifier(owner)) => owner,
-        _ => callable.owner,
-    };
+    let owner = function_declaration_owner(declaration);
     let signature = declaration.generic_sig.as_ref();
     crate::types::OverriddenDeclaration {
         owner,
@@ -1397,7 +1405,7 @@ fn concrete_class_implements_abstract_interface(
 ) -> bool {
     let owner_is_interface = |function: &FunctionInfo| {
         source
-            .classifier(function.callable.owner)
+            .classifier(function_declaration_owner(function))
             .is_some_and(|owner| owner.is_interface())
     };
     !class_fn.flags.is_abstract
@@ -1406,8 +1414,8 @@ fn concrete_class_implements_abstract_interface(
         && owner_is_interface(iface_fn)
         && !resolution_subtype(
             source,
-            Ty::obj_name(iface_fn.callable.owner),
-            Ty::obj_name(class_fn.callable.owner),
+            Ty::obj_name(function_declaration_owner(iface_fn)),
+            Ty::obj_name(function_declaration_owner(class_fn)),
         )
 }
 
@@ -1471,11 +1479,13 @@ impl InheritedDeclarations {
         let same_rank_fake_override = candidate.receiver_rank == implementation.receiver_rank
             && (candidate.flags.is_abstract || implementation.flags.is_abstract);
         let owner_override = || {
-            implementation.callable.owner != candidate.callable.owner
+            let impl_owner = function_declaration_owner(implementation);
+            let candidate_owner = function_declaration_owner(candidate);
+            impl_owner != candidate_owner
                 && resolution_subtype(
                     source,
-                    Ty::obj_name(implementation.callable.owner),
-                    Ty::obj_name(candidate.callable.owner),
+                    Ty::obj_name(impl_owner),
+                    Ty::obj_name(candidate_owner),
                 )
         };
         (candidate.receiver_rank > implementation.receiver_rank
@@ -1538,12 +1548,14 @@ fn inherit_overridden_results(
             // slot or sibling interfaces joined into a downstream class's fake-override slot (which
             // may include current-module declarations or unrelated dependencies).
             .filter(|candidate| {
+                let impl_owner = function_declaration_owner(implementation);
+                let candidate_owner = function_declaration_owner(candidate);
                 candidate.flags.suspend
-                    && candidate.callable.owner != implementation.callable.owner
+                    && candidate_owner != impl_owner
                     && resolution_subtype(
                         source,
-                        Ty::obj_name(implementation.callable.owner),
-                        Ty::obj_name(candidate.callable.owner),
+                        Ty::obj_name(impl_owner),
+                        Ty::obj_name(candidate_owner),
                     )
             })
             .filter_map(|candidate| match candidate.callable.declared_ret {
@@ -1828,170 +1840,6 @@ pub(crate) fn imported_object_member_symbols(
             ..(*declared).clone()
         })
     })
-}
-
-/// Collapse declarations that represent one inherited function slot. A declaration owned by a
-/// subtype overrides the matching slot owned by its supertype even when both owners are direct
-/// supertypes of the use-site classifier (`class B : A(), T` with `A.foo` overriding `T.foo`). For
-/// sibling owners at the same receiver rung, Kotlin's covariant-return fake override keeps the
-/// uniquely most-specific result. Incomparable owners/results remain separate so ordinary
-/// overload/ambiguity diagnostics can reject an invalid hierarchy.
-fn retain_covariant_inherited_overrides(
-    source: &dyn SymbolSource,
-    functions: &mut FunctionSet,
-    intersection_parts: Option<&[Ty]>,
-) {
-    let mut retained: Vec<FunctionInfo> = Vec::with_capacity(functions.overloads.len());
-    for candidate in functions.overloads.drain(..) {
-        let mut candidate_is_shadowed = false;
-        let mut shadowed = Vec::new();
-        for (index, existing) in retained.iter().enumerate() {
-            let same_provider_slot = existing
-                .provider_override_slot
-                .as_ref()
-                .zip(candidate.provider_override_slot.as_ref())
-                .is_some_and(|(existing, candidate)| existing.same_key(candidate));
-            // Result covariance is asked only where an edge needs it: most pairs of a family
-            // occupy different slots and never reach a result comparison.
-            let candidate_result_refines_existing =
-                std::cell::LazyCell::new(|| function_result_refines(source, &candidate, existing));
-            let existing_result_refines_candidate =
-                std::cell::LazyCell::new(|| function_result_refines(source, existing, &candidate));
-            match side_by_side_result_order(source, &candidate, existing) {
-                Some(std::cmp::Ordering::Less) => {
-                    shadowed.push(index);
-                    continue;
-                }
-                Some(std::cmp::Ordering::Greater) => {
-                    candidate_is_shadowed = true;
-                    break;
-                }
-                _ => {}
-            }
-            // A concrete class member implements a matching abstract interface member even when
-            // the interface is reached at a shallower receiver depth, provided the interface does
-            // not itself override that class (e.g., an interface declaring a `kotlin/Any` member).
-            // Keep the ordinary rank rule for two classes so a nearer abstract class can still
-            // re-abstract a concrete superclass member.
-            let class_implements_interface = |class_fn: &FunctionInfo, iface_fn: &FunctionInfo| {
-                concrete_class_implements_abstract_interface(source, class_fn, iface_fn)
-                    && (same_provider_slot
-                        || function_input_shapes_match(source, iface_fn, class_fn))
-            };
-            let candidate_class_implements_interface =
-                class_implements_interface(&candidate, existing)
-                    && *candidate_result_refines_existing;
-            let existing_class_implements_interface =
-                class_implements_interface(existing, &candidate)
-                    && *existing_result_refines_candidate;
-            if candidate_class_implements_interface {
-                shadowed.push(index);
-                continue;
-            }
-            if existing_class_implements_interface {
-                candidate_is_shadowed = true;
-                break;
-            }
-            // Override inputs relate a declaration only to one its owner inherits; the shared rank
-            // and owner rules below then let it shadow that declaration.
-            let declared_input_override =
-                |inherited: &FunctionInfo, implementation: &FunctionInfo| {
-                    implementation.callable.owner != inherited.callable.owner
-                        && implementation.override_inputs.is_some()
-                        && resolution_subtype(
-                            source,
-                            Ty::obj_name(implementation.callable.owner),
-                            Ty::obj_name(inherited.callable.owner),
-                        )
-                        && overrides_through_declared_inputs(source, inherited, implementation)
-                };
-            if !(function_input_shapes_match(source, existing, &candidate)
-                || declared_input_override(existing, &candidate)
-                || declared_input_override(&candidate, existing))
-            {
-                continue;
-            }
-            let candidate_is_subtype = *candidate_result_refines_existing;
-            let existing_is_subtype = *existing_result_refines_candidate;
-            let candidate_owner_overrides = candidate.callable.owner != existing.callable.owner
-                && resolution_subtype(
-                    source,
-                    Ty::obj_name(candidate.callable.owner),
-                    Ty::obj_name(existing.callable.owner),
-                );
-            let existing_owner_overrides = candidate.callable.owner != existing.callable.owner
-                && resolution_subtype(
-                    source,
-                    Ty::obj_name(existing.callable.owner),
-                    Ty::obj_name(candidate.callable.owner),
-                );
-            // A nearer declaration reached by the same breadth-first receiver walk is an override
-            // slot even while an active local classifier has no provider-published owner edge yet.
-            // Unrelated direct supertypes remain at the same rank and still require the ordinary
-            // owner/result comparison below.
-            // Walk depth is an override only inside one classifier hierarchy. Intersection
-            // components are peers: a direct member of a later component is not an override of
-            // a member the earlier component inherits.
-            let rank_is_override = intersection_parts.is_none_or(|parts| {
-                owners_share_intersection_component(
-                    source,
-                    parts,
-                    candidate.callable.owner,
-                    existing.callable.owner,
-                )
-            });
-            let candidate_rank_overrides =
-                rank_is_override && candidate.receiver_rank < existing.receiver_rank;
-            let existing_rank_overrides =
-                rank_is_override && existing.receiver_rank < candidate.receiver_rank;
-            let same_result = candidate_is_subtype && existing_is_subtype;
-            let candidate_implements_abstract = same_result
-                && candidate.receiver_rank == existing.receiver_rank
-                && !candidate.flags.is_abstract
-                && existing.flags.is_abstract;
-            let existing_implements_abstract = same_result
-                && candidate.receiver_rank == existing.receiver_rank
-                && !existing.flags.is_abstract
-                && candidate.flags.is_abstract;
-            // An ordinary class/interface contributes one fake-override slot for unrelated
-            // abstract declarations. An inferred intersection has no declaring classifier that
-            // owns such a slot: keep unrelated declarations exact so defaults and provenance can
-            // participate in selection. Repeated views of the same owner are still one declaration.
-            let both_abstract_fake_override = same_result
-                && candidate.flags.is_abstract
-                && existing.flags.is_abstract
-                && existing.receiver_rank == candidate.receiver_rank
-                && intersection_parts
-                    .is_none_or(|_| candidate.callable.owner == existing.callable.owner);
-            if candidate_implements_abstract
-                || (candidate_is_subtype
-                    && (candidate_owner_overrides
-                        || candidate_rank_overrides
-                        || (existing.receiver_rank == candidate.receiver_rank
-                            && !existing_is_subtype)))
-            {
-                shadowed.push(index);
-            } else if existing_implements_abstract
-                || both_abstract_fake_override
-                || (existing_is_subtype
-                    && (existing_owner_overrides
-                        || existing_rank_overrides
-                        || (existing.receiver_rank == candidate.receiver_rank
-                            && !candidate_is_subtype)))
-            {
-                candidate_is_shadowed = true;
-                break;
-            }
-        }
-        if candidate_is_shadowed {
-            continue;
-        }
-        for index in shadowed.into_iter().rev() {
-            retained.remove(index);
-        }
-        retained.push(candidate);
-    }
-    functions.overloads = retained;
 }
 
 fn owners_share_intersection_component(
@@ -2949,5 +2797,89 @@ mod tests {
             &on_int,
             &plain_member
         ));
+    }
+
+    #[test]
+    fn retain_covariant_inherited_overrides_merges_unrelated_abstract_siblings_across_depths() {
+        use crate::fir::DeclarationId;
+        use crate::libraries::{FakeOverrideSibling, LibraryType, TypeKind};
+        use crate::types::type_name;
+
+        let mut classifiers = crate::fx_hash::HashMap::default();
+        for (name, kind, supertypes) in [
+            ("test/IA", TypeKind::Interface, vec![]),
+            ("test/IB", TypeKind::Interface, vec![]),
+            ("test/ResultSuper", TypeKind::Interface, vec![]),
+            (
+                "test/ResultSub",
+                TypeKind::Interface,
+                vec!["test/ResultSuper"],
+            ),
+        ] {
+            let mut ty = LibraryType::declaration_header();
+            ty.kind = kind;
+            ty.supertypes = supertypes
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+                .into();
+            classifiers.insert(type_name(name), std::sync::Arc::new(ty));
+        }
+        let source = HierarchyTestSource(classifiers);
+
+        let abstract_member = |owner: &str, rank: u32, ret: Ty, decl: u32| {
+            let mut fn_info = member(owner, rank, Vec::new(), None);
+            fn_info.callable.ret = ret;
+            fn_info.flags.is_abstract = true;
+            fn_info.stable_declaration = Some(DeclarationId::from_raw(decl));
+            fn_info
+        };
+
+        let ia_same = abstract_member("test/IA", 1, Ty::obj("test/ResultSuper"), 1);
+        let ib_same = abstract_member("test/IB", 1, Ty::obj("test/ResultSub"), 2);
+        for overloads in [
+            vec![ia_same.clone(), ib_same.clone()],
+            vec![ib_same.clone(), ia_same.clone()],
+        ] {
+            let mut set = FunctionSet { overloads };
+            retain_covariant_inherited_overrides(&source, &mut set, None);
+            assert_eq!(set.overloads.len(), 1);
+            assert_eq!(set.overloads[0].callable.owner, type_name("test/IB"));
+            assert_eq!(
+                set.overloads[0].fake_override_siblings.as_ref(),
+                [FakeOverrideSibling::Module(DeclarationId::from_raw(1))]
+            );
+        }
+
+        // Unequal depths: `IE2 : IWrapB, IA` (`IA` rank 1, `IB` rank 2) and `IF1 : IWrapA, IB`
+        // (`IB` rank 1, `IA` rank 2) both collapse to `IB` while keeping `IA` as a sibling.
+        let ia_shallow = abstract_member("test/IA", 1, Ty::obj("test/ResultSuper"), 1);
+        let ib_deep = abstract_member("test/IB", 2, Ty::obj("test/ResultSub"), 2);
+        for overloads in [
+            vec![ia_shallow.clone(), ib_deep.clone()],
+            vec![ib_deep.clone(), ia_shallow.clone()],
+        ] {
+            let mut set = FunctionSet { overloads };
+            retain_covariant_inherited_overrides(&source, &mut set, None);
+            assert_eq!(set.overloads.len(), 1);
+            assert_eq!(set.overloads[0].callable.owner, type_name("test/IB"));
+            assert_eq!(
+                set.overloads[0].fake_override_siblings.as_ref(),
+                [FakeOverrideSibling::Module(DeclarationId::from_raw(1))]
+            );
+        }
+
+        // An inferred intersection (`intersection_parts = Some(...)`) has no single owner for a
+        // fake override, so unrelated abstract members stay separate without sibling merging.
+        let parts = [Ty::obj("test/IA"), Ty::obj("test/IB")];
+        let mut intersection = FunctionSet {
+            overloads: vec![ia_shallow, ib_deep],
+        };
+        retain_covariant_inherited_overrides(&source, &mut intersection, Some(&parts));
+        assert_eq!(intersection.overloads.len(), 2);
+        assert!(intersection
+            .overloads
+            .iter()
+            .all(|over| over.fake_override_siblings.is_empty()));
     }
 }
