@@ -35,6 +35,20 @@ impl UnimplementedMember {
         declaring == class
     }
 
+    /// The classifier that declares the member, as the hierarchy names it: a builtin's member
+    /// realized by a platform class belongs to the builtin.
+    fn declaring_classifier(&self) -> TypeName {
+        let (callable, owner) = match &self.declaration {
+            UnimplementedDeclaration::Function(function) => {
+                (&function.callable, function.callable.owner_type())
+            }
+            UnimplementedDeclaration::Property(property) => (&property.getter, property.owner),
+        };
+        callable
+            .declaration_owner
+            .map_or(owner, |declaring| declaring.name())
+    }
+
     /// Whether the member is package-private to a package other than `class`'s own, so no
     /// subclass there can implement it.
     pub(super) fn is_invisible_from(&self, class: TypeName) -> bool {
@@ -67,6 +81,17 @@ impl SemanticBoundSet {
             }
         }
         Self(unique)
+    }
+
+    /// Whether every bound has a counterpart that either flexible side admits.
+    fn has_same_declaration_shapes(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self.0.iter().all(|&bound| {
+                other
+                    .0
+                    .iter()
+                    .any(|&candidate| crate::assignable::same_declaration_shape(bound, candidate))
+            })
     }
 }
 
@@ -593,6 +618,16 @@ fn unimplemented_abstract_members_in_source(
         .collect::<Vec<_>>();
     let local_implementations = collect_local_implementations(root, &family_names);
 
+    let superclass = hierarchy
+        .iter()
+        .find(|(classifier, _, depth)| {
+            *depth == 1
+                && source
+                    .classifier(*classifier)
+                    .is_some_and(|classifier| !classifier.is_interface())
+        })
+        .map(|(_, applied, _)| *applied);
+
     let mut unresolved = Vec::<UnimplementedMember>::new();
     let mut unresolved_functions = Vec::<(&FunctionInfo, FunctionKey)>::new();
     for (name, callables) in &families {
@@ -608,15 +643,43 @@ fn unimplemented_abstract_members_in_source(
                     .external_identity
                     .is_none_or(|identity| !property_accessor_targets.contains(&identity))
         }) {
-            if functions.iter().chain(local).any(|implementation| {
-                !implementation.flags.is_abstract
-                    && implements_abstract_function(
-                        source,
-                        libraries,
-                        &hierarchy_classifiers,
-                        implementation,
-                        function,
-                    )
+            // Overriding is transitive: implementing a declaration that itself overrides this
+            // one implements it too.
+            let overriders = functions.iter().filter(|overrider| {
+                crate::symbol_resolver::function_override_input_slots_match(
+                    source, function, overrider,
+                )
+            });
+            if std::iter::once(function).chain(overriders).any(|declared| {
+                functions.iter().chain(local).any(|implementation| {
+                    !implementation.flags.is_abstract
+                        && implements_abstract_function(
+                            source,
+                            libraries,
+                            &hierarchy_classifiers,
+                            implementation,
+                            declared,
+                        )
+                })
+            }) || implemented_under_another_spelling(
+                source,
+                libraries,
+                &hierarchy_classifiers,
+                root,
+                function,
+            ) {
+                continue;
+            }
+            // An override of a superclass's implementation takes its place in the family, so the
+            // superclass's own view says what it already implements for its subclasses.
+            if superclass.is_some_and(|superclass| {
+                implements_in_own_hierarchy(
+                    source,
+                    libraries,
+                    &hierarchy_classifiers,
+                    superclass,
+                    function,
+                )
             }) {
                 continue;
             }
@@ -692,8 +755,36 @@ fn unimplemented_abstract_members_in_source(
                     .as_ref()
                     .is_some_and(|setter| !setter.is_abstract)
             });
-            let missing_getter = requires_getter && !has_concrete_getter;
-            let missing_setter = requires_setter && !has_concrete_setter;
+            // A Java method that overrides a property's accessor is no function of its class, so
+            // the hierarchy's property view alone does not show what it implements.
+            let java_implements = |setter: bool| {
+                let concrete = families
+                    .iter()
+                    .flat_map(|(_, callables)| callables.properties())
+                    .filter(|property| {
+                        property.name == declarations[0].name
+                            && if setter {
+                                property
+                                    .setter
+                                    .as_ref()
+                                    .is_some_and(|setter| !setter.is_abstract)
+                            } else {
+                                !property.getter.is_abstract
+                            }
+                    })
+                    .collect::<Vec<_>>();
+                declarations.iter().any(|property| {
+                    hierarchy.iter().any(|(_, applied, _)| {
+                        families.iter().any(|(name, _)| {
+                            crate::symbol_resolver::member_hierarchy::java_accessor_implements(
+                                source, *applied, name, property, setter, &concrete,
+                            )
+                        })
+                    })
+                })
+            };
+            let missing_getter = requires_getter && !has_concrete_getter && !java_implements(false);
+            let missing_setter = requires_setter && !has_concrete_setter && !java_implements(true);
             if (!missing_getter && !missing_setter) || delegated_properties.contains(&key) {
                 continue;
             }
@@ -763,8 +854,114 @@ fn unimplemented_abstract_members_in_source(
         unresolved.len(),
     );
     let mut members = unresolved;
+    let unnamed = reached_only_through_unusable_supertypes(source, root, &hierarchy_classifiers);
+    members.retain(|member| !unnamed.contains(&member.declaring_classifier()));
     members.sort_by_key(|member| member.order);
     members
+}
+
+/// Whether a concrete member of `root`'s hierarchy declared under the platform's name for
+/// `declaration` implements it: a Java superclass's `charAt` implements `CharSequence.get`.
+fn implemented_under_another_spelling(
+    source: &dyn SymbolSource,
+    platform: &dyn crate::libraries::SemanticPlatform,
+    hierarchy_classifiers: &[TypeName],
+    root: Ty,
+    declaration: &FunctionInfo,
+) -> bool {
+    let Some(spelling) = declaration
+        .provider_override_slot
+        .as_ref()
+        .and_then(|slot| slot.spelling())
+        .filter(|spelling| *spelling != declaration.callable.name)
+    else {
+        return false;
+    };
+    crate::symbol_resolver::member_declarations_in_hierarchy(source, root, spelling)
+        .functions()
+        .iter()
+        .any(|implementation| {
+            !implementation.flags.is_abstract
+                && provider_slot_implements(
+                    source,
+                    platform,
+                    hierarchy_classifiers,
+                    implementation,
+                    declaration,
+                )
+        })
+}
+
+/// Whether `class`, seen on its own, has a concrete member that implements `declaration` with a
+/// result that fits it. A result that does not fit is left for the class below to report.
+fn implements_in_own_hierarchy(
+    source: &dyn SymbolSource,
+    platform: &dyn crate::libraries::SemanticPlatform,
+    hierarchy_classifiers: &[TypeName],
+    class: Ty,
+    declaration: &FunctionInfo,
+) -> bool {
+    crate::symbol_resolver::member_declarations_in_hierarchy(
+        source,
+        class,
+        &declaration.callable.name,
+    )
+    .functions()
+    .iter()
+    .any(|implementation| {
+        !implementation.flags.is_abstract
+            && crate::symbol_resolver::function_result_refines(source, implementation, declaration)
+            && implements_abstract_function(
+                source,
+                platform,
+                hierarchy_classifiers,
+                implementation,
+                declaration,
+            )
+    })
+}
+
+/// The classifiers of `root`'s hierarchy that only an unusable reference reaches: a supertype a
+/// source class writes with another number of type arguments than its classifier declares names no
+/// type, so it leaves the class nothing to implement.
+fn reached_only_through_unusable_supertypes(
+    source: &dyn SymbolSource,
+    root: Ty,
+    hierarchy_classifiers: &[TypeName],
+) -> Vec<TypeName> {
+    let mut reached = crate::fx_hash::HashSet::<TypeName>::default();
+    let mut pending = vec![root];
+    while let Some(current) = pending.pop() {
+        let Some(owner) = current.non_null().kotlin_class_internal() else {
+            continue;
+        };
+        if !reached.insert(owner) {
+            continue;
+        }
+        let written_in_source = source
+            .classifier(owner)
+            .is_some_and(|classifier| classifier.source_file.is_some());
+        pending.extend(
+            crate::symbol_resolver::direct_supertypes(source, current)
+                .into_iter()
+                .filter(|supertype| {
+                    !written_in_source
+                        || supertype
+                            .non_null()
+                            .kotlin_class_internal()
+                            .and_then(|name| source.classifier(name))
+                            .is_none_or(|classifier| {
+                                supertype.non_null().type_args().len()
+                                    == classifier.type_params.len()
+                            })
+                }),
+        );
+    }
+    hierarchy_classifiers
+        .iter()
+        .copied()
+        .filter(|classifier| !reached.contains(classifier))
+        .collect()
 }
 
 /// The declaration an unimplemented, hierarchy-specialized `function` was specialized from: the
@@ -992,17 +1189,17 @@ fn implements_abstract_function(
     implementation: &FunctionInfo,
     declaration: &FunctionInfo,
 ) -> bool {
-    if implementation.flags.suspend != declaration.flags.suspend
-        || implementation.context_count != declaration.context_count
-    {
+    if implementation.flags.suspend != declaration.flags.suspend {
         return false;
     }
-    let ordinary_implementation = implementation.kind == declaration.kind
-        && (crate::symbol_resolver::function_input_shapes_match(
-            source,
-            declaration,
-            implementation,
-        ) || flexible_function_keys_match(implementation, declaration));
+    // The shared override rule also relates a Java method to a Kotlin extension it overrides.
+    let ordinary_implementation = crate::symbol_resolver::function_override_input_slots_match(
+        source,
+        declaration,
+        implementation,
+    ) || implementation.kind == declaration.kind
+        && implementation.context_count == declaration.context_count
+        && flexible_function_keys_match(implementation, declaration);
     // An override whose inputs match the declaration implements it: kotlinc reports a result that
     // does not refine the declaration's as its own error, not as a missing implementation.
     ordinary_implementation
@@ -1029,7 +1226,12 @@ fn flexible_function_keys_match(left: &FunctionInfo, right: &FunctionInfo) -> bo
         && left.suspend == right.suspend
         && left.context_count == right.context_count
         && left.formal_count == right.formal_count
-        && left.formal_bounds == right.formal_bounds
+        && left.formal_bounds.len() == right.formal_bounds.len()
+        && left
+            .formal_bounds
+            .iter()
+            .zip(&right.formal_bounds)
+            .all(|(left, right)| left.has_same_declaration_shapes(right))
         && same_optional_type(left.receiver, right.receiver)
         && left.parameters.len() == right.parameters.len()
         && left
@@ -1062,11 +1264,12 @@ fn provider_slot_implements(
     let declaration_owner = declaration_scope.owner();
     let inherits = |classifier: TypeName, owner: TypeName| {
         classifier == owner
-            || crate::symbol_resolver::resolution_subtype(
-                source,
-                Ty::obj_name(classifier),
-                Ty::obj_name(owner),
-            )
+            || platform.library_value_form_name(classifier) == owner
+            || crate::symbol_resolver::applied_hierarchy(source, Ty::obj_name(classifier))
+                .iter()
+                .any(|(ancestor, _, _)| {
+                    *ancestor == owner || platform.library_value_form_name(*ancestor) == owner
+                })
     };
     // Provider slots normalize dependency declarations at their provider boundary. A source
     // declaration has already been resolved in Kotlin's semantic model and must never be
@@ -1081,11 +1284,12 @@ fn provider_slot_implements(
     // origin-specific parallel hierarchy is needed to rediscover that relation. Conversely, a
     // nearer abstract declaration can re-abstract a concrete superclass member.
     if implementation_owner != declaration_owner
-        && inherits(declaration_owner, implementation_owner)
+        && (inherits(declaration_owner, implementation_owner)
+            || inherits(declaration.callable.owner, implementation_owner))
     {
         return false;
     }
-    let shares_provider_scope = inherits(implementation_owner, declaration_owner)
+    let shares_provider_scope = inherits(implementation.callable.owner, declaration_owner)
         || hierarchy_classifiers.iter().any(|&classifier| {
             inherits(classifier, implementation_owner) && inherits(classifier, declaration_owner)
         });

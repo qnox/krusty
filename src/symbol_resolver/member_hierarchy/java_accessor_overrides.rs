@@ -41,8 +41,7 @@ pub(super) fn overrides_kotlin_property_accessor(
                 .overloads
                 .iter()
                 .filter(|property| {
-                    property.kind == PropKind::Member
-                        && property.context_count == 0
+                    matches!(property.kind, PropKind::Member | PropKind::MemberExtension)
                         && super::member_is_inheritable(property.visibility)
                         && declares_kotlin(source, property)
                 })
@@ -59,6 +58,51 @@ pub(super) fn overrides_kotlin_property_accessor(
                 })
         })
     })
+}
+
+/// Whether the classifier applied as `current` declares a method named `name` that overrides an
+/// accessor of a Kotlin property and settles the getter (or with `setter`, the setter) of
+/// `property`: a concrete method implements it, and an abstract one is implemented by one of
+/// `concrete`, whose accessor shape the method's flexible types admit.
+pub(crate) fn java_accessor_implements(
+    source: &dyn SymbolSource,
+    current: Ty,
+    name: &str,
+    property: &PropertyInfo,
+    setter: bool,
+    concrete: &[&PropertyInfo],
+) -> bool {
+    let Some(classifier) = current
+        .non_null()
+        .kotlin_class_internal()
+        .and_then(|internal| source.classifier_for_hierarchy(internal))
+    else {
+        return false;
+    };
+    super::declared_callables(source, &classifier, current, name)
+        .into_parts()
+        .0
+        .overloads
+        .iter()
+        .any(|function| {
+            function
+                .callable
+                .property_accessor_role
+                .as_deref()
+                .is_some_and(|role| {
+                    role.setter == setter
+                        && role
+                            .candidates
+                            .iter()
+                            .any(|candidate| candidate.property == property.name)
+                })
+                && accessor_shape_matches(source, function, setter, property)
+                && (!function.flags.is_abstract
+                    || concrete.iter().any(|implementation| {
+                        accessor_shape_matches(source, function, setter, implementation)
+                    }))
+                && overrides_kotlin_property_accessor(source, &classifier, current, function)
+        })
 }
 
 fn is_instance_member(function: &FunctionInfo) -> bool {
@@ -93,9 +137,10 @@ fn declares_counterpart(
 }
 
 /// Whether `function` has the applied shape of `property`'s accessor, so that it overrides that
-/// accessor rather than overloading it: a getter takes nothing and returns a subtype of the
-/// property's type, and a setter takes exactly the property's type and returns `Unit`. A private
-/// setter is not inherited, so nothing overrides it.
+/// accessor rather than overloading it: a getter takes the property's context parameters and
+/// extension receiver, if any, and returns a subtype of the property's type, and a setter takes
+/// those and then exactly the property's type, and returns `Unit`. A private setter is not
+/// inherited, so nothing overrides it.
 fn accessor_shape_matches(
     source: &dyn SymbolSource,
     function: &FunctionInfo,
@@ -103,18 +148,41 @@ fn accessor_shape_matches(
     property: &PropertyInfo,
 ) -> bool {
     let result = function.ret.apply(function.callable.ret);
-    if !setter {
-        return function.callable.params.is_empty()
-            && crate::symbol_resolver::resolution_subtype(source, result, property.ty);
-    }
-    let [parameter] = function.callable.params.as_slice() else {
-        return false;
+    let result_matches = if setter {
+        property.setter.is_some()
+            && super::member_is_inheritable(property.setter_visibility)
+            && result == Ty::Unit
+    } else {
+        crate::symbol_resolver::resolution_subtype(source, result, property.ty)
     };
-    property.setter.is_some()
-        && super::member_is_inheritable(property.setter_visibility)
-        && result == Ty::Unit
-        && crate::symbol_resolver::resolution_subtype(source, *parameter, property.ty)
-        && crate::symbol_resolver::resolution_subtype(source, property.ty, *parameter)
+    if !result_matches {
+        return false;
+    }
+    // A method of a language without context parameters or extension receivers declares them as
+    // its leading parameters.
+    let mut expected = property
+        .getter
+        .params
+        .iter()
+        .take(property.context_count)
+        .copied()
+        .collect::<Vec<_>>();
+    if property.kind == PropKind::MemberExtension {
+        expected.extend(property.receiver);
+    }
+    expected.extend(setter.then_some(property.ty));
+    let formals = function
+        .generic_sig
+        .as_ref()
+        .map(|signature| signature.formals.as_slice())
+        .unwrap_or_default();
+    super::override_parameter_types_match(
+        source,
+        &expected,
+        &property.formals,
+        &function.semantic_params(),
+        formals,
+    )
 }
 
 fn declares_kotlin(source: &dyn SymbolSource, property: &PropertyInfo) -> bool {
