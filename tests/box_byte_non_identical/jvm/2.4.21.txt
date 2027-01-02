@@ -69,7 +69,6 @@ callableReference/property/privateSetOuterClass.kt
 callableReference/property/privateSetterInsideClass.kt
 casts/asSafeForConstants.kt
 casts/asUnit.kt
-casts/castToDefinitelyNotNullType.kt
 casts/functions/reifiedAsFunKSmall.kt
 casts/isNullablePrimitive.kt
 casts/kt48927_privateMethodOnDerivedCastToBase.kt
