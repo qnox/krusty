@@ -86,12 +86,34 @@ pub(super) fn child_cache_element_plan(
     ir: &IrFile,
     ctx: &PluginContext,
     ty: &Ty,
+    declared: Option<TypeName>,
     annotated: &Spelled,
 ) -> Result<Option<ElementSerializerPlan>, UnderivableChildCacheElement> {
     // A static cache cannot hold a serializer built from an instance's type-parameter serializers;
     // kotlinc builds such an element in `childSerializers` itself.
     if ty.mentions_ty_param() {
         return Ok(None);
+    }
+    // A serializer the property or its type names decides by its own construction, whatever the
+    // type is: kotlinc caches a serializer class and reads an object where it is used.
+    if let Some(serializer) = declared {
+        if has_star_projected_argument(*ty) {
+            return Ok(None);
+        }
+        let plan = declared_serializer_plan(
+            ir,
+            ctx,
+            serializer,
+            ty,
+            TypeParameterSerializers::NONE,
+            annotated,
+        )
+        .ok_or(UnderivableChildCacheElement)?;
+        let singleton = matches!(
+            plan,
+            ElementSerializerPlan::LocalSingleton(_) | ElementSerializerPlan::ExternalSingleton(_)
+        );
+        return Ok((!singleton).then_some(plan));
     }
     // A function type's serializer is a constructed instance, cached like any interface's.
     if matches!(ty.non_null().kind(), TyKind::Fun(_)) {
