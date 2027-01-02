@@ -22,7 +22,8 @@ impl Checker<'_> {
                 .unit_coerced_open_result_bound(e, ty)
                 .is_some_and(|bound| self.receiver_is_assignable(Ty::Unit, bound))
         {
-            return self.expr_expected(scope, e, Ty::Unit);
+            // A safe call's value is `R?`, so the `Unit` its tail is coerced to is `Unit?` there.
+            return self.expr_expected(scope, e, self.unit_tail_expectation(e));
         }
         if let Some(unit) = self.check_declared_unit_value(scope, e, e) {
             return unit;
@@ -36,6 +37,14 @@ impl Checker<'_> {
         }
     }
 
+    fn unit_tail_expectation(&self, value: ExprId) -> Ty {
+        if matches!(self.file.expr(value), Expr::SafeCall { .. }) {
+            Ty::nullable(Ty::Unit)
+        } else {
+            Ty::Unit
+        }
+    }
+
     /// Check `checked` against `Unit` when its value `value` sits in a position whose `Unit` the
     /// lambda's expected type declares and nothing but that expectation fixes the call's result.
     pub(super) fn check_declared_unit_value(
@@ -46,7 +55,7 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         (self.lambda_returns.declared_unit_values.contains(&value)
             && self.unit_fixes_lambda_only_result(value))
-        .then(|| self.expr_expected(scope, checked, Ty::Unit))
+        .then(|| self.expr_expected(scope, checked, self.unit_tail_expectation(value)))
     }
 
     /// Whether a unit-coerced tail call's result formal can be `Unit`: the call returns the bare
@@ -55,7 +64,11 @@ impl Checker<'_> {
     /// so they are checked against `Unit` too. A receiver, a value argument, a written lambda
     /// parameter type or a written type argument that mentions the formal fixes it first.
     fn unit_fixes_lambda_only_result(&self, call: ExprId) -> bool {
-        let Expr::Call { args, .. } = self.file.expr(call) else {
+        let (Expr::Call { args, .. }
+        | Expr::SafeCall {
+            args: Some(args), ..
+        }) = self.file.expr(call)
+        else {
             return false;
         };
         if self
@@ -160,7 +173,11 @@ impl Checker<'_> {
         if self.unbound_call_result_signature(call).is_some() {
             return ty.ty_param_bound();
         }
-        let Expr::Call { args, .. } = self.file.expr(call) else {
+        let (Expr::Call { args, .. }
+        | Expr::SafeCall {
+            args: Some(args), ..
+        }) = self.file.expr(call)
+        else {
             return None;
         };
         let signature = self.selected_result_signature(call)?;
@@ -855,5 +872,43 @@ mod tests {
         };
         assert_eq!(crate::types::type_parameter_source_name(&name), "T");
         assert_eq!(bound, Ty::nullable(Ty::obj("kotlin/Any")));
+    }
+
+    #[test]
+    fn declared_unit_lambda_tail_safe_call_fixes_its_result_to_unit() {
+        let source = "\
+class Sink { fun add(value: String): Boolean = true }
+inline fun <T, R> T.pass(block: (T) -> R): R = block(this)
+fun takeUnit(block: () -> Unit) { block() }
+fun f(key: String?, xs: Sink) {
+    takeUnit {
+        key?.pass { xs.add(it) }
+    }
+}
+";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let (file, _, types) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        assert_eq!(
+            diagnostics
+                .diags
+                .iter()
+                .map(|diagnostic| diagnostic.msg.as_str())
+                .collect::<Vec<_>>(),
+            Vec::<&str>::new()
+        );
+        let types = types.expect("checked file");
+        let safe_calls = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .filter(|(_, expression)| {
+                matches!(expression, Expr::SafeCall { name, args: Some(_), .. } if name == "pass")
+            })
+            .map(|(raw, _)| types.selected_call_type_arguments_for_test(ExprId(raw as u32)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            safe_calls,
+            vec![Some([Some(Ty::String), Some(Ty::Unit)].as_slice())]
+        );
     }
 }

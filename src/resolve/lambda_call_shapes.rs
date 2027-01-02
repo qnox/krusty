@@ -2618,6 +2618,17 @@ impl Checker<'_> {
         result_constraint: CallResultConstraint,
         module_member: Option<(&crate::libraries::LibraryMember, Option<&GenericMemberPlan>)>,
     ) -> CallLambdaShaping {
+        // A safe call's `R?` coerced to `Unit?` leaves its variable the `Unit` a plain call coerced
+        // to `Unit` gets: the shapes below read the expectation of the unlifted result.
+        let untyped = match result_constraint {
+            CallResultConstraint::SafeLifted(expected) if expected == Ty::nullable(Ty::Unit) => {
+                UntypedLambdaCall {
+                    expected: Some(Ty::Unit),
+                    ..untyped
+                }
+            }
+            _ => untyped,
+        };
         let UntypedLambdaCall {
             args,
             partial,
@@ -2805,6 +2816,22 @@ fn flexible_lambda_inputs(
         }
     }
     shape
+}
+
+/// Whether the callable type a lambda argument is checked against has a `Unit` result, which puts
+/// the lambda's last expression in statement position. Ordinary and safe calls share this rule.
+fn expects_unit_result(expected: Option<Ty>) -> bool {
+    expected.is_some_and(|expected| {
+        matches!(
+            expected.non_null().kind(),
+            TyKind::Fun(signature) if signature.ret == Ty::Unit
+        )
+    })
+}
+
+/// Whether the callable type expected at argument `index` has a `Unit` result.
+pub(super) fn unit_result_at(types: Option<&Vec<Option<Ty>>>, index: usize) -> bool {
+    expects_unit_result(types.and_then(|types| types.get(index)).copied().flatten())
 }
 
 /// The callable type a conditional argument at `index` is expected to have: what the selected
