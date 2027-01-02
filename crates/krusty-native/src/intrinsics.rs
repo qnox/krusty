@@ -9,92 +9,15 @@
 //! the backend never infers that fact from a rendered owner or a `Kt` suffix.
 
 use krusty::types::any_member::AnyMember;
-use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
+use krusty::types::{Ty, TyKind, TypeName};
 
+mod declaration_owner;
+pub(super) use declaration_owner::DeclarationOwner;
 mod kotlin_native_externals;
 mod list_iterator;
+pub(super) mod reflection_types;
 mod regex_decomposition;
 mod string_builders;
-
-/// Exact selected declaration owner as the native runtime tables see it.
-///
-/// `physical` remains the provider-interned emission identity. `semantic` is the exact source
-/// namespace frozen from the provider; a JVM facade and a KLIB package can therefore share one
-/// comparison, while a mapped JVM class cannot erase the Kotlin classifier that declared a member.
-#[derive(Clone, Copy)]
-pub(super) struct DeclarationOwner {
-    physical: TypeName,
-    semantic: Option<SemanticCallableOwner>,
-}
-
-impl DeclarationOwner {
-    pub(super) fn callable(physical: TypeName, semantic: Option<SemanticCallableOwner>) -> Self {
-        Self { physical, semantic }
-    }
-
-    pub(super) fn physical(self) -> TypeName {
-        self.physical
-    }
-
-    /// Render the already-recorded semantic namespace for an unsupported-call diagnostic. This is
-    /// a boundary conversion only; dispatch continues to compare interned identities above.
-    pub(super) fn diagnostic_name(self) -> String {
-        match self.semantic {
-            Some(SemanticCallableOwner::Package(owner)) => {
-                format!("package {}", owner.render().replace('/', "."))
-            }
-            Some(SemanticCallableOwner::Classifier(owner)) => {
-                format!("classifier {}", owner.render().replace('/', "."))
-            }
-            None => "unknown semantic owner".to_string(),
-        }
-    }
-
-    pub(super) fn semantic_classifier(self) -> Option<TypeName> {
-        match self.semantic {
-            Some(SemanticCallableOwner::Classifier(owner)) => Some(owner),
-            Some(SemanticCallableOwner::Package(_)) | None => None,
-        }
-    }
-
-    /// A member's owner that is the classifier `physical` itself.
-    pub(super) fn classifier(physical: TypeName) -> Self {
-        Self {
-            physical,
-            semantic: Some(SemanticCallableOwner::Classifier(physical)),
-        }
-    }
-
-    pub(super) fn package_matches(self, package: &str) -> bool {
-        matches!(
-            self.semantic,
-            Some(SemanticCallableOwner::Package(owner)) if owner.matches(package)
-        )
-    }
-
-    fn package_is(self, package: TypeName) -> bool {
-        self.semantic == Some(SemanticCallableOwner::Package(package))
-    }
-
-    /// Whether this declares its members on one of the unsigned arrays (`UIntArray`, …).
-    fn is_unsigned_array_class(self) -> bool {
-        match self.semantic {
-            Some(SemanticCallableOwner::Classifier(owner)) => {
-                krusty::types::prim_array_element(owner).is_some_and(Ty::is_unsigned)
-            }
-            Some(SemanticCallableOwner::Package(_)) => false,
-            None => false,
-        }
-    }
-
-    fn classifier_matches(self, kotlin: &str) -> bool {
-        match self.semantic {
-            Some(SemanticCallableOwner::Classifier(owner)) => classifier_matches(owner, kotlin),
-            Some(SemanticCallableOwner::Package(_)) => false,
-            None => classifier_matches(self.physical, kotlin),
-        }
-    }
-}
 
 /// Complete semantic identity of one selected function declaration.
 ///
@@ -1481,16 +1404,17 @@ pub(super) fn scalar_member(
             ("get" | "charAt", [Ty::Int]) if !owner.classifier_matches("kotlin/String") => {
                 return Some(("kt_string_get", vec![reference, Ty::Int], Ty::Char));
             }
-            // `s.subSequence(a, b)` is `s.substring(a, b)`; the return type only says less about the
-            // result, which the call site already knows.
+            // `s.subSequence(a, b)` of a `String` or `StringBuilder` is `s.substring(a, b)`,
+            // answering a `CharSequence`. A `CharSequence`'s is a member of whatever object
+            // stands behind it, and is dispatched.
             ("subSequence", [Ty::Int, Ty::Int])
                 if owner.classifier_matches("kotlin/String")
-                    || owner.classifier_matches("kotlin/CharSequence") =>
+                    || owner.classifier_matches("kotlin/text/StringBuilder") =>
             {
                 return Some((
                     "kt_string_substring",
                     vec![reference, Ty::Int, Ty::Int],
-                    Ty::obj("kotlin/String"),
+                    Ty::obj_name(krusty::types::wk::char_sequence()),
                 ));
             }
             // `isEmpty` and its three relatives are INLINE extensions in `kotlin.text`, so a jar
@@ -1618,69 +1542,6 @@ pub(super) fn boxed_step(owner: DeclarationOwner, name: &str, params: &[Ty]) -> 
     .into_iter()
     .find_map(|(classifier, ty)| owner.classifier_matches(classifier).then_some(ty))?;
     Some((ty, step))
-}
-
-/// The runtime marker an `is` against one of Kotlin's REFLECTION types asks about.
-///
-/// A property reference is an object of a type of its own — the generator emits one per property —
-/// so the type written at the site is never the object's, exactly as for a function value. These
-/// markers are what the two have in common. A `typeOf` object wears the runtime's one `KTypeImpl`
-/// descriptor, which names the `KType` marker.
-pub(super) fn reflection_type_descriptor(owner: krusty::types::TypeName) -> Option<&'static str> {
-    [
-        ("kotlin/reflect/KFunction", "kt_type_kfunction"),
-        ("kotlin/reflect/KCallable", "kt_type_kcallable"),
-        ("kotlin/reflect/KType", "kt_type_ktype"),
-        ("kotlin/reflect/KClassifier", "kt_type_kclassifier"),
-        ("kotlin/reflect/KTypeParameter", "kt_type_ktype_parameter"),
-        ("kotlin/reflect/KProperty", "kt_type_kproperty"),
-        ("kotlin/reflect/KProperty0", "kt_type_kproperty0"),
-        ("kotlin/reflect/KProperty1", "kt_type_kproperty1"),
-        ("kotlin/reflect/KProperty2", "kt_type_kproperty2"),
-        (
-            "kotlin/reflect/KMutableProperty",
-            "kt_type_kmutable_property",
-        ),
-        (
-            "kotlin/reflect/KMutableProperty0",
-            "kt_type_kmutable_property0",
-        ),
-        (
-            "kotlin/reflect/KMutableProperty1",
-            "kt_type_kmutable_property1",
-        ),
-        (
-            "kotlin/reflect/KMutableProperty2",
-            "kt_type_kmutable_property2",
-        ),
-    ]
-    .into_iter()
-    .find_map(|(classifier, descriptor)| owner.matches(classifier).then_some(descriptor))
-}
-
-/// Every marker a PROPERTY REFERENCE of this shape wears, flattened as `KType.interfaces` requires.
-///
-/// Kotlin's hierarchy is `KCallable` → `KProperty` → `KPropertyN`, with `KMutableProperty` and
-/// `KMutablePropertyN` beside them for a `var`. An interface's own bases are not walked at an `is`,
-/// so every one of them is named rather than only the most derived.
-pub(super) fn property_reference_markers(mutable: bool, arity: usize) -> Vec<&'static str> {
-    let mut markers = vec!["kt_type_kcallable", "kt_type_kproperty"];
-    markers.extend(match arity {
-        0 => Some("kt_type_kproperty0"),
-        1 => Some("kt_type_kproperty1"),
-        2 => Some("kt_type_kproperty2"),
-        _ => None,
-    });
-    if mutable {
-        markers.push("kt_type_kmutable_property");
-        markers.extend(match arity {
-            0 => Some("kt_type_kmutable_property0"),
-            1 => Some("kt_type_kmutable_property1"),
-            2 => Some("kt_type_kmutable_property2"),
-            _ => None,
-        });
-    }
-    markers
 }
 
 /// A member of the collections facade the runtime answers for an ARRAY receiver, as
@@ -2110,13 +1971,14 @@ fn string_builder_append_symbol(newline: bool, param: Ty) -> Option<&'static str
 /// runtime-dispatched members: `kotlin/Any.toString(): String`, `kotlin/Any.hashCode(): Int` or
 /// `kotlin/Any.equals(Any?): Boolean` itself, or a declaration that overrides one of them.
 ///
-/// Both are exact declaration identities: the selected declaration's own owner and signature, and
-/// the overridden declarations the member hierarchy froze for it. A member that merely has the same
-/// name and shape on another owner, with no recorded override of `Any`'s, is not one of them, and
-/// nothing at the call site takes part, so an inlined copy of the call asks the same question.
+/// Kotlin admits no classifier member of `Any`'s three exact signatures that does not override
+/// `Any`'s, an interface redeclaration such as `KClass.hashCode` included even without a recorded
+/// override edge. Package functions, member extensions, and declarations with different parameter
+/// or result types decline, and nothing at the call site takes part, so an inlined copy of the
+/// call asks the same question.
 fn any_runtime_symbol(signature: FunctionSignature<'_>) -> Option<&'static str> {
     AnyMember::of_signature(
-        signature.owner.classifier_matches("kotlin/Any"),
+        signature.owner.is_classifier_member() || signature.owner.classifier_matches("kotlin/Any"),
         signature.name,
         signature.receiver,
         signature.params,
@@ -2140,6 +2002,7 @@ pub(super) fn is_any_runtime_member(signature: FunctionSignature<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use krusty::types::SemanticCallableOwner;
 
     #[test]
     fn a_walk_reads_only_the_primitive_iterators_own_unboxed_member_as_next() {
@@ -2169,20 +2032,17 @@ mod tests {
 
     fn facade(path: &str) -> DeclarationOwner {
         let physical = krusty::types::type_name(path);
-        DeclarationOwner {
+        DeclarationOwner::callable(
             physical,
-            semantic: Some(SemanticCallableOwner::Package(
+            Some(SemanticCallableOwner::Package(
                 physical.parent().unwrap_or(TypeName::ROOT),
             )),
-        }
+        )
     }
 
     fn package(path: &str) -> DeclarationOwner {
         let physical = krusty::types::type_name(path);
-        DeclarationOwner {
-            physical,
-            semantic: Some(SemanticCallableOwner::Package(physical)),
-        }
+        DeclarationOwner::callable(physical, Some(SemanticCallableOwner::Package(physical)))
     }
 
     fn function<'a>(
@@ -2567,7 +2427,18 @@ mod tests {
             Some("kt_equals")
         );
 
-        // The same name and shape without a recorded override of Any's declaration.
+        // Any classifier member with `Any`'s exact signature overrides `Any`'s, including an
+        // interface redeclaration without a recorded override edge.
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/reflect/KClass"),
+                "hashCode",
+                &[],
+                Ty::Int
+            )),
+            Some("kt_hash_code"),
+            "an interface redeclaration of Any.hashCode overrides Any's without an override edge"
+        );
         assert_eq!(
             runtime_member(function(
                 member("sample/Declared"),
@@ -2575,13 +2446,13 @@ mod tests {
                 &[any],
                 Ty::Boolean
             )),
-            None,
-            "a matching shape is no override evidence"
+            Some("kt_equals"),
+            "a classifier member with Any.equals's exact signature always overrides Any.equals"
         );
         assert_eq!(
             runtime_member(function(member("kotlin/Int"), "toString", &[], Ty::String)),
-            None,
-            "a member with no recorded override is not Any.toString"
+            Some("kt_to_string"),
+            "a classifier member with Any.toString's exact signature always overrides Any.toString"
         );
         let unrelated = [krusty::types::OverriddenDeclaration {
             owner: krusty::types::type_name("sample/Base"),
@@ -2592,8 +2463,23 @@ mod tests {
                 function(member("sample/Declared"), "toString", &[], Ty::String)
                     .with_overridden(&unrelated)
             ),
+            Some("kt_to_string"),
+            "overriding another classifier's Any.toString still overrides Any's"
+        );
+        assert_eq!(
+            runtime_member(function(
+                member("sample/Declared"),
+                "equals",
+                &[Ty::String],
+                Ty::Boolean
+            )),
             None,
-            "overriding another classifier's same-shaped declaration is not overriding Any's"
+            "a different parameter type is an overload, not Any.equals"
+        );
+        assert_eq!(
+            runtime_member(function(package("sample"), "toString", &[], Ty::String)),
+            None,
+            "a package function is not a classifier member"
         );
         assert_eq!(
             runtime_member(

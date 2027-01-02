@@ -742,7 +742,8 @@ mod tests {
         sc_realization.callable.params = vec![Ty::fun(
             vec![Ty::obj_args("kotlin/coroutines/Continuation", &[Ty::Unit])],
             Ty::Unit,
-        )];
+        )]
+        .into();
 
         let provider = TestCallables(vec![
             (

@@ -529,6 +529,7 @@ const MAYBE_RESULTS: &[(&str, &str)] = &[
         "package lib;\n\
          public class Source {\n\
          \x20   @MaybeResults public static String maybe() { return null; }\n\
+         \x20   @MaybeResults public static <T> T pick() { return null; }\n\
          }\n",
     ),
 ];
@@ -864,6 +865,185 @@ fn a_member_of_an_implicit_receiver_and_a_bound_reference_see_the_mark() {
         unsafe_receiver("19:24", "String?"),
         unsafe_receiver("20:10", "String?"),
         unsafe_receiver("24:10", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
+/// A parameter typed by the callee's own type parameter takes a possibly-null value as a receiver
+/// does, and a result that parameter returns carries the mark on.
+#[test]
+fn a_type_parameter_takes_a_possibly_null_value_like_kotlinc() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        fun <T : Any> T.selfFun(): T = this\n\
+        fun <T : Any> gs(t: T) = 0\n\
+        fun <T : Any> List<T>.la(t: T) = 0\n\
+        infix fun <T : Any> T.inf(o: T) = 0\n\
+        val <T : Any> T.selfProp: T get() = this\n\
+        \n\
+        fun taken() {\n\
+        \x20   keep(gs(maybe()))\n\
+        \x20   keep(listOf(\"\").la(maybe()))\n\
+        \x20   keep(\"a\" inf maybe())\n\
+        \x20   keep(maybe().selfFun())\n\
+        \x20   keep(maybe().selfFun().length)\n\
+        \x20   keep(maybe().selfFun<String>())\n\
+        \x20   keep(gs<String>(maybe()))\n\
+        \x20   val z: String = maybe().selfFun()\n\
+        \x20   keep(maybe().selfProp)\n\
+        \x20   keep(maybe().selfProp.length)\n\
+        \x20   val c: String = maybe().selfProp\n\
+        \x20   keep(maybe()?.selfProp?.length)\n\
+        \x20   keep(maybe()?.selfProp)\n\
+        \x20   keep(with(maybe()) { selfProp.length })\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("15:10", "String?"),
+        unsafe_receiver("16:10", "String?"),
+        mismatch("17:21", "String?", "String"),
+        mismatch("18:21", "String?", "String"),
+        unsafe_receiver("20:10", "String?"),
+        mismatch("21:21", "String?", "String"),
+        unsafe_receiver("24:26", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
+/// A local takes the marks of the value it is copied from, a lambda's `this` or parameter
+/// included.
+#[test]
+fn a_local_copied_from_a_lambda_input_keeps_the_mark() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        \n\
+        fun copied() {\n\
+        \x20   keep(maybe().let { x -> val y = x; y }.length)\n\
+        \x20   keep(maybe().run { val y = this; y }.length)\n\
+        \x20   with(maybe()) { val y = this; keep(y.length) }\n\
+        \x20   maybe().let { val y = it; keep(y.length) }\n\
+        \x20   maybe().let { var y = it; keep(y.length) }\n\
+        \x20   maybe().run { val y = this; val z = y; keep(z.length) }\n\
+        \x20   maybe().let { val y = it; y!!; keep(y.length) }\n\
+        \x20   \"\".let { val y = it; keep(y.length) }\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("6:10", "String?"),
+        unsafe_receiver("7:10", "String?"),
+        unsafe_receiver("8:40", "String?"),
+        unsafe_receiver("9:36", "String?"),
+        unsafe_receiver("10:36", "String?"),
+        unsafe_receiver("11:49", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
+#[test]
+fn a_destructured_value_keeps_the_mark_of_its_component() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        \n\
+        class Box<T>(val item: T) { operator fun component1(): T = item }\n\
+        data class Row(val name: String, val size: Int)\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        \n\
+        fun destructured() {\n\
+        \x20   listOf(maybe() to 1).forEach { (a, b) -> keep(a.length) }\n\
+        \x20   mapOf(1 to maybe()).forEach { (k, v) -> keep(v.length) }\n\
+        \x20   for ((k, v) in mapOf(1 to maybe())) keep(v.length)\n\
+        \x20   val (p, q) = maybe() to 1\n\
+        \x20   keep(p.length)\n\
+        \x20   listOf(Box(maybe())).forEach { (a) -> keep(a.length) }\n\
+        \x20   val (m) = Box(maybe())\n\
+        \x20   val n = m\n\
+        \x20   keep(n.length)\n\
+        \x20   listOf(Row(\"\", 1)).forEach { (name, size) -> keep(name.length) }\n\
+        }\n";
+    let expected = [
+        unsafe_receiver("9:51", "String?"),
+        unsafe_receiver("10:50", "String?"),
+        unsafe_receiver("11:46", "String?"),
+        unsafe_receiver("13:10", "String?"),
+        unsafe_receiver("14:48", "String?"),
+        unsafe_receiver("17:10", "String?"),
+    ];
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);
+    assert_warns_like_kotlinc(kotlin, &classpath, &["-Xjsr305=ignore"], &[]);
+}
+
+/// A function value is judged by the inputs of the function type it is passed as, as a lambda's
+/// parameters would be marked there.
+#[test]
+fn a_function_value_that_rejects_a_possibly_null_input_is_reported() {
+    let classpath = compile_java(MAYBE_RESULTS);
+    let kotlin = "import lib.Source.maybe\n\
+        import lib.Source.pick\n\
+        \n\
+        class M { fun m(s: String) = 1; fun <T : Any> genM(t: T) = 1 }\n\
+        class Box<T : Any> { fun m(t: T) = 1 }\n\
+        \n\
+        fun keep(value: Any?) {}\n\
+        fun len(s: String) = s.length\n\
+        fun <T : Any> gen2(t: T) = 1\n\
+        fun <T : CharSequence> gen3(t: T) = 1\n\
+        fun <T> genDnn(t: T & Any) = 1\n\
+        fun <T : Any> T.extGen() = 1\n\
+        \n\
+        fun values(f: (String) -> Int, g: String.() -> Int, open: (String?) -> Int, m: M, b: Box<String>) {\n\
+        \x20   keep(maybe().let(f))\n\
+        \x20   keep(maybe().run(g))\n\
+        \x20   keep(maybe().let(::len))\n\
+        \x20   keep(listOf(maybe()).map(f))\n\
+        \x20   listOf(maybe()).forEach(::len)\n\
+        \x20   keep(maybe().also(::len))\n\
+        \x20   keep(maybe().let(fun(s: String) = s.length))\n\
+        \x20   keep(maybe().let(open))\n\
+        \x20   keep(\"\".let(f))\n\
+        \x20   keep(listOf(\"\").map(f))\n\
+        \x20   keep(maybe()?.let(m::m))\n\
+        \x20   keep(maybe().let(m::m))\n\
+        \x20   keep(maybe().let(::gen2))\n\
+        \x20   keep(maybe().also(::gen2))\n\
+        \x20   keep(maybe().let(::gen3))\n\
+        \x20   keep(maybe().let(m::genM))\n\
+        \x20   keep(maybe().let(::genDnn))\n\
+        \x20   keep(maybe().let(b::m))\n\
+        \x20   keep(maybe().let(String::extGen))\n\
+        \x20   keep(maybe().let(String::length))\n\
+        \x20   keep(with(maybe(), String::length))\n\
+        \x20   keep(maybe().runCatching(String::length))\n\
+        \x20   listOf(maybe()).takeIf { true }?.forEach(m::m)\n\
+        \x20   take(pick<(String) -> Unit>())\n\
+        }\n\
+        \n\
+        fun take(f: (String) -> Unit) {}\n";
+    let expected = [
+        mismatch("15:22", "(String) -> Int", "(String?) -> Int"),
+        mismatch("16:22", "String.() -> Int", "String?.() -> Int"),
+        mismatch("17:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("18:30", "(String) -> Int", "(String?) -> Int"),
+        mismatch("19:29", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("20:23", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("21:22", "(String) -> Int", "(String?) -> Int"),
+        mismatch("26:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("32:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("33:22", "KFunction1<String, Int>", "(String?) -> Int"),
+        mismatch("34:22", "KProperty1<String, Int>", "(String?) -> Int"),
+        mismatch("35:24", "KProperty1<String, Int>", "String?.() -> Int"),
+        mismatch("36:30", "KProperty1<String, Int>", "String?.() -> Int"),
+        mismatch("37:46", "(String) -> Unit", "(String?) -> Unit"),
+        mismatch("38:10", "((String) -> Unit)?", "(String) -> Unit"),
     ];
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_warns_like_kotlinc(kotlin, &classpath, &[], &expected);

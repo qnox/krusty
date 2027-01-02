@@ -451,6 +451,28 @@ fn publish_checked_local_signatures_selected(
         false
     }
 
+    /// Whether `declaration` belongs to the body class of the enum entry `entry`. The entry's
+    /// own work unit covers its arguments; the body class is checked as a classifier.
+    fn inside_entry_body_of(
+        index: &crate::fir::ResolvedModuleIndex,
+        entry: DeclarationId,
+        declaration: DeclarationId,
+    ) -> bool {
+        let mut current = declaration;
+        while let Some(owner) = index
+            .declaration_anchor(current)
+            .and_then(|anchor| anchor.owner)
+        {
+            if owner == entry {
+                return index
+                    .declaration_header(current)
+                    .is_some_and(|header| header.flags.has(DeclarationFlags::ENUM_ENTRY_CLASS));
+            }
+            current = owner;
+        }
+        false
+    }
+
     fn local_interface_delegations(
         file: &File,
         info: &TypeInfo,
@@ -662,6 +684,8 @@ fn publish_checked_local_signatures_selected(
         .local_class_declarations()
         .iter()
         .copied()
+        // A generated member its class replaces has no signature to publish.
+        .filter(|declaration| !index.is_suppressed_generated_callable(*declaration))
         .filter_map(|declaration| {
             let header = index.declaration_header(declaration)?;
             let subtree = inline_owners.is_some_and(|owners| {
@@ -686,7 +710,8 @@ fn publish_checked_local_signatures_selected(
             let selected_active = active_root.is_none_or(|(active, root, bodies)| {
                 bodies.iter().any(|body| {
                     stable_ancestor_or_same(active, index, declaration, *body)
-                        || stable_ancestor_or_same(active, index, *body, declaration)
+                        || (stable_ancestor_or_same(active, index, *body, declaration)
+                            && !inside_entry_body_of(index, *body, declaration))
                         // Siblings share an owner at or below `root`, not an enclosing outer class.
                         || header.owner.is_some_and(|owner| {
                             stable_ancestor_or_same(active, index, root, owner)

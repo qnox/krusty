@@ -4,50 +4,33 @@
 //! Only a field that is a property has a synthesized accessor. The value-class pass renames
 //! that call only through this binding, and retires the binding when it replaces the call.
 
-use crate::ir::{Callee, ClassId, ExprId, FunId, IrExpr, IrFile, SynthesizedAccessorCall};
+use crate::ir::{Callee, ClassId, ExprId, IrExpr, IrFile, SynthesizedAccessorCall};
 use crate::names::property_getter_name;
 use crate::types::TypeName;
 
-/// How a generated getter call names the getter it invokes.
-pub(super) enum GetterReference {
-    /// A JVM-style target names the getter by the descriptor of its result.
-    Described(String),
-    /// A target that names a property's getter by the property it is bound to carries no
-    /// descriptor; the call's binding to its property is the whole identity.
-    BoundToProperty,
-}
-
-/// Emit a virtual property getter call. A source-declared getter is called as the checked property's
-/// getter, like a source read of it, so the JVM representation passes name it from that identity; a
-/// default getter is bound to the property that owns `field` instead.
+/// Emit a virtual call of the synthesized getter `get<Property>` described by `result`, bound to
+/// the property that owns `field`.
 pub(super) fn getter(
     ir: &mut IrFile,
     receiver: ExprId,
     owner: TypeName,
     property_name: &str,
-    getter_reference: GetterReference,
+    result: String,
     property: (ClassId, u32),
-    declared_getter: Option<FunId>,
 ) -> ExprId {
-    let name = property_getter_name(property_name);
-    let callee = match declared_getter {
-        Some(getter) => ir.declared_getter_call(owner, name, getter),
-        None => {
-            let descriptor = match getter_reference {
-                GetterReference::Described(result) => format!("(){result}"),
-                GetterReference::BoundToProperty => String::new(),
-            };
-            Callee::realized_virtual(owner, name, descriptor, None, false)
-        }
-    };
+    let callee = Callee::realized_virtual(
+        owner,
+        property_getter_name(property_name),
+        format!("(){result}"),
+        None,
+        false,
+    );
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(callee),
         dispatch_receiver: Some(receiver),
         args: vec![],
     });
-    if declared_getter.is_none() {
-        bind_field_getter(ir, call, property.0, property.1);
-    }
+    bind_field_getter(ir, call, property.0, property.1);
     call
 }
 

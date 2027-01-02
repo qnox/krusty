@@ -7,7 +7,7 @@
 use crate::ast::{File, TypeRef};
 use crate::diag::DiagSink;
 use crate::diagnostic_wording::unresolved_type_reference;
-use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TyKind, TypeName};
+use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TypeName};
 
 use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};
 
@@ -262,7 +262,14 @@ fn apply_alias_expansion(
     // The template describes one classifier: the alias target. A spelling that resolved to a
     // nested/inherited classifier or a same-named class from another package keeps its own shape.
     // Only the use site knows which classifier won the complete lookup.
-    if alias.target != resolved {
+    // An alias of a function type alias has no classifier to fold into the name map, so the
+    // spelling can resolve to an alias declaration instead of the target. A classifier alias
+    // folds to its target, and a declaration an `actual typealias` shares stays the `expect` one.
+    let placeholder = matches!(
+        alias.expansion.non_null().kind(),
+        crate::types::TyKind::Fun(_)
+    ) && classes.is_source_alias(resolved);
+    if alias.target != resolved && !placeholder {
         return base;
     }
     let Some(expansion) = alias.apply(args) else {
@@ -472,12 +479,7 @@ pub(super) fn ty_of_ref_with(
         Ty::Error
     };
     let base = if reference.definitely_non_null() {
-        match base.kind() {
-            TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
-                base.with_symbol_bound(bound.non_null())
-            }
-            _ => base,
-        }
+        base.marked_definitely_not_null()
     } else {
         base
     };

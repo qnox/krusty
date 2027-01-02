@@ -35,7 +35,14 @@ pub(super) fn record_suspend_results(
             IrExpr::Lambda { impl_fn, .. } => Some(*impl_fn),
             _ => None,
         })
-        .filter(|&function| !super::sam_declares_vc_return(ir, declared_results, function, under))
+        .filter(|&function| {
+            !super::result_tail_boxing::sam_declares_vc_return(
+                ir,
+                declared_results,
+                function,
+                under,
+            )
+        })
         .collect::<HashSet<_>>();
     let references = ir
         .classes

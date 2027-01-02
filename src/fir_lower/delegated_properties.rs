@@ -27,6 +27,7 @@ use crate::types::{Ty, TypeName};
 
 use super::dependency_templates::DependencyTemplateCache;
 use super::generics::{attach_accessor_type_parameters, declaration_type_parameters};
+use super::module_delegate_calls::{module_member_call, MemberReceivers, ModuleMember};
 use super::properties::{
     add_accessor_function, record_accessor_visibilities, set_accessor_parameter_identities,
     setter_visibility, stamp_generated_property_nodes, AccessorFunctionInput, AccessorResult,
@@ -92,12 +93,12 @@ pub(super) fn materialize_top_level_delegate(
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
     let metadata = MetadataReference::of(&plan);
-    let delegate_line = ir
-        .initializer_store_line(initializer)
-        .unwrap_or(property.decl_line);
-    // kotlinc maps a delegated accessor's convention call to where the delegate expression
-    // starts, not to the line its last call is on.
-    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
+    let (delegate_line, accessor_line) = delegated_property_lines(
+        ir,
+        initializer,
+        property.decl_line,
+        plan.provide_delegate.is_some(),
+    );
     let reference =
         move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
@@ -310,12 +311,12 @@ pub(super) fn materialize_member_delegate(
     let owner_type = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
-    let delegate_line = ir
-        .initializer_store_line(initializer)
-        .unwrap_or(property.decl_line);
-    // kotlinc maps a delegated accessor's convention call to where the delegate expression
-    // starts, not to the line its last call is on.
-    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
+    let (delegate_line, accessor_line) = delegated_property_lines(
+        ir,
+        initializer,
+        property.decl_line,
+        plan.provide_delegate.is_some(),
+    );
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -351,6 +352,16 @@ pub(super) fn materialize_member_delegate(
         let provide_first = ir.exprs.len();
         let this_ref = script_this_ref.unwrap_or_else(|| thisref_argument(ir));
         let property_reference = reference(ir);
+        if !script {
+            record_reserved_reference_position(
+                index,
+                ir,
+                property_reference,
+                property.declaration,
+                class_id,
+                &property.name,
+            )?;
+        }
         let call = delegated_call(
             index,
             ir,
@@ -608,12 +619,12 @@ pub(super) fn materialize_member_extension_delegate(
     let owner = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
-    let delegate_line = ir
-        .initializer_store_line(initializer)
-        .unwrap_or(property.decl_line);
-    // kotlinc maps a delegated accessor's convention call to where the delegate expression
-    // starts, not to the line its last call is on.
-    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
+    let (delegate_line, accessor_line) = delegated_property_lines(
+        ir,
+        initializer,
+        property.decl_line,
+        plan.provide_delegate.is_some(),
+    );
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -859,6 +870,27 @@ pub(super) fn materialize_member_extension_delegate(
 /// stable identity on every synthesized expression so backend access realization can walk typed
 /// containment (for example, from an inner class to the enclosing subclass that grants protected
 /// access) without reconstructing ownership from JVM names or generated method shape.
+/// The lines of a delegated property's delegate store and of its accessors' convention calls.
+/// kotlinc maps every accessor's call to where the delegate expression starts. A delegate with a
+/// `provideDelegate` convention has its store and that call there too; one without keeps the store
+/// on the line its last call is on.
+fn delegated_property_lines(
+    ir: &IrFile,
+    initializer: ExprId,
+    declaration_line: u32,
+    provides_delegate: bool,
+) -> (u32, u32) {
+    let start = ir.start_line(initializer);
+    let last = ir.initializer_store_line(initializer);
+    let accessor = start.or(last).unwrap_or(declaration_line);
+    let store = if provides_delegate {
+        accessor
+    } else {
+        last.unwrap_or(accessor)
+    };
+    (store, accessor)
+}
+
 fn stamp_generated_delegate_owner(ir: &mut IrFile, first: usize, owner: TypeName) {
     for raw in first..ir.exprs.len() {
         ir.expression_owners.insert(raw as ExprId, owner);
@@ -914,6 +946,34 @@ fn delegated_property_reference(
     // copy of it.
     ir.set_logical_type(expression, metadata.ty);
     expression
+}
+
+/// Give the property reference a member's `provideDelegate` is passed the class-name position its
+/// delegate reserves, the first of the property's chain. kotlinc names that reference in the
+/// initializer, so a copy of the initializer takes a position for it in the copy's chain.
+fn record_reserved_reference_position(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    reference: ExprId,
+    declaration: crate::fir::DeclarationId,
+    class: crate::ir::ClassId,
+    property: &str,
+) -> Result<(), FirFileLoweringFailure> {
+    let missing = || FirFileLoweringFailure::UnsupportedPropertyShape(declaration);
+    let source = index
+        .declaration_anchor(declaration)
+        .ok_or_else(missing)?
+        .source;
+    let package = index.source_package(source).ok_or_else(missing)?;
+    ir.callable_reference_provenance.insert(
+        reference,
+        crate::ir::IrLocalClassNameProvenance::delegate_reference(
+            crate::ir::IrModuleSource { source, package },
+            class,
+            property,
+        ),
+    );
+    Ok(())
 }
 
 fn push_delegate_static(
@@ -1082,14 +1142,51 @@ pub(super) fn delegated_call_with_dispatch(
                 let owner = owner.ok_or(FirFileLoweringFailure::MissingCallable(
                     callable.declaration,
                 ))?;
-                let class = ir
+                let mut selected_parameters = call
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect::<Vec<_>>();
+                selected_parameters.insert(
+                    callable.shape.context_parameter_count as usize,
+                    call.receiver.get(),
+                );
+                // The declaring class is lowered here only when it is declared in this file.
+                let Some((class, function)) = ir
                     .checked_classifier_classes
                     .get(&owner.declaration)
                     .copied()
-                    .ok_or(FirFileLoweringFailure::MissingClassifier(owner.declaration))?;
-                let function = ir.checked_callable_functions.get(target).copied().ok_or(
-                    FirFileLoweringFailure::MissingCallable(callable.declaration),
-                )?;
+                    .zip(ir.checked_callable_functions.get(target).copied())
+                else {
+                    let expression = module_member_call(
+                        index,
+                        ir,
+                        property,
+                        ModuleMember {
+                            call,
+                            target: *target,
+                            owner,
+                            receiver: MemberReceivers {
+                                dispatch,
+                                value: receiver,
+                            },
+                            arguments,
+                        },
+                    )?;
+                    record_delegated_member_access(
+                        ir,
+                        expression,
+                        call,
+                        *target,
+                        selected_parameters,
+                    );
+                    return Ok(materialize_delegated_result(
+                        ir,
+                        expression,
+                        signature.result.get(),
+                        call.result.get(),
+                    ));
+                };
                 let method = ir.classes[class as usize]
                     .methods
                     .iter()
@@ -1113,15 +1210,6 @@ pub(super) fn delegated_call_with_dispatch(
                     args: arguments.into_iter().map(Some).collect(),
                     type_arguments,
                 });
-                let mut selected_parameters = call
-                    .parameters
-                    .iter()
-                    .map(|parameter| parameter.get())
-                    .collect::<Vec<_>>();
-                selected_parameters.insert(
-                    callable.shape.context_parameter_count as usize,
-                    call.receiver.get(),
-                );
                 record_delegated_member_access(ir, expression, call, *target, selected_parameters);
                 return Ok(materialize_delegated_result(
                     ir,
@@ -1177,40 +1265,21 @@ pub(super) fn delegated_call_with_dispatch(
                             call.result.get(),
                         ));
                     }
-                    let expression = ir.add_expr(IrExpr::Call {
-                        callee: Box::new(Callee::Virtual {
-                            owner: owner.classifier,
-                            name: index
-                                .callable_name(*target)
-                                .ok_or(FirFileLoweringFailure::MissingCallable(
-                                    callable.declaration,
-                                ))?
-                                .to_owned(),
-                            descriptor: String::new(),
-                            params: Some((
-                                signature.parameters.iter().map(|ty| ty.get()).collect(),
-                                signature.result.get(),
-                            )),
-                            interface: index.declaration_header(owner.declaration).is_some_and(
-                                |header| header.flags.has(DeclarationFlags::INTERFACE),
-                            ),
-                            module_target: Some(*target),
-                            target: Some(crate::ir::IrVirtualTarget::Function(
-                                crate::fir::ResolvedFunctionOverrideTarget::Module(*target),
-                            )),
-                        }),
-                        dispatch_receiver: Some(receiver),
-                        args: arguments,
-                    });
-                    ir.call_declared_params.insert(
-                        expression,
-                        signature
-                            .parameters
-                            .iter()
-                            .map(|ty| ty.get())
-                            .collect::<Vec<_>>()
-                            .into_boxed_slice(),
-                    );
+                    let expression = module_member_call(
+                        index,
+                        ir,
+                        property,
+                        ModuleMember {
+                            call,
+                            target: *target,
+                            owner,
+                            receiver: MemberReceivers {
+                                dispatch: receiver,
+                                value: receiver,
+                            },
+                            arguments,
+                        },
+                    )?;
                     record_delegated_member_access(
                         ir,
                         expression,
@@ -1415,7 +1484,7 @@ fn record_delegated_member_access(
 /// `Object`, which does not verify. The comparison is against the DECLARED slot, so an operator
 /// declared on the scalar itself (`operator fun Int.getValue(…)`) states no boundary and the value
 /// stays as it is.
-fn materialize_delegated_receiver(
+pub(super) fn materialize_delegated_receiver(
     ir: &mut IrFile,
     receiver: ExprId,
     actual: Ty,
