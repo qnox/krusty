@@ -82,7 +82,6 @@ closures/captureInSuperConstructorCall/localFunctionCapturedInLambda.kt
 closures/capturedVarsOptimization/kt45446.kt
 closures/enclosingThis.kt
 closures/kt47894_inlineFunWithObjectWithNothing.kt
-closures/subclosuresWithinInitializers.kt
 collections/addCollectionStubWithCovariantOverride.kt
 collections/internalRemove.kt
 companionBlocksAndExtensions/callableReferences_extensions.kt
@@ -217,7 +216,6 @@ evaluate/useCorrectToString.kt
 extensionFunctions/extensionFunctionAsAnExpression.kt
 extensionFunctions/extensionFunctionAsAnExpressionWithNestedType.kt
 extensionFunctions/extensionReceiverIsNotInlined.kt
-extensionFunctions/kt23675.kt
 extensionProperties/extensionPropertyWithAnonymoesExtensionWithALabel.kt
 extensionProperties/extensionPropertyWithInline.kt
 extensionProperties/genericContextOverride.kt
@@ -249,7 +247,6 @@ inference/earlierReifiedFixFlexible.kt
 inference/kt38664.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
-inference/pcla/issues/kt48633.kt
 inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
 inference/pcla/specialCallsWithLambdas.kt
@@ -361,7 +358,6 @@ properties/backingField/genericSupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/nullableAnySupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/nullableSupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/typeCheckSupertypeWithValueClassExplicitBackingField.kt
-properties/classFieldInsideNested.kt
 properties/classObjectProperties.kt
 properties/const/intermoduleInlineConst.kt
 properties/lateinit/accessorExceptionPublic.kt
@@ -373,7 +369,6 @@ reflection/functions/genericOverriddenFunction.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
-regressions/ReceiverLifetimeContrast.kt
 regressions/anyMembersOfLibraryDeclarations.kt
 regressions/arrayElementWriteOrder.kt
 regressions/arrayListIteratorInterfaces.kt
