@@ -100,6 +100,13 @@ fun takeSink(sink: Sink) = if (sink is SinkLeft) 1 else 2
 
 fun joinedForSink(left: SinkLeft?, right: SinkRight) = takeSink(left ?: right)
 
+interface S
+open class A : S
+class B : A()
+class D : A()
+fun ts(s: S) = 1
+fun c(b: B?, d: D?) = ts(b ?: d ?: A())
+
 fun takeChars(chars: CharSequence) = chars.length
 
 fun joinedForChars(text: String?, builder: StringBuilder) = takeChars(text ?: builder)
@@ -157,6 +164,7 @@ fun box(): String {
     val d = Circle()
     if (smartCastArm(c, d) !== d) return "fail smart cast arm value"
     if (joinedForSink(SinkLeft(), SinkRight()) != 1 || joinedForSink(null, SinkRight()) != 2) return "fail joined for sink"
+    if (c(B(), null) != 1 || c(null, D()) != 1 || c(null, null) != 1) return "fail c"
     if (joinedForChars("ab", StringBuilder("c")) != 2 || joinedForChars(null, StringBuilder("cde")) != 3) return "fail joined for chars"
     if (argument(null) != 0 || argument(listOf("a", "b")) != 2) return "fail argument"
     if (collected(mutableListOf(), null) != 0 || collected(mutableListOf("x"), setOf("a", "b")) != 3) return "fail collected"

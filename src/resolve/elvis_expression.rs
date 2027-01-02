@@ -58,7 +58,7 @@ impl Checker<'_> {
                 // therefore `String` contextually types the left as `String?`. Passing the exact
                 // non-null expectation into a generic call prematurely constrained its result and
                 // rejected valid shapes such as `nullable.let(::nullableResult) ?: fallback`.
-                Some(ty) if declared => self.expr_declared(scope, lhs, Ty::nullable(ty)),
+                Some(ty) if declared_by_frame => self.expr_declared(scope, lhs, Ty::nullable(ty)),
                 Some(ty) => self.expr_expected(scope, lhs, Ty::nullable(ty)),
                 None => self.expr(scope, lhs),
             };
@@ -73,7 +73,7 @@ impl Checker<'_> {
                 }
             }
             let rt = match conditional_expected {
-                Some(ty) if declared => self.expr_declared(&rhs_scope, rhs, ty),
+                Some(ty) if declared_by_frame => self.expr_declared(&rhs_scope, rhs, ty),
                 Some(ty) => self.expr_expected(&rhs_scope, rhs, ty),
                 // The left operand is only a lower bound of the result: its non-null type hints at
                 // what the fallback leaves open. The bottom type contributes no constraint, so
@@ -130,7 +130,7 @@ impl Checker<'_> {
                 let result = conditional_branch::declared_conditional_result(
                     self,
                     e,
-                    fixed,
+                    fixed.filter(|_| declared_by_frame && self.is_assigned(e)),
                     result,
                     conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
                 );
@@ -200,7 +200,7 @@ impl Checker<'_> {
                 let completed = conditional_branch::declared_conditional_result(
                     self,
                     e,
-                    fixed,
+                    fixed.filter(|_| declared_by_frame),
                     joined,
                     conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
                 );

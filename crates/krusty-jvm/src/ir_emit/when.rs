@@ -160,6 +160,15 @@ impl Emitter<'_> {
         }
         // An elvis whose fallback never returns (`v ?: throw …`) has the left operand's type, so
         // its consumer converts the value once after the join.
+        // Similarly, an elvis typed narrower than its consumer (e.g. a call argument whose arms
+        // join at a common supertype narrower than the parameter) converts once after the join.
+        if !of_elvis_arm
+            && (self.ir.whens.elvises.contains_key(&conditional)
+                || self.ir.elvis_safe_call_guards.contains(&conditional))
+            && !krusty::jvm::names::same_type_descriptor(self.when_value_ty(conditional), target)
+        {
+            return None;
+        }
         if let (
             false,
             IrExpr::When {
@@ -1023,12 +1032,14 @@ impl Emitter<'_> {
             return None;
         };
         let own = self.value_ty(arg);
+        let coerced = ir_ty_to_jvm(&stored_value_ty(type_operand));
         (self.plain_coercion(body)
             && !self.is_carried_value(type_operand)
             && !self.is_carried_value(own)
             && own.is_reference()
             && own != Ty::Null
-            && ir_ty_to_jvm(&stored_value_ty(type_operand)).is_reference()
+            && coerced.is_reference()
+            && !krusty::jvm::names::same_type_descriptor(own, coerced)
             && self.erased_reference_result(arg).is_none()
             && !self.erased_results.contains(&arg))
         .then_some((arg, own))

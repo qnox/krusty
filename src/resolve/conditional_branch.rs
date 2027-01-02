@@ -833,7 +833,7 @@ impl Checker<'_> {
 
     /// Whether `conditional` is the value an assignment writes. The write narrows its target to
     /// this type, which kotlinc leaves the branches' own.
-    fn is_assigned(&self, conditional: ExprId) -> bool {
+    pub(super) fn is_assigned(&self, conditional: ExprId) -> bool {
         let Some(parent) = self.conditional_flow.expectation_frames.iter().rev().nth(1) else {
             return false;
         };
