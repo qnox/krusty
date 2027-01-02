@@ -24,6 +24,26 @@ impl BitcodeStubs {
         Self { target, modules }
     }
 
+    /// The stub symbols whose helper runs without waiting for another thread (see
+    /// [`Module::runs_without_waiting`]): a call of one needs no hand-off of the mutator lock.
+    pub fn non_blocking_symbols(
+        &self,
+    ) -> Result<krusty::fx_hash::HashSet<String>, ProgramLinkError> {
+        let mut symbols = krusty::fx_hash::HashSet::default();
+        for (what, bytes) in &self.modules {
+            let module = Module::parse(bytes).map_err(|error| {
+                ProgramLinkError::InvalidLibrary(format!("the bitcode of {what}: {error}"))
+            })?;
+            symbols.extend(
+                module
+                    .function_globals()
+                    .filter(|(_, function)| module.runs_without_waiting(&function.name))
+                    .map(|(global, _)| global.to_owned()),
+            );
+        }
+        Ok(symbols)
+    }
+
     /// Objects that define the stub symbols `program_objects` reference and nothing else defines.
     /// Empty when no library has bitcode or the program reaches none of it.
     pub fn objects_for(&self, program_objects: &[&[u8]]) -> Result<Vec<Vec<u8>>, ProgramLinkError> {

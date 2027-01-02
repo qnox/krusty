@@ -267,6 +267,7 @@ impl Checker<'_> {
         functions
             .iter()
             .filter(|function| self.source_callable_visible(function))
+            .filter(|function| !self.hidden_implicit_member(function))
             .map(signature_from_resolved_function)
             .collect()
     }
@@ -321,7 +322,7 @@ impl Checker<'_> {
             &self.fed_source(),
             Some(&self.checked_local_methods),
             &receivers,
-            receiver,
+            (receiver, &self.postponed_type_variables_in(receiver)),
             name,
         )
         .into_iter()

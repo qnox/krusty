@@ -1179,12 +1179,16 @@ pub(super) fn compact(file: &mut File) {
         std::mem::take(&mut file.callable_reference_provenance),
         &expressions,
     );
-    file.lambda_lifting_sites =
-        remap_u32_map(std::mem::take(&mut file.lambda_lifting_sites), &expressions);
+    file.expression_lifting_sites = remap_u32_map(
+        std::mem::take(&mut file.expression_lifting_sites),
+        &expressions,
+    );
     file.lambda_labels = remap_u32_map(std::mem::take(&mut file.lambda_labels), &expressions);
     file.lambda_call_labels =
         remap_u32_map(std::mem::take(&mut file.lambda_call_labels), &expressions);
     file.base_arg_names = remap_u32_map(std::mem::take(&mut file.base_arg_names), &expressions);
+    file.base_arg_name_spans =
+        remap_u32_map(std::mem::take(&mut file.base_arg_name_spans), &expressions);
     file.anon_fun_ret = remap_u32_map(std::mem::take(&mut file.anon_fun_ret), &expressions);
     file.spread_arg_stars = remap_u32_map(std::mem::take(&mut file.spread_arg_stars), &expressions);
 

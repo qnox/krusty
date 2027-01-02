@@ -1329,6 +1329,8 @@ impl ProductionSignatureSemantics<'_> {
         );
         match selected {
             super::super::MemberExtensionFunctionSelection::Selected(selected) => {
+                let declared = Some(selected.extension_receiver);
+                self.commit_postponed_assignability(scope, declared, extension_receiver);
                 SignatureMemberExtensionCallSelection::Selected {
                     result: selected.ret,
                     declaration: selected.stable_declaration,
@@ -1932,6 +1934,7 @@ impl ProductionSignatureSemantics<'_> {
         )];
         let selected = super::super::member_extension_properties::select(
             super::super::member_extension_properties::MemberExtensionPropertySources {
+                open_variables: &self.active_postponed_type_variables(scope),
                 source: &source,
                 oracle: &oracle,
                 implicit_receivers: &receivers,
@@ -1959,7 +1962,11 @@ impl ProductionSignatureSemantics<'_> {
             name,
             crate::symbol_resolver::PropertyAccess::Read,
         )?;
-        Ok(selected.map(|selected| (selected.ty, selected.stable_declaration)))
+        Ok(selected.map(|selected| {
+            let declared = Some(selected.declared_receiver);
+            self.commit_postponed_assignability(scope, declared, extension_receiver);
+            (selected.ty, selected.stable_declaration)
+        }))
     }
 }
 

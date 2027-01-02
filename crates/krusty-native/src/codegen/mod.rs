@@ -102,6 +102,9 @@ pub struct CraneliftBackend {
     dependency_operations: DependencyOperations,
     /// Set for one session per fragment: the redeclarations kotlinc-native cannot actualize.
     separate_actualization: Option<krusty::backend::fragment_actualization::SeparateActualization>,
+    /// The C functions of the program's interop libraries that never wait: a call of one keeps
+    /// the mutator lock.
+    non_blocking_c_functions: krusty::fx_hash::HashSet<String>,
     #[cfg(feature = "test-support")]
     driver_exports: Option<driver_entries::DriverExports>,
 }
@@ -115,6 +118,7 @@ impl CraneliftBackend {
             parallel: false,
             dependency_operations: DependencyOperations::default(),
             separate_actualization: None,
+            non_blocking_c_functions: Default::default(),
             #[cfg(feature = "test-support")]
             driver_exports: None,
         }
@@ -127,6 +131,16 @@ impl CraneliftBackend {
         actualization: krusty::backend::fragment_actualization::SeparateActualization,
     ) -> Self {
         self.separate_actualization = Some(actualization);
+        self
+    }
+
+    /// Name the C functions whose call needs no hand-off of the mutator lock, because the
+    /// function runs to its return without waiting for another thread or calling out.
+    pub fn with_non_blocking_c_functions(
+        mut self,
+        symbols: krusty::fx_hash::HashSet<String>,
+    ) -> Self {
+        self.non_blocking_c_functions = symbols;
         self
     }
 
@@ -309,7 +323,6 @@ impl CraneliftBackend {
             );
             return None;
         }
-        lower::type_inline_locals(&mut file.ir);
         // Every body now says which accesses it makes; record how each function uses its
         // parameters for the lowering to read.
         // With one source file in the program, that file holds every override of its members. A
@@ -753,6 +766,11 @@ impl CraneliftBackend {
 }
 
 impl Backend for CraneliftBackend {
+    /// A value boxed for a supertype is the cost this target pays for a call through it.
+    fn calls_members_of_exact_receivers(&self) -> bool {
+        true
+    }
+
     type State = CodegenModule;
 
     fn compilation_target(&self) -> krusty::compilation_target::CompilationTarget {
@@ -997,6 +1015,7 @@ impl Backend for CraneliftBackend {
                 class_model,
                 class_slots,
                 extended,
+                non_blocking_c_functions: &self.non_blocking_c_functions,
                 #[cfg(feature = "test-support")]
                 driver_entries: self
                     .driver_exports
