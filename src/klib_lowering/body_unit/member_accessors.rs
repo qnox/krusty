@@ -17,6 +17,9 @@ impl<'s> Linker<'_, 's> {
         if let Some(linked) = self.program_accessor(ir, &identity)? {
             return Ok(linked);
         }
+        if let Some(constant) = self.constant_accessor(&identity) {
+            return Ok(LinkedAccessorCall::Constant(constant));
+        }
         if let Some(linked) = self.js_external(ir, &identity) {
             return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
@@ -79,6 +82,23 @@ impl<'s> Linker<'_, 's> {
         }
         linked.callable = Some(callable);
         Ok(LinkedAccessorCall::Property(linked))
+    }
+
+    /// The compile-time constant the getter `identity` reads, when the provider declares its
+    /// property one: a library that serializes no IR holds such a value in its metadata alone.
+    fn constant_accessor(
+        &self,
+        identity: &KlibDependencyCallable,
+    ) -> Option<crate::libraries::LibraryConst> {
+        let (_, realization) = self
+            .sources
+            .declarations
+            .external_callable_by_dependency(identity)?;
+        let property = realization.callable.external_property_identity?;
+        self.sources
+            .declarations
+            .external_property(property)?
+            .compile_time_constant
     }
 
     /// The declaration an accessor signature of the active module's body names.
