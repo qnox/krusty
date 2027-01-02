@@ -61,19 +61,19 @@ impl Checker<'_> {
                 .as_ref()
                 .and_then(|props| props.get(idx))
                 .and_then(Option::as_ref);
-            // A positional `_` skips that component: no binding and no `componentN` call. An
-            // implicit name-based `_` is forbidden and also reads nothing. Only an explicit
+            // An implicit name-based `_` is forbidden and reads nothing. Only an explicit
             // `_ = prop` reads `prop`, so the getter runs, and then discards the value.
-            if entry.ignored && !matches!(property, Some(DestructureProperty::Renamed(_))) {
-                if matches!(property, Some(DestructureProperty::Implicit(_))) {
-                    self.diags.error(
-                        entry.name_span,
-                        "underscore in name-based destructuring without renaming is forbidden.",
-                    );
-                }
+            if entry.ignored && matches!(property, Some(DestructureProperty::Implicit(_))) {
+                self.diags.error(
+                    entry.name_span,
+                    "underscore in name-based destructuring without renaming is forbidden.",
+                );
                 continue;
             }
-            let name = &entry.name;
+            // A positional `_` binds nothing and calls nothing, but kotlinc resolves and checks
+            // its `componentN` as any other entry's, so it is selected and not recorded.
+            let skipped = entry.ignored && property.is_none();
+            let binding = (!entry.ignored).then_some((entry, span, idx));
             // NAME-BASED entry (`val (newName = sourceProp) = src`): bind to the receiver's
             // `sourceProp` property (a member read), not `componentN`.
             if let Some(property) = property {
@@ -120,19 +120,10 @@ impl Checker<'_> {
                             .unwrap_or(component);
                         self.resolved_destructure_components
                             .insert((s, idx), target);
-                        if !entry.ignored {
-                            let local = self.declare_local_property(scope, entry, t);
+                        if let Some(local) = self.declare_destructured(scope, binding, t) {
                             if t == component {
                                 self.record_enhanced_component(local, init, s, idx, t);
                             }
-                            self.record_lexical_declaration(
-                                scope,
-                                name,
-                                super::lexical_bindings::LexicalValueRole::Statement {
-                                    declaration: span,
-                                    slot: idx as u32,
-                                },
-                            );
                         }
                     }
                     None => {
@@ -142,17 +133,7 @@ impl Checker<'_> {
                                 "krusty: unresolved property '{property_name}' in destructuring"
                             ),
                         );
-                        if !entry.ignored {
-                            self.declare_local_property(scope, entry, Ty::Error);
-                            self.record_lexical_declaration(
-                                scope,
-                                name,
-                                super::lexical_bindings::LexicalValueRole::Statement {
-                                    declaration: span,
-                                    slot: idx as u32,
-                                },
-                            );
-                        }
+                        self.declare_destructured(scope, binding, Ty::Error);
                     }
                 }
                 continue;
@@ -169,15 +150,7 @@ impl Checker<'_> {
             ) {
                 Ok(target) => target,
                 Err(()) => {
-                    self.declare_local_property(scope, entry, Ty::Error);
-                    self.record_lexical_declaration(
-                        scope,
-                        name,
-                        super::lexical_bindings::LexicalValueRole::Statement {
-                            declaration: span,
-                            slot: idx as u32,
-                        },
-                    );
+                    self.declare_destructured(scope, binding, Ty::Error);
                     continue;
                 }
             };
@@ -199,20 +172,22 @@ impl Checker<'_> {
                             declared
                         })
                         .unwrap_or(component);
-                    self.resolved_destructure_components
-                        .insert((s, idx), target);
-                    let local = self.declare_local_property(scope, entry, t);
-                    if t == component {
-                        self.record_enhanced_component(local, init, s, idx, t);
+                    if skipped {
+                        self.record_skipped_component_suspension(
+                            scope,
+                            entry.name_span,
+                            it,
+                            &target,
+                        );
+                    } else {
+                        self.resolved_destructure_components
+                            .insert((s, idx), target);
+                        if let Some(local) = self.declare_destructured(scope, binding, t) {
+                            if t == component {
+                                self.record_enhanced_component(local, init, s, idx, t);
+                            }
+                        }
                     }
-                    self.record_lexical_declaration(
-                        scope,
-                        name,
-                        super::lexical_bindings::LexicalValueRole::Statement {
-                            declaration: span,
-                            slot: idx as u32,
-                        },
-                    );
                 }
                 None => {
                     let rendered =
@@ -226,15 +201,7 @@ impl Checker<'_> {
                             ),
                         },
                     );
-                    self.declare_local_property(scope, entry, Ty::Error);
-                    self.record_lexical_declaration(
-                        scope,
-                        name,
-                        super::lexical_bindings::LexicalValueRole::Statement {
-                            declaration: span,
-                            slot: idx as u32,
-                        },
-                    );
+                    self.declare_destructured(scope, binding, Ty::Error);
                 }
             }
         }
@@ -243,6 +210,26 @@ impl Checker<'_> {
             .map(|target| (*target.operator.call).clone())
             .collect::<Vec<_>>();
         self.record_unnarrowed_destructure_source(scope, (init, it), &components);
+    }
+
+    /// Declare the local an entry binds; a skipped positional `_` binds none.
+    fn declare_destructured(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        binding: Option<(&crate::ast::DestructureEntry, Span, usize)>,
+        ty: Ty,
+    ) -> Option<u32> {
+        let (entry, declaration, slot) = binding?;
+        let local = self.declare_local_property(scope, entry, ty);
+        self.record_lexical_declaration(
+            scope,
+            &entry.name,
+            super::lexical_bindings::LexicalValueRole::Statement {
+                declaration,
+                slot: slot as u32,
+            },
+        );
+        Some(local)
     }
 
     /// Destructuring entries are local properties with their own stable flow identities, just like

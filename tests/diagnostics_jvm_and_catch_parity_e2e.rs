@@ -679,6 +679,36 @@ suspend fun Peer.use() {
     this * 1
 }
 
+class Parts
+
+@RestrictsSuspension
+class Splitter {
+    suspend operator fun Parts.component1(): Int = 1
+}
+
+suspend operator fun Parts.component2(): Int = 2
+
+suspend fun Splitter.split(p: Parts) {
+    val (first, second) = p
+    val (_, last) = p
+    val (head, _) = p
+}
+
+@RestrictsSuspension
+class Halves
+
+suspend operator fun Halves.component1(): Int = 1
+suspend operator fun Halves.component2(): Int = 2
+
+suspend fun Halves.halve(other: Halves, all: List<Halves>) {
+    val (a, b) = this
+    val (c, d) = other
+    val (_, _) = this
+    for ((e, _) in all) {}
+}
+
+val halved: suspend Halves.(Halves) -> Unit = { val (_, x) = it }
+
 @RestrictsSuspension
 class EscapedThis {
     val `this`: EscapedThis get() = this
@@ -698,5 +728,5 @@ suspend fun EscapedThis.useEscaped() {
     krusty_errors.extend(errors(&result.krusty_stdout));
     let kotlinc_errors = errors(&result.reference_stderr);
     assert_eq!(krusty_errors, kotlinc_errors);
-    assert_eq!(krusty_errors.len(), 76);
+    assert_eq!(krusty_errors.len(), 89);
 }
