@@ -296,11 +296,11 @@ fn secondary_constructor_in_enum_is_accepted() {
 }
 
 #[test]
-fn enum_entry_body_with_nested_class_is_accepted() {
-    let d = diags("enum class E { A { class X } }\nfun box(): Int = 0");
+fn enum_entry_body_with_inner_class_is_accepted() {
+    let d = diags("enum class E { A { inner class X } }\nfun box(): Int = 0");
     assert!(
         d.is_empty(),
-        "an enum-entry class body may contain a nested class: {d:?}"
+        "an enum-entry class body may contain an inner class: {d:?}"
     );
 }
 

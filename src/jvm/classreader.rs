@@ -698,6 +698,9 @@ pub struct MethodCode {
     /// `(an offset inside the jump instruction, the target offset)`: kotlinc's method node stands
     /// that target label behind the line number, and the reader keeps it so for these jumps only.
     pub jumps_after_line: Vec<(u16, u16)>,
+    /// The splices of the body the emitter laid out structurally, as `(start, end, first_local)`:
+    /// the offsets that open and close each inlined body and the first slot it numbers.
+    pub inline_local_ranges: Vec<(u16, u16, u16)>,
     /// The lines kotlinc's dead-code pass removes, which stand in the method node where reachable
     /// code resumed and are kept out of [`Self::lines`] (the written table puts such an entry at
     /// offset 0). See [`crate::jvm::method_node::DeadLineEntry`].
@@ -1021,6 +1024,7 @@ impl ClassBodies {
             dependency_source_map: self.dependency_source_map.clone(),
             bootstrap_methods: self.bootstrap_methods.clone(),
             jumps_after_line: Vec::new(),
+            inline_local_ranges: Vec::new(),
             dead_lines: Vec::new(),
         })
     }

@@ -83,6 +83,14 @@ pub struct ModuleReport {
     pub java_files: usize,
     pub classpath_entries: usize,
     pub elapsed_ms: u64,
+    /// Microseconds the frontend spent parsing this module's sources. `None` on a record that did
+    /// not time it (a failure row, or one written before the split).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_us: Option<u64>,
+    /// Microseconds of the same analysis that were not parsing: header collection, signature
+    /// solving and body checking, which is what produces the type information.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_info_us: Option<u64>,
     /// `ok` when no error-severity diagnostic was produced.
     pub status: String,
     /// Mirrors [`ModulePlan::truncated`] into the record the harness aggregates.
@@ -758,6 +766,7 @@ pub fn run_plan(plan: &ModulePlan) -> ModuleReport {
         .map(|text| SourceInput::new(SourceKind::Kotlin, text))
         .collect();
     let platform = JvmLibraries::new(classpath.clone());
+    let analysis_started = std::time::Instant::now();
     let analysis = crate::compiler_analysis::analyze_source_inputs_prefix_with_features(
         &inputs,
         plan.checked.len(),
@@ -794,7 +803,12 @@ pub fn run_plan(plan: &ModulePlan) -> ModuleReport {
     }
     // Stop the analysis clock before building navigation indexes. The query times below are only
     // the lookups, so they must not absorb parsing, type checking, or index construction.
+    let analysis_elapsed = analysis_started.elapsed();
     let elapsed_ms = started.elapsed().as_millis() as u64;
+    let parse_us = analysis.parse_time.as_micros() as u64;
+    let type_info_us = analysis_elapsed
+        .saturating_sub(analysis.parse_time)
+        .as_micros() as u64;
     let source_refs = checked
         .iter()
         .chain(inferred.iter())
@@ -814,6 +828,8 @@ pub fn run_plan(plan: &ModulePlan) -> ModuleReport {
         java_files: plan.java.len(),
         classpath_entries: plan.classpath.len(),
         elapsed_ms,
+        parse_us: Some(parse_us),
+        type_info_us: Some(type_info_us),
         status: module_status(error_count, plan.truncated, unreadable, java_stub_failed)
             .to_string(),
         truncated: plan.truncated,
@@ -1707,6 +1723,13 @@ mod tests {
         assert!(
             report.definition_query_us.is_some() && report.references_query_us.is_some(),
             "definition and references lookups are timed on their own"
+        );
+        let parse_us = report.parse_us.expect("parsing is timed");
+        let type_info_us = report.type_info_us.expect("type information is timed");
+        assert!(parse_us > 0, "three files take measurable parse time");
+        assert!(
+            type_info_us > 0 && parse_us / 1000 <= report.elapsed_ms,
+            "type information is the analysis remainder, and parsing is part of the module's time"
         );
     }
 
