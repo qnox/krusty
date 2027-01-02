@@ -29103,7 +29103,8 @@ impl<'a> Checker<'a> {
     fn proven_narrowed_ty(
         &self,
         scope: &CheckerScope<'_>,
-        declared: Option<Ty>,
+        root: &scope::PathRoot,
+        declared: Ty,
         ty: &TypeRef,
     ) -> Option<Ty> {
         let target = self.type_ref_ty_silent(scope, ty);
@@ -29114,16 +29115,15 @@ impl<'a> Checker<'a> {
         // declared supertype. An explicit application (`this as Buildee<T>` on `Buildee<out T>`)
         // is the proven type itself; re-deriving its arguments from the declaration restored the
         // projection the cast removed.
-        let runtime_target = declared
-            .filter(|_| ty.targs.is_empty())
-            .map(|declared| {
-                crate::symbol_resolver::apply_subtype_arguments_from_supertype(
-                    &self.fed_source(),
-                    runtime_target,
-                    declared,
-                )
-            })
-            .unwrap_or(runtime_target);
+        let runtime_target = if ty.targs.is_empty() {
+            crate::symbol_resolver::apply_subtype_arguments_from_supertype(
+                &self.fed_source(),
+                runtime_target,
+                declared,
+            )
+        } else {
+            runtime_target
+        };
         let narrowed = if ty.nullable() {
             (runtime_target != Ty::Error).then_some(Ty::nullable(runtime_target.non_null()))
         } else if runtime_target.is_reference() {
@@ -29140,11 +29140,11 @@ impl<'a> Checker<'a> {
         // keeps the incomparable suspend constituent beside it. The binding's declared semantic
         // type remains a separate proof for later type tests, and a non-null cast still drops
         // nullability from the read projection.
-        Some(
+        Some(if self.proof_covers(root.clone(), declared, narrowed) {
             declared
-                .filter(|declared| self.receiver_is_assignable(*declared, narrowed))
-                .unwrap_or(narrowed),
-        )
+        } else {
+            narrowed
+        })
     }
 
     /// The DECLARED type of a stable access path — `None` when any step can change between a
@@ -29294,8 +29294,7 @@ impl<'a> Checker<'a> {
             {
                 scope.narrow_intersection(path.clone(), kept);
             }
-            scope.narrow_intersection(path.clone(), *ty);
-            self.apply_narrowing_unchecked(scope, path, *ty);
+            self.apply_proof_beside_earlier(scope, path, declared, *ty);
         }
         scope.decline_casts(declined);
     }
