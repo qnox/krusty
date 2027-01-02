@@ -7,6 +7,8 @@
 //! map is the same at every language version. `ConcurrentMapPurelyImplemented` additionally makes
 //! the concurrent maps purely implement `ConcurrentMap`.
 
+use crate::jvm::classreader::ClassInfo;
+use crate::jvm::jvm_libraries::parse_class_gsig;
 use crate::types::{AnnotationValue, ResolvedAnnotation, Ty, TypeName, TypeNameList};
 
 const PURE_IMPLEMENTATIONS: [(&str, &str); 10] = [
@@ -57,6 +59,28 @@ fn purely_implemented_interface(
             .map(|qualified| crate::types::type_name(&qualified.replace('.', "/"))),
         _ => None,
     }
+}
+
+/// Whether kotlinc treats the Java class `info` as purely implementing a Kotlin mutable collection
+/// interface: a class that does is typed over rigid type variables, where any other Java class's
+/// variables are platform types.
+pub fn purely_implements_mapped_collection(info: &ClassInfo) -> bool {
+    pure_collection(info, &info.annotations)
+}
+
+/// Whether `info` is one of the JDK collections kotlinc knows to be a pure implementation
+/// (`java.util.ArrayList`), as opposed to a class that only states it with `@PurelyImplements`.
+pub fn is_pure_jdk_collection(info: &ClassInfo) -> bool {
+    pure_collection(info, &[])
+}
+
+fn pure_collection(info: &ClassInfo, annotations: &[ResolvedAnnotation]) -> bool {
+    let formals = info
+        .signature
+        .as_deref()
+        .and_then(parse_class_gsig)
+        .map_or(0, |(formals, _, _)| formals.len());
+    purely_implemented_collection(info.this_class, annotations, formals).is_some()
 }
 
 /// The mapped collection interface `class` purely implements over its own `formal_count` type

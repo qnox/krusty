@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use krusty::ir::{IrAppliedClassifier, IrClass, IrFile};
+use krusty::jvm::classpath::mapped_builtin_realizations::DecodedBuiltinMember;
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::classreader::{ClassInfo, MethodSig};
 use krusty::jvm::mapped_builtin_declarations::{
@@ -326,6 +327,7 @@ fn synthesize(
                 declared_parameter_names: None,
                 preceding_parameter_names: None,
                 from_preceding_interface: false,
+                restated_result: None,
                 kotlin_declared: true,
                 interface_default: false,
                 slots: SlotMapping::Kotlin,
@@ -454,6 +456,7 @@ fn synthesize(
                 declared_parameter_names: declared_parameter_names(classpath, &node.info, method),
                 preceding_parameter_names: None,
                 from_preceding_interface: false,
+                restated_result: None,
                 kotlin_declared: kotlin_node,
                 interface_default: interface,
                 slots,
@@ -491,15 +494,50 @@ fn synthesize(
             .unwrap_or(source_specifications.len() + dependency_specifications.len())
     });
 
-    let preceding = members_of_preceding_interfaces(ir, classpath, class);
+    let preceding = members_of_interfaces(
+        ir,
+        classpath,
+        class,
+        class.interfaces_before_superclass as usize,
+    );
+    // A listed interface restates a member of a Java direct superclass with the Kotlin
+    // declaration, except that a JDK collection which purely implements it (`java.util.ArrayList`)
+    // wins over an interface listed after it. The class that extends the Java one decides: a
+    // subclass of it in this module inherits that choice.
+    let restating = sources.last().map_or(class, |last| last.class);
+    let listed = members_of_interfaces(ir, classpath, restating, usize::MAX);
+    let listed_before = restating.interfaces_before_superclass as usize;
+    let restated_before = members_of_interfaces(ir, classpath, restating, listed_before);
+    let java_superclass = chain
+        .first()
+        .filter(|node| node.info.meta.class_kind.is_none());
+    let later_interfaces_restate = java_superclass
+        .is_some_and(|node| !krusty::jvm::jvm_libraries::is_pure_jdk_collection(&node.info));
     for member in &mut found {
-        if let Some(matched) = preceding.iter().find(|entry| {
+        let declares = |entry: &&ListedInterfaceMember| {
             entry.physical_name == member.method.name
                 && entry.descriptor == member.method.descriptor
-        }) {
+        };
+        if let Some(matched) = preceding.iter().find(declares) {
             member.preceding_parameter_names = matched.parameter_names.clone();
             member.from_preceding_interface = true;
+            if !matched.from_java_interface
+                && !member.kotlin_declared
+                && member.specification.slots == SlotMapping::JavaReferences
+            {
+                member.specification.parameters = member.specification.kotlin_parameters.clone();
+                member.specification.parameter_accepts_null =
+                    member.specification.declared_accepts_null.clone();
+                member.specification.slots = SlotMapping::Kotlin;
+            }
         }
+        let restated = java_superclass.is_some()
+            && (later_interfaces_restate || restated_before.iter().any(|entry| declares(&entry)));
+        member.restated_result = listed
+            .iter()
+            .find(declares)
+            .filter(|_| restated)
+            .map(|entry| entry.generic_result);
     }
     found.sort_by_key(|member| {
         preceding
@@ -760,26 +798,31 @@ fn source_members<'a>(
     Ok(members)
 }
 
-struct PrecedingInterfaceMember {
+struct ListedInterfaceMember {
     physical_name: String,
     descriptor: String,
     parameter_names: Option<Vec<String>>,
+    /// The declared result at the interface's type arguments.
+    generic_result: Ty,
+    /// Whether a non-builtin Java interface in the interface hierarchy redeclared it.
+    from_java_interface: bool,
 }
 
-/// Every bridged member the interfaces listed before the superclass declare, in kotlinc's order:
-/// fake overrides follow the supertype declaration order, and a member keeps the place and
-/// parameter names of the first supertype whose scope has it, whichever supertype implements it.
-fn members_of_preceding_interfaces(
+/// Every bridged member the first `count` listed interfaces declare, in kotlinc's order: fake
+/// overrides follow the supertype declaration order, and a member keeps the place and parameter
+/// names of the first supertype whose scope has it, whichever supertype implements it.
+fn members_of_interfaces(
     ir: &IrFile,
     classpath: &Classpath,
     class: &IrClass,
-) -> Vec<PrecedingInterfaceMember> {
-    let mut members: Vec<PrecedingInterfaceMember> = Vec::new();
+    count: usize,
+) -> Vec<ListedInterfaceMember> {
+    let mut members: Vec<ListedInterfaceMember> = Vec::new();
     let interfaces = class
         .supertypes
         .iter()
         .filter(|supertype| supertype.non_null().obj_internal() != Some(class.superclass))
-        .take(class.interfaces_before_superclass as usize);
+        .take(count);
     for supertype in interfaces {
         let Some(owner) = supertype.non_null().obj_internal() else {
             continue;
@@ -812,20 +855,23 @@ fn members_of_preceding_interfaces(
                 }) {
                     continue;
                 }
-                let parameter_names = match preceding_java_interface_declared_parameter_names(
-                    ir,
-                    classpath,
-                    *supertype,
-                    &member.physical_name,
-                    &member.descriptor,
-                ) {
-                    Some(java_names) => java_names,
-                    None => Some(member.parameter_names),
-                };
-                members.push(PrecedingInterfaceMember {
+                let (parameter_names, from_java_interface) =
+                    match preceding_java_interface_declared_parameter_names(
+                        ir,
+                        classpath,
+                        *supertype,
+                        &member.physical_name,
+                        &member.descriptor,
+                    ) {
+                        Some(java_names) => (java_names, true),
+                        None => (Some(member.parameter_names), false),
+                    };
+                members.push(ListedInterfaceMember {
                     physical_name: member.physical_name,
                     descriptor: member.descriptor,
                     parameter_names,
+                    generic_result: member.generic_result,
+                    from_java_interface,
                 });
             }
         }
@@ -913,12 +959,14 @@ impl BridgeMember {
     /// which also accepts a null argument, so the member does not collide with `remove(int)`.
     fn boxed_int_carried_parameter(&self, ir: &IrFile) -> BridgeMember {
         let mut boxed = self.clone();
-        if self.boxes_int_carried_parameter && self.parameters.len() == 1 {
-            let parameter = self.parameters[0];
-            if crate::collection_boxed_parameters::is_int_carried_parameter(ir, parameter) {
-                boxed.parameters[0] = Ty::nullable(parameter);
-                boxed.parameter_accepts_null = vec![true];
-            }
+        if self.boxes_int_carried_parameter
+            && self.parameters.len() == 1
+            && self.generic_parameters.first().is_some_and(|parameter| {
+                crate::collection_boxed_parameters::is_int_carried_parameter(ir, *parameter)
+            })
+        {
+            boxed.parameters[0] = Ty::nullable(self.parameters[0]);
+            boxed.parameter_accepts_null = vec![true];
         }
         boxed
     }
@@ -1000,6 +1048,8 @@ struct FoundMember {
     /// Whether the member's position and scope come from an interface listed before the
     /// superclass.
     from_preceding_interface: bool,
+    /// The result of the listed interface declaration that restates the Java superclass's member.
+    restated_result: Option<Ty>,
     /// Declared by a Kotlin class under its Kotlin name, so not renamed there.
     kotlin_declared: bool,
     /// An interface default the superclass chain inherits; these follow the chain's members.
@@ -1289,6 +1339,57 @@ enum SlotMapping {
     Kotlin,
 }
 
+/// kotlinc's member order of a builtin: its declared functions, its declared properties, then the
+/// fake overrides of what it inherits without redeclaring, properties before functions.
+fn ordered_builtin_members(
+    classpath: &Classpath,
+    applied: Ty,
+) -> Vec<(DecodedBuiltinMember, HashMap<String, Ty>)> {
+    let Some(owner) = applied.non_null().obj_internal() else {
+        return Vec::new();
+    };
+    let Some((formals, supertypes)) = classpath.builtin_class_gsig_name(owner) else {
+        return Vec::new();
+    };
+    let bindings: HashMap<String, Ty> = formals
+        .into_iter()
+        .zip(applied.non_null().type_args().iter().copied())
+        .collect();
+    let (functions, properties): (Vec<_>, Vec<_>) = classpath
+        .decoded_builtin_members_name(owner)
+        .into_iter()
+        .partition(|member| member.kind == MappedBuiltinMemberKind::Function);
+    let own: Vec<(DecodedBuiltinMember, HashMap<String, Ty>)> = functions
+        .into_iter()
+        .chain(properties)
+        .map(|member| (member, bindings.clone()))
+        .collect();
+    let same_member = |left: &DecodedBuiltinMember, right: &DecodedBuiltinMember| {
+        left.kind == right.kind
+            && left.source_name == right.source_name
+            && left.descriptor == right.descriptor
+    };
+    let mut inherited: Vec<(DecodedBuiltinMember, HashMap<String, Ty>)> = Vec::new();
+    for supertype in ty_subst_all(&supertypes, &bindings) {
+        for (member, super_bindings) in ordered_builtin_members(classpath, supertype) {
+            if !own
+                .iter()
+                .chain(&inherited)
+                .any(|(known, _)| same_member(known, &member))
+            {
+                inherited.push((member, super_bindings));
+            }
+        }
+    }
+    let (inherited_functions, inherited_properties): (Vec<_>, Vec<_>) = inherited
+        .into_iter()
+        .partition(|(member, _)| member.kind == MappedBuiltinMemberKind::Function);
+    own.into_iter()
+        .chain(inherited_properties)
+        .chain(inherited_functions)
+        .collect()
+}
+
 fn builtin_bridge_members(
     classpath: &Classpath,
     start: Ty,
@@ -1296,66 +1397,42 @@ fn builtin_bridge_members(
     jdk_members_are_java: bool,
 ) -> Vec<BridgeMember> {
     let mut members = Vec::new();
-    let mut pending = VecDeque::from([start]);
-    let mut seen_classes = HashSet::default();
-    let mut seen_members = HashSet::default();
-    while let Some(applied) = pending.pop_front() {
-        let Some(owner) = applied.non_null().obj_internal() else {
-            continue;
-        };
-        if !seen_classes.insert(owner) {
+    for (declaration, bindings) in ordered_builtin_members(classpath, start) {
+        let policy = classpath.collection_bridge_policy_name(
+            declaration.declaration_owner,
+            &declaration.source_name,
+            &declaration.descriptor,
+            declaration.kind,
+        );
+        let mapped = declaration.physical_name != declaration.source_name
+            || declaration.kind == MappedBuiltinMemberKind::Property;
+        if policy.is_none() && !mapped {
             continue;
         }
-        let Some((formals, supertypes)) = classpath.builtin_class_gsig_name(owner) else {
-            continue;
-        };
-        let bindings: HashMap<String, Ty> = formals
-            .into_iter()
-            .zip(applied.non_null().type_args().iter().copied())
-            .collect();
-        for declaration in classpath.decoded_builtin_members_name(owner) {
-            let policy = classpath.collection_bridge_policy_name(
-                declaration.declaration_owner,
-                &declaration.source_name,
+        // A mutable-only JDK member the builtin declares (`MutableMap.remove(key, value)`) is a
+        // Java declaration in kotlinc's mapped scope: its positions are platform types, boxed
+        // and null-accepting whatever language the superclass is written in. Kotlin 2.4 still
+        // gives it the Kotlin slots ([`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]).
+        //
+        // [`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]: krusty::kotlin_version::Quirk::MutableOnlyJdkMemberKeepsKotlinSlots
+        let jdk_origin = declaration.platform_dependent
+            && jdk_members_are_java
+            && crate::read_only_collection_stubs::is_mutable_only_jdk_member(
+                krusty::jvm::jvm_class_map::to_jvm_type_name(declaration.declaration_owner),
+                &declaration.physical_name,
                 &declaration.descriptor,
-                declaration.kind,
             );
-            let mapped = declaration.physical_name != declaration.source_name
-                || declaration.kind == MappedBuiltinMemberKind::Property;
-            if policy.is_none() && !mapped {
-                continue;
-            }
-            let key = (
-                declaration.source_name.clone(),
-                declaration.descriptor.clone(),
-                declaration.kind,
-            );
-            if !seen_members.insert(key) {
-                continue;
-            }
-            // A mutable-only JDK member the builtin declares (`MutableMap.remove(key, value)`) is a
-            // Java declaration in kotlinc's mapped scope: its positions are platform types, boxed
-            // and null-accepting whatever language the superclass is written in. Kotlin 2.4 still
-            // gives it the Kotlin slots ([`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]).
-            //
-            // [`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]: krusty::kotlin_version::Quirk::MutableOnlyJdkMemberKeepsKotlinSlots
-            let jdk_origin = declaration.platform_dependent
-                && jdk_members_are_java
-                && crate::read_only_collection_stubs::is_mutable_only_jdk_member(
-                    krusty::jvm::jvm_class_map::to_jvm_type_name(declaration.declaration_owner),
-                    &declaration.physical_name,
-                    &declaration.descriptor,
-                );
-            // Its positions accept null under a Java superclass too, where every position already
-            // is a Java reference slot.
-            let accepts_null = jdk_origin;
-            let jdk_origin = jdk_origin && slots == SlotMapping::Kotlin;
-            let slots = if jdk_origin {
-                SlotMapping::JavaReferences
-            } else {
-                slots
-            };
-            let boxes_int_carried_parameter = crate::read_only_collection_stubs::overridden_declaration_policy(
+        // Its positions accept null under a Java superclass too, where every position already
+        // is a Java reference slot.
+        let accepts_null = jdk_origin;
+        let jdk_origin = jdk_origin && slots == SlotMapping::Kotlin;
+        let slots = if jdk_origin {
+            SlotMapping::JavaReferences
+        } else {
+            slots
+        };
+        let boxes_int_carried_parameter =
+            crate::read_only_collection_stubs::overridden_declaration_policy(
                 classpath,
                 declaration.declaration_owner,
                 |owner| {
@@ -1369,58 +1446,52 @@ fn builtin_bridge_members(
                 },
             )
             .is_some();
-            members.push(BridgeMember {
-                boxes_int_carried_parameter,
-                source_name: declaration.source_name,
-                physical_name: declaration.physical_name,
-                descriptor: declaration.descriptor,
-                kind: declaration.kind,
-                parameter_accepts_null: declaration
-                    .generic_sig
-                    .params
-                    .iter()
-                    .map(|ty| accepts_null || specialized_slot_accepts_null(*ty, &bindings))
-                    .collect(),
-                mapped_jdk_member: accepts_null,
-                kotlin_parameters: declaration
-                    .generic_sig
-                    .params
-                    .iter()
-                    .map(|ty| ty_subst(*ty, &bindings))
-                    .collect(),
-                declared_accepts_null: declaration
-                    .generic_sig
-                    .params
-                    .iter()
-                    .map(|ty| specialized_slot_accepts_null(*ty, &bindings))
-                    .collect(),
-                parameters: declaration
-                    .generic_sig
-                    .params
-                    .iter()
-                    .map(|ty| match slots {
-                        SlotMapping::JavaReferences => specialize_generic_slot(*ty, &bindings),
-                        SlotMapping::Kotlin => ty_subst(*ty, &bindings),
-                    })
-                    .collect(),
-                generic_parameters: declaration
-                    .generic_sig
-                    .params
-                    .iter()
-                    .map(|ty| ty_subst(*ty, &bindings))
-                    .collect(),
-                parameter_names: declaration.parameter_names,
-                result: specialize_generic_slot(declaration.generic_sig.ret, &bindings),
-                generic_result: ty_subst(declaration.generic_sig.ret, &bindings),
-                policy,
-                slots,
-            });
-        }
-        pending.extend(
-            ty_subst_all(&supertypes, &bindings)
-                .into_iter()
-                .filter(|ty| ty.non_null().obj_internal().is_some()),
-        );
+        members.push(BridgeMember {
+            boxes_int_carried_parameter,
+            source_name: declaration.source_name,
+            physical_name: declaration.physical_name,
+            descriptor: declaration.descriptor,
+            kind: declaration.kind,
+            parameter_accepts_null: declaration
+                .generic_sig
+                .params
+                .iter()
+                .map(|ty| accepts_null || specialized_slot_accepts_null(*ty, &bindings))
+                .collect(),
+            mapped_jdk_member: accepts_null,
+            kotlin_parameters: declaration
+                .generic_sig
+                .params
+                .iter()
+                .map(|ty| ty_subst(*ty, &bindings))
+                .collect(),
+            declared_accepts_null: declaration
+                .generic_sig
+                .params
+                .iter()
+                .map(|ty| specialized_slot_accepts_null(*ty, &bindings))
+                .collect(),
+            parameters: declaration
+                .generic_sig
+                .params
+                .iter()
+                .map(|ty| match slots {
+                    SlotMapping::JavaReferences => specialize_generic_slot(*ty, &bindings),
+                    SlotMapping::Kotlin => ty_subst(*ty, &bindings),
+                })
+                .collect(),
+            generic_parameters: declaration
+                .generic_sig
+                .params
+                .iter()
+                .map(|ty| ty_subst(*ty, &bindings))
+                .collect(),
+            parameter_names: declaration.parameter_names,
+            result: specialize_generic_slot(declaration.generic_sig.ret, &bindings),
+            generic_result: ty_subst(declaration.generic_sig.ret, &bindings),
+            policy,
+            slots,
+        });
     }
     members
 }
@@ -1574,14 +1645,18 @@ fn member_bridges(
         .map(|parameter| carrier_of(ir, *parameter))
         .map(|parameter| boxed_int_carried(ir, specification, parameter))
         .collect();
-    // A Kotlin class's renamed final bridge returns the substituted result's own JVM form: the
-    // `int` of an `Int` element, which unboxes the `Integer removeAt(int)` it calls.
-    let substituted_result = if specification.slots == SlotMapping::Kotlin
-        && specialized_name != specification.physical_name
-    {
-        physical_result(ir, specification, specification.generic_result)
-    } else {
-        physical_result(ir, specification, substituted_result)
+    // A renamed final bridge of a Kotlin declaration returns the substituted result's own JVM form:
+    // the `int` of an `Int` element, which unboxes the `Integer removeAt(int)` it calls. A Java
+    // superclass's member keeps the box unless a listed interface restates it.
+    let renamed = specialized_name != specification.physical_name;
+    let substituted_result = match member.restated_result {
+        // The restating declaration states the result itself: a Java superclass fixes the
+        // element as `java.lang.Integer`, while `MutableList<Int>` says `Int`.
+        Some(result) if renamed && !result.is_nullable() => carrier_of(ir, result),
+        _ if renamed && specification.slots == SlotMapping::Kotlin => {
+            physical_result(ir, specification, specification.generic_result)
+        }
+        _ => physical_result(ir, specification, substituted_result),
     };
     let Some((_, super_result)) =
         krusty::jvm::jvm_libraries::parse_method_desc(&member.method.descriptor)
@@ -1720,9 +1795,10 @@ fn member_bridges(
         // collection interface, a Kotlin fake override, or an interface default the builtin
         // declares, keeps the builtin's.
         parameter_names: match (
-            member.preceding_parameter_names.as_ref().filter(|_| {
-                !member.kotlin_declared && specification.slots == SlotMapping::JavaReferences
-            }),
+            member
+                .preceding_parameter_names
+                .as_ref()
+                .filter(|_| !member.kotlin_declared),
             &member.declared_parameter_names,
             specification.slots,
         ) {

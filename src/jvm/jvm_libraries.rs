@@ -2145,22 +2145,9 @@ fn parse_concrete_field_gsig(signature: &str, erased_descriptor: &str) -> Option
     (!has_free).then_some(ty)
 }
 
-/// Whether kotlinc treats the Java class `info` as purely implementing a Kotlin mutable collection
-/// interface (see `pure_implementations`): a class that does is typed over rigid type variables,
-/// where any other Java class's variables are platform types.
-pub fn purely_implements_mapped_collection(info: &crate::jvm::classreader::ClassInfo) -> bool {
-    let formals = info
-        .signature
-        .as_deref()
-        .and_then(parse_class_gsig)
-        .map_or(0, |(formals, _, _)| formals.len());
-    super::pure_implementations::purely_implemented_collection(
-        info.this_class,
-        &info.annotations,
-        formals,
-    )
-    .is_some()
-}
+pub use super::pure_implementations::{
+    is_pure_jdk_collection, purely_implements_mapped_collection,
+};
 
 pub fn parse_method_desc(desc: &str) -> Option<(Vec<Ty>, Ty)> {
     let (params, ret) = crate::jvm::names::parse_method_descriptor(desc)?;
