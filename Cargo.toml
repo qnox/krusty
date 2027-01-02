@@ -79,7 +79,7 @@ krusty-wasm = { path = "crates/krusty-wasm" }
 krusty-test-support = { path = "crates/krusty-test-support" }
 rayon = "1"
 # The box lanes' JUnit reports.
-quick-junit = "0.9"
+quick-junit = "0.10"
 libc = "0.2"
 syn = { version = "3", features = ["full", "visit"] }
 # Sampling profiler → flamegraph SVG (gated behind KRUSTY_FLAMEGRAPH in the conformance harness).
