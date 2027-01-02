@@ -3,8 +3,9 @@
 use super::inline_coercion::PendingPreCloseCopiedResult;
 use super::spliced_lambda_result_owner;
 use crate::ir_emit::declaration_types::jvm_is_erased_top;
+use crate::ir_emit::value_class_adapters::emit_realized_box;
 use crate::ir_emit::{checkcast_internal, ir_ty_to_jvm, type_descriptor, CodeBuilder, Emitter, Ty};
-use krusty::ir::IrExpr;
+use krusty::ir::{Callee, IrExpr};
 
 #[derive(Clone, Copy)]
 pub(super) enum CopiedFrameResult {
@@ -42,6 +43,12 @@ pub(super) enum CopiedFrameResult {
         arg: u32,
         type_operand: Ty,
         physical_arg: Option<Ty>,
+    },
+    /// A value class boxed as a spliced lambda's result: the carrier is the lambda's own result,
+    /// and `box-impl` is the conversion that follows its locals.
+    Boxing {
+        call: u32,
+        arg: u32,
     },
 }
 
@@ -179,6 +186,28 @@ impl Emitter<'_> {
         if !self.opens_spliced_lambda_frame(stmts) {
             return None;
         }
+        // The box may sit inside the blocks of the lambda's body, but not inside a frame of its
+        // own, which converts its own result.
+        let mut produced = value;
+        while let IrExpr::Block {
+            stmts,
+            value: Some(inner),
+        } = self.ir.expr(produced)
+        {
+            if self.opens_spliced_lambda_frame(stmts) || self.opens_function_frame(produced) {
+                break;
+            }
+            produced = *inner;
+        }
+        if let Some(arg) = self.value_class_box_operand(produced) {
+            // An enclosing copied frame whose tail reaches this box already writes it.
+            return (!self.inline_coercions.is_deferred(produced)
+                && spliced_lambda_result_owner(self.ir, arg).is_none())
+            .then_some(CopiedFrameResult::Boxing {
+                call: produced,
+                arg,
+            });
+        }
         let IrExpr::TypeOp {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
@@ -215,6 +244,17 @@ impl Emitter<'_> {
                 type_operand,
                 physical_arg: None,
             })
+    }
+
+    /// The carrier a value class's `box-impl` call wraps, when `value` is that call.
+    pub(in super::super) fn value_class_box_operand(&self, value: u32) -> Option<u32> {
+        let IrExpr::Call { callee, args, .. } = self.ir.expr(value) else {
+            return None;
+        };
+        match (&**callee, args.as_slice()) {
+            (Callee::Static { name, .. }, [arg]) if name == "box-impl" => Some(*arg),
+            _ => None,
+        }
     }
 
     fn spliced_lambda_reference_coercion(
@@ -474,6 +514,18 @@ impl Emitter<'_> {
                     physical_arg,
                 }
             }
+            CopiedFrameResult::Boxing { call, .. } => {
+                if !self.inline_coercions.begin_deferred(call) {
+                    self.run.set_emit_error(
+                        "a copied inline result's box recursively reused one expression"
+                            .to_string(),
+                    );
+                    return result;
+                }
+                self.emit_value(value, code);
+                self.inline_coercions.finish_deferred(call);
+                result
+            }
         }
     }
 
@@ -542,6 +594,14 @@ impl Emitter<'_> {
             } => {
                 if let Some(physical_arg) = physical_arg.filter(|_| !code.is_dead()) {
                     self.emit_deferred_inline_coercion(arg, type_operand, physical_arg, code);
+                }
+            }
+            CopiedFrameResult::Boxing { call, arg } => {
+                if !code.is_dead() {
+                    let carrier = self.value_ty(arg);
+                    if let IrExpr::Call { callee, .. } = self.ir.expr(call) {
+                        emit_realized_box(self.cw, code, callee, carrier);
+                    }
                 }
             }
         }
