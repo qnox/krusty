@@ -78,6 +78,42 @@ fun box(): String {
     );
 }
 
+/// A value class made under one generic suspend inline body and handed out by another is boxed
+/// once, whether the outer body adds a `null` branch or the lambda ends in a `try`.
+#[test]
+fn suspend_inline_generic_result_made_in_a_nested_body() {
+    run_ok(
+        r#"
+import kotlin.coroutines.*
+
+@JvmInline value class Id(val s: String)
+@JvmInline value class N(val n: Int)
+
+suspend inline fun <T> once(block: () -> T): T = block()
+
+suspend inline fun <T> through(c: Boolean, block: () -> T): T? = if (c) once(block) else null
+
+suspend fun use(flag: Boolean): String {
+    var c = flag
+    val number = through(c) { N(1) }
+    val branch = through(c) { if (c) N(2) else N(3) }
+    val text = through(c) { try { Id("a") } finally { c = false } }
+    val absent = through(c) { N(4) }
+    return "" + number?.n + branch?.n + text?.s + absent
+}
+
+fun box(): String {
+    var result = "not run"
+    suspend { use(true) }.startCoroutine(Continuation(EmptyCoroutineContext) {
+        result = it.getOrThrow()
+    })
+    return if (result == "12anull") "OK" else result
+}
+"#,
+        "SuspendInlineNestedBodyResult",
+    );
+}
+
 // ============================================================================
 // Suspend harness — compile a `suspend fun` and drive it via a Java Continuation.
 // ============================================================================

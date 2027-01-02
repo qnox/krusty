@@ -254,8 +254,10 @@ fn specialize_recorded_facts(
     if let Some(ty) = ir.physical_type_mut(expression) {
         specialize_value_ty(ty);
     }
+    if let Some(ty) = ir.whens.exhaustive.get_mut(&expression) {
+        specialize_value_ty(ty);
+    }
     for ty in [
-        ir.whens.exhaustive.get_mut(&expression),
         ir.ext_call_source_receiver.get_mut(&expression),
         ir.call_declared_ret.get_mut(&expression),
         ir.suspend_calls.get_mut(&expression),
