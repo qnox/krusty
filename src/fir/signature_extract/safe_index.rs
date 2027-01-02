@@ -33,6 +33,7 @@ impl SignatureConstraintExtractor {
             _ => unreachable!("a safe index selector is a safe index"),
         };
         let receiver = self.expression(file, receiver, scope, origin)?;
+        let receiver = self.graph.add_expr(Self::not_null_operator(file, receiver));
         let Expr::Member { name, .. } = file.expr(access) else {
             unreachable!("a safe index selector is a member access");
         };
