@@ -153,7 +153,7 @@ impl Checker<'_> {
                     &crate::libraries::Callables::from_parts(members, properties),
                     None,
                 ),
-            crate::symbol_resolver::CandidateSelection::None
+            crate::symbol_resolver::IndexedSelection::None
         )
     }
 
