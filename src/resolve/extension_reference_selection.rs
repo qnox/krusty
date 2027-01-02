@@ -37,6 +37,11 @@ pub(super) trait ExtensionReferenceRules {
     fn type_variable_inputs(&self) -> TypeVariableInputs {
         TypeVariableInputs::NONE
     }
+    /// When an enclosing call left a lower-bounded formal open in the result position, the
+    /// complete declared shape keeping that formal unified between inputs and result.
+    fn open_result_declared_shape(&self) -> Option<&'static FnSig> {
+        None
+    }
 }
 
 pub(super) enum ExtensionReferenceChoice {
@@ -239,7 +244,18 @@ fn applicable_extension(
                 &reference_params,
                 &plan,
                 |actual, target| rules.assignable(actual, target),
-            ) {
+            ) || rules
+                .open_result_declared_shape()
+                .is_some_and(|declared_open| {
+                    !super::callable_reference_selection::inputs_agree_with_result(
+                        function.callable.ret,
+                        declared_open,
+                        &reference_params,
+                        &plan,
+                        |actual, target| rules.assignable(actual, target),
+                    )
+                })
+            {
                 return None;
             }
             plan
@@ -338,6 +354,12 @@ impl ExtensionReferenceRules for super::Checker<'_> {
 
     fn type_variable_inputs(&self) -> TypeVariableInputs {
         self.active_reference_type_variable_inputs()
+    }
+
+    fn open_result_declared_shape(&self) -> Option<&'static FnSig> {
+        self.active_open_reference_declared_shape
+            .filter(|(argument, _)| self.active_callable_reference == Some(*argument))
+            .map(|(_, shape)| shape)
     }
 
     fn at_least_as_specific(&self, left: &[Ty], right: &[Ty]) -> bool {

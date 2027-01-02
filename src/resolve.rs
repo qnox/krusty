@@ -8382,20 +8382,22 @@ impl<'a> Checker<'a> {
                                 ) {
                                     return checked;
                                 }
-                                let expected = module_lambda_shape
-                                    .as_ref()
-                                    .and_then(|shape| shape.expected_types.get(i))
-                                    .copied()
-                                    .flatten()
-                                    .or_else(|| {
-                                        ext_callable_types
-                                            .as_ref()
-                                            .and_then(|types| types.get(i))
-                                            .copied()
-                                            .flatten()
-                                    });
-                                if let Some(expected) = expected {
-                                    return c.expr_expected(scope, a, expected);
+                                if let Some(checked) = c.check_shaped_extension_callable_ref(
+                                    scope,
+                                    (a, i),
+                                    module_lambda_shape
+                                        .as_ref()
+                                        .and_then(|shape| shape.expected_types.get(i))
+                                        .copied()
+                                        .flatten(),
+                                    ext_callable_types
+                                        .as_ref()
+                                        .and_then(|types| types.get(i))
+                                        .copied()
+                                        .flatten(),
+                                    argument_lambda_shape,
+                                ) {
+                                    return checked;
                                 }
                             }
                             if matches!(c.file.expr(a), Expr::Elvis { .. })
@@ -10743,53 +10745,41 @@ impl<'a> Checker<'a> {
                         );
                         let packed_element =
                             |parameter: Ty| packed_vararg_element(parameter, packed_vararg);
-                        let generic_expected = sig.generic_sig.as_ref().and_then(|generic| {
-                            let source = self.fed_source();
-                            let expected_bindings =
-                                crate::symbol_resolver::callable_reference_expected_bindings(
-                                    &source,
+                        let is_callable_ref = matches!(self.file.expr(a), Expr::CallableRef { .. });
+                        let (generic_expected, postponed_formals, open_result_declared) = sig
+                            .generic_sig
+                            .as_ref()
+                            .and_then(|generic| {
+                                self.known_callable_reference_expectation(
                                     generic,
-                                    pi,
+                                    (pi, is_callable_ref),
+                                    (args, known_argument_parameters.as_deref(), packed_vararg),
                                     explicit_type_args.as_slice(),
                                     &known_generic_bindings,
                                     &callable_reference_constraints,
-                                );
-                            generic.params.get(pi).copied().map(|expected| {
-                                packed_element(crate::symbol_resolver::ty_subst_keep_unbound(
-                                    expected,
-                                    &expected_bindings,
-                                ))
+                                )
                             })
-                        });
+                            .map_or((None, Vec::new(), None), |expectation| {
+                                (
+                                    Some(expectation.expected),
+                                    expectation.open_formals,
+                                    expectation.open_result_declared,
+                                )
+                            });
                         let expected_parameter = generic_expected
                             .or_else(|| sig.params.get(pi).copied().map(packed_element));
                         let expected_callable = expected_parameter
                             .and_then(|parameter| self.functional_parameter_shape(parameter));
-                        if matches!(self.file.expr(a), Expr::CallableRef { .. }) {
+                        if is_callable_ref {
                             if let Some(expected_callable) =
                                 expected_callable.filter(|ty| ty.is_fun())
                             {
-                                let postponed_formals = sig
-                                    .generic_sig
-                                    .as_ref()
-                                    .map(|generic| {
-                                        generic
-                                            .formals
-                                            .iter()
-                                            .filter(|formal| {
-                                                !known_generic_bindings
-                                                    .contains_key((*formal).as_str())
-                                            })
-                                            .cloned()
-                                            .collect::<Vec<_>>()
-                                    })
-                                    .unwrap_or_default();
                                 let (checked, semantic_checked) = self
                                     .check_postponed_reference_argument(
                                         scope,
                                         (call, a),
                                         &postponed_formals,
-                                        expected_callable,
+                                        (expected_callable, open_result_declared),
                                         &mut postponed_constraints,
                                     );
                                 if let Some(generic) = sig.generic_sig.as_ref() {
@@ -22359,6 +22349,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         expected: None,
         callable_reference_literal_constraints: HashMap::default(),
         active_callable_reference: None,
+        active_open_reference_declared_shape: None,
         active_reference_rejects_functions: false,
         reference_type_variable_inputs: HashMap::default(),
         active_postponed_callable_reference_recheck: None,
@@ -24101,6 +24092,7 @@ struct Checker<'a> {
     /// during that one reference's selection and is discarded with the bounded checker.
     callable_reference_literal_constraints: HashMap<ExprId, HashMap<String, Vec<CallArgKind>>>,
     active_callable_reference: Option<ExprId>,
+    active_open_reference_declared_shape: Option<(ExprId, &'static crate::types::FnSig)>,
     /// No function reference of the active reference's shape is a subtype of its expected type.
     active_reference_rejects_functions: bool,
     /// Per callable-reference argument, the inputs its selected parameter declares as call type
@@ -32299,6 +32291,9 @@ impl<'a> Checker<'a> {
         } else if matches!(self.file.expr(argument), Expr::CallableRef { .. })
             && expected.non_null().is_fun()
         {
+            if !expected.non_null().mentions_ty_param() {
+                self.postponed_diagnostics.discard(argument);
+            }
             self.check_argument_expected(scope, argument, expected, false, None)
         } else if self.conditional_lambda_awaits_selection(argument, actual) {
             self.expr_expected(scope, argument, expected)

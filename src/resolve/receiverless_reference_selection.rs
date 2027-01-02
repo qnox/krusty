@@ -254,11 +254,15 @@ impl<'a> Checker<'a> {
                 // A callable reference checked against an outer call's still-symbolic function type
                 // cannot decide that outer call's inference failure. Leave the reference postponed;
                 // the outer generic call reports the uninferred parameter at its own call site.
-                let expected_is_symbolic = expected
-                    .params
-                    .iter()
-                    .chain(std::iter::once(&expected.ret))
-                    .any(|ty| ty.non_null().is_ty_param());
+                // When an enclosing call only kept a lower-bounded formal open in the result
+                // position, its inputs are already concrete so the reference's own candidate
+                // failure stands.
+                let open_lower_bounded_result = self
+                    .active_open_reference_declared_shape
+                    .is_some_and(|(argument, _)| argument == expression);
+                let expected_is_symbolic =
+                    expected.params.iter().any(|ty| ty.non_null().is_ty_param())
+                        || (!open_lower_bounded_result && expected.ret.non_null().is_ty_param());
                 if expected_is_symbolic {
                     return None;
                 }

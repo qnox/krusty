@@ -12,7 +12,7 @@ impl<'a> Checker<'a> {
     /// The result `ret` as the expected result `expected` sees it: for an open expected result,
     /// `ret` viewed as that result's classifier with its nullability kept.
     fn projected_reference_result(&self, ret: Ty, expected: Ty) -> Option<Ty> {
-        if !expected.non_null().mentions_ty_param() {
+        if expected.non_null().is_ty_param() || !expected.non_null().mentions_ty_param() {
             return Some(ret);
         }
         let projected = crate::assignable::applied_supertype(self, ret, expected.non_null())?;
@@ -37,14 +37,30 @@ impl<'a> Checker<'a> {
         let ret = self
             .projected_reference_result(ret, expected.ret)
             .unwrap_or(ret);
-        callable_reference_selection::is_compatible(
+        if !callable_reference_selection::is_compatible(
             params,
             ret,
             suspend,
             expected,
             allow_unit_coercion,
             |actual, target| self.receiver_is_assignable(actual, target),
-        )
+        ) {
+            return false;
+        }
+        if let Some((_, declared_open)) = self
+            .active_open_reference_declared_shape
+            .filter(|(argument, _)| self.active_callable_reference == Some(*argument))
+        {
+            return callable_reference_selection::is_compatible(
+                params,
+                ret,
+                suspend,
+                declared_open,
+                allow_unit_coercion,
+                |actual, target| self.receiver_is_assignable(actual, target),
+            );
+        }
+        true
     }
 
     /// Whether the result `ret` fits the expected function type's result.
