@@ -77,6 +77,9 @@ pub struct SourceSetAnalysis {
     pub files: Vec<File>,
     pub symbols: FrontendSymbols,
     pub types: Vec<Option<FrontendTypeInfo>>,
+    /// Wall time spent parsing the sources the first time, before header collection and checking.
+    /// A later reparse of a file's bodies is checking work and is not included.
+    pub parse_time: std::time::Duration,
     parse_errors: Vec<bool>,
     pub(crate) reparse_sources: ReparseSources,
     pub(crate) streamed: Option<StreamedPassState>,
@@ -198,6 +201,7 @@ impl From<SourceSetAnalysis> for StreamingSourceSetAnalysis {
             files,
             symbols,
             types,
+            parse_time: _,
             parse_errors,
             reparse_sources,
             streamed,
@@ -1274,6 +1278,7 @@ where
     let diagnostics_start = diags.diags.len();
     let mut files = Vec::with_capacity(sources.len());
     let mut parse_errors = Vec::with_capacity(sources.len());
+    let mut parse_time = std::time::Duration::ZERO;
     // Syntax errors are the files header inventory refuses. Later checks already skip them;
     // capture discovery must see the same set, or it checks a class with no collected signature.
     let mut syntax_errors = Vec::with_capacity(sources.len());
@@ -1325,8 +1330,10 @@ where
             released_before_collection: false,
         });
         let diagnostics_before = diags.diags.len();
+        let parse_started = std::time::Instant::now();
         let (mut file, spacing) =
             parse_source_kind(source, script_definition.as_ref(), &features, diags);
+        parse_time += parse_started.elapsed();
         let parser_error = source.kind != SourceKind::Java
             && diags.diags[diagnostics_before..]
                 .iter()
@@ -1513,6 +1520,7 @@ where
                 },
                 symbols: FrontendSymbols::default(),
                 types,
+                parse_time,
                 parse_errors,
                 reparse_sources,
                 streamed: None,
@@ -1533,6 +1541,7 @@ where
             },
             symbols: FrontendSymbols::default(),
             types,
+            parse_time,
             parse_errors,
             reparse_sources,
             streamed: None,
@@ -2126,6 +2135,7 @@ where
         },
         symbols,
         types,
+        parse_time,
         parse_errors,
         reparse_sources,
         streamed,
