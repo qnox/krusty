@@ -92,3 +92,65 @@ pub(super) fn lambda_sam_params(
     let (params, _) = signatures.get(&fid)?;
     (params.len() == total_params.saturating_sub(own_from as usize)).then_some(params.as_slice())
 }
+
+/// Collects pre-erasure per-function slot types for parameters and reachable local variables,
+/// boxing lifted lambda own parameters that arrive through generic `FunctionN` or SAM slots and
+/// keeping inline type-parameter variables boxed when required.
+pub(super) fn collect_slot_types(
+    ir: &IrFile,
+    under: &super::Under,
+    callable_under: &super::Under,
+    carrier_lambdas: &HashSet<u32>,
+) -> Vec<HashMap<u32, Ty>> {
+    ir.functions
+        .iter()
+        .enumerate()
+        .map(|(fid, f)| {
+            let mut m: HashMap<u32, Ty> = HashMap::default();
+            let base = u32::from(f.dispatch_receiver.is_some() && !f.is_static);
+            let own_from = boxed_lambda_own_params_from(
+                &ir.lambda_own_params_from,
+                carrier_lambdas,
+                fid as u32,
+            );
+            let sam_params = own_from.and_then(|s| {
+                lambda_sam_params(&ir.lambda_sam_signature, fid as u32, s, f.params.len())
+            });
+            for (i, p) in f.params.iter().enumerate() {
+                let boxed_own = own_from.is_some_and(|s| i as u32 >= s)
+                    && !p.is_nullable()
+                    && p.non_null().obj_internal().is_some_and(|fq| {
+                        callable_under.contains_key(&fq)
+                            && lambda_slot_is_boxed(
+                                sam_params.and_then(|declared| {
+                                    declared.get(i - own_from.unwrap_or(0) as usize)
+                                }),
+                                fq,
+                            )
+                    });
+                let slot_ty = if boxed_own { Ty::nullable(*p) } else { *p };
+                m.insert(base + i as u32, slot_ty);
+            }
+            if let Some(root) = f.body {
+                let mut reach = HashSet::default();
+                super::body_scopes::collect_reachable_scoped(&ir.exprs, root, &mut reach);
+                for id in reach {
+                    if let IrExpr::Variable {
+                        index, ty, init, ..
+                    } = &ir.exprs[id as usize]
+                    {
+                        // A captured local's slot holds its cell, never a value of its type.
+                        if init.is_some_and(|init| ir.shared_cell_element(init).is_some()) {
+                            continue;
+                        }
+                        let slot_ty = super::inline_body_slots::erased_type_parameter_slot_ty(
+                            ir, id, *ty, under,
+                        );
+                        m.insert(*index, slot_ty);
+                    }
+                }
+            }
+            m
+        })
+        .collect()
+}

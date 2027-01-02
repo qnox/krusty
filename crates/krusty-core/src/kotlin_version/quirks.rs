@@ -214,6 +214,15 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// An inlined lambda's parameter whose type is a type parameter bounded by a value class is
+    /// cast from the `invoke` argument to the value class's carrier, not unboxed from the value
+    /// class, so the program throws `ClassCastException`.
+    JvmInlinedLambdaBoundValueClassNotUnboxed {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A lambda result that is a bare name only the call's expected type resolves is committed to
     /// that bound, so the body's value is cast to it, through Kotlin 2.4; 2.5 keeps the body's own
     /// result type. Every other bounded result keeps its own type on both.
