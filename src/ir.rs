@@ -40,6 +40,7 @@ mod bindings;
 mod bottom_values;
 mod bridges;
 mod callee;
+mod captured_invocations;
 mod cast_targets;
 mod catches;
 mod checked_types;
@@ -940,6 +941,9 @@ pub enum IrExpr {
         params: Vec<Ty>,
         ret: Ty,
         owner: Option<TypeName>,
+        /// The invoked function value is one the lambda body this call is written in captured
+        /// from outside it: an immutable value of the enclosing code, or a local copy of one.
+        captured_callee: bool,
     },
     /// A not-null assertion: yields `operand`, throwing if it is null. `check` says whether the
     /// source wrote it (`operand!!`) or it guards a Java value committed to a declared non-null
@@ -2872,20 +2876,6 @@ impl IrFile {
     }
     pub fn facts_mut(&mut self, function: FunId) -> &mut FunctionFacts {
         self.function_facts.get_mut(function)
-    }
-    /// Every function with its exact source declaration name, in declaration order.
-    pub fn source_named_functions(&self) -> impl Iterator<Item = (FunId, &String)> {
-        self.function_facts
-            .iter()
-            .filter_map(|(function, facts)| Some((function, facts.source_name.as_ref()?)))
-    }
-    /// Every function whose declared types spell a `typealias`, in declaration order.
-    pub fn declared_spelling_functions(
-        &self,
-    ) -> impl Iterator<Item = (FunId, &crate::spelling::DeclaredSpellings)> {
-        self.function_facts
-            .iter()
-            .filter_map(|(function, facts)| Some((function, facts.declared_spellings.as_ref()?)))
     }
     pub fn add_fun(&mut self, f: IrFunction) -> FunId {
         let id = self.functions.len() as u32;

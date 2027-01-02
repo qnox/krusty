@@ -72,6 +72,7 @@ impl IrFile {
             params: vec![continuation_ty],
             ret: body_result,
             owner: None,
+            captured_callee: false,
         }))
     }
 

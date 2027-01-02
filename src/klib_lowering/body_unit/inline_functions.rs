@@ -1407,6 +1407,7 @@ mod tests {
             params: vec![Ty::obj("kotlin/coroutines/Continuation")],
             ret: Ty::Int,
             owner: None,
+            captured_callee: false,
         });
         ir.mark_unintercepted_suspension(suspension, Ty::Int, None);
 
@@ -1436,6 +1437,7 @@ mod tests {
             params: Vec::new(),
             ret: Ty::Int,
             owner: None,
+            captured_callee: false,
         });
         assert!(!used_as_value(&ir, invoked, 0));
         assert!(used_as_value(&ir, coerced, 0));
