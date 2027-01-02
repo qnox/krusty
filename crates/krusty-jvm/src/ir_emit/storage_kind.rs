@@ -44,6 +44,13 @@ pub(super) fn static_storage(ir: &IrFile, c: &IrClass) -> bool {
     object_static_storage(c) || companion_of_interface(ir, c)
 }
 
+/// Whether a class's property/init-block initializer runs in `<clinit>` rather than `<init>`:
+/// companions and named objects run static initializers, while ordinary classes, anonymous
+/// objects, and enum entries run instance initializers.
+pub(crate) fn has_static_class_initializer(c: &IrClass) -> bool {
+    c.is_companion || object_static_storage(c)
+}
+
 /// Whether field `field_index` of `c` is a static field. A named object's property backing fields
 /// are static, but an interface delegate (`$$delegate_N`) stays a per-instance field the
 /// constructor stores, as in kotlinc.
