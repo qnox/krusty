@@ -267,6 +267,24 @@ impl Checker<'_> {
         crate::symbol_resolver::result_classifier_reaches(&self.fed_source(), generic.ret, expected)
     }
 
+    /// Whether the context-only nested call `argument` fits `expected` only as an intersection
+    /// that no value can have, or only possibly (`<T : Number> make(): T` for a `Boolean`). Such a
+    /// candidate applies when it is alone and yields to any overload that needs no such solution.
+    pub(super) fn context_only_result_infers_empty_intersection(
+        &self,
+        argument: ExprId,
+        expected: Ty,
+    ) -> bool {
+        let Some(generic) = self.expected_type_callable_signature(argument) else {
+            return false;
+        };
+        crate::symbol_resolver::result_infers_empty_intersection(
+            &self.fed_source(),
+            &generic,
+            expected,
+        )
+    }
+
     /// Whether the selected nested call took a solution for every one of its type arguments from
     /// inputs that are themselves determined. A formal no input reaches (`T` of `produce()`) is
     /// only completed, whatever its recorded completion. An argument that is another call whose

@@ -2377,8 +2377,6 @@ compiler/testData/diagnostics/tests/inference/forks/nestedCallVariableFixationSi
 compiler/testData/diagnostics/tests/inference/forks/overloadResolutionByLambdaReturnTypeAndExpectedType.kt
 compiler/testData/diagnostics/tests/inference/functionPlaceholderError.kt
 compiler/testData/diagnostics/tests/inference/genericInvokeInCompanion.kt
-compiler/testData/diagnostics/tests/inference/genericWithUnmatchedNullabilityDelegate.kt
-compiler/testData/diagnostics/tests/inference/genericsWithUnmatchedNullabilityNested.kt
 compiler/testData/diagnostics/tests/inference/hasErrorInConstrainingTypes.kt
 compiler/testData/diagnostics/tests/inference/illegalUnderscoredTypeArgument.kt
 compiler/testData/diagnostics/tests/inference/implicitInvokeExtensionWithFunctionalArgument.kt

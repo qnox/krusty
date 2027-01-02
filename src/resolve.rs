@@ -12897,7 +12897,7 @@ impl<'a> Checker<'a> {
         let bind = match declared {
             _ if alias.is_some() => alias.as_ref().map_or(it, |alias| alias.declared),
             Some(d) => {
-                if !deferred {
+                if !deferred && !unbound_initializer {
                     let actual = self.recorded_expression_type_for_expected(scope, init, it, d);
                     self.narrow_platform_value(d, init, PlatformNarrowing::Declaration);
                     self.expect_assignable(

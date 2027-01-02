@@ -1225,6 +1225,46 @@ impl Checker<'_> {
         final_result
     }
 
+    /// The intersection an expected result makes of a return-only formal: a committed call whose
+    /// binding is not under a declared bound was accepted as that binding and its bounds together.
+    fn expected_result_intersection(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        ordinal: usize,
+        bindings: &crate::symbol_resolver::GSigBinds,
+    ) -> Option<InferredIntersection> {
+        let formal = &signature.formals[ordinal];
+        let formal_slice = std::slice::from_ref(formal);
+        if signature
+            .receiver
+            .iter()
+            .chain(&signature.params)
+            .any(|input| crate::types::ty_mentions_param(*input, formal_slice))
+        {
+            return None;
+        }
+        let selected_result = bindings.get(formal.as_str()).copied()?;
+        if selected_result == Ty::Error {
+            return None;
+        }
+        let mut parts = signature.formal_bounds[ordinal]
+            .iter()
+            .map(|&bound| crate::types::ty_subst_formals(bound, &signature.formals, bindings))
+            .collect::<Vec<_>>();
+        if parts
+            .iter()
+            .all(|&bound| self.receiver_is_assignable(selected_result, bound))
+        {
+            return None;
+        }
+        parts.push(selected_result);
+        Some(InferredIntersection {
+            selected_result,
+            parts,
+            through_flexible: false,
+        })
+    }
+
     /// Publish one selected call's exact intersection facts after its final result policy and type
     /// arguments have committed. Rechecks replace all prior facts for this call.
     fn publish_selected_call_intersections(
@@ -1279,6 +1319,20 @@ impl Checker<'_> {
             additional_bounds[ordinal].extend(bounds_other_than_primary(parts, selected_result));
         }
         let reified_parameters = Self::reified_parameters(signature, call_sig);
+        for (ordinal, _) in &reified_parameters {
+            if intersections.contains_key(ordinal) {
+                continue;
+            }
+            if let Some(intersection) =
+                self.expected_result_intersection(signature, *ordinal, selected_bindings)
+            {
+                additional_bounds[*ordinal].extend(bounds_other_than_primary(
+                    &intersection.parts,
+                    intersection.selected_result,
+                ));
+                intersections.insert(*ordinal, intersection);
+            }
+        }
         let reified_runtimes = reified_parameters
             .iter()
             .filter_map(|(ordinal, _)| {
