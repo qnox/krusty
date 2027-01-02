@@ -38,7 +38,6 @@ delegatedProperty/delegatedOverride.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/provideDelegate/genericProvideDelegateOnNumberLiteral.kt
 delegatedProperty/valByMapDelegatedProperty.kt
-enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
 enum/enumEntryMembers.kt
 fakeOverride/intersectionInLocal.kt
@@ -76,7 +75,6 @@ reflection/typeOf/nonReifiedTypeParameters/typeParameterFlags.kt
 regressions/kt2246.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
 sam/constructors/sameWrapperClass2.kt
-secondaryConstructors/enums.kt
 secondaryConstructors/innerClassesInheritance.kt
 secondaryConstructors/localClasses.kt
 specialBuiltins/enumAsOrdinaled.kt

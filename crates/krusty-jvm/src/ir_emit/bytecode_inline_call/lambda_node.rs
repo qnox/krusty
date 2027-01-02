@@ -972,7 +972,13 @@ impl Emitter<'_> {
         let caller_folded_safe_call =
             std::mem::replace(&mut self.inside_folded_elvis_safe_call, false);
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
-            if suspend || is_callable_reference {
+            if suspend {
+                emitter.emit_suspend_fn_body_inline(
+                    inline_body,
+                    &parameter_slots[..value_parameters],
+                    &mut scratch,
+                )
+            } else if is_callable_reference {
                 emitter.emit_fn_body_inline(
                     inline_body,
                     &parameter_slots[..value_parameters],
