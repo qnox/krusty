@@ -15,24 +15,55 @@ impl Checker<'_> {
     }
 
     /// Whether `argument` is checked before `parameter` can be its expected type, because
-    /// `parameter` still mentions a callee formal that no argument has bound. A conditional's
-    /// lambdas still take their inputs from a parameter whose open formals only reach its result.
+    /// `parameter` still mentions a callee formal that no argument has bound (or that was bound
+    /// only by a projected expectation while another parameter also constrains it). A
+    /// conditional's lambdas still take their inputs from a parameter whose open formals only reach
+    /// its result.
     pub(super) fn argument_precedes_open_parameter(
         &self,
         argument: ExprId,
         parameter: Ty,
         generic: Option<&GenericSig>,
+        parameter_index: usize,
+        packed_vararg: bool,
         bindings: &crate::symbol_resolver::GSigBinds,
+        projected_result_formals: &crate::fx_hash::HashSet<crate::types::TyParamName>,
     ) -> bool {
+        let Some(generic) = generic else {
+            return false;
+        };
+        let declared = generic
+            .params
+            .get(parameter_index)
+            .copied()
+            .map(|declared| {
+                if packed_vararg {
+                    declared.array_read_elem().unwrap_or(Ty::Error)
+                } else {
+                    declared
+                }
+            });
+        let is_open_for_parameter = |formal: &crate::types::TyParamName| {
+            !bindings.contains_key(formal.as_str())
+                || (projected_result_formals.contains(formal)
+                    && generic.params.iter().enumerate().any(|(other, &param)| {
+                        other != parameter_index
+                            && ty_mentions_param(param, std::slice::from_ref(formal))
+                    }))
+        };
         let mentions_open = |ty: Ty| {
-            generic.is_some_and(|generic| {
-                generic.formals.iter().any(|formal| {
-                    !bindings.contains_key(formal.as_str())
-                        && ty_mentions_param(ty, std::slice::from_ref(formal))
-                })
+            generic.formals.iter().any(|formal| {
+                !bindings.contains_key(formal.as_str())
+                    && ty_mentions_param(ty, std::slice::from_ref(formal))
             })
         };
-        if !mentions_open(parameter) {
+        let has_open_callee_formal = declared.is_some_and(|declared| {
+            generic.formals.iter().any(|formal| {
+                is_open_for_parameter(formal)
+                    && ty_mentions_param(declared, std::slice::from_ref(formal))
+            })
+        });
+        if !has_open_callee_formal && !mentions_open(parameter) {
             return false;
         }
         let shapes_inputs = self.file.yields_lambda_literal(argument)

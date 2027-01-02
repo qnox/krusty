@@ -593,6 +593,42 @@ fn constructor_result_seed_preserves_enclosing_declaration_type_variables() {
 }
 
 #[test]
+fn constructor_result_seed_leaves_star_projected_formals_open() {
+    let any = Ty::nullable(Ty::obj("kotlin/Any"));
+    let owner = crate::types::type_name("sample/ParametersRequest");
+    let formals = vec!["class:B".to_string(), "class:R".to_string()];
+    let caller_r = Ty::ty_param("method:R", any);
+    let expected = Ty::obj_args_name(owner, &[Ty::star_projection(any), caller_r]);
+    let mut bindings = GSigBinds::default();
+
+    seed_unbound_constructor_result_from_symbols(
+        &crate::libraries::EmptySymbolSource,
+        owner,
+        &formals,
+        &[vec![any], vec![any]],
+        Some(expected),
+        &mut bindings,
+    );
+
+    assert_eq!(bindings.get("class:B"), None);
+    assert_eq!(bindings.get("class:R"), Some(&caller_r));
+
+    let mut both_stars = GSigBinds::default();
+    seed_unbound_constructor_result_from_symbols(
+        &crate::libraries::EmptySymbolSource,
+        owner,
+        &formals,
+        &[vec![any], vec![any]],
+        Some(Ty::obj_args_name(
+            owner,
+            &[Ty::star_projection(any), Ty::star_projection(any)],
+        )),
+        &mut both_stars,
+    );
+    assert!(both_stars.is_empty());
+}
+
+#[test]
 fn null_argument_materializes_the_bottom_of_a_nullable_generic_parameter() {
     let formal = Ty::ty_param("T", Ty::obj("kotlin/Any"));
     let mut bindings = GSigBinds::default();

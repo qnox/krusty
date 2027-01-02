@@ -2335,7 +2335,6 @@ compiler/testData/diagnostics/tests/inference/constraints/supertypeConstraintOnN
 compiler/testData/diagnostics/tests/inference/constraints/wrongExpectedTypeForWhen.kt
 compiler/testData/diagnostics/tests/inference/crashWithNestedLambdasRedCode.kt
 compiler/testData/diagnostics/tests/inference/dependantOnVariance.kt
-compiler/testData/diagnostics/tests/inference/dnnArgumentInferred.kt
 compiler/testData/diagnostics/tests/inference/dnnThrowJavaCall.kt
 compiler/testData/diagnostics/tests/inference/dontThrowEmptyIntersectionException.kt
 compiler/testData/diagnostics/tests/inference/elvisWithMaterialize.kt
@@ -2402,7 +2401,6 @@ compiler/testData/diagnostics/tests/inference/fixationOrder/onesForOutputTypesPo
 compiler/testData/diagnostics/tests/inference/flexibleConstraints.kt
 compiler/testData/diagnostics/tests/inference/flexibleTypeAtRightSideOfElvis.kt
 compiler/testData/diagnostics/tests/inference/forks/failForkPointWhenNoneOfThemSuccessful.kt
-compiler/testData/diagnostics/tests/inference/forks/forkInWhen.kt
 compiler/testData/diagnostics/tests/inference/forks/kt75444Original.kt
 compiler/testData/diagnostics/tests/inference/forks/nestedCallVariableFixationSimple.kt
 compiler/testData/diagnostics/tests/inference/forks/overloadResolutionByLambdaReturnTypeAndExpectedType.kt
