@@ -73,6 +73,8 @@ enum Member {
     ToString,
     /// `reverse()`: the builder's units in the opposite order, its surrogate pairs kept whole.
     Reverse,
+    /// `subSequence(startIndex, endIndex)`: the units of the range, as a string.
+    SubSequence,
 }
 
 /// What an `insert` overload inserts, by the parameter it declares.
@@ -150,6 +152,11 @@ fn member(fact: &BackendCallableFact) -> Option<Member> {
         ("reverse", []) if fact.ret == builder_type() => Some(Member::Reverse),
         ("setLength", [Ty::Int]) if fact.ret == Ty::Unit => Some(Member::SetLength),
         ("toString", []) if fact.ret == Ty::String => Some(Member::ToString),
+        ("subSequence", [Ty::Int, Ty::Int])
+            if fact.ret == Ty::obj_name(krusty::types::wk::char_sequence()) =>
+        {
+            Some(Member::SubSequence)
+        }
         _ => None,
     }
 }
@@ -377,6 +384,26 @@ impl Body<'_> {
             }
             (Member::ToString, []) => {
                 self.code.call(to_string);
+            }
+            (Member::SubSequence, [start, end]) => {
+                let slice = self.runtime.builder_slice(self.module, self.classifiers)?;
+                let units = self.runtime.string_builders.units;
+                let builder = self.local(REFERENCE);
+                let (from, to) = (self.local(ValType::I32), self.local(ValType::I32));
+                // Both endpoints are evaluated before the builder is read: either may change it.
+                self.code.local_set(builder);
+                self.value(*start, Ty::Int)?;
+                self.code.local_set(from);
+                self.value(*end, Ty::Int)?;
+                self.code
+                    .local_set(to)
+                    .local_get(builder)
+                    .call(units)
+                    .local_get(builder)
+                    .call(length)
+                    .local_get(from)
+                    .local_get(to)
+                    .call(slice);
             }
             (Member::SetLength, [new_length]) => {
                 // A negative length is `IllegalArgumentException`, thrown before the builder
@@ -870,9 +897,8 @@ impl Body<'_> {
             .callables
             .property(protocol.length)
             .ok_or("a `CharSequence.length` without its declaration")?;
-        let (getter, name) = (property.getter, property.name.to_string());
-        let length = self.char_sequence_member(getter, MemberRole::Getter, &name)?;
-        let get = self.char_sequence_member(protocol.get, MemberRole::Function, "get")?;
+        let length = self.char_sequence_member(property.getter, MemberRole::Getter)?;
+        let get = self.char_sequence_member(protocol.get, MemberRole::Function)?;
         self.runtime
             .char_sequence_appends
             .record_reads(crate::char_sequence_appends::SequenceReads { length, get });
@@ -894,7 +920,6 @@ impl Body<'_> {
         &mut self,
         target: ExternalCallableId,
         role: MemberRole,
-        name: &str,
     ) -> Result<crate::interface_dispatch::MemberRef, Unsupported> {
         let fact = self
             .callables
@@ -903,7 +928,7 @@ impl Body<'_> {
             .clone();
         let identity = library_member_identity(&fact, role)
             .ok_or("a `CharSequence` member without its identity")?;
-        self.library_member_of(&fact, identity, role, name)
+        self.library_member_of(&fact, identity, role)
     }
 }
 

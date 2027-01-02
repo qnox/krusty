@@ -1419,6 +1419,10 @@ pub struct PropDecl {
     /// Byte offset of the first annotation, modifier, or keyword in the getter declaration.
     /// Kept separate from [`Self::getter_span`], whose diagnostic contract begins at `get`.
     pub getter_declaration_start: u32,
+    /// The visibility modifier written on the getter (`private get`), when it wrote one.
+    pub getter_visibility: Option<Visibility>,
+    /// The token of [`Self::getter_visibility`].
+    pub getter_visibility_span: Option<Span>,
     /// The getter carries the semantic `inline` modifier and must retain checked FIR for call sites.
     pub getter_inline: bool,
     /// An explicit getter return type (`get(): T`). Kept apart from the property's annotation so
@@ -1562,6 +1566,9 @@ pub struct LocalClassNameProvenance {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiftingSite {
     pub owner: String,
+    /// Whether the owner is a local class or an anonymous object. kotlinc numbers everything such
+    /// a class declares in one sequence, whichever member declares it.
+    pub owner_is_local: bool,
     pub container: String,
     pub path: Vec<LiftingStep>,
     /// Whether a function's parameter default writes the callable: kotlinc moves a default into
@@ -1955,6 +1962,9 @@ pub struct File {
     /// argument's `ExprId.0`. The checker/lowerer reorder the base args to the base constructor's
     /// parameter order before use. Absent ⇒ all base args are positional.
     pub base_arg_names: crate::fx_hash::HashMap<u32, Vec<Option<String>>>,
+    /// The source span of each `name =` label in a named super-constructor call, parallel to
+    /// `base_arg_names` and keyed the same way.
+    pub base_arg_name_spans: crate::fx_hash::HashMap<u32, Vec<Option<Span>>>,
     /// The callee name of a superclass constructor call (`Base` in `: pkg.Base(args)`), keyed by
     /// the start offset of the class's `base_class_span`. The call's access diagnostic is reported
     /// there, apart from the type reference's own.
@@ -2135,6 +2145,7 @@ impl File {
         self.lambda_call_labels = Default::default();
         self.destructuring = Default::default();
         self.base_arg_names = Default::default();
+        self.base_arg_name_spans = Default::default();
         self.anon_fun_ret = Default::default();
         self.file_annotations = Default::default();
         self.spread_arg_stars = Default::default();
