@@ -209,15 +209,19 @@ impl Emitter<'_> {
             StaticFieldReceiverRule::DropQualifier => {}
             StaticFieldReceiverRule::DirectFieldWrite
             | StaticFieldReceiverRule::InlinedStaticAccessor => {
-                if self.operand_runs_no_code(receiver) {
-                    return;
-                }
                 let inside_owner = matches!(
                     self.static_owner,
                     Some(crate::private_static_access::StaticOwner::Class(owner))
                         if owner == access_owner
                 );
-                if inside_owner && self.reads_published_singleton_of(receiver, access_owner) {
+                if self.operand_runs_no_code(receiver)
+                    || (inside_owner && self.reads_published_singleton_of(receiver, access_owner))
+                {
+                    // kotlinc pushes and pops the object receiver of a private-setter store, and
+                    // its pop propagation leaves a `nop` where they stood.
+                    if matches!(rule, StaticFieldReceiverRule::DirectFieldWrite) {
+                        code.nop();
+                    }
                     return;
                 }
                 self.emit_value(receiver, code);

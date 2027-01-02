@@ -36,6 +36,7 @@ pub(crate) use external_serializer::{
 pub use external_serializer::{ExternalSerializer, PolymorphicBase};
 pub(crate) mod generated_classifier;
 mod generated_members;
+mod missing_serializer;
 mod program_order_metadata;
 mod property_default;
 mod roles;
@@ -85,6 +86,7 @@ use serialize_body::SerializedClassElements;
 use std::sync::Mutex;
 pub(super) use type_argument_serializers::named_serializers;
 use type_parameter_serializers::TypeParameterSerializers;
+pub(super) use use_serializers::used_serializer_classes;
 use value_class_body::ValueClassBody;
 use value_class_types::value_class_underlying;
 
@@ -982,30 +984,7 @@ impl SerializationPlugin {
                 .iter()
                 .map(|&operand| ir.add_expr(IrExpr::GetValue(operand + 1)))
                 .collect();
-            // A primary constructor this file declares is realized from its own class; another
-            // file's is reached through its declared parameters, as an ordinary module call is.
-            let declared_here = ir.class_id_by_name(construction.serializer).is_some();
-            let (target, external_target) = match construction.target {
-                crate::ir::IrCustomSerializerConstructorTarget::Module(target) => {
-                    (Some(target), None)
-                }
-                crate::ir::IrCustomSerializerConstructorTarget::External(target) => {
-                    (None, Some(target.declaration))
-                }
-            };
-            let new = ir.add_expr(IrExpr::New {
-                internal: construction.serializer,
-                args,
-                ctor_params: (!declared_here).then(|| construction.parameters.to_vec()),
-                declared_params: Some(construction.parameters.clone()),
-                ctor_desc: None,
-                external_target,
-                defaults: Box::new([]),
-                default_prefix_count: 0,
-            });
-            if let Some(target) = target {
-                ir.construction_targets.insert(new, target);
-            }
+            let new = declared_serializer::emit_selected_construction(ir, construction, args);
             ir.add_expr(IrExpr::type_op(
                 IrTypeOp::Cast,
                 new,
@@ -1116,6 +1095,7 @@ impl IrPlugin for SerializationPlugin {
         diagnostics: &mut Vec<crate::plugins::FrontendPluginDiagnostic>,
     ) {
         diagnostics.extend(transient_initializer::missing_initializers(ctx));
+        diagnostics.extend(missing_serializer::missing_serializers(ctx));
     }
 
     fn declared_serializable_elements(
@@ -1131,6 +1111,13 @@ impl IrPlugin for SerializationPlugin {
         diagnostics: &mut Vec<crate::plugins::FrontendPluginDiagnostic>,
     ) -> Option<crate::plugins::FrontendNamedClassConstruction> {
         custom_serializer_class::select_constructor(ctx, diagnostics)
+    }
+
+    fn file_type_classes(
+        &self,
+        applications: &[crate::types::ResolvedAnnotation],
+    ) -> Vec<crate::plugins::FrontendFileTypeClass> {
+        use_serializers::file_type_classes(applications)
     }
 
     fn plan_frontend_expressions(
@@ -1843,6 +1830,7 @@ mod tests {
                 operands: vec![1, 0].into(),
                 target: crate::ir::IrCustomSerializerConstructorTarget::Module(
                     crate::ir::IrConstructorTarget::UNRESTRICTED_PRIMARY,
+                    crate::fir::DeclarationId::from_raw(1),
                 ),
             },
         );
