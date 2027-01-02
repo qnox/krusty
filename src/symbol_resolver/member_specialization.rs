@@ -139,6 +139,26 @@ pub(super) fn bound_member_return_tracking(
     (ret, bindings)
 }
 
+/// Bind a super-call's selected member to its declared result with symbolic member formals; the
+/// checker binds the member's own formals at the call.
+pub(super) fn bound_super_member(
+    lib: &dyn SemanticPlatform,
+    source: &dyn SymbolSource,
+    selected: &FunctionInfo,
+    recv: Ty,
+    args: &[CallArgKind],
+) -> LibraryMember {
+    let (ret, _) = bound_member_return_tracking(
+        lib,
+        source,
+        selected,
+        recv,
+        args,
+        &symbolic_formals(selected),
+    );
+    selected.member_with_return(ret)
+}
+
 pub(super) fn bind_function_member_return_tracking(
     source: &dyn SymbolSource,
     function: &FunctionInfo,
