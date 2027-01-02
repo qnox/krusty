@@ -1477,6 +1477,75 @@ fn krusty_native_fixes_each_defect_by_default() {
     }
 }
 
+/// A class of the program that implements only a read-only collection interface is no mutable
+/// collection, with or without the Native default's JVM answer for the collections the library
+/// builds: no kotlinc target answers true for it.
+#[test]
+fn a_program_class_is_no_mutable_collection_by_default_on_native() {
+    let source = include_str!("box_regressions/userCollectionsAreNotMutable.kt");
+    for compatible in [false, true] {
+        if let Some((outcome, diagnostics)) = native_outcome_and_diagnostics(
+            source,
+            common::FragmentCompilation::Together,
+            &[],
+            compatible,
+        ) {
+            assert_eq!(
+                (outcome, diagnostics),
+                (Outcome::Answer("OK".to_string()), String::new()),
+                "compatible: {compatible}"
+            );
+        }
+    }
+}
+
+/// The Native default's JVM answer for the collections the runtime builds, kind by kind, and
+/// `-Xkotlinc-compatible` giving kotlinc-native's. Each answer is the one its target's kotlinc gives
+/// for the same value; a value where the default still differs from the JVM's (`Map.values`,
+/// `emptyList()`) is not in the list.
+#[test]
+fn the_runtime_collections_follow_the_jvm_by_default_on_native_only() {
+    let source = "@file:OptIn(kotlin.ExperimentalUnsignedTypes::class)\n\
+        fun tag(value: Any): String = when {\n\
+            value is MutableList<*> -> \"L\"\n\
+            value is MutableMap<*, *> -> \"M\"\n\
+            value is MutableSet<*> -> \"S\"\n\
+            value is MutableCollection<*> -> \"C\"\n\
+            value is MutableIterator<*> -> \"I\"\n\
+            value is MutableIterable<*> -> \"T\"\n\
+            value is MutableMap.MutableEntry<*, *> -> \"E\"\n\
+            else -> \"-\"\n\
+        }\n\
+        fun box(): String {\n\
+            val values: List<Any> = listOf(\n\
+                listOf(1, 2), listOf(1, 2).iterator(), arrayOf(1).iterator(), (1..3).iterator(),\n\
+                mapOf(1 to 2).entries.iterator(), setOf(1, 2).iterator(), mapOf(1 to 2),\n\
+                mapOf(1 to 2).entries.first(), uintArrayOf(1u), mapOf(1 to 2).keys,\n\
+                mapOf(1 to 2).entries, setOf(1, 2), listOf(1, 2).listIterator(),\n\
+                listOf(1, 2, 3).subList(0, 1), emptyMap<Int, Int>(), arrayOf(1).asList(),\n\
+                object : Iterator<Int> { override fun hasNext() = false; override fun next() = 0 },\n\
+            )\n\
+            return values.joinToString(\",\") { tag(it) }\n\
+        }\n";
+    for (compatible, expected) in [
+        (false, "L,I,-,-,I,I,M,E,-,S,S,S,I,L,-,L,-"),
+        (true, "-,-,-,-,I,I,M,E,-,S,S,S,-,-,-,-,-"),
+    ] {
+        if let Some((outcome, _)) = native_outcome_and_diagnostics(
+            source,
+            common::FragmentCompilation::Together,
+            &[],
+            compatible,
+        ) {
+            assert_eq!(
+                outcome,
+                Outcome::Answer(expected.to_string()),
+                "compatible: {compatible}"
+            );
+        }
+    }
+}
+
 /// The flag of the quirk's kind fixes it, alone or naming it; the other kind's flag does not.
 #[test]
 fn the_flag_of_each_quirks_kind_fixes_it() {

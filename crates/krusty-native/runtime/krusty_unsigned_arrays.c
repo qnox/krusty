@@ -99,7 +99,7 @@ static const KType *const kt_unsigned_array_interfaces[] = {&kt_type_collection_
                               .vtable_length = 3,                                                  \
                               .element_references = 0,                                             \
                               .interfaces = kt_unsigned_array_interfaces,                          \
-                              .interface_count = 2,                                                \
+                              .interface_count = sizeof(kt_unsigned_array_interfaces) / sizeof(KType *),          \
                               .collection_size = kt_unsigned_array_size};
 
 KT_UNSIGNED_ARRAY_TYPE(kt_type_ubyte_array, "UByteArray")
