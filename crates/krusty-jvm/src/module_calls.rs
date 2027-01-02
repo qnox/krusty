@@ -819,6 +819,9 @@ pub(super) fn realize_default_calls(
                     &stub_boxed,
                 )
                 .ok_or(failure)?;
+                // The stub's operands are the declaration's parameters, omitted ones included, after
+                // the receiver it takes first.
+                let mut declared_parameters = provider.parameters.to_vec();
                 // A named object's `@JvmStatic` member has a static stub that takes no receiver.
                 let static_member =
                     super::ir_emit::jvm_static_members::module_singleton_static_owner(
@@ -836,13 +839,17 @@ pub(super) fn realize_default_calls(
                                 .then_some(receiver);
                     }
                     Some(receiver) => {
-                        params.insert(0, dispatch_receiver_ty.ok_or(failure)?);
+                        let receiver_ty = dispatch_receiver_ty.ok_or(failure)?;
+                        params.insert(0, receiver_ty);
+                        declared_parameters.insert(0, receiver_ty);
                         args.insert(0, receiver);
                         plan.insert(0, DefaultCallOperand::supplied(receiver));
                     }
                     None if dispatch_receiver_ty.is_some() => return Err(failure),
                     None => {}
                 }
+                ir.call_declared_params
+                    .insert(raw as ExprId, declared_parameters.into_boxed_slice());
                 Some((
                     IrExpr::Call {
                         callee: Box::new(Callee::CrossFile {
