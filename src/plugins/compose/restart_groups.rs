@@ -133,11 +133,13 @@ impl Slots {
             changed: parameters + 1,
             changed_ints,
             default,
+            // An inline function has no `$dirty`: its body reads `$changed` itself.
             dirty: facts
                 .parameters
                 .iter()
                 .any(|parameter| parameter.used || parameter.vararg_key.is_some())
-                .then_some(next),
+                .then_some(next)
+                .filter(|_| !facts.inline),
         }
     }
 
@@ -316,6 +318,8 @@ pub(super) fn transform(ir: &mut IrFile) {
         }
         if function.restartable {
             restart_group(ir, &facts.runtime, function);
+        } else if function.inline {
+            inline_body(ir, &facts.runtime, function);
         } else {
             traced_result(ir, &facts.runtime, function);
         }
@@ -421,11 +425,8 @@ fn place_lambda(
             .iter()
             .any(|argument| matches!(argument, ArgumentState::Forwarded(_)))
     });
-    let dirty = forwards.then(|| {
-        caller
-            .dirty
-            .expect("a function that passes its parameters on reads them")
-    });
+    // An inline caller has no `$dirty`: its lambdas capture the `$changed` its body reads.
+    let dirty = forwards.then(|| caller.dirty.unwrap_or(caller.changed));
     let captures = lambda.captures;
     let values = lambda.parameters.len() as u32;
     let extra = u32::from(dirty.is_some());
@@ -2146,6 +2147,26 @@ fn traced_result(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableF
     };
 }
 
+/// The body of an inline function, which has no group or trace markers: only the evaluation of the
+/// defaults its caller omitted, ahead of the statements it declares.
+fn inline_body(ir: &mut IrFile, runtime: &ComposeRuntime, facts: &RestartableFunction) {
+    let defaults = assign_defaults(ir, runtime, facts, Slots::of(facts));
+    if defaults.is_empty() {
+        return;
+    }
+    let body = function_body(ir, facts.function)
+        .or_else(|| super::source_facts::expression_body(ir, facts.function))
+        .expect("an inline composable function has a block or an expression body");
+    let statements = defaults
+        .into_iter()
+        .chain(body.statements.iter().copied())
+        .collect();
+    ir.exprs[body.block as usize] = IrExpr::Block {
+        stmts: statements,
+        value: None,
+    };
+}
+
 /// `if (isTraceInProgress()) event`
 fn if_trace_in_progress(ir: &mut IrFile, runtime: &ComposeRuntime, event: ExprId) -> ExprId {
     let probe = runtime::call(ir, &runtime.is_trace_in_progress, None, Vec::new());
@@ -2614,6 +2635,7 @@ mod tests {
                 restartable: true,
                 replace_group: false,
                 bodiless: false,
+                inline: false,
                 key: 1,
                 offsets: (0, 0),
                 source_information: None,
@@ -2672,6 +2694,7 @@ mod tests {
                 restartable: true,
                 replace_group: false,
                 bodiless: false,
+                inline: false,
                 key: 2,
                 offsets: (0, 0),
                 source_information: None,
@@ -2756,6 +2779,7 @@ mod tests {
             restartable: true,
             replace_group: false,
             bodiless: false,
+            inline: false,
             key: 0,
             offsets: (0, 0),
             source_information: None,
