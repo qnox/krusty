@@ -1,13 +1,9 @@
 //! Wasm program-entry and start-time initialization conformance tests.
 
-use krusty::backend::Entry;
 use krusty_wasm::WasmTarget;
 
-use super::box_lane::{Lane, Outcome};
-use super::kotlin_box_wasm_conformance::{focused_wasm_lane_available, WasmLane};
-
-#[path = "wasm_suspend_main.rs"]
-mod suspend_main;
+use super::super::box_lane::{Lane, Outcome};
+use super::{focused_wasm_lane_available, WasmLane};
 
 // PLATFORM-SPECIFIC: `@EagerInitialization` initializes its file when the program starts on
 // Wasm and Native, while the JVM ignores it and initializes the file on first use, so the JVM

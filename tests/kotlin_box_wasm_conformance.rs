@@ -2904,6 +2904,12 @@ mod suspend_template_object_frame;
 #[path = "wasm_enclosing_instances.rs"]
 mod enclosing_instances;
 
+#[path = "wasm_entry_conformance.rs"]
+mod entry_conformance;
+
+#[path = "wasm_suspend_main.rs"]
+mod wasm_suspend_main;
+
 #[test]
 fn wasm_generic_elvis_preserves_its_non_null_type_parameter() {
     let source = include_str!("box_regressions/multimodule/genericElvisNullProof.kt");
