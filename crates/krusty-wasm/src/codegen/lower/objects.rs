@@ -1583,7 +1583,8 @@ impl Body<'_> {
 
     /// An access to an extension or context property another file of the module declares: a call
     /// of its getter or setter entry with the dispatch receiver of a member, then `declared` (its
-    /// context arguments, then its extension receiver), then a written value, in that order.
+    /// context arguments, then its extension receiver), then a written value, in that order. A
+    /// member of an interface has no entry of its own: its accessors are the interface's members.
     pub(super) fn module_receiver_property(
         &mut self,
         target: PropertyId,
@@ -1593,6 +1594,12 @@ impl Body<'_> {
     ) -> Result<(), Unsupported> {
         if self.ir.local_property_layouts.contains_key(&target) {
             return Err("an extension or context property access left unrealized".to_string());
+        }
+        if let Some(receiver) = dispatch_receiver {
+            if let Some(call) = self.interface_accessor(target, value.is_some())? {
+                let operands = declared.iter().copied().chain(value).collect::<Vec<_>>();
+                return self.interface_call(call, receiver, &operands);
+            }
         }
         let (getter, setter, ty, parameters) = match dispatch_receiver {
             Some(receiver) => {
@@ -2699,6 +2706,7 @@ impl Body<'_> {
         params: &[Ty],
         forwarded: usize,
         args: &[u32],
+        holders: &[Option<Ty>],
     ) -> Result<(), Unsupported> {
         if params.len() != forwarded + args.len() {
             return Err("a constructor delegation of a different arity".to_string());
@@ -2708,8 +2716,11 @@ impl Body<'_> {
             self.code
                 .local_get(u32::try_from(parameter).expect("too many parameters"));
         }
-        for (arg, param) in args.iter().zip(&params[forwarded..]) {
-            self.argument(*arg, *param)?;
+        for (index, (arg, param)) in args.iter().zip(&params[forwarded..]).enumerate() {
+            match holders.get(index).copied().flatten() {
+                Some(element) => self.pass_shared_capture(*arg, element)?,
+                None => self.argument(*arg, *param)?,
+            }
         }
         self.code.call(constructor);
         Ok(())
@@ -2765,7 +2776,13 @@ impl Body<'_> {
             Some(parent) => {
                 let (constructor, params) =
                     self.constructor_of(parent, declaration.super_ctor.ordinal)?;
-                self.delegate(constructor, &params, 0, &declaration.super_args)?;
+                let holders = (0..declaration.super_args.len() as u32)
+                    .map(|index| {
+                        let edge = (class, index);
+                        self.ir.shared_super_capture_parameters.get(&edge).copied()
+                    })
+                    .collect::<Vec<_>>();
+                self.delegate(constructor, &params, 0, &declaration.super_args, &holders)?;
             }
             None if self.file_classes()?.laid_out_superclass(class).is_some() => {
                 let (constructor, params) = self.laid_out_constructor(
@@ -2776,7 +2793,7 @@ impl Body<'_> {
                         .get(&declaration.fq_name_id()),
                     &declaration.super_ctor_params,
                 )?;
-                self.delegate(constructor, &params, 0, &declaration.super_args)?;
+                self.delegate(constructor, &params, 0, &declaration.super_args, &[])?;
             }
             None if self.file_classes()?.exception_base(class).is_some() => {
                 self.exception_delegation(
@@ -2871,13 +2888,24 @@ impl Body<'_> {
             CtorDelegateTarget::This { target, .. } => {
                 let (constructor, params) = self.constructor_of(class, target.ordinal)?;
                 let forwarded = secondary.prefix_params.len();
-                self.delegate(constructor, &params, forwarded, &secondary.delegate_args)?;
+                let args = &secondary.delegate_args;
+                self.delegate(constructor, &params, forwarded, args, &[])?;
             }
             CtorDelegateTarget::Super { target, .. } => {
                 match self.file_classes()?.tables.table(class).superclass {
                     Some(parent) => {
                         let (constructor, params) = self.constructor_of(parent, target.ordinal)?;
-                        self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
+                        let holders = (0..secondary.delegate_args.len() as u32)
+                            .map(|index| {
+                                let edge = (class, ordinal as u32, index);
+                                self.ir
+                                    .shared_secondary_super_capture_parameters
+                                    .get(&edge)
+                                    .copied()
+                            })
+                            .collect::<Vec<_>>();
+                        let args = &secondary.delegate_args;
+                        self.delegate(constructor, &params, 0, args, &holders)?;
                     }
                     None if self.file_classes()?.laid_out_superclass(class).is_some() => {
                         let (constructor, params) = self.laid_out_constructor(
@@ -2892,7 +2920,7 @@ impl Body<'_> {
                                 _ => &[],
                             },
                         )?;
-                        self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
+                        self.delegate(constructor, &params, 0, &secondary.delegate_args, &[])?;
                     }
                     None if self.file_classes()?.exception_base(class).is_some() => {
                         self.exception_delegation(
@@ -2913,9 +2941,9 @@ impl Body<'_> {
                     None => {}
                 }
             }
-            CtorDelegateTarget::ImplicitEnumBase => {
-                return Err(format!("an enum constructor (`{name}`)"));
-            }
+            // The `$Enum` fields are filled where the constant is allocated, so there is no base
+            // constructor to call.
+            CtorDelegateTarget::ImplicitEnumBase => {}
         }
         if let Some(body) = secondary.body {
             self.statement(body)?;

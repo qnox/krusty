@@ -51,8 +51,6 @@ fn unavailable_dispatch_receiver(
     scope: &CheckerScope<'_>,
 ) -> Option<(usize, usize)> {
     if checker.this_unavailable.is_none()
-        || checker.static_companion_this.is_some()
-        || checker.static_singleton_this.is_some()
         || !checker.this_labels.iter().any(|(_, _, class, _)| *class)
     {
         return None;
@@ -122,7 +120,12 @@ pub(super) fn unqualified_this(
     expression: ExprId,
 ) -> (Ty, Option<ImplicitReceiver>) {
     let receivers = checker.implicit_receivers(scope);
-    if let Some(local) = checker.lookup(scope, "this") {
+    if let Some(local) = checker.lookup(scope, "this").filter(|local| {
+        !matches!(
+            local.origin,
+            ReceiverFnValueOrigin::DispatchProperty { .. } | ReceiverFnValueOrigin::ClassStorage(_)
+        )
+    }) {
         return (local.ty, receivers.into_iter().next());
     }
     let Some(ty) = scope.this_ty() else {

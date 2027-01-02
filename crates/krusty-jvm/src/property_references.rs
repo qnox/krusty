@@ -40,6 +40,7 @@ struct DeclaredAccessors {
     bridged_getter: Option<crate::private_static_access::BridgedStorage>,
     bridged_setter: Option<crate::private_static_access::BridgedStorage>,
     value_class_storage: bool,
+    member: Option<(krusty::ir::ClassId, u32)>,
 }
 
 fn declared_accessors(ir: &IrFile, target: PropertyId) -> DeclaredAccessors {
@@ -58,6 +59,7 @@ fn declared_accessors(ir: &IrFile, target: PropertyId) -> DeclaredAccessors {
             bridged_getter: crate::private_static_access::bridged_getter(ir, *storage),
             bridged_setter: crate::private_static_access::bridged_setter(ir, *storage),
             value_class_storage: false,
+            member: None,
         },
         IrLocalPropertyLayout::TopLevelAccessor { getter, setter, .. } => DeclaredAccessors {
             getter: Some(*getter),
@@ -65,9 +67,11 @@ fn declared_accessors(ir: &IrFile, target: PropertyId) -> DeclaredAccessors {
             bridged_getter: None,
             bridged_setter: None,
             value_class_storage: false,
+            member: None,
         },
         IrLocalPropertyLayout::Member {
             class,
+            property,
             backing_field,
             getter,
             setter,
@@ -84,6 +88,7 @@ fn declared_accessors(ir: &IrFile, target: PropertyId) -> DeclaredAccessors {
                     .classes
                     .get(*class as usize)
                     .is_some_and(|owner| owner.is_value),
+            member: Some((*class, *property)),
         },
         IrLocalPropertyLayout::MemberExtension { getter, setter, .. } => DeclaredAccessors {
             getter: Some(*getter),
@@ -91,6 +96,7 @@ fn declared_accessors(ir: &IrFile, target: PropertyId) -> DeclaredAccessors {
             bridged_getter: None,
             bridged_setter: None,
             value_class_storage: false,
+            member: None,
         },
     }
 }
@@ -716,6 +722,7 @@ fn classifier_property(
             bridged_setter: None,
             package_owner: true,
             declared_on_file_facade: false,
+            declared_member: None,
             getter_function: None,
             setter_function: None,
             module_suffix_getter: false,
@@ -915,6 +922,7 @@ fn external_property(
             package_owner: true,
             declared_on_file_facade: false,
             // A dependency declares no function of this module.
+            declared_member: None,
             getter_function: None,
             setter_function: None,
             module_suffix_getter: false,
@@ -1312,6 +1320,7 @@ fn module_property(
             package_owner: property.placement == krusty::ir::IrStaticPlacement::Package,
             declared_on_file_facade: property.placement == krusty::ir::IrStaticPlacement::Package
                 && enclosing.is_none(),
+            declared_member: declared.member,
             getter_function: declared.getter,
             setter_function: reference_mutable.then_some(declared.setter).flatten(),
             module_suffix_getter: super::internal_names::module_getter_is_mangled(property),

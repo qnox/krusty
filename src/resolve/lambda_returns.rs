@@ -110,6 +110,10 @@ pub(super) struct LambdaReturnScopes {
     exits: HashMap<ExprId, LambdaExitForms>,
     /// Open lambda results fixed to `Unit` while their owning body was checked once.
     unit_from_exits: HashSet<ExprId>,
+    /// The callable reference being selected is the value of a lambda whose result type is still
+    /// being inferred. kotlinc converts a reference to a suspend function type only where the
+    /// type is known (a declared result, or the reference as the value or argument itself).
+    reference_is_inferred_result: bool,
     /// The argument whose nullable tail cannot satisfy an inferred Java SAM result constraint.
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
@@ -145,6 +149,7 @@ impl Default for LambdaReturnScopes {
             collected_returns: None,
             exits: HashMap::default(),
             unit_from_exits: HashSet::default(),
+            reference_is_inferred_result: false,
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
             declared_unit_values: HashSet::default(),
@@ -181,6 +186,20 @@ struct LambdaExitForms {
 }
 
 impl LambdaReturnScopes {
+    /// Mark whether the reference being selected is an inferred lambda result, returning the
+    /// previous mark for [`Self::restore_reference_position`].
+    pub(super) fn enter_reference_position(&mut self, is_inferred_result: bool) -> bool {
+        std::mem::replace(&mut self.reference_is_inferred_result, is_inferred_result)
+    }
+
+    pub(super) fn restore_reference_position(&mut self, previous: bool) {
+        self.reference_is_inferred_result = previous;
+    }
+
+    pub(super) fn reference_is_inferred_result(&self) -> bool {
+        self.reference_is_inferred_result
+    }
+
     /// Whether `expression` is a value some lambda produces: the body of the one being checked,
     /// or the operand of a labelled return to one.
     pub(super) fn is_result_value(&self, expression: ExprId) -> bool {
@@ -971,7 +990,9 @@ impl Checker<'_> {
                 // The tail is committed to the result position as a labelled `return` is.
                 // A result the call infers from the body is the body's own type, which accepts
                 // what the body produces, a Java value enhanced to not-null included.
-                if !self.lambda_result_is_inferred(lambda) {
+                if !self.lambda_result_is_inferred(lambda)
+                    && !self.lambda_result_is_java_variable(lambda)
+                {
                     self.narrow_platform_value(
                         expected,
                         body,

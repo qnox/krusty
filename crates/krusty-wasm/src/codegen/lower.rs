@@ -587,6 +587,11 @@ pub(super) fn lower_file(
             laid_out_classes.insert(name, record);
         }
     }
+    laid_out_classes.insert_interface_defaults(super::classes::interface_defaults(
+        ir,
+        &indices,
+        &signatures,
+    ));
     let mut reach = reach.into_inner();
     if let Some(classes) = &classes {
         for class in 0..ir.classes.len() {
@@ -905,10 +910,13 @@ fn expression_type(
         }
         // Common lowering leaves the inner call at its declaration's result, and records the
         // selected result on a separate coercion. Consume that exact provenance, not a type
-        // reconstructed from the callee, operands or an enclosing use.
-        IrExpr::Call { .. }
-            if ir.checked_type(id).is_none()
-                && let Some(&result) = ir.call_declared_ret.get(&id) =>
+        // reconstructed from the callee, operands or an enclosing use. A `Unit` recorded on a
+        // call of this module's own function names what the use selected: the call still leaves
+        // the declaration's result. A dependency call leaves the result its callee edge records.
+        IrExpr::Call { callee, .. }
+            if ir.checked_type(id).is_none_or(|selected| {
+                selected == Ty::Unit && !matches!(**callee, Callee::External { .. })
+            }) && let Some(&result) = ir.call_declared_ret.get(&id) =>
         {
             result
         }

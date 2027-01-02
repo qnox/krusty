@@ -360,6 +360,39 @@ pub(in crate::resolve) fn compact_source_imports(
         .collect()
 }
 
+/// Register every source annotation class with the default retention. A declared `@Retention`
+/// replaces it once the classifier-annotation pass has checked the application and selected its
+/// enum entry; the header never reads the argument's spelling.
+pub(in crate::resolve) fn register_source_annotation_policies(
+    files: &[File],
+    compact_headers: Option<&crate::fir::StreamedHeaderModule>,
+    file_class_names: &[ClassNames],
+    table: &mut SymbolTable,
+) {
+    if let Some(headers) = compact_headers {
+        collect_compact_annotation_policies(headers, table);
+        return;
+    }
+    for (file_index, file) in files.iter().enumerate() {
+        for &declaration in &file.decls {
+            let Decl::Class(class) = file.decl(declaration) else {
+                continue;
+            };
+            if class.kind != crate::ast::ClassKind::Annotation {
+                continue;
+            }
+            let Some(annotation_identity) = file_class_names[file_index].get_class(&class.name)
+            else {
+                continue;
+            };
+            table.annotation_retentions.insert(
+                annotation_identity,
+                crate::types::AnnotationRetention::Default,
+            );
+        }
+    }
+}
+
 /// Register each source annotation classifier from compact headers with the default retention.
 /// Its declared `@Retention` and `@Target` are published once the classifier-annotation pass has
 /// checked those applications.

@@ -1173,9 +1173,11 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::FeaturePreReleaseBoundIsInclusive
         | Quirk::ConstantGotoNotThreadedToComparison
         | Quirk::NanResultFoldedToConstant
+        | Quirk::OperationOverConstantBranchIsFolded
         | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
         | Quirk::InlineReferenceTargetOpensItsOwnFrame
+        | Quirk::InlinedPropertyReferenceTakesNoName
         | Quirk::NanOperandFoldedToConstant
         // A Native runtime detail has its program in `runtime_detail`.
         | Quirk::IterableToListRunsTheStandardLibraryBody

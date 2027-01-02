@@ -209,6 +209,25 @@ impl Emitter<'_> {
         true
     }
 
+    /// The compiled `suspend inline` call `value` reads, under implicit coercions, when its
+    /// spliced bytecode already leaves a JVM `Object` result: a primitive result is not one, it is
+    /// boxed by the return.
+    fn erased_suspend_inline_call(&self, mut value: ExprId) -> Option<ExprId> {
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(value)
+        {
+            value = *arg;
+        }
+        self.ir
+            .compiled_inline_call(value)
+            .filter(|function| self.ir.suspend_funs.contains(function))
+            .filter(|_| !self.value_ty(value).is_jvm_scalar())
+            .map(|_| value)
+    }
+
     /// Emit `value` as the result of the function being emitted, declared on the JVM to return
     /// `ret`. Common IR returns the Kotlin result; an override whose primitive result the JVM
     /// declares as its wrapper boxes it here, once, as kotlinc's body does.
@@ -225,6 +244,12 @@ impl Emitter<'_> {
                 self.erased_results.insert(body);
                 self.emit_value(value, code);
                 self.erased_results.remove(&body);
+                return;
+            }
+        }
+        if ret == Ty::obj("java/lang/Object") {
+            if let Some(call) = self.erased_suspend_inline_call(value) {
+                self.emit_value(call, code);
                 return;
             }
         }
@@ -263,9 +288,52 @@ impl Emitter<'_> {
             if !self.emit_erased_invocation_wrapper(value, primitive, ret, code) {
                 self.emit_value_as(value, ret, code);
             }
+        } else if let Some(declared) = self.suspend_declared_reference_result(ret, value) {
+            // A suspend function returns an erased `Object`, which asks for no cast: the
+            // conditional's branches are cast to the type the function declares, as kotlinc casts
+            // them to the type it gave the conditional.
+            self.emit_value_distributing(self.suspend_result_conditional(value), declared, code);
         } else {
             self.emit_value_as(value, ret, code);
         }
+    }
+
+    /// The reference type a suspend function declares for its result, when `value` is a
+    /// conditional whose branches convert to it where the return's erased `Object` asks for none.
+    fn suspend_declared_reference_result(&self, ret: Ty, value: ExprId) -> Option<Ty> {
+        if !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&ret)) {
+            return None;
+        }
+        let function = self.function?;
+        let (_, declared) = self.ir.suspend_declared_sigs.get(&function)?;
+        if self.is_value_class_ty(declared) {
+            return None;
+        }
+        let target = ir_ty_to_jvm(declared);
+        (!crate::ir_emit::declaration_types::jvm_is_erased_top(target)
+            && self
+                .conditional_distributing_to(self.suspend_result_conditional(value), target)
+                .is_some())
+        .then_some(*declared)
+    }
+
+    /// The value a suspend return hands to the erased `Object` result: the coercion to the
+    /// erased top is what the physical return writes, not a step of the value itself.
+    fn suspend_result_conditional(&self, value: ExprId) -> ExprId {
+        let mut value = value;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = self.ir.expr(value)
+        {
+            if !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(type_operand)) {
+                break;
+            }
+            value = *arg;
+        }
+        value
     }
 
     /// Return a function value's invocation as the wrapper this return declares. `invoke` already

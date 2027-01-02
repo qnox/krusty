@@ -1268,11 +1268,11 @@ fun box(): String {\n  val a = p(2); val b = p(1)\n  return if (a.equals(b)) \"f
 /// Every OTHER argument type keeps the value class's own equality — but kotlinc reaches it through the
 /// STATIC `kotlin/UInt."equals-impl":(<carrier>Ljava/lang/Object;)Z`, whose receiver slot is the
 /// carrier. The `invokevirtual kotlin/UInt.equals` krusty used to emit forces a `box-impl` on the
-/// receiver purely to have a reference to invoke on; kotlinc writes that shape in exactly one place
-/// (a LITERAL `null` argument, pinned below as a deliberate divergence).
+/// receiver purely to have a reference to invoke on; kotlinc writes that shape for a LITERAL `null`
+/// argument, pinned below.
 ///
-/// The cross-carrier pair rides the same static (`UInt.equals-impl` answers `false` for a `kotlin/ULong`
-/// argument — a `UInt` is never a `ULong`); only the ARGUMENT boxes, and the receiver stays unboxed.
+/// The cross-carrier pair never reaches the class: kotlinc boxes the two carriers and asks
+/// `Intrinsics.areEqual`, which answers `false` for an `Integer` and a `Long`.
 /// All four unsigned types are covered, since each spells its own carrier in the descriptor.
 #[test]
 fn unsigned_equals_on_other_argument_types_calls_equals_impl_unboxed() {
@@ -1324,21 +1324,22 @@ fun box(): String {\n  val a = p(2)\n  return if (a.equals(q(1))) \"f\" else \"O
             "ueq_cross",
             "fun p(n: Int): UInt = n.toUInt()\nfun r(n: Int): ULong = n.toULong()\n\
 fun box(): String {\n  val a = p(2)\n  return if (a.equals(r(2))) \"f\" else \"OK\"\n}\n",
+            // Another unsigned width is another carrier: kotlinc compares the boxed carriers.
             &[
-                "kotlin/UInt.\"equals-impl\":(ILjava/lang/Object;)Z",
-                "kotlin/ULong.\"box-impl\"",
+                "java/lang/Integer.valueOf",
+                "java/lang/Long.valueOf",
+                "kotlin/jvm/internal/Intrinsics.areEqual",
             ][..],
-            &["kotlin/UInt.equals", "kotlin/UInt.\"box-impl\""][..],
+            &["equals-impl", "box-impl", "kotlin/UInt.equals"][..],
         ),
-        // A LITERAL `null` is where kotlinc DOES box the receiver and `invokevirtual` (its intrinsic
-        // declines the `Nothing?` argument). krusty keeps the static: same constant `false`, no box.
-        // Pinned so the divergence is a decision on record rather than a drift nobody noticed.
+        // A LITERAL `null` is where kotlinc boxes the receiver and calls `equals` on the box: its
+        // intrinsic declines the `Nothing?` argument.
         (
             "ueq_null_literal",
             "fun p(n: Int): UInt = n.toUInt()\n\
 fun box(): String {\n  val a = p(2)\n  return if (a.equals(null)) \"f\" else \"OK\"\n}\n",
-            &["kotlin/UInt.\"equals-impl\":(ILjava/lang/Object;)Z"][..],
-            &["kotlin/UInt.equals", "box-impl"][..],
+            &["kotlin/UInt.\"box-impl\"", "kotlin/UInt.equals"][..],
+            &["equals-impl"][..],
         ),
     ] {
         let Some((dir, jh)) = krusty_compile_stdlib(name, src) else {

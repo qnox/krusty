@@ -68,6 +68,10 @@ pub struct FileLanguagePolicy {
     pub forbid_array_of_nothing_in_lhs_of_class_literal: bool,
     /// `+EnumEntries`: expose the synthetic classifier property `E.entries` on enum classes.
     pub enum_entries_enabled: bool,
+    /// `-AllowSuperCallToJavaInterface -JvmDefaultEnableByDefault`: a Kotlin interface cannot call
+    /// a JVM default member of a Java interface through `super`, which its compatibility
+    /// (`$DefaultImpls`) mode has no way to forward.
+    pub forbid_java_default_super_call: bool,
     /// The missing-feature diagnostic for collection literal declarations. Enabling the feature
     /// also accepts uses of `kotlin.ExperimentalCollectionLiteralsApi` without an opt-in.
     pub unsupported_collection_literals: Option<crate::diag::NamedMessage>,
@@ -253,6 +257,12 @@ pub struct FileLanguagePolicy {
     /// `+JvmSupportRecursiveTypeOf`: permit reflective descriptions of non-reified type
     /// parameters whose declared upper bounds contain a cycle.
     pub recursive_type_of: bool,
+    /// `+ForbidExposingLessVisibleTypesInInline`: a private class reaching a non-private inline
+    /// body through a private inline one is an error rather than a warning.
+    pub forbid_private_type_exposed_by_inline: bool,
+    /// The release's formatting for that warning.
+    pub private_type_exposed_by_inline_warning_format:
+        Option<crate::features::DeprecationWarningFormat>,
     /// `-api-version`: a declaration whose `@SinceKotlin` is newer is reported at each use.
     pub api_version: crate::language_version::LanguageVersion,
     /// Opt-in markers accepted module-wide (`-opt-in`), as dotted fully qualified names.

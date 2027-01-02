@@ -7,9 +7,10 @@
 //! A safe-cast snapshot of a reference cell likewise retains the holder field's erased slot until
 //! the type test chooses its result. Ordinary source declarations still materialize their type.
 
+use super::block_scope::spliced_lambda_implementation;
 use super::operand_representation::is_array_widening_to_object_elements;
 use super::*;
-use krusty::ir::{ExprId, IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
+use krusty::ir::{ExprId, FunId, IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
 use krusty::types::TyKind;
 
 /// Whether `declaration` binds an omitted parameter to a copy of its default.
@@ -35,6 +36,9 @@ pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
     }
     if let Some(element) = spliced_cell_element(ir, declaration) {
         return crate::shared_captures::holder_ty(&element);
+    }
+    if let Some(wrapper) = enhanced_scalar_elvis_wrapper(ir, declaration, semantic) {
+        return wrapper;
     }
     let declared = ir
         .deferred_local_types
@@ -62,6 +66,33 @@ fn spliced_cell_element(ir: &IrFile, declaration: ExprId) -> Option<Ty> {
     matches!(ir.expr(*initializer), IrExpr::GetField { .. })
         .then(|| ir.shared_cell_element(*initializer))
         .flatten()
+}
+
+/// kotlinc's JVM type mapper keeps a primitive carrying `EnhancedNullability` at its wrapper
+/// (`java/lang/Integer` for `Int`). An elvis temporary over such a call therefore holds the
+/// wrapper reference so the null check runs against the Java result before unboxing.
+fn enhanced_scalar_elvis_wrapper(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Option<Ty> {
+    if !ir.elvis_temporaries.contains_key(&declaration) {
+        return None;
+    }
+    let wrapper = semantic.jvm_boxed_ref()?;
+    let IrExpr::Variable {
+        init: Some(initializer),
+        ..
+    } = ir.expr(declaration)
+    else {
+        return None;
+    };
+    let produced = match ir.expr(*initializer) {
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } => *arg,
+        _ => *initializer,
+    };
+    let physical = ir.physical_type(produced)?;
+    (ir.is_enhanced_value(produced) && ir_ty_to_jvm(&physical).is_reference()).then_some(wrapper)
 }
 
 /// A safe cast snapshots an object cell's field before testing it, without narrowing that field
@@ -419,6 +450,7 @@ impl Emitter<'_> {
         named: bool,
         code: &mut CodeBuilder,
     ) {
+        self.record_suspension_result_temporary(index, named, initializer);
         // The checked value is the initializer itself, or the same value under the declared
         // type's coercion.
         self.declared_assertion = initializer.and_then(|initializer| {
@@ -544,8 +576,16 @@ impl Emitter<'_> {
                 emitter.enter_unassigned_value(index, slot_ty, false)
             }
         };
+        let spliced_lambda = initializer
+            .and_then(|value| self.copied_local_follows_spliced_lambda(declaration, value));
+        let after_initializer = spliced_lambda.is_some();
+        let above_lambda =
+            spliced_lambda.is_some_and(|lambda| !self.spliced_lambda_offers_slot(lambda, slot_ty));
         let entered = reused.or_else(|| {
-            (!chained_receiver && !delayed_chain_link && (!holds_operand || holds_evaluation))
+            (!chained_receiver
+                && !delayed_chain_link
+                && !after_initializer
+                && (!holds_operand || holds_evaluation))
                 .then(|| enter_slot(self))
         });
 
@@ -585,6 +625,7 @@ impl Emitter<'_> {
                         .hold_selector_result(*guard, index, slot_ty);
                 }
             }
+            let enclosing_peak = above_lambda.then(|| self.frame.begin_peak());
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
             } else if over_safe_call && is_elvis_temporary {
@@ -596,6 +637,10 @@ impl Emitter<'_> {
                 self.receivers_ahead_evaluating += u32::from(ahead);
                 materialize(self, code);
                 self.receivers_ahead_evaluating -= u32::from(ahead);
+            }
+            if let Some(enclosing) = enclosing_peak {
+                let reached = self.frame.end_peak(enclosing);
+                self.frame.reserve_through(reached);
             }
             if chained_receiver && entered.is_none() {
                 // The previous links occupy their slots again, until this block leaves them.
@@ -628,6 +673,58 @@ impl Emitter<'_> {
         self.slots.insert(index, (slot, slot_ty));
         // A `lateinit` declaration emits no store, but its lexical debug lifetime still starts here.
         self.open_declared_local(declaration, slot, slot_ty, code);
+    }
+
+    /// The caller's lambda that the initializer of `declaration`, a local of a copied inline body,
+    /// runs spliced. Such a local is stored after the lambda's locals are laid out, so it takes its
+    /// slot after the initializer instead of reserving it ahead.
+    fn copied_local_follows_spliced_lambda(
+        &self,
+        declaration: ExprId,
+        value: ExprId,
+    ) -> Option<FunId> {
+        self.ir.inline_copy_provenance(declaration)?;
+        self.spliced_lambda_run_by(value)
+    }
+
+    /// The first spliced lambda that evaluating `expression` enters outside any inline function's
+    /// frame, which lays out its own locals above the ones already declared.
+    fn spliced_lambda_run_by(&self, expression: ExprId) -> Option<FunId> {
+        if let IrExpr::Block { stmts, .. } = self.ir.expr(expression) {
+            if let Some(lambda) = spliced_lambda_implementation(self.ir, stmts) {
+                return Some(lambda);
+            }
+            if self.opens_function_frame(expression) {
+                return None;
+            }
+        }
+        let mut found = None;
+        krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+            found = found.or_else(|| self.spliced_lambda_run_by(child));
+        });
+        found
+    }
+
+    /// Whether the local takes the first slot of `lambda`'s frame. kotlinc's inliner renumbers the
+    /// copied body's locals and the lambda's in one table keyed by index and width, in which a
+    /// lambda that captures lays its own locals past its captured values: the two meet only when
+    /// the lambda captures nothing and its first local is as wide as this one. That first local is
+    /// its first parameter, or else its frame marker.
+    fn spliced_lambda_offers_slot(&self, lambda: FunId, local: Ty) -> bool {
+        let implementation = &self.ir.functions[lambda as usize];
+        let own_from = self
+            .ir
+            .lambda_own_params_from
+            .get(&lambda)
+            .copied()
+            .unwrap_or(0) as usize;
+        let captures =
+            own_from > 0 || implementation.dispatch_receiver.is_some() && !implementation.is_static;
+        let first = implementation
+            .params
+            .get(own_from)
+            .map_or(1, |&parameter| slot_words(parameter));
+        !captures && first == slot_words(local)
     }
 
     /// The receiver temporaries a folded safe call's `initializer` declares, the chain's previous
@@ -730,6 +827,7 @@ impl Emitter<'_> {
         }
         let mut stored = Vec::with_capacity(operands.len());
         for &(declaration, index, semantic_ty, initializer, named) in &operands {
+            self.record_suspension_result_temporary(index, named, Some(initializer));
             // The body's own table restates a line before this operand, and the inliner copies it.
             if !stored.is_empty() {
                 if let Some(frame) = self
@@ -1218,6 +1316,24 @@ impl Emitter<'_> {
             if let Some((call, slot)) = self.erased_scalar_result(initializer) {
                 self.emit_deferred_coercion(initializer, call, code);
                 return PendingInitializerAdaptation::Slot(slot);
+            }
+            if slot_ty.is_reference() {
+                if let IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } = self.ir.expr(initializer)
+                {
+                    if self.ir.is_enhanced_value(*arg)
+                        && self
+                            .ir
+                            .physical_type(*arg)
+                            .is_some_and(|physical| ir_ty_to_jvm(&physical).is_reference())
+                    {
+                        self.emit_deferred_coercion(initializer, *arg, code);
+                        return PendingInitializerAdaptation::Slot(self.value_ty(*arg));
+                    }
+                }
             }
             if let Some((arg, type_operand)) =
                 self.deferrable_initializer_coercion(initializer, code.stack_height())

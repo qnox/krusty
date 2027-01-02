@@ -14,7 +14,7 @@ use krusty::kotlin_version::Quirk;
 use krusty::types::{stored_value_ty, Ty};
 
 use super::method_defaults::is_value_class_box_result;
-use super::scalar_coercion::{numeric_unbox_source, unbox_number_then_convert};
+use super::scalar_coercion::{is_signed_number, numeric_unbox_source, unbox_number_then_convert};
 use super::{
     box_prim_free, emit_num_conv, implicit_reference_coercion, ir_ty_to_jvm, load,
     semantic_scalar_adapter, unbox_prim_from, unbox_prim_from_descriptor, Emitter, TempRole,
@@ -43,6 +43,7 @@ struct TypeOperation<'a> {
     type_operand: Ty,
     jvm_ty: Ty,
     internal: &'a str,
+    unbox_scalar: bool,
 }
 impl Emitter<'_> {
     /// The operand of a reified type operation and the marker a later expansion rewrites. The
@@ -128,6 +129,7 @@ impl Emitter<'_> {
                 type_operand,
                 jvm_ty,
                 internal: &internal,
+                unbox_scalar: true,
             },
             code,
         );
@@ -192,6 +194,7 @@ impl Emitter<'_> {
             type_operand,
             jvm_ty,
             internal,
+            unbox_scalar: _,
         } = operation;
         if op == IrTypeOp::ImplicitCoercion && self.erased_results.contains(&expression) {
             if matches!(
@@ -512,8 +515,7 @@ impl Emitter<'_> {
         code.bind(end);
     }
 
-    /// kotlinc's `TypeIntrinsics.instanceOf`: an `instanceof`, or the `TypeIntrinsics` check that
-    /// replaces it for a mutable collection or a function type. Leaves an `int` 0/1.
+    /// [`emit_instance_test`] of a type operand, whose class constant a written `is` names.
     pub(super) fn emit_instance_check(
         &mut self,
         internal: &str,
@@ -521,37 +523,12 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         match self.ir.type_check_role(type_operand) {
-            Some(role) => match instance_check(role) {
-                InstanceCheck::Call(call) => self.emit_type_intrinsic_call(&call, code),
-                InstanceCheck::SuspendFunction { arity } => {
-                    self.emit_suspend_function_instance_check(arity, code);
-                }
-            },
+            Some(role) => emit_intrinsic_instance_test(self.cw, code, role),
             None => {
                 let class = self.cw.type_operand_class_ref(internal);
                 code.instance_of(class);
             }
         }
-    }
-
-    /// `x is SuspendFunctionN` / `x is suspend (…) -> R`: the marker, then the JVM arity.
-    ///
-    /// kotlinc keeps the operand for the arity call only when the marker matches, and answers
-    /// `false` otherwise:
-    /// `dup; instanceof SuspendFunction; ifeq fail; isFunctionOfArity; goto end; fail: pop; iconst_0`.
-    fn emit_suspend_function_instance_check(&mut self, arity: u16, code: &mut CodeBuilder) {
-        let fail = code.new_label();
-        let end = code.new_label();
-        code.dup();
-        let marker = self.cw.class_ref(SUSPEND_FUNCTION_MARKER);
-        code.instance_of(marker);
-        code.ifeq(fail);
-        self.emit_type_intrinsic_call(&function_arity_check(arity), code);
-        code.goto(end);
-        code.bind(fail);
-        code.pop();
-        code.push_int(0, self.cw);
-        code.bind(end);
     }
 
     /// A value `!is`: kotlinc negates the 0/1 instance result with a branch, not an `ixor`.
@@ -638,7 +615,7 @@ impl Emitter<'_> {
     ) {
         match cast(intrinsic) {
             CastCheck::Call { call, checkcast } => {
-                self.emit_type_intrinsic_call(&call, code);
+                emit_type_intrinsic_call(self.cw, code, &call);
                 if checkcast {
                     let class = self.cw.type_operand_class_ref(internal);
                     code.checkcast(class);
@@ -723,16 +700,6 @@ impl Emitter<'_> {
             != krusty::jvm::names::instanceof_internal_name(physical_arg)
     }
 
-    fn emit_type_intrinsic_call(&mut self, call: &IntrinsicCall, code: &mut CodeBuilder) {
-        if let Some(arity) = call.arity {
-            code.push_int(i32::from(arity), self.cw);
-        }
-        let method = self
-            .cw
-            .methodref(call.owner(), &call.name, &call.descriptor);
-        code.invokestatic(method, if call.arity.is_some() { 2 } else { 1 }, 1);
-    }
-
     /// Whether a reference-array cast of `semantic_arg` to `type_operand` is a plain coercion,
     /// which declares no null-check temporary.
     fn is_compatible_reference_array_cast(&self, semantic_arg: Ty, type_operand: Ty) -> bool {
@@ -759,6 +726,47 @@ impl Emitter<'_> {
         self.is_compatible_reference_array_cast(semantic_arg, type_operand)
     }
 
+    /// Emit a non-null cast to a Kotlin primitive (`x as Long`) leaving its wrapper box on the
+    /// stack for a reference consumer (such as `StringConcatFactory`): the null check and
+    /// `checkcast` still run, and only the trailing unbox is omitted.
+    pub(super) fn emit_non_null_cast_box(
+        &mut self,
+        expression: ExprId,
+        code: &mut CodeBuilder,
+    ) -> Option<Ty> {
+        let IrExpr::TypeOp {
+            op: IrTypeOp::CastNonNull,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(expression)
+        else {
+            return None;
+        };
+        let jvm_ty = ir_ty_to_jvm(&type_operand);
+        if !jvm_ty.is_jvm_scalar()
+            || self.is_carried_value(type_operand)
+            || self.value_ty(arg).is_jvm_scalar()
+        {
+            return None;
+        }
+        let boxed = semantic_scalar_adapter(type_operand.non_null(), jvm_ty).boxed_ref()?;
+        let internal = self.type_operation_class_name(expression, type_operand);
+        self.emit_type_operation_now(
+            TypeOperation {
+                expression,
+                op: IrTypeOp::CastNonNull,
+                arg,
+                type_operand,
+                jvm_ty,
+                internal: &internal,
+                unbox_scalar: false,
+            },
+            code,
+        );
+        Some(boxed)
+    }
+
     fn emit_non_null_cast(
         &mut self,
         operation: TypeOperation<'_>,
@@ -772,6 +780,7 @@ impl Emitter<'_> {
             type_operand,
             jvm_ty,
             internal,
+            unbox_scalar,
             ..
         } = operation;
         let target_semantic = type_operand.non_null();
@@ -889,8 +898,9 @@ impl Emitter<'_> {
             let class = self.cast_class_ref(expression, internal);
             code.checkcast(class);
         }
-        // A successful non-null cast to a Kotlin scalar produces its value representation.
-        if jvm_ty.is_jvm_scalar() {
+        // A successful non-null cast to a Kotlin scalar produces its value representation, which
+        // a discarded cast has no consumer for or a reference consumer keeps boxed.
+        if unbox_scalar && jvm_ty.is_jvm_scalar() && !self.erased_results.contains(&expression) {
             unbox_prim_from(
                 self.cw,
                 code,
@@ -1140,6 +1150,11 @@ impl Emitter<'_> {
         })
     }
 
+    pub(super) fn returns_erased_generic_unit(&self, call: ExprId) -> bool {
+        self.default_call_operands
+            .returns_erased_generic_unit(self.ir, call)
+    }
+
     /// Whether `expression` is a call's or property read's result: the call, or the coercion from
     /// the declared result of either to its use-site type.
     fn is_call_result(&self, expression: ExprId) -> bool {
@@ -1165,12 +1180,16 @@ impl Emitter<'_> {
             "value_classes",
             "coerce at={physical_arg:?} target={target:?} type_operand={type_operand:?}"
         );
-        if physical_arg == Ty::Unit && target.is_reference() {
+        if physical_arg == Ty::Unit
+            && target.is_reference()
+            && !self.returns_erased_generic_unit(arg)
+        {
             let unit = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
             code.getstatic(unit, 1);
         } else if type_operand == Ty::Unit
             && physical_arg.is_reference()
             && self.is_call_result(arg)
+            && !self.returns_erased_generic_unit(arg)
         {
             // A `Unit` call's value is `V` to kotlinc whatever its callee returns: the erased
             // result is popped and `Unit.INSTANCE` read in its place (`StackValue.coerce` to
@@ -1299,7 +1318,14 @@ impl Emitter<'_> {
             .map(|ty| ir_ty_to_jvm(&ty))
             .unwrap_or_else(|| self.value_ty(*source))
             .is_reference();
-        if source_is_reference && ir_ty_to_jvm(&stored_value_ty(*intermediate)).is_reference() {
+        let intermediate = ir_ty_to_jvm(&stored_value_ty(*intermediate));
+        let target = ir_ty_to_jvm(&stored_value_ty(type_operand));
+        // An arithmetic operand widened after its unbox (`Int` in a `Long` sum) is one coercion
+        // to kotlinc: `Number.longValue`, not `intValue` and `i2l`.
+        let widens = self.arithmetic_operand_values.contains(&arg)
+            && is_signed_number(intermediate)
+            && is_signed_number(target);
+        if source_is_reference && (intermediate.is_reference() || widens) {
             *source
         } else {
             arg
@@ -1513,7 +1539,7 @@ impl Emitter<'_> {
             if !primitive.is_jvm_scalar()
                 || ir_ty_to_jvm(&self.value_ty(current)) != primitive
                 || self.is_carried_value(type_operand)
-                || !self.plain_coercion(current)
+                || !self.smart_cast_coercion(current, arg)
             {
                 return None;
             }
@@ -1537,6 +1563,31 @@ impl Emitter<'_> {
     fn plain_coercion(&self, coercion: ExprId) -> bool {
         !self.ir.jvm_storage_coercions.contains(&coercion)
             && !self.ir.declaration_result_coercions.contains(&coercion)
+    }
+
+    /// Whether `coercion` is a smart cast rather than a storage-slot or generic-result boundary:
+    /// either a plain coercion or a non-generic declaration result (such as a smart-cast property
+    /// read `val n: Int?` narrowed to `Int`) whose operand has not been transformed by suspension.
+    fn smart_cast_coercion(&self, coercion: ExprId, arg: ExprId) -> bool {
+        if self.plain_coercion(coercion) {
+            return true;
+        }
+        if self.ir.jvm_storage_coercions.contains(&coercion) {
+            return false;
+        }
+        let mut producer = arg;
+        while let IrExpr::Block {
+            value: Some(value), ..
+        } = *self.ir.expr(producer)
+        {
+            producer = value;
+        }
+        self.transformed_result(producer).is_none()
+            && self
+                .ir
+                .call_declared_ret
+                .get(&producer)
+                .is_some_and(|declared| !declared.non_null().is_ty_param())
     }
 
     /// The value a consumer that materializes it at its own slot reads in place of `expression`:
@@ -1603,6 +1654,9 @@ impl Emitter<'_> {
     /// target: only the cast's `checkcast` is written.
     fn emit_cast_operand(&mut self, operand: ExprId, code: &mut CodeBuilder) -> (Ty, Ty) {
         let operand = self.slot_operand(operand);
+        // A cast checks a generic call's erased result itself, whatever scalar the call was
+        // typed as.
+        let operand = self.scalar_read_of_erased_call(operand).unwrap_or(operand);
         let IrExpr::InvokeFunction { ret, .. } = *self.ir.expr(operand) else {
             return self.emit_type_op_operand(operand, code);
         };
@@ -1634,6 +1688,7 @@ impl Emitter<'_> {
             Some(
                 super::operand_representation::ErasedResult::Suspension
                     | super::operand_representation::ErasedResult::CopiedSuspension { .. }
+                    | super::operand_representation::ErasedResult::BlockSuspension { .. }
                     | super::operand_representation::ErasedResult::BlockValue { .. }
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }
@@ -1680,6 +1735,72 @@ impl Emitter<'_> {
         self.emit_value(operand, code);
         (physical, semantic)
     }
+}
+
+/// kotlinc's `TypeIntrinsics.instanceOf`: an `instanceof` of `class`, or the `TypeIntrinsics`
+/// check that replaces it for a mutable collection or a function type. Leaves an `int` 0/1.
+pub(super) fn emit_instance_test(
+    cw: &mut krusty::jvm::classfile::ClassWriter,
+    code: &mut CodeBuilder,
+    role: Option<krusty::ir::TypeCheckRole>,
+    class: &str,
+) {
+    match role {
+        Some(role) => emit_intrinsic_instance_test(cw, code, role),
+        None => {
+            let class = cw.class_ref(class);
+            code.instance_of(class);
+        }
+    }
+}
+
+fn emit_intrinsic_instance_test(
+    cw: &mut krusty::jvm::classfile::ClassWriter,
+    code: &mut CodeBuilder,
+    role: krusty::ir::TypeCheckRole,
+) {
+    match instance_check(role) {
+        InstanceCheck::Call(call) => emit_type_intrinsic_call(cw, code, &call),
+        InstanceCheck::SuspendFunction { arity } => {
+            emit_suspend_function_instance_check(cw, code, arity);
+        }
+    }
+}
+
+/// `x is SuspendFunctionN` / `x is suspend (…) -> R`: the marker, then the JVM arity.
+///
+/// kotlinc keeps the operand for the arity call only when the marker matches, and answers
+/// `false` otherwise:
+/// `dup; instanceof SuspendFunction; ifeq fail; isFunctionOfArity; goto end; fail: pop; iconst_0`.
+fn emit_suspend_function_instance_check(
+    cw: &mut krusty::jvm::classfile::ClassWriter,
+    code: &mut CodeBuilder,
+    arity: u16,
+) {
+    let fail = code.new_label();
+    let end = code.new_label();
+    code.dup();
+    let marker = cw.class_ref(SUSPEND_FUNCTION_MARKER);
+    code.instance_of(marker);
+    code.ifeq(fail);
+    emit_type_intrinsic_call(cw, code, &function_arity_check(arity));
+    code.goto(end);
+    code.bind(fail);
+    code.pop();
+    code.push_int(0, cw);
+    code.bind(end);
+}
+
+fn emit_type_intrinsic_call(
+    cw: &mut krusty::jvm::classfile::ClassWriter,
+    code: &mut CodeBuilder,
+    call: &IntrinsicCall,
+) {
+    if let Some(arity) = call.arity {
+        code.push_int(i32::from(arity), cw);
+    }
+    let method = cw.methodref(call.owner(), &call.name, &call.descriptor);
+    code.invokestatic(method, if call.arity.is_some() { 2 } else { 1 }, 1);
 }
 
 #[cfg(test)]
