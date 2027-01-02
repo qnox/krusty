@@ -12,19 +12,22 @@ use crate::types::{Ty, TyKind, TypeName};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// An abstract member a concrete class inherits and does not implement, as its supertype declares
-/// it: unsubstituted, with the supertype's own type parameters.
+/// An abstract member a concrete class inherits and does not implement: `declaration` keeps the
+/// supertype's own unsubstituted shape (`ABSTRACT_MEMBER_NOT_IMPLEMENTED`), while `specialized`
+/// keeps the hierarchy-applied shape (`ABSTRACT_MEMBER_NOT_IMPLEMENTED_BY_ENUM_ENTRY`).
 pub(super) struct UnimplementedMember {
     pub(super) declaration: UnimplementedDeclaration,
+    pub(super) specialized: UnimplementedDeclaration,
     /// Whether an interface declares it, rather than a class.
     pub(super) in_interface: bool,
-    /// kotlinc's listing order: the declaring supertype's place in the hierarchy, then functions
-    /// before properties, each in declaration order.
-    order: (usize, bool, usize, usize),
+    /// kotlinc's listing order: the declaring supertype's place in the hierarchy, then the
+    /// declaration's place among its callables, a function before a property of the same name.
+    order: (usize, usize, bool, usize),
 }
 
 impl UnimplementedMember {
-    fn is_declared_by(&self, class: TypeName) -> bool {
+    /// Whether `class` itself declares the member.
+    pub(super) fn is_declared_by(&self, class: TypeName) -> bool {
         let declaring = match &self.declaration {
             UnimplementedDeclaration::Function(function) => function.callable.owner_type(),
             UnimplementedDeclaration::Property(property) => property.owner,
@@ -230,9 +233,6 @@ fn delegated_function_key(
     }
 }
 
-/// Whether two properties occupy one override slot. A member-extension receiver compares as an
-/// override input does, so a common declaration's `expect` class and its `actual` typealias are
-/// one slot, as they are for a function's inputs.
 fn property_slots_match(
     source: &dyn SymbolSource,
     left: &PropertyKey,
@@ -889,10 +889,7 @@ fn unimplemented_abstract_members_in_source(
         owner.render(),
         unresolved.len(),
     );
-    // A member the class declares abstract itself is its own diagnostic (`abstract function in
-    // non-abstract class`), not an unimplemented inherited one.
     let mut members = unresolved;
-    members.retain(|member| !member.is_declared_by(owner));
     members.sort_by_key(|member| member.order);
     members
 }
@@ -922,11 +919,12 @@ fn declared_function(
                 })?;
             Some(UnimplementedMember {
                 declaration: UnimplementedDeclaration::Function(Box::new(declaration.clone())),
+                specialized: UnimplementedDeclaration::Function(Box::new(function.clone())),
                 in_interface: classifier.is_interface(),
                 order: (
                     place,
-                    false,
                     declaration_order(classifier, &function.callable.name),
+                    false,
                     overload,
                 ),
             })
@@ -935,8 +933,9 @@ fn declared_function(
         // the hierarchy presents it, after every directly declared one.
         .unwrap_or_else(|| UnimplementedMember {
             declaration: UnimplementedDeclaration::Function(Box::new(function.clone())),
+            specialized: UnimplementedDeclaration::Function(Box::new(function.clone())),
             in_interface: false,
-            order: (classifiers.len(), false, 0, 0),
+            order: (classifiers.len(), 0, false, 0),
         })
 }
 
@@ -1102,10 +1101,11 @@ fn declared_property(
     };
     UnimplementedMember {
         declaration: UnimplementedDeclaration::Property(Box::new(declaration)),
+        specialized: UnimplementedDeclaration::Property(Box::new(obligation.clone())),
         // A fake override does not redeclare its interface accessor in the abstract class that
         // merely inherits it. The nearest direct declaration/accessor remains the diagnostic owner.
         in_interface: declaring_interface,
-        order: (place, true, position, overload),
+        order: (place, position, true, overload),
     }
 }
 
