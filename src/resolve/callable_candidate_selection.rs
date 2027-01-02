@@ -267,6 +267,12 @@ impl Checker<'_> {
                     actual,
                     &mut bindings,
                 );
+                crate::symbol_resolver::fix_receiver_identity_arguments(
+                    &source,
+                    declared,
+                    actual,
+                    &mut bindings,
+                );
             }
             let mut receiver_bindings = bindings.clone();
             bind_context_argument_types(
@@ -780,8 +786,11 @@ impl Checker<'_> {
                         .variables()
                         .declared_formal(intersection.formal.as_str());
                     let bounds = intersection
-                        .incompatible
-                        .map(|ty| self.diagnostic_type_name(ty, &intersection.incompatible));
+                        .display_bounds
+                        .iter()
+                        .map(|&ty| self.diagnostic_type_name(ty, &intersection.display_bounds))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     let (factory, prefix, reason) = match intersection.kind {
                         crate::symbol_resolver::EmptyIntersectionKind::IncompatibleClasses => (
                             "INFERRED_TYPE_VARIABLE_INTO_EMPTY_INTERSECTION_WARNING",
@@ -794,13 +803,20 @@ impl Checker<'_> {
                             "final class and interface",
                         ),
                     };
+                    let detail = if intersection.nullable || intersection.display_bounds.len() > 2 {
+                        let incompatible = intersection
+                            .incompatible
+                            .map(|ty| self.internal_diagnostic_type_name(ty));
+                        format!("{reason}: {}, {}", incompatible[0], incompatible[1])
+                    } else {
+                        reason.to_string()
+                    };
                     let report = (
-                        crate::diag::DiagnosticName::parse(factory).expect("cataloged inference diagnostic"),
+                        crate::diag::DiagnosticName::parse(factory)
+                            .expect("cataloged inference diagnostic"),
                         format!(
-                            "Type argument for type parameter '{}' has {prefix} upper bounds: {}, {} ({reason}).",
+                            "Type argument for type parameter '{}' has {prefix} upper bounds: {bounds} ({detail}).",
                             crate::types::type_parameter_source_name(formal.as_str()),
-                            bounds[0],
-                            bounds[1],
                         ),
                     );
                     empty_intersection_diagnostics
