@@ -390,10 +390,8 @@ impl Checker<'_> {
         // already typed in `partial`; re-entering provider overload selection for them is both
         // semantically pointless and quadratic on generated call-heavy sources.
         if !args.iter().any(|&argument| {
-            matches!(
-                self.file.expr(argument),
-                Expr::Lambda { .. } | Expr::CallableRef { .. }
-            )
+            matches!(self.file.expr(argument), Expr::CallableRef { .. })
+                || self.file.yields_lambda_literal(argument)
         }) {
             return None;
         }
@@ -482,7 +480,7 @@ impl Checker<'_> {
                         arg_tys: &arg_tys,
                     },
                     type_args,
-                    Some(receiver),
+                    receiver,
                     result_constraint,
                     mapped
                         .iter()
@@ -557,7 +555,8 @@ impl Checker<'_> {
                 if !matches!(
                     self.file.expr(args[source_index]),
                     Expr::Lambda { .. } | Expr::CallableRef { .. }
-                ) {
+                ) && !self.file.yields_lambda_literal(args[source_index])
+                {
                     return None;
                 }
                 let parameter = *semantic.params.get(parameter_index)?;
@@ -918,7 +917,7 @@ impl Checker<'_> {
     /// reference the selected overload resolves. Any other argument, or a shape that still mentions
     /// a currently unbound callee formal, constrains nothing here. That fact is read from the
     /// declared shape before substitution can erase the formal to its upper bound.
-    fn postponed_callable_reference_fits(
+    pub(super) fn postponed_callable_reference_fits(
         &self,
         scope: &CheckerScope<'_>,
         argument: ExprId,
@@ -2744,7 +2743,7 @@ impl Checker<'_> {
         }
         ProviderMemberFamily {
             result_constraint: CallResultConstraint::None,
-            receiver,
+            receiver: Some(receiver),
             members,
         }
     }
@@ -2832,10 +2831,8 @@ impl Checker<'_> {
         // guarded its extension lookups this way, and the lookup is the expensive part.
         let shapeable = receiver != Ty::Error
             && args.iter().any(|&argument| {
-                matches!(
-                    self.file.expr(argument),
-                    Expr::Lambda { .. } | Expr::CallableRef { .. }
-                )
+                matches!(self.file.expr(argument), Expr::CallableRef { .. })
+                    || self.file.yields_lambda_literal(argument)
             });
         let consider_extension =
             shapeable && method_sig.is_none() && (provider.is_none() || provider_needs_sam);
@@ -2954,4 +2951,20 @@ fn flexible_lambda_inputs(
         }
     }
     shape
+}
+
+/// The callable type a conditional argument at `index` is expected to have: what the selected
+/// module member declares, else what an extension does, else what a provider member does.
+pub(super) fn conditional_argument_type(
+    module: Option<&MemberLambdaShape>,
+    extension: Option<&[Option<Ty>]>,
+    provider: Option<&[Option<FunctionalArgumentExpectation>]>,
+    index: usize,
+) -> Option<Ty> {
+    module
+        .and_then(|shape| shape.expected_types.get(index))
+        .or_else(|| extension?.get(index))
+        .or_else(|| Some(&provider?.get(index)?.as_ref()?.callable_type))
+        .copied()
+        .flatten()
 }

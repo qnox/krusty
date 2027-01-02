@@ -13,7 +13,9 @@ use crate::libraries::{EmptySymbolSource, SemanticPlatform};
 use crate::plugins::registry::NativePlugins;
 use crate::script_definitions::ScriptDefinition;
 
+mod census;
 mod declaration_outline;
+mod diagnostic_recovery;
 mod explicit_api;
 mod external_modifier_targets;
 mod header_validation;
@@ -25,10 +27,13 @@ pub(crate) use local_class_names::{
     settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ResolvedNamingFacts,
     SettledGeneratedClassNames,
 };
+mod context_parameter_modifiers;
 mod local_function_names;
 mod modifier_containing_declarations;
 mod modifier_pairs;
+mod modifier_targets;
 mod no_expect_for_actual;
+pub(crate) mod pass_two;
 mod plugin_declarations;
 mod published_declarations;
 mod published_overrides;
@@ -57,6 +62,8 @@ pub use crate::source::{SourceInput, SourceKind};
 pub use crate::spelling::{
     DeclaredSpellings as FrontendDeclaredSpellings, Spelled as FrontendSpelled,
 };
+pub use census::{check_frontend_only, FrontendCensus, FrontendFailure, FrontendStage};
+pub(crate) use diagnostic_recovery::recover_pass_two_diagnostics;
 
 /// Analysis result for a jointly compiled source set.
 ///
@@ -897,14 +904,6 @@ fn has_signature_defaults(file: &File) -> bool {
                         .iter()
                         .any(|parameter| parameter.default.is_some())
                 })
-                || class.enum_entries.iter().any(|entry| {
-                    entry.methods.iter().any(|method| {
-                        method
-                            .params
-                            .iter()
-                            .any(|parameter| parameter.default.is_some())
-                    })
-                })
         }
     })
 }
@@ -1343,7 +1342,8 @@ where
             header_validation::validate(&file, diags);
             reserved_declaration_names::check(&file, diags);
             underscore_type_usage::check(&file, diags);
-            modifier_containing_declarations::check(&file, diags);
+            modifier_containing_declarations::check(&file, &features, diags);
+            context_parameter_modifiers::check(&file, diags);
             explicit_api::check(&file, &features, diags);
             // `expect`/`actual` outside a multiplatform project is an ERROR, not a no-op. Accepting
             // it emitted an artifact that could not link: a call to an unmatched `expect fun` was
@@ -1382,6 +1382,9 @@ where
         // source can also report its independent frontend diagnostics.
         for error in spacing {
             diags.error_named(error.span, error.name, error.message);
+        }
+        for &(span, message) in &file.recovered_syntax_errors {
+            diags.syntax_error(span, message);
         }
         diags.sort_source_order_from(diagnostics_before);
         let extracted = pass1_builder.add_source(
@@ -2064,7 +2067,7 @@ where
                     .map(|streamed| streamed.module.index())
             })
             .expect("retained analysis must publish a stable declaration index");
-        let types = check_source_set_skipping_with_index(
+        let mut types = check_source_set_skipping_with_index(
             &files,
             &mut symbols,
             index,
@@ -2079,7 +2082,7 @@ where
                 bodies,
                 default_arguments,
                 &files,
-                &types,
+                &mut types,
                 &mut symbols,
             )
         });
@@ -2244,7 +2247,7 @@ fn record_local_class_name_provenance_with_counters(
     counters: &mut LocalNameCounters,
 ) {
     let lifted = local_function_names::record(file, &mut counters.lifted);
-    file.lambda_lifting_sites.extend(lifted.lambdas);
+    file.expression_lifting_sites.extend(lifted.expressions);
     file.local_function_lifting_sites
         .extend(lifted.local_functions);
     file.local_delegates.extend(lifted.local_delegates);

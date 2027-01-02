@@ -306,6 +306,7 @@ impl MethodNode {
             marker_ends: Vec::new(),
             dead_arrival_labels: Vec::new(),
             flow_ended_labels: Default::default(),
+            inlined_return_ends: Vec::new(),
             labels_without_dropped_dead_code: BTreeSet::new(),
             unnamed_labels: Vec::new(),
             max_stack: body.max_stack,

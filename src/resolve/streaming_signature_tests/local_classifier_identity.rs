@@ -71,7 +71,7 @@ fun make(): A {
         "an ordinary local constructor header is Pass-2 lexical work"
     );
 
-    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
     assert!(census.failures.is_empty(), "{:?}", census.failures);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
 }
@@ -182,12 +182,17 @@ enum class E(val s: Signal) {
         2,
         "{anonymous_owners:?}"
     );
+    // The two written in an entry body belong to the declarations of that body's class.
     assert_eq!(
-        anonymous_owners
+        [
+            crate::fir::DeclarationKind::Property,
+            crate::fir::DeclarationKind::Function
+        ]
+        .map(|owned| anonymous_owners
             .iter()
-            .filter(|kind| **kind == crate::fir::DeclarationKind::EnumEntry)
-            .count(),
-        2,
+            .filter(|kind| **kind == owned)
+            .count()),
+        [1, 1],
         "{anonymous_owners:?}"
     );
 }

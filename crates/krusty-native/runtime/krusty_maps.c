@@ -164,23 +164,13 @@ static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interfac
 static const KType *const kt_mutable_iterator_interfaces[] = {&kt_type_mutable_iterator_interface,
                                                               &kt_type_iterator_interface};
 
-/* The abstract classes a set and the views extend, which a program sees only as a superclass. */
-#define KT_ABSTRACT(identifier, package, simple, parent)                                           \
-    static const KType identifier = {KT_NAMED(package, simple),                                    \
-                                     .instance_size = sizeof(KObjectHeader),                       \
-                                     .super = parent,                                              \
-                                     .vtable = kt_any_vtable,                                      \
-                                     .vtable_length = 3};
-KT_ABSTRACT(kt_type_abstract_collection, "kotlin.collections.", "AbstractCollection", &kt_type_any)
-KT_ABSTRACT(kt_type_abstract_mutable_collection, "kotlin.collections.",
-            "AbstractMutableCollection", &kt_type_abstract_collection)
-KT_ABSTRACT(kt_type_abstract_mutable_set, "kotlin.collections.", "AbstractMutableSet",
+/* The classes a set and the views extend, beside the two every collection shares. */
+static KT_ABSTRACT(kt_type_abstract_mutable_set, "kotlin.collections.", "AbstractMutableSet",
             &kt_type_abstract_mutable_collection)
-KT_ABSTRACT(kt_type_hash_map_entry_set_base, "kotlin.collections.", "HashMapEntrySetBase",
+static KT_ABSTRACT(kt_type_hash_map_entry_set_base, "kotlin.collections.", "HashMapEntrySetBase",
             &kt_type_abstract_mutable_set)
 /* `HashMap.Itr`, the open class the three iterators extend. */
-KT_ABSTRACT(kt_type_hash_map_itr, "kotlin.collections.HashMap.", "Itr", &kt_type_any)
-#undef KT_ABSTRACT
+static KT_ABSTRACT(kt_type_hash_map_itr, "kotlin.collections.HashMap.", "Itr", &kt_type_any)
 
 /* The classes are Kotlin/Native's own, `kotlin.collections.*`, which is what `::class` names there.
    `storage` is empty for a class the header publishes and `static` for one only this file
@@ -375,21 +365,6 @@ static KMap *kt_map_of_receiver(KRef value) {
     }
     return map;
 }
-
-/* A class of the PROGRAM that implements `Map`, `Set` or `Map.Entry` answers what a comparison
-   with it would ask -- its `size`, its `entries`, its `key` -- only through members this runtime
-   has no way to call. Comparing with one fails loudly, naming it, rather than answering a guess. */
-static void kt_fail_foreign(const char *what, size_t what_length, KRef value) {
-    static const char before[] = "krusty: comparing with the program's ";
-    static const char after[] = ", whose members this runtime cannot call\n";
-    kt_sys_write(2, before, sizeof(before) - 1);
-    kt_sys_write(2, what, what_length);
-    kt_sys_write(2, " ", 1);
-    kt_sys_write(2, value->header.type->name, value->header.type->name_length);
-    kt_sys_fail(after, sizeof(after) - 1);
-}
-
-#define KT_FAIL_FOREIGN(what, value) kt_fail_foreign(what, sizeof(what) - 1, value)
 
 /* ---- the table ------------------------------------------------------------------------------
 
@@ -641,6 +616,41 @@ static kt_int kt_find_key(KMap *map, KRef key) {
             return KT_TOMBSTONE;
         }
         if (same) {
+            return index - 1;
+        }
+        if (--probes_left < 0) {
+            return KT_TOMBSTONE;
+        }
+        if (hash-- == 0) {
+            hash = kt_hash_size(map) - 1;
+        }
+    }
+}
+
+/* `findKey` for a key that is a `Long` or an `Int` the caller holds as a number: the index of the
+   key boxing it would find, -1 for none. The slot and the probe path are the ones `findKey` takes
+   for that box, since a `Long` hashes to its two halves folded and an `Int` to itself. A key of
+   the same class on the path is compared by its number, which is all its `equals` reads. A key of
+   any other class is asked by `equals`, as `findKey` asks it, and that takes the box: `undecided`
+   is then set and the caller asks `findKey`. */
+static kt_int kt_find_number_key(KMap *map, const KType *type, kt_long number,
+                                 kt_boolean *undecided) {
+    uint64_t bits = (uint64_t)number;
+    kt_int code = type == &kt_type_long ? (kt_int)(uint32_t)(bits ^ (bits >> 32)) : (kt_int)number;
+    kt_int hash = (kt_int)(((uint32_t)code * (uint32_t)KT_MAGIC) >> map->hash_shift);
+    kt_int probes_left = map->max_probe_distance;
+    for (;;) {
+        kt_int index = kt_ints(map->hashes)[hash];
+        if (index == 0) {
+            return KT_TOMBSTONE;
+        }
+        KRef key = kt_refs(map->keys)[index - 1];
+        if (key != NULL && key->header.type != type) {
+            *undecided = true;
+            return KT_TOMBSTONE;
+        }
+        if (key != NULL &&
+            (type == &kt_type_long ? key->as.long_value : (kt_long)key->as.int_value) == number) {
             return index - 1;
         }
         if (--probes_left < 0) {
@@ -1059,13 +1069,14 @@ KRef kt_map_put(KRef self, KRef key, KRef value) {
 
 void kt_map_set(KRef self, KRef key, KRef value) { (void)kt_map_put(self, key, value); }
 
-static KMapEntry *kt_entry_argument(KRef value);
+static kt_boolean kt_is_entry(KRef value);
+static KRef kt_key_of(KRef entry);
+static KRef kt_value_of(KRef entry);
 
 /* `m.putAll(other)`: every entry of `other`, in its iteration order, put into this map. The entries
    are read through `other`'s own view, so a map of the program's that publishes its entries is read
    as any other, and a pending raise from its iterator ends the copy where it happened: it is
-   looked for before each result is used, so no further call of the program's runs after it. An
-   entry of a class of the program's fails loudly, as it does for every other reader of entries. */
+   looked for before each result is used, so no further call of the program's runs after it. */
 void kt_map_put_all(KRef self, KRef other) {
     if (!kt_map_check_mutable(kt_map_of_receiver(self))) {
         return;
@@ -1087,11 +1098,18 @@ void kt_map_put_all(KRef self, KRef other) {
         if (kt_map_raised()) {
             return;
         }
-        KMapEntry *entry = kt_entry_argument(next);
-        if (entry == NULL) {
+        if (!kt_is_entry(next)) {
             return;
         }
-        (void)kt_map_put(self, kt_map_entry_key((KRef)entry), kt_map_entry_value((KRef)entry));
+        KRef key = kt_key_of(next);
+        if (kt_map_raised()) {
+            return;
+        }
+        KRef value = kt_value_of(next);
+        if (kt_map_raised()) {
+            return;
+        }
+        (void)kt_map_put(self, key, value);
         if (kt_map_raised()) {
             return;
         }
@@ -1160,16 +1178,26 @@ KRef kt_map_entries(KRef self) {
 
 /* ---- entries -------------------------------------------------------------------------------- */
 
-/* An entry of the runtime's own, for `entries` to look up; a class of the program implementing
-   `Map.Entry` fails loudly, and anything else is NULL. */
-static KMapEntry *kt_entry_argument(KRef value) {
-    if (!kt_is_instance(value, &kt_type_map_entry)) {
-        return NULL;
+static kt_boolean kt_is_entry(KRef value) { return kt_is_instance(value, &kt_type_map_entry); }
+
+/* The members of an entry this runtime did not make: a class of the program publishes them in its
+   descriptor. An entry that publishes none fails loudly, naming it. */
+static const KEntryMembers *kt_program_entry(KRef entry) {
+    const KEntryMembers *members = KT_WALK(entry->header.type, entry_members);
+    if (members == NULL) {
+        KT_FAIL("krusty: a `Map.Entry` whose `key` and `value` this runtime cannot call\n");
     }
-    if (value->header.type != &kt_type_map_entry_ref) {
-        KT_FAIL_FOREIGN("Map.Entry", value);
-    }
-    return (KMapEntry *)value;
+    return members;
+}
+
+static KRef kt_key_of(KRef entry) {
+    return entry->header.type == &kt_type_map_entry_ref ? kt_map_entry_key(entry)
+                                                        : kt_program_entry(entry)->key(entry);
+}
+
+static KRef kt_value_of(KRef entry) {
+    return entry->header.type == &kt_type_map_entry_ref ? kt_map_entry_value(entry)
+                                                        : kt_program_entry(entry)->value(entry);
 }
 
 /* `EntryRef.checkForComodification`: false, with Kotlin/Native's exception and the JVM-less
@@ -1197,11 +1225,10 @@ KRef kt_map_entry_value(KRef entry) {
 /* `EntryRef.equals`: an entry whose key equals this one's and whose value equals this one's, each
    asked of the OTHER entry's half -- `other.key == key` -- and stopping at a call that throws. */
 static kt_boolean kt_entry_equals(KRef self, KRef other) {
-    KMapEntry *entry = kt_entry_argument(other);
-    if (entry == NULL) {
+    if (!kt_is_entry(other)) {
         return false;
     }
-    KRef their_key = kt_map_entry_key((KRef)entry);
+    KRef their_key = kt_key_of(other);
     if (kt_map_raised()) {
         return false;
     }
@@ -1209,7 +1236,7 @@ static kt_boolean kt_entry_equals(KRef self, KRef other) {
     if (kt_map_raised() || !kt_equals(their_key, key) || kt_map_raised()) {
         return false;
     }
-    KRef their_value = kt_map_entry_value((KRef)entry);
+    KRef their_value = kt_value_of(other);
     if (kt_map_raised()) {
         return false;
     }
@@ -1250,9 +1277,9 @@ static KRef kt_entry_to_string(KRef self) {
 
 /* `containsEntry`: the index of the entry's key, whose stored value must then equal the entry's
    -- `valuesArray[index] == entry.value`. */
-static kt_boolean kt_contains_entry(KMap *map, KMapEntry *entry, kt_int *found) {
+static kt_boolean kt_contains_entry(KMap *map, KRef entry, kt_int *found) {
     *found = KT_TOMBSTONE;
-    KRef key = kt_map_entry_key((KRef)entry);
+    KRef key = kt_key_of(entry);
     if (kt_map_raised()) {
         return false;
     }
@@ -1260,7 +1287,7 @@ static kt_boolean kt_contains_entry(KMap *map, KMapEntry *entry, kt_int *found) 
     if (index < 0) {
         return false;
     }
-    KRef value = kt_map_entry_value((KRef)entry);
+    KRef value = kt_value_of(entry);
     if (kt_map_raised()) {
         return false;
     }
@@ -1284,11 +1311,86 @@ kt_boolean kt_set_contains(KRef self, KRef value) {
         return kt_find_value(map, value) >= 0;
     }
     if (type == &kt_type_entries_view) {
-        KMapEntry *entry = kt_entry_argument(value);
         kt_int index = 0;
-        return entry != NULL && kt_contains_entry(map, entry, &index);
+        return kt_is_entry(value) && kt_contains_entry(map, value, &index);
     }
     return kt_find_key(map, value) >= 0;
+}
+
+/* `contains`, `containsKey` and `get` at a site whose key is a `Long` or an `Int` not yet boxed.
+   A hash map or hash set the runtime made is asked with the number; an empty one holds nothing;
+   and everything else -- a view, a class of the program, a key of another class on the probe
+   path -- is handed the box it would have been handed. */
+static kt_boolean kt_number_key_index(KRef self, const KType *type, kt_long number, kt_int *index) {
+    if (self == NULL ||
+        (self->header.type != &kt_type_hash_map && self->header.type != &kt_type_hash_set)) {
+        return false;
+    }
+    kt_boolean undecided = false;
+    *index = kt_find_number_key((KMap *)self, type, number, &undecided);
+    return !undecided;
+}
+
+kt_boolean kt_set_contains_long(KRef self, kt_long value) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return false;
+    }
+    return kt_number_key_index(self, &kt_type_long, value, &index)
+               ? index >= 0
+               : kt_set_contains(self, kt_box_long(value));
+}
+
+kt_boolean kt_set_contains_int(KRef self, kt_int value) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return false;
+    }
+    return kt_number_key_index(self, &kt_type_int, value, &index)
+               ? index >= 0
+               : kt_set_contains(self, kt_box_int(value));
+}
+
+kt_boolean kt_map_contains_key_long(KRef self, kt_long key) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return false;
+    }
+    return kt_number_key_index(self, &kt_type_long, key, &index)
+               ? index >= 0
+               : kt_map_contains_key(self, kt_box_long(key));
+}
+
+kt_boolean kt_map_contains_key_int(KRef self, kt_int key) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return false;
+    }
+    return kt_number_key_index(self, &kt_type_int, key, &index)
+               ? index >= 0
+               : kt_map_contains_key(self, kt_box_int(key));
+}
+
+KRef kt_map_get_long(KRef self, kt_long key) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return NULL;
+    }
+    if (!kt_number_key_index(self, &kt_type_long, key, &index)) {
+        return kt_map_get(self, kt_box_long(key));
+    }
+    return index < 0 ? NULL : kt_refs(((KMap *)self)->values)[index];
+}
+
+KRef kt_map_get_int(KRef self, kt_int key) {
+    kt_int index = 0;
+    if (kt_is_empty_one(self)) {
+        return NULL;
+    }
+    if (!kt_number_key_index(self, &kt_type_int, key, &index)) {
+        return kt_map_get(self, kt_box_int(key));
+    }
+    return index < 0 ? NULL : kt_refs(((KMap *)self)->values)[index];
 }
 
 /* `checkIsMutable` on a set or a map's view, which `addAll` asks before reading its argument. */
@@ -1322,8 +1424,7 @@ kt_boolean kt_set_remove(KRef self, KRef value) {
     if (type == &kt_type_values_view) {
         index = kt_find_value(map, value);
     } else if (type == &kt_type_entries_view) {
-        KMapEntry *entry = kt_entry_argument(value);
-        if (entry == NULL || !kt_contains_entry(map, entry, &index)) {
+        if (!kt_is_entry(value) || !kt_contains_entry(map, value, &index)) {
             return false;
         }
     } else {
@@ -1425,23 +1526,22 @@ KRef kt_map_of_pair(KRef pair) {
 
 /* Equal to itself, or to any `Map` of the same size each of whose entries this map contains:
    `contentEquals`, which walks the OTHER map's `entries` and looks each up here -- this map's
-   stored key's `equals`, then its stored value's. A `ClassCastException` from the lookup answers
-   false, as `containsAllEntries` catches it. */
-static kt_boolean kt_contains_all_entries(KMap *map, KRef other) {
-    KMapIterator walk;
-    KMap *theirs = kt_map_behind(other);
-    kt_iterator_start(&walk, theirs);
-    while (kt_iterator_more(&walk)) {
-        KRef element = kt_step(&walk, kt_iterator_type(other));
-        if (kt_map_raised()) {
-            return false;
+   stored key's `equals`, then its stored value's. The other map may be a class of the program's,
+   so its entries are walked and read through their own members. A `ClassCastException` from the
+   lookup answers false, as `containsAllEntries` catches it. */
+static kt_boolean kt_contains_all_entries(KMap *map, KRef entries) {
+    KRef walk = kt_iterable_iterator(entries);
+    while (!kt_map_raised()) {
+        kt_boolean more = kt_iterator_has_next(walk);
+        if (kt_map_raised() || !more) {
+            return !kt_map_raised();
         }
-        KMapEntry *entry = kt_entry_argument(element);
-        if (entry == NULL) {
+        KRef element = kt_iterator_next(walk);
+        if (kt_map_raised() || !kt_is_entry(element)) {
             return false;
         }
         kt_int index = 0;
-        kt_boolean held = kt_contains_entry(map, entry, &index);
+        kt_boolean held = kt_contains_entry(map, element, &index);
         if (kt_map_raised()) {
             if (kt_is_instance(kt_pending_exception(), &kt_type_class_cast_exception)) {
                 kt_clear_pending();
@@ -1452,7 +1552,20 @@ static kt_boolean kt_contains_all_entries(KMap *map, KRef other) {
             return false;
         }
     }
-    return true;
+    return false;
+}
+
+/* A `Map` this runtime did not make answers through the members its class publishes. A descriptor
+   that publishes none cannot be asked anything, so comparing with it fails loudly, naming it. */
+static void kt_require_map_members(KRef value) {
+    static const char before[] = "krusty: comparing with the program's Map ";
+    static const char after[] = ", whose members this runtime cannot call\n";
+    if (kt_is_map(value) || kt_program_map(value) != NULL) {
+        return;
+    }
+    kt_sys_write(2, before, sizeof(before) - 1);
+    kt_sys_write(2, value->header.type->name, value->header.type->name_length);
+    kt_sys_fail(after, sizeof(after) - 1);
 }
 
 static kt_boolean kt_map_equals(KRef self, KRef other) {
@@ -1462,18 +1575,18 @@ static kt_boolean kt_map_equals(KRef self, KRef other) {
     if (!kt_is_instance(other, &kt_type_map_interface)) {
         return false;
     }
-    if (!kt_is_map(other)) {
-        KT_FAIL_FOREIGN("Map", other);
-    }
+    kt_require_map_members(other);
     KMap *map = (KMap *)self;
-    /* `EmptyMap`'s `entries` hold nothing to look up: the sizes answer. */
-    if (kt_is_empty_one(other)) {
-        return map->size == 0;
-    }
-    if (map->size != ((const KMap *)other)->size) {
+    kt_int size = kt_map_size(other);
+    if (kt_map_raised() || map->size != size) {
         return false;
     }
-    return kt_contains_all_entries(map, kt_map_entries(other));
+    /* `EmptyMap`'s `entries` hold nothing to look up: the sizes answer. */
+    if (kt_is_empty_one(other)) {
+        return true;
+    }
+    KRef entries = kt_map_entries(other);
+    return !kt_map_raised() && kt_contains_all_entries(map, entries);
 }
 
 /* The sum of `key.hashCode() xor value.hashCode()` over the entries, read by index with no check
@@ -1550,10 +1663,9 @@ static kt_boolean kt_set_equals(KRef self, KRef other) {
     if (!kt_is_instance(other, &kt_type_set_interface)) {
         return false;
     }
-    if (!kt_is_set(other)) {
-        KT_FAIL_FOREIGN("Set", other);
-    }
-    if (kt_map_size(self) != kt_map_size(other)) {
+    /* The other set may be a class of the program's: its size and elements are its own. */
+    kt_int size = kt_collection_size(other);
+    if (kt_map_raised() || kt_map_size(self) != size) {
         return false;
     }
     /* `EmptySet` holds nothing to ask this set about. */
@@ -1563,10 +1675,13 @@ static kt_boolean kt_set_equals(KRef self, KRef other) {
     if (self->header.type == &kt_type_entries_view) {
         return kt_contains_all_entries(kt_map_behind(self), other);
     }
-    KMapIterator walk;
-    kt_iterator_start(&walk, kt_map_behind(other));
-    while (kt_iterator_more(&walk)) {
-        KRef element = kt_step(&walk, kt_iterator_type(other));
+    KRef walk = kt_iterable_iterator(other);
+    while (!kt_map_raised()) {
+        kt_boolean more = kt_iterator_has_next(walk);
+        if (kt_map_raised() || !more) {
+            return !kt_map_raised();
+        }
+        KRef element = kt_iterator_next(walk);
         if (kt_map_raised()) {
             return false;
         }
@@ -1575,7 +1690,7 @@ static kt_boolean kt_set_equals(KRef self, KRef other) {
             return false;
         }
     }
-    return true;
+    return false;
 }
 
 /* `AbstractSet.unorderedHashCode`: the sum of the elements' hashes, each checked before it is
@@ -1620,29 +1735,20 @@ static KRef kt_set_to_string(KRef self) {
     return kt_string_plus(text, kt_string_utf8("]", 1));
 }
 
-/* `EmptyMap.equals`: `other is Map<*, *> && other.isEmpty()`. A map of the program's is asked its
-   own `isEmpty`; one that publishes no members fails loudly. */
+/* `EmptyMap.equals`: `other is Map<*, *> && other.isEmpty()`. */
 static kt_boolean kt_empty_map_equals(KRef self, KRef other) {
     (void)self;
     if (!kt_is_instance(other, &kt_type_map_interface)) {
         return false;
     }
-    if (!kt_is_map(other) && kt_program_map(other) == NULL) {
-        KT_FAIL_FOREIGN("Map", other);
-    }
+    kt_require_map_members(other);
     return kt_map_is_empty(other);
 }
 
-/* `EmptySet.equals`: `other is Set<*> && other.isEmpty()`, with the same limit. */
+/* `EmptySet.equals`: `other is Set<*> && other.isEmpty()`. */
 static kt_boolean kt_empty_set_equals(KRef self, KRef other) {
     (void)self;
-    if (!kt_is_instance(other, &kt_type_set_interface)) {
-        return false;
-    }
-    if (!kt_is_set(other)) {
-        KT_FAIL_FOREIGN("Set", other);
-    }
-    return kt_map_size(other) == 0;
+    return kt_is_instance(other, &kt_type_set_interface) && kt_collection_size(other) == 0;
 }
 
 static kt_int kt_empty_hash_code(KRef self) {
@@ -1680,7 +1786,6 @@ static KRef kt_empty_iterator_next(KRef self) {
 
 #undef KT_THIS_COLLECTION
 #undef KT_THIS_MAP
-#undef KT_FAIL_FOREIGN
 
 /* The companion object of a BUILT-IN type.
 

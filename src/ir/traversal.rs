@@ -89,14 +89,22 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
                 returned.iter().for_each(|returned| f(returned.write));
             }
             IrCheckedOperation::ForeignStructCall {
+                pointer,
                 arguments,
                 argument_writes,
                 result_read,
                 ..
             } => {
+                pointer.iter().for_each(|&pointer| f(pointer));
                 arguments.iter().for_each(|&argument| f(argument));
                 argument_writes.iter().flatten().for_each(|&write| f(write));
                 result_read.iter().for_each(|&read| f(read));
+            }
+            IrCheckedOperation::IndirectCCall {
+                pointer, arguments, ..
+            } => {
+                f(*pointer);
+                arguments.iter().for_each(|&argument| f(argument));
             }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,
@@ -301,6 +309,7 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
         | IrExpr::EnumAllocation { .. }
         | IrExpr::RunClassActivation(_)
         | IrExpr::ReifiedClassMarker { .. }
+        | IrExpr::LocalClassDeclaration(_)
         | IrExpr::UnitInstance
         | IrExpr::NoResult
         | IrExpr::CurrentContinuation
@@ -324,6 +333,21 @@ pub fn read_values(ir: &IrFile, root: ExprId) -> crate::fx_hash::HashSet<u32> {
         for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
     }
     read
+}
+
+impl IrFile {
+    /// Turn every local class declaration into the empty statement it executes as. A backend calls
+    /// this once it no longer needs to know which code declares each class.
+    pub fn erase_local_class_declarations(&mut self) {
+        for expression in &mut self.exprs {
+            if matches!(expression, IrExpr::LocalClassDeclaration(_)) {
+                *expression = IrExpr::Block {
+                    stmts: Vec::new(),
+                    value: None,
+                };
+            }
+        }
+    }
 }
 
 /// How many times the trees under `roots` read `value`.
@@ -545,7 +569,7 @@ pub fn instances_read(ir: &IrFile, e: ExprId) -> Option<TypeName> {
         IrExpr::SingletonValue { classifier } | IrExpr::EnumEntry { classifier, .. } => {
             Some(*classifier)
         }
-        node => crate::backend::enums::StaticMember::of(node)
+        node => crate::ir::StaticMember::of(node)
             .map(|(classifier, _)| classifier)
             .or_else(|| ir.checked_type(e).and_then(unsigned_array_class)),
     }
@@ -639,7 +663,7 @@ pub fn remap_forest_value_indices(
                 _ => {}
             },
             IrExpr::When {
-                origin: super::IrWhenOrigin::SafeCallGuard { guarded_local },
+                origin: super::IrWhenOrigin::SafeCallGuard { guarded_local, .. },
                 ..
             } if *guarded_local >= threshold => *guarded_local = by(*guarded_local),
             _ => {}

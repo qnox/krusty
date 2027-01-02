@@ -287,19 +287,18 @@ pub(super) fn declarations(
     // A forwarded member is called by the forwarder entry, never walked: its declaration is
     // evidence the unit needs, as a class's declaration evidence is.
     for member in roots.forwarded {
-        if !state.declared.insert(member.clone()) {
-            continue;
-        }
         let provided = platform
             .external_callable_by_dependency(member)
             .ok_or_else(|| format!("a forwarded KLIB member has no provider: {member:?}"))?;
-        // An interface member is reached through the interface's own dispatch declaration.
+        // An interface member is reached through the interface's own dispatch declaration, which
+        // the declaration evidence of the classes that override it freezes; marking it declared
+        // here would hide it from them.
         let of_interface = provided
             .1
             .klib_body_callable()
             .and_then(|callable| callable.class_contract())
             .is_some_and(|class| class.kind == crate::libraries::TypeKind::Interface);
-        if !of_interface {
+        if !of_interface && state.declared.insert(member.clone()) {
             state.declarations.push(provided);
         }
     }
@@ -475,8 +474,17 @@ pub(super) fn declarations(
             hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
             continue;
         }
+        // A private member the provider published (the storage a target lays out itself, or an
+        // external its runtime implements) is not emitted from its body: its declaration is the
+        // leaf the walk records below.
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
+            && bodies.is_lowered_by_the_unit(
+                &identity,
+                platform
+                    .external_callable_by_dependency(&identity)
+                    .is_some(),
+            )
         {
             let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(

@@ -225,11 +225,16 @@ pub(super) struct ExternalBase {
 const THROWABLE_MESSAGE_OFFSET: u32 = HEADER_SIZE;
 pub(super) const THROWABLE_CAUSE_OFFSET: u32 = HEADER_SIZE + 8;
 pub(super) const THROWABLE_SUPPRESSED_OFFSET: u32 = HEADER_SIZE + 16;
-const THROWABLE_FIELDS_END: u32 = HEADER_SIZE + 24;
+/// The `NativePtrArray` of return addresses captured at construction (`stackTrace`).
+pub(super) const THROWABLE_STACK_TRACE_OFFSET: u32 = HEADER_SIZE + 24;
+const THROWABLE_STACK_FRAMES_OFFSET: u32 = HEADER_SIZE + 32;
+const THROWABLE_FIELDS_END: u32 = HEADER_SIZE + 40;
 const THROWABLE_REFERENCE_OFFSETS: &[u32] = &[
     THROWABLE_MESSAGE_OFFSET,
     THROWABLE_CAUSE_OFFSET,
     THROWABLE_SUPPRESSED_OFFSET,
+    THROWABLE_STACK_TRACE_OFFSET,
+    THROWABLE_STACK_FRAMES_OFFSET,
 ];
 
 /// The base `superclass` names, when it is one the runtime owns rather than one this file declares.
@@ -645,18 +650,24 @@ impl ClassModel {
         self.layout(class).slots.get(key).copied()
     }
 
-    /// The method `class` runs for the member `key` names, when a method fills that slot. It is
-    /// what a `super` access naming the class enters for a member it inherits from an interface
-    /// without declaring it, such as an interface delegation's forwarder.
-    pub(super) fn method(&self, class: ClassId, key: &SlotKey) -> Option<krusty::ir::FunId> {
-        match self
-            .layout(class)
-            .vtable
-            .get(self.slot(class, key)? as usize)?
-        {
-            Slot::Function(function) => Some(*function),
-            _ => None,
-        }
+    /// The method `class` runs for the member `key` names; see [`class_tables::supplied_method`].
+    pub(super) fn method(
+        &self,
+        class: ClassId,
+        key: &SlotKey,
+    ) -> Result<Option<krusty::ir::FunId>, &'static str> {
+        let layout = self.layout(class);
+        class_tables::supplied_method(&layout.vtable, &layout.slots, key, |slot| match slot {
+            Slot::Function(method)
+            | Slot::Bridge { target: method, .. }
+            | Slot::DeclaredBridge { target: method, .. } => {
+                class_tables::SuppliedSlot::Method(*method)
+            }
+            Slot::AccessorBridge { target_slot, .. } => {
+                class_tables::SuppliedSlot::Through(*target_slot)
+            }
+            _ => class_tables::SuppliedSlot::Other,
+        })
     }
 
     /// How a call through `class`, which `ir` declares, reaches the member `key` names: by its

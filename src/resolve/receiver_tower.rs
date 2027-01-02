@@ -13,15 +13,44 @@ pub(super) fn receiver_label_identity(index: usize) -> (usize, usize) {
     (usize::MAX, index)
 }
 
+/// The constructor whose header is being checked, while the instance it initializes cannot be
+/// read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConstructorHeader {
+    /// Supertype arguments, interface delegate values and primary parameter defaults.
+    Primary,
+    /// `this(…)`/`super(…)` arguments and parameter defaults of a secondary constructor.
+    Secondary,
+}
+
+impl Checker<'_> {
+    /// Check a constructor header of kind `header`, where the instance is not readable yet.
+    pub(super) fn with_this_unavailable<R>(
+        &mut self,
+        header: ConstructorHeader,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.this_unavailable.replace(header);
+        let result = f(self);
+        self.this_unavailable = previous;
+        result
+    }
+}
+
+/// `-ImprovedResolutionInSecondaryConstructors` keeps the class under construction first in a
+/// secondary constructor's header. A primary constructor's header ranks it last either way.
+fn binds_unavailable_member_first(checker: &Checker<'_>) -> bool {
+    checker.file.language.legacy_constructor_header_resolution
+        && checker.this_unavailable == Some(ConstructorHeader::Secondary)
+}
+
 /// The identity of the class rung a constructor header may not read yet, when the checker is
 /// inside one.
 fn unavailable_dispatch_receiver(
     checker: &Checker<'_>,
     scope: &CheckerScope<'_>,
 ) -> Option<(usize, usize)> {
-    if !checker.this_unavailable
-        || checker.static_companion_this.is_some()
-        || checker.static_singleton_this.is_some()
+    if checker.this_unavailable.is_none()
         || !checker.this_labels.iter().any(|(_, _, class, _)| *class)
     {
         return None;
@@ -54,7 +83,7 @@ pub(super) fn is_unavailable_dispatch_property(
     else {
         return false;
     };
-    !checker.file.language.legacy_constructor_header_resolution
+    !binds_unavailable_member_first(checker)
         && unavailable_dispatch_receiver(checker, scope) == Some(receiver_identity)
 }
 
@@ -91,7 +120,12 @@ pub(super) fn unqualified_this(
     expression: ExprId,
 ) -> (Ty, Option<ImplicitReceiver>) {
     let receivers = checker.implicit_receivers(scope);
-    if let Some(local) = checker.lookup(scope, "this") {
+    if let Some(local) = checker.lookup(scope, "this").filter(|local| {
+        !matches!(
+            local.origin,
+            ReceiverFnValueOrigin::DispatchProperty { .. } | ReceiverFnValueOrigin::ClassStorage(_)
+        )
+    }) {
         return (local.ty, receivers.into_iter().next());
     }
     let Some(ty) = scope.this_ty() else {
@@ -101,7 +135,7 @@ pub(super) fn unqualified_this(
         );
         return (Ty::Error, None);
     };
-    if checker.this_unavailable
+    if checker.this_unavailable.is_some()
         && checker.static_companion_this.is_none()
         && checker.static_singleton_this.is_none()
         && checker
@@ -368,7 +402,7 @@ impl Checker<'_> {
     /// initializing is not part of it; see `unavailable_implicit_receivers`.
     pub(super) fn implicit_receivers(&self, scope: &CheckerScope<'_>) -> Vec<ImplicitReceiver> {
         let mut receivers = self.implicit_receivers_with_unavailable(scope);
-        if !self.file.language.legacy_constructor_header_resolution {
+        if !binds_unavailable_member_first(self) {
             receivers.retain(|receiver| !receiver.unavailable);
         }
         receivers
@@ -380,7 +414,7 @@ impl Checker<'_> {
         &self,
         scope: &CheckerScope<'_>,
     ) -> Vec<ImplicitReceiver> {
-        if self.file.language.legacy_constructor_header_resolution
+        if binds_unavailable_member_first(self)
             || unavailable_dispatch_receiver(self, scope).is_none()
         {
             return Vec::new();
@@ -690,6 +724,45 @@ impl ImplicitReceiverSelection {
     }
 }
 
+impl<'a> Checker<'a> {
+    /// The label of the receiver `lambda` binds, given the implicit label of the call it is passed
+    /// to. An explicit label on the literal replaces that label for every semantic target the
+    /// lambda owns, its extension receiver (`this@label`) as well as its local returns. An
+    /// anonymous function takes no label from the call.
+    pub(super) fn lambda_receiver_label<'label>(
+        &self,
+        lambda: ExprId,
+        call_label: Option<&'label str>,
+    ) -> Option<&'label str>
+    where
+        'a: 'label,
+    {
+        let file = self.file;
+        let call_label = call_label.filter(|_| !file.anon_fun_lambdas.contains(&lambda.0));
+        file.lambda_labels
+            .get(&lambda.0)
+            .map(String::as_str)
+            .or(call_label)
+    }
+
+    /// Record that `expression` reads, or binds, the receiver of a labelled lambda.
+    pub(super) fn note_labelled_lambda_receiver(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        receiver: ImplicitReceiver,
+    ) {
+        if scope
+            .implicit_receiver_lambda_label(receiver.identity)
+            .is_some()
+        {
+            self.labelled_lambda_receiver_reads.insert(expression);
+        } else {
+            self.labelled_lambda_receiver_reads.remove(&expression);
+        }
+    }
+}
+
 impl Checker<'_> {
     /// Report an expression whose selection landed on the class rung a constructor header may not
     /// read yet, at the name it binds.
@@ -981,7 +1054,7 @@ mod tests {
             &Session::default(),
             &mut diagnostics,
         );
-        let _ = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        let _ = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
         (
             MAX_BUILDS_PER_QUERY.with(std::cell::Cell::get),
             diagnostics.diags.into_iter().map(|diag| diag.msg).collect(),
