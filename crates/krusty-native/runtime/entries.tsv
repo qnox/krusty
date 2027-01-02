@@ -63,8 +63,6 @@ fgetc	locked
 fgets	locked
 fopen	locked
 fprintf	yields
-pthread_create	yields
-pthread_exit	yields
 fputc	locked
 fputs	locked
 fread	locked
@@ -362,6 +360,7 @@ kt_rem_uint	yields
 kt_rem_ulong	yields
 kt_render	yields
 kt_report_uncaught	yields
+kt_report_unhandled	yields
 kt_require	yields
 kt_result_box	allocates
 kt_result_failure_new	allocates
@@ -470,6 +469,7 @@ kt_walk_next_long	yields
 kt_window_close	yields
 kt_window_open	yields
 kt_window_poll	yields
+kt_worker_execute	yields
 kt_workers_thread_ended	locked
 kt_wrap_initialization_failure	yields
 kt_wrap_legacy_file_initialization_failure	yields
@@ -484,6 +484,8 @@ opendir	locked
 pipe	locked
 pipe2	locked
 printf	yields
+pthread_create	yields
+pthread_exit	yields
 putc	locked
 putchar	locked
 puts	locked

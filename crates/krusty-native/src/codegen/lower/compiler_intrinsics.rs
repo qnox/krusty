@@ -290,6 +290,12 @@ impl<'a> BodyLowering<'a, '_, '_> {
         }
         if realization
             .declared_signature()
+            .is_some_and(krusty::backend::DependencyCallableSignature::is_worker_execute)
+        {
+            return Some(self.worker_execute(dispatch_receiver, args));
+        }
+        if realization
+            .declared_signature()
             .is_some_and(krusty::backend::DependencyCallableSignature::is_native_cpointer_raw_value)
         {
             let Some(receiver) =
