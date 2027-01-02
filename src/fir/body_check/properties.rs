@@ -45,7 +45,18 @@ struct PropertyIncDecTarget<'a> {
     dispatch_receiver: Option<FirReceiver>,
     extension_receiver: Option<FirReceiver>,
     context_args: &'a [crate::resolve::ResolvedContextArgument],
+    substitutions: Box<[FirTypeSubstitution]>,
 }
+
+type ImplicitMemberExtensionTarget = (
+    Option<DeclarationId>,
+    Option<ExternalPropertyTarget>,
+    Option<ExternalPropertyTarget>,
+    Option<FirReceiver>,
+    Option<FirReceiver>,
+    Vec<crate::resolve::ResolvedContextArgument>,
+    Box<[FirTypeSubstitution]>,
+);
 
 /// Property whose own accessor body `declaration` checks. A nested initializer is not an accessor
 /// and therefore keeps the enclosing accessor property supplied by the body-check session.
@@ -1119,24 +1130,15 @@ impl BodyFirChecker<'_> {
                     }
                 };
                 let external = getter.as_ref().and_then(|getter| {
-                    getter
-                        .external_property_identity
-                        .map(|property| ExternalPropertyTarget {
-                            declaring_receiver: None,
-                            property,
-                            receiver: Some(Ty::obj_name(getter.owner)),
-                            parameters: Self::selected_params(getter, type_arguments.as_deref()),
-                            result: self.info.semantic_ty(expression),
-                            extension_receiver_parameter: Some(
-                                u32::try_from(context_args.len())
-                                    .expect("FIR parameter ordinals fit in u32"),
-                            ),
-                            metadata_constant_read: false,
-                            semantic_role: getter.semantic_role,
-                        })
+                    Self::external_member_extension_accessor(
+                        getter,
+                        Self::selected_params(getter, type_arguments.as_deref()),
+                        self.info.semantic_ty(expression),
+                        context_args.len(),
+                    )
                 });
                 let substitutions = self.selected_member_extension_substitutions(
-                    expression,
+                    self.file.expr_span(expression),
                     stable_declaration,
                     getter.as_deref(),
                     type_arguments.as_deref(),
@@ -1597,6 +1599,7 @@ impl BodyFirChecker<'_> {
                         dispatch_receiver: None,
                         extension_receiver: None,
                         context_args: &access.context_args,
+                        substitutions: Box::new([]),
                     },
                 );
             }
@@ -1609,6 +1612,7 @@ impl BodyFirChecker<'_> {
             dispatch_receiver,
             extension_receiver,
             context_args,
+            substitutions,
         ) = match *target {
             crate::resolve::ImplicitPropertyWriteTarget::Member {
                 receiver,
@@ -1633,6 +1637,7 @@ impl BodyFirChecker<'_> {
                     Some(receiver),
                     None,
                     context_args,
+                    Box::default(),
                 )
             }
             crate::resolve::ImplicitPropertyWriteTarget::Extension { receiver, access } => {
@@ -1649,7 +1654,16 @@ impl BodyFirChecker<'_> {
                     None,
                     Some(receiver),
                     access.context_args,
+                    Box::default(),
                 )
+            }
+            crate::resolve::ImplicitPropertyWriteTarget::MemberExtension { receiver, property } => {
+                let Some(target) =
+                    self.implicit_member_extension_target(cause, span, &receiver, *property)?
+                else {
+                    return Ok(None);
+                };
+                target
             }
         };
         self.property_inc_dec_write(
@@ -1665,8 +1679,61 @@ impl BodyFirChecker<'_> {
                 dispatch_receiver,
                 extension_receiver,
                 context_args: &context_args,
+                substitutions,
             },
         )
+    }
+
+    /// The accessors and receivers of an increment of a member-extension property through an
+    /// implicit extension receiver. `None` when a receiver has no value here.
+    fn implicit_member_extension_target(
+        &mut self,
+        cause: OriginId,
+        span: Option<Span>,
+        receiver: &crate::resolve::ImplicitReceiverSelection,
+        property: crate::resolve::ImplicitMemberExtensionWrite,
+    ) -> Result<Option<ImplicitMemberExtensionTarget>, BodyCheckFailure> {
+        let Some(extension_receiver) = self.materialize_implicit_receiver(cause, span, receiver)?
+        else {
+            return Ok(None);
+        };
+        let Some(dispatch_receiver) =
+            self.materialize_implicit_receiver(cause, span, &property.dispatch_receiver)?
+        else {
+            return Ok(None);
+        };
+        let type_arguments = property.type_arguments.as_deref();
+        let external_getter = property.getter.as_deref().and_then(|getter| {
+            Self::external_member_extension_accessor(
+                getter,
+                Self::selected_params(getter, type_arguments),
+                property.ty,
+                property.context_args.len(),
+            )
+        });
+        let external_setter = property.setter.as_deref().and_then(|setter| {
+            Self::external_member_extension_accessor(
+                setter,
+                setter.params.to_vec(),
+                setter.ret,
+                property.context_args.len(),
+            )
+        });
+        let substitutions = self.selected_member_extension_substitutions(
+            span,
+            property.stable_declaration,
+            property.getter.as_deref(),
+            type_arguments,
+        )?;
+        Ok(Some((
+            property.stable_declaration,
+            external_getter,
+            external_setter,
+            Some(dispatch_receiver),
+            Some(extension_receiver),
+            property.context_args,
+            substitutions,
+        )))
     }
 
     /// The shared read → operator → write triple for a property increment, once its target and
@@ -1687,11 +1754,12 @@ impl BodyFirChecker<'_> {
             dispatch_receiver,
             extension_receiver,
             context_args,
+            substitutions,
         } = access;
         let read_target =
-            self.property_target_at(span, declaration, external_getter, false, &[])?;
+            self.property_target_at(span, declaration, external_getter, false, &substitutions)?;
         let write_target =
-            self.property_target_at(span, declaration, external_setter, true, &[])?;
+            self.property_target_at(span, declaration, external_setter, true, &substitutions)?;
         let resolution = self
             .info
             .resolved_inc_dec
@@ -1709,7 +1777,6 @@ impl BodyFirChecker<'_> {
         let span =
             span.ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
         let receiver_ty = self.resolved_type(span, resolution.receiver_ty)?;
-        let substitutions: Box<[FirTypeSubstitution]> = Box::new([]);
         let property_read = PropertyReadAccess {
             target: &read_target,
             dispatch_receiver,
@@ -1999,6 +2066,7 @@ impl BodyFirChecker<'_> {
             dispatch_receiver,
             extension_receiver,
             context_args,
+            substitutions,
         ) = match selected {
             Some(ExprLowering::TopLevelPropertyIncDec(access)) => {
                 let getter = Self::external_property_getter(&access.property, false);
@@ -2010,6 +2078,7 @@ impl BodyFirChecker<'_> {
                     None,
                     None,
                     access.context_args,
+                    Box::default(),
                 )
             }
             Some(ExprLowering::ImplicitPropertyIncDec(target)) => match *target {
@@ -2037,6 +2106,7 @@ impl BodyFirChecker<'_> {
                         Some(receiver),
                         None,
                         context_args,
+                        Box::default(),
                     )
                 }
                 crate::resolve::ImplicitPropertyWriteTarget::Extension { receiver, access } => {
@@ -2054,7 +2124,19 @@ impl BodyFirChecker<'_> {
                         None,
                         Some(receiver),
                         access.context_args,
+                        Box::default(),
                     )
+                }
+                crate::resolve::ImplicitPropertyWriteTarget::MemberExtension {
+                    receiver,
+                    property,
+                } => {
+                    let Some(target) =
+                        self.implicit_member_extension_target(cause, span, &receiver, *property)?
+                    else {
+                        return Ok(None);
+                    };
+                    target
                 }
             },
             _ => return Ok(None),
@@ -2067,10 +2149,20 @@ impl BodyFirChecker<'_> {
             declaration,
             &context_args,
         )?;
-        let read_target =
-            self.property_target_at(Some(span), declaration, external_getter, false, &[])?;
-        let write_target =
-            self.property_target_at(Some(span), declaration, external_setter, true, &[])?;
+        let read_target = self.property_target_at(
+            Some(span),
+            declaration,
+            external_getter,
+            false,
+            &substitutions,
+        )?;
+        let write_target = self.property_target_at(
+            Some(span),
+            declaration,
+            external_setter,
+            true,
+            &substitutions,
+        )?;
         let resolution = self
             .info
             .resolved_inc_dec
@@ -2444,6 +2536,40 @@ impl BodyFirChecker<'_> {
                             context_args,
                         )
                     }
+                    crate::resolve::ImplicitPropertyWriteTarget::MemberExtension {
+                        receiver,
+                        property,
+                    } => {
+                        let Some(extension_receiver) =
+                            self.materialize_implicit_receiver(cause, span, &receiver)?
+                        else {
+                            return Ok(None);
+                        };
+                        let Some(dispatch_receiver) = self.materialize_implicit_receiver(
+                            cause,
+                            span,
+                            &property.dispatch_receiver,
+                        )?
+                        else {
+                            return Ok(None);
+                        };
+                        let external = property.setter.as_deref().and_then(|setter| {
+                            Self::external_member_extension_accessor(
+                                setter,
+                                setter.params.to_vec(),
+                                setter.ret,
+                                property.context_args.len(),
+                            )
+                        });
+                        member_extension_type_arguments = property.type_arguments;
+                        (
+                            property.stable_declaration,
+                            external,
+                            Some(dispatch_receiver),
+                            Some(extension_receiver),
+                            property.context_args,
+                        )
+                    }
                     crate::resolve::ImplicitPropertyWriteTarget::Extension { receiver, access } => {
                         let Some(receiver) =
                             self.materialize_implicit_receiver(cause, span, &receiver)?
@@ -2485,22 +2611,12 @@ impl BodyFirChecker<'_> {
                         return Ok(None);
                     };
                     let external = setter.and_then(|setter| {
-                        setter
-                            .external_property_identity
-                            .map(|property| ExternalPropertyTarget {
-                                declaring_receiver: None,
-                                property,
-                                receiver: Some(Ty::obj_name(setter.owner)),
-                                parameters: setter.params.to_vec(),
-                                result: setter.ret,
-                                extension_receiver_parameter: Some(
-                                    u32::try_from(context_args.len())
-                                        .expect("FIR parameter ordinals fit in u32"),
-                                ),
-
-                                metadata_constant_read: false,
-                                semantic_role: None,
-                            })
+                        Self::external_member_extension_accessor(
+                            &setter,
+                            setter.params.to_vec(),
+                            setter.ret,
+                            context_args.len(),
+                        )
                     });
                     member_extension_type_arguments = type_arguments;
                     (

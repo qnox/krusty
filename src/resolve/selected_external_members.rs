@@ -362,6 +362,10 @@ impl SelectsExternalMembers for ImplicitPropertyWriteTarget {
                 setter.selected_external_members(record);
             }
             Self::Extension { access, .. } => access.selected_external_members(record),
+            Self::MemberExtension { property, .. } => {
+                property.getter.selected_external_members(record);
+                property.setter.selected_external_members(record);
+            }
         }
     }
 }

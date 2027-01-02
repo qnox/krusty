@@ -127,6 +127,11 @@ pub(super) fn record_expr_lowering_declarations(
             ImplicitPropertyWriteTarget::Extension { access, .. } => {
                 record_property_access_declarations(access, record);
             }
+            ImplicitPropertyWriteTarget::MemberExtension { property, .. } => {
+                if let Some(declaration) = property.stable_declaration {
+                    record(declaration);
+                }
+            }
         },
         ExprLowering::Invoke {
             kind: InvokeKind::Operator { target, .. },
@@ -202,6 +207,11 @@ pub(super) fn record_stmt_lowering_declarations(
             }
             ImplicitPropertyWriteTarget::Extension { access, .. } => {
                 record_property_access_declarations(access, record);
+            }
+            ImplicitPropertyWriteTarget::MemberExtension { property, .. } => {
+                if let Some(declaration) = property.stable_declaration {
+                    record(declaration);
+                }
             }
         },
         StmtLowering::MemberPropertyWrite {
