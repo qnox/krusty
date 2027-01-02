@@ -154,6 +154,7 @@ impl Emitter<'_> {
                 ..
             } if tail.is_owned()
                 && self.erases_copied_frame_result(block)
+                && !self.block_is_suspend_lambda_frame(block)
                 && self.transformed_result(expression).is_none() =>
             {
                 Some(CopiedFrameResult::Coercion {
@@ -167,6 +168,17 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether the frame `stmts` open splices a suspend lambda, whose method returns `Any?`: its
+    /// own result is converted inside it, before its locals end.
+    fn frame_is_suspend_lambda(&self, stmts: &[u32]) -> bool {
+        super::spliced_lambda_implementation(self.ir, stmts)
+            .is_some_and(|implementation| self.ir.suspend_funs.contains(&implementation))
+    }
+
+    fn block_is_suspend_lambda_frame(&self, block: u32) -> bool {
+        matches!(self.ir.expr(block), IrExpr::Block { stmts, .. } if self.frame_is_suspend_lambda(stmts))
+    }
+
     /// A spliced lambda's result converted to the type its inline function expects of it. kotlinc
     /// inlines the lambda body as a method of its own: the body, and its locals, end at the
     /// lambda's own result, and the conversion to the invocation's type (boxing `parse(it)` for
@@ -177,6 +189,9 @@ impl Emitter<'_> {
         value: u32,
     ) -> Option<CopiedFrameResult> {
         if !self.opens_spliced_lambda_frame(stmts) {
+            return None;
+        }
+        if self.frame_is_suspend_lambda(stmts) {
             return None;
         }
         let IrExpr::TypeOp {
@@ -535,11 +550,15 @@ impl Emitter<'_> {
                 }
             }
             CopiedFrameResult::Coercion {
-                expression: _,
+                expression,
                 arg,
                 type_operand,
                 physical_arg,
             } => {
+                // A consumer of the erased reference leaves it as the frame produced it.
+                if self.erased_results.contains(&expression) {
+                    return;
+                }
                 if let Some(physical_arg) = physical_arg.filter(|_| !code.is_dead()) {
                     self.emit_deferred_inline_coercion(arg, type_operand, physical_arg, code);
                 }

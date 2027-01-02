@@ -55,7 +55,7 @@ mod endless_loops;
 mod enum_static_member;
 pub use enum_static_member::StaticMember;
 mod enum_switch_whens;
-mod shared_cell_aliases;
+pub mod shared_cell_aliases;
 mod type_aliases;
 mod unread_capture_storage;
 pub use type_aliases::{IrTypeAlias, IrTypeAliasFormal};

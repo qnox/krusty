@@ -19,7 +19,7 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{ClassId, ExprId, FunId, IrExpr};
 use crate::types::{ty_subst_keep_unbound, Ty, TypeName};
 
-mod capturing_lambdas;
+pub(in crate::fir_lower::inlining) mod capturing_lambdas;
 use capturing_lambdas::{consume_parameterized_lambdas, lift_capturing_lambda, CopySite};
 mod reified_uses;
 use reified_uses::class_uses_binding;
