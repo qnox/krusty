@@ -139,8 +139,24 @@ pub struct PlannedTable {
     pub(crate) runtime_exception: bool,
     pub(crate) entries: Vec<PlannedSlot>,
     pub slots: HashMap<PlanKey, u32>,
+    /// Slots introduced by an interface-delegation forwarder on this class or a superclass, keyed
+    /// by each interface member the forwarder realizes (`PlanKey::function` / `PlanKey::accessor`)
+    /// together with the forwarder's own `PlanKey` so overrides compare against the forwarder's
+    /// carried signature.
+    pub(crate) forwarded_slots: ForwardedSlots,
     /// The function types its instances implement, inherited ones included.
     pub(crate) function_invokes: Vec<FunctionInvoke>,
+}
+
+/// Inherited interface-delegation forwarder slots: `(slot, forwarder_plan_key)` per interface
+/// member key (`PlanKey::function` or `PlanKey::accessor`).
+pub(crate) type ForwardedSlots = HashMap<PlanKey, (u32, PlanKey)>;
+
+struct BridgedOverride {
+    base_slot: u32,
+    declared: Option<CallableId>,
+    parameters: Box<[Ty]>,
+    result: Ty,
 }
 
 /// Every named class's planned table, or why it has none. A class without one is numbered by its
@@ -206,7 +222,7 @@ impl ModuleSlotPlan {
         representation: &dyn Representation,
         tables: HashMap<TypeName, Result<PlannedTable, Unsupported>>,
     ) -> Self {
-        let carriers: HashMap<PlanKey, (Box<[Ty]>, Ty)> = classes
+        let mut carriers: HashMap<PlanKey, (Box<[Ty]>, Ty)> = classes
             .iter()
             .flat_map(|(_, class)| class.members.iter())
             .flat_map(|member| match member {
@@ -244,6 +260,22 @@ impl ModuleSlotPlan {
                 ],
             })
             .collect();
+        let mut delegated_forwarders = HashMap::default();
+        for (name, class) in classes.iter() {
+            for (ordinal, forwarder) in class.forwarders.iter().enumerate() {
+                let key = PlanKey::Forwarder {
+                    class: name,
+                    ordinal: u32::try_from(ordinal).expect("too many forwarders"),
+                };
+                if let Some(source) = forwarder.source {
+                    delegated_forwarders.insert(source, key);
+                }
+                carriers.insert(
+                    key,
+                    carried(&forwarder.parameters, forwarder.result, forwarder.suspend),
+                );
+            }
+        }
         let mut planner = Planner {
             classes,
             representation,
@@ -258,57 +290,9 @@ impl ModuleSlotPlan {
             }
             let _ = planner.plan(name);
         }
-        let mut signatures: HashMap<PlanKey, (Box<[Ty]>, Ty)> = HashMap::default();
-        for (_, class) in classes.iter() {
-            for member in class.members.iter() {
-                match member {
-                    ModuleMember::Function {
-                        callable,
-                        parameters,
-                        result,
-                        suspend,
-                    } => {
-                        signatures.insert(
-                            PlanKey::function(*callable),
-                            carried(parameters, *result, *suspend),
-                        );
-                    }
-                    ModuleMember::Property {
-                        property,
-                        accessor_parameters: parameters,
-                        value,
-                        getter_value,
-                        ..
-                    } => {
-                        signatures.insert(
-                            PlanKey::accessor(*property, false),
-                            (parameters.clone(), *getter_value),
-                        );
-                        let setter = parameters.iter().copied().chain([*value]).collect();
-                        signatures.insert(PlanKey::accessor(*property, true), (setter, Ty::Unit));
-                    }
-                }
-            }
-        }
-        let mut delegated_forwarders = HashMap::default();
-        for (name, class) in classes.iter() {
-            for (ordinal, forwarder) in class.forwarders.iter().enumerate() {
-                let key = PlanKey::Forwarder {
-                    class: name,
-                    ordinal: u32::try_from(ordinal).expect("too many forwarders"),
-                };
-                if let Some(source) = forwarder.source {
-                    delegated_forwarders.insert(source, key);
-                }
-                signatures.insert(
-                    key,
-                    carried(&forwarder.parameters, forwarder.result, forwarder.suspend),
-                );
-            }
-        }
         Self {
             tables: planner.tables,
-            signatures,
+            signatures: planner.carriers,
             delegated_forwarders,
             interfaces: ModuleInterfaces::build(classes, representation),
         }
@@ -493,15 +477,15 @@ impl Planner<'_> {
                 .superclass
                 .is_some_and(|superclass| self.representation.runtime_exception_base(superclass)),
         };
-        let (mut entries, mut slots) = match parent {
-            Some(parent) => (parent.entries, parent.slots),
+        let (mut entries, mut slots, mut forwarded_slots) = match parent {
+            Some(parent) => (parent.entries, parent.slots, parent.forwarded_slots),
             None => {
                 let mut entries: Vec<PlannedSlot> =
                     AnyMember::ALL.map(PlannedSlot::Any).into_iter().collect();
                 if runtime_exception {
                     entries.extend(ThrowableMember::ALL.map(PlannedSlot::ThrowableMember));
                 }
-                (entries, HashMap::default())
+                (entries, HashMap::default(), HashMap::default())
             }
         };
         // A runtime exception's `message` and `cause` are numbered by role, so an override edge to
@@ -536,6 +520,7 @@ impl Planner<'_> {
                         (&parameters, result),
                         &mut entries,
                         &mut slots,
+                        &mut forwarded_slots,
                     )?
                 }
                 ModuleMember::Property {
@@ -546,8 +531,15 @@ impl Planner<'_> {
                 } => {
                     for (is_setter, needed) in [(false, *getter), (true, *setter)] {
                         if needed {
-                            self.accessor(class, *property, is_setter, &mut entries, &mut slots)
-                                .map_err(|reason| format!("{reason} (`{}`)", qualified()))?;
+                            self.accessor(
+                                class,
+                                *property,
+                                is_setter,
+                                &mut entries,
+                                &mut slots,
+                                &mut forwarded_slots,
+                            )
+                            .map_err(|reason| format!("{reason} (`{}`)", qualified()))?;
                         }
                     }
                 }
@@ -558,22 +550,22 @@ impl Planner<'_> {
                 class: name,
                 ordinal: u32::try_from(ordinal).expect("too many forwarders"),
             };
-            // A forwarder that also realizes a class member it inherits (`class E : B(), C by
-            // D()` where both declare `x`) takes that member's number, as an override would;
-            // one realizing interface members alone takes a new one.
+            // A forwarder that also realizes a class member or inherited forwarder it overrides
+            // takes that slot when both carry values alike; one realizing interface members alone
+            // takes a new slot.
             let mut replaces = None;
             for member in forwarder.realizes.iter() {
-                let member = match *member {
-                    ForwardedMember::Function(callable) => PlanKey::function(callable),
-                    ForwardedMember::Getter(property) => PlanKey::accessor(property, false),
-                    ForwardedMember::Setter(property) => PlanKey::accessor(property, true),
-                };
-                let Some(&slot) = slots.get(&member) else {
+                let member = forwarded_member_key(*member);
+                let (slot, carrier_key) = if let Some(&slot) = slots.get(&member) {
+                    (slot, member)
+                } else if let Some(&(slot, forwarder_key)) = forwarded_slots.get(&member) {
+                    (slot, forwarder_key)
+                } else {
                     continue;
                 };
                 let (parameters, result) = self
                     .carriers
-                    .get(&member)
+                    .get(&carrier_key)
                     .ok_or("a delegated class member with no module-wide signature")?;
                 let (forwarded, forwarded_result) =
                     carried(&forwarder.parameters, forwarder.result, forwarder.suspend);
@@ -598,6 +590,14 @@ impl Planner<'_> {
             let fixed = forwarder.any_member.map(AnyMember::slot);
             let slot = place(&mut entries, fixed.or(replaces), PlannedSlot::Member(key));
             slots.insert(key, slot);
+            if fixed.is_none() {
+                for member in forwarder.realizes.iter() {
+                    let member_key = forwarded_member_key(*member);
+                    if !slots.contains_key(&member_key) {
+                        forwarded_slots.insert(member_key, (slot, key));
+                    }
+                }
+            }
             // As for a declared override: the first member of the hierarchy to implement a
             // function type is what a call through that type reaches, through a bridge.
             if forwarder.invoke && fixed.is_none() && replaces.is_none() {
@@ -630,6 +630,7 @@ impl Planner<'_> {
             runtime_exception,
             entries,
             slots,
+            forwarded_slots,
             function_invokes,
         })
     }
@@ -641,6 +642,7 @@ impl Planner<'_> {
         carriers: (&[Ty], Ty),
         entries: &mut Vec<PlannedSlot>,
         slots: &mut HashMap<PlanKey, u32>,
+        forwarded_slots: &mut ForwardedSlots,
     ) -> Result<(), Unsupported> {
         let edges = class
             .function_overrides
@@ -655,38 +657,82 @@ impl Planner<'_> {
                 && matches!(edge.overridden, ResolvedFunctionOverrideTarget::External(_))
         });
         let mut class_replaces = None;
-        let mut bridged: Vec<(_, _, Box<[Ty]>, Ty)> = Vec::new();
-        for edge in &edges {
-            if edge.overridden_is_interface {
-                continue;
-            }
-            let overridden = edge.overridden;
-            let slot = match (slots.get(&PlanKey::function(overridden)), overridden) {
-                (Some(&slot), _) => slot,
-                // A dependency member no planned class declares is a dependency class's member
-                // that is no table's: one of `kotlin.Any`'s, numbered by its role above.
-                (None, ResolvedFunctionOverrideTarget::External(_)) => continue,
-                (None, ResolvedFunctionOverrideTarget::Module(_)) => {
-                    return Err("an override with no slot to replace".into())
+        let mut extra_replaces = Vec::new();
+        let mut bridged: Vec<BridgedOverride> = Vec::new();
+        let mut matched_slots = HashSet::default();
+        // Process concrete class overrides before delegated interface forwarders so a concrete
+        // superclass slot remains the primary `class_replaces`.
+        for interface_edge in [false, true] {
+            for edge in &edges {
+                if edge.overridden_is_interface != interface_edge {
+                    continue;
                 }
-            };
-            let declared = self
-                .carriers
-                .get(&PlanKey::function(overridden))
-                .map(|(parameters, result)| (&parameters[..], *result))
-                .ok_or("an override of a member with no module-wide layout")?;
-            if self.same(carriers, declared) {
-                class_replaces = Some(slot);
-            } else {
-                bridged.push((slot, overridden, declared.0.into(), declared.1));
+                let overridden = edge.overridden;
+                let key = PlanKey::function(overridden);
+                let (slot, declared) = if interface_edge {
+                    let Some(&(slot, forwarder_key)) = forwarded_slots.get(&key) else {
+                        continue;
+                    };
+                    let declared = self
+                        .carriers
+                        .get(&forwarder_key)
+                        .map(|(parameters, result)| (&parameters[..], *result))
+                        .ok_or("a delegated member with no module-wide layout")?;
+                    forwarded_slots.remove(&key);
+                    (slot, declared)
+                } else {
+                    let slot = match (slots.get(&key), overridden) {
+                        (Some(&slot), _) => slot,
+                        // A dependency member no planned class declares is a dependency class's member
+                        // that is no table's: one of `kotlin.Any`'s, numbered by its role above.
+                        (None, ResolvedFunctionOverrideTarget::External(_)) => continue,
+                        (None, ResolvedFunctionOverrideTarget::Module(_)) => {
+                            return Err("an override with no slot to replace".into())
+                        }
+                    };
+                    let declared = self
+                        .carriers
+                        .get(&key)
+                        .map(|(parameters, result)| (&parameters[..], *result))
+                        .ok_or("an override of a member with no module-wide layout")?;
+                    (slot, declared)
+                };
+                if any_replaces == Some(slot) || !matched_slots.insert(slot) {
+                    continue;
+                }
+                if self.same(carriers, declared) {
+                    if class_replaces.is_none() {
+                        class_replaces = Some(slot);
+                    } else if class_replaces != Some(slot) {
+                        extra_replaces.push(slot);
+                    }
+                } else {
+                    let declared_module =
+                        (!interface_edge)
+                            .then_some(overridden)
+                            .and_then(|target| match target {
+                                ResolvedFunctionOverrideTarget::Module(callable) => Some(callable),
+                                ResolvedFunctionOverrideTarget::External(_) => None,
+                            });
+                    bridged.push(BridgedOverride {
+                        base_slot: slot,
+                        declared: declared_module,
+                        parameters: declared.0.into(),
+                        result: declared.1,
+                    });
+                }
             }
         }
+        let member_entry = PlannedSlot::Member(PlanKey::function(callable));
         let slot = place(
             entries,
             any_replaces.or(class_replaces),
-            PlannedSlot::Member(PlanKey::function(callable)),
+            member_entry.clone(),
         );
         slots.insert(PlanKey::function(callable), slot);
+        for extra in extra_replaces {
+            entries[extra as usize] = member_entry.clone();
+        }
         // The first class to implement a function type answers a call through it with a bridge of
         // its own; a subclass overriding that method reaches it by dispatch.
         let function_bridge = (invoke && class_replaces.is_none() && any_replaces.is_none())
@@ -706,15 +752,22 @@ impl Planner<'_> {
                 target: PlanKey::Callable(target),
             });
         }
-        for (base_slot, declared, parameters, result) in bridged {
+        for BridgedOverride {
+            base_slot,
+            declared,
+            parameters,
+            result,
+        } in bridged
+        {
             entries[base_slot as usize] = match declared {
-                ResolvedFunctionOverrideTarget::Module(declared) => PlannedSlot::Bridge {
+                Some(declared) => PlannedSlot::Bridge {
                     declared,
                     target_slot: slot,
                     target,
                 },
-                // A base no file of the module declares wears the carriers the plan recorded.
-                ResolvedFunctionOverrideTarget::External(_) => PlannedSlot::DeclaredBridge {
+                // A base no file of the module declares (or an inherited delegated forwarder) wears
+                // the carriers the plan recorded.
+                None => PlannedSlot::DeclaredBridge {
                     parameters,
                     result,
                     target_slot: slot,
@@ -732,11 +785,12 @@ impl Planner<'_> {
         setter: bool,
         entries: &mut Vec<PlannedSlot>,
         slots: &mut HashMap<PlanKey, u32>,
+        forwarded_slots: &mut ForwardedSlots,
     ) -> Result<(), Unsupported> {
         let key = |property| PlanKey::accessor(property, setter);
         // The direct base's edge is the one whose slot is replaced, so it is preferred. A
         // dependency property no planned class declares is not a table's.
-        let mut edges = class
+        let mut class_edges = class
             .property_overrides
             .iter()
             .filter(|edge| {
@@ -750,8 +804,8 @@ impl Planner<'_> {
                     }
             })
             .collect::<Vec<_>>();
-        edges.sort_by_key(|edge| edge.depth != 1);
-        let replaced = match edges.first() {
+        class_edges.sort_by_key(|edge| edge.depth != 1);
+        let replaced = match class_edges.first() {
             Some(edge) => match slots.get(&key(edge.overridden)) {
                 Some(&slot) => Some((
                     slot,
@@ -768,7 +822,53 @@ impl Planner<'_> {
                 None if setter => None,
                 None => return Err("a property override with no slot to replace".into()),
             },
-            None => None,
+            None => {
+                let mut forwarded_edges = class
+                    .property_overrides
+                    .iter()
+                    .filter(|edge| {
+                        edge.implementation == property
+                            && edge.overridden_is_interface
+                            && forwarded_slots.contains_key(&key(edge.overridden))
+                    })
+                    .collect::<Vec<_>>();
+                forwarded_edges.sort_by_key(|edge| edge.depth != 1);
+                if let Some(edge) = forwarded_edges.first() {
+                    let overridden_key = key(edge.overridden);
+                    let (slot, forwarder_key) = forwarded_slots
+                        .remove(&overridden_key)
+                        .expect("matched key exists in forwarded_slots");
+                    let (forwarder_params, forwarder_result) = self
+                        .carriers
+                        .get(&forwarder_key)
+                        .ok_or("a delegated property with no module-wide layout")?;
+                    let (declared, declared_operands) = if setter {
+                        let (&declared, declared_operands) = forwarder_params
+                            .split_last()
+                            .ok_or("a delegated setter with no value parameter")?;
+                        (declared, declared_operands)
+                    } else {
+                        (*forwarder_result, &forwarder_params[..])
+                    };
+                    let implemented_operands = edge
+                        .implementation_contexts
+                        .iter()
+                        .copied()
+                        .chain(edge.implementation_receiver)
+                        .collect::<Vec<_>>();
+                    if declared_operands.len() != implemented_operands.len() {
+                        return Err("a delegated property override with mismatched operands".into());
+                    }
+                    let operands = declared_operands
+                        .iter()
+                        .copied()
+                        .zip(implemented_operands)
+                        .collect::<Vec<_>>();
+                    Some((slot, declared, edge.implementation_type, operands))
+                } else {
+                    None
+                }
+            }
         };
         let entry = PlannedSlot::Member(key(property));
         let slot = match replaced {
@@ -833,6 +933,15 @@ impl PlannedTable {
     /// `kotlin.Any`'s slots, then [`ThrowableMember`]'s.
     pub fn extends_runtime_exception(&self) -> bool {
         self.runtime_exception
+    }
+}
+
+/// The member slot key realized by `member`.
+fn forwarded_member_key(member: ForwardedMember) -> PlanKey {
+    match member {
+        ForwardedMember::Function(callable) => PlanKey::function(callable),
+        ForwardedMember::Getter(property) => PlanKey::accessor(property, false),
+        ForwardedMember::Setter(property) => PlanKey::accessor(property, true),
     }
 }
 

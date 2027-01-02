@@ -397,13 +397,15 @@ impl MachineStorage for ContinuationFields {
                         params.push(continuation_ty);
                         *ret = any;
                     }
-                    // A virtual call of a current-module suspend member (an interface member a
-                    // delegating class forwards to) takes the continuation like a module call.
+                    // A virtual call of a suspend member the frontend selected (an interface member a
+                    // delegating class forwards to, or the forwarder of a class of another file)
+                    // takes the continuation like a module call.
                     Callee::Virtual {
                         params: Some((params, ret)),
-                        module_target: Some(_),
+                        module_target,
+                        target,
                         ..
-                    } => {
+                    } if module_target.is_some() || target.is_some() => {
                         params.push(continuation_ty);
                         *ret = any;
                     }

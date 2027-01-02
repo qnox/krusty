@@ -528,6 +528,7 @@ fn a_private_member_a_plugin_adds_to_a_planned_class_is_called_directly() {
                 runtime_exception: false,
                 entries: Vec::new(),
                 slots: Default::default(),
+                forwarded_slots: Default::default(),
                 function_invokes: Vec::new(),
             },
         );
