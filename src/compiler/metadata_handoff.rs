@@ -129,13 +129,23 @@ pub(super) fn accept_active_debug_metadata(
     ir: &mut IrFile,
 ) {
     ir.package_keyword_span = file.package_keyword_span;
+    // A local class's modifiers and annotations are written on its statement, not on a
+    // declaration prefix.
+    let local_class_starts = file
+        .local_class_decls
+        .iter()
+        .map(|(statement, &declaration)| (declaration, file.stmt_spans[statement.0 as usize].lo))
+        .collect::<crate::fx_hash::HashMap<_, _>>();
     for declaration in active.stable_declarations() {
-        if let Some((_, classifier)) = active.class(file, declaration) {
+        if let Some((parsed, classifier)) = active.class(file, declaration) {
             if let Some(class) = ir.checked_classifier_classes.get(&declaration).copied() {
-                let declaration_span = file
-                    .declaration_prefixes
-                    .at(classifier.span.lo)
-                    .map(|prefix| crate::diag::Span::new(prefix.start.lo, classifier.span.hi))
+                let start = local_class_starts.get(&parsed).copied().or_else(|| {
+                    file.declaration_prefixes
+                        .at(classifier.span.lo)
+                        .map(|prefix| prefix.start.lo)
+                });
+                let declaration_span = start
+                    .map(|start| crate::diag::Span::new(start, classifier.span.hi))
                     .unwrap_or(classifier.span);
                 ir.record_class_diagnostic_spans(
                     class,
