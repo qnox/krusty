@@ -1,7 +1,7 @@
 //! How the results of two declarations in one member family compare.
 
 use super::function_input_shapes_match;
-use crate::libraries::FunctionInfo;
+use crate::libraries::{FunctionInfo, GenericSig};
 use crate::symbol_resolver::resolution_subtype;
 use crate::symbol_source::SymbolSource;
 use crate::types::Ty;
@@ -32,6 +32,19 @@ pub(crate) fn checked_function_result_refines(
     (implementation, result): (&FunctionInfo, Ty),
     (inherited, inherited_result): (&FunctionInfo, Ty),
 ) -> bool {
+    applied_result_refines(
+        source,
+        (implementation.generic_sig.as_ref(), result),
+        (inherited.generic_sig.as_ref(), inherited_result),
+    )
+}
+
+/// As [`checked_function_result_refines`], for a declaration known by its applied signature.
+pub(crate) fn applied_result_refines(
+    source: &dyn SymbolSource,
+    (implementation, result): (Option<&GenericSig>, Ty),
+    (inherited, inherited_result): (Option<&GenericSig>, Ty),
+) -> bool {
     let result = if source.precise_flexible_lower_constraint() {
         result.platform_lower_bound()
     } else {
@@ -48,8 +61,8 @@ pub(crate) fn checked_function_result_refines(
 /// Override input matching has already established that the declarations have the same generic
 /// shape; result covariance must therefore compare their variables by ordinal, not by source or
 /// metadata spelling (`fun <T> f(): T` and `fun <U> f(): U` are the same contract).
-fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
-    let Some(signature) = function.generic_sig.as_ref() else {
+fn normalized_function_result(signature: Option<&GenericSig>, result: Ty) -> Ty {
+    let Some(signature) = signature else {
         return result;
     };
     let default_bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));

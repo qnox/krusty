@@ -1,6 +1,7 @@
 //! Declared and inherited member lookup over applied classifier hierarchies.
 
 mod applied_formal_bounds;
+pub(crate) use applied_formal_bounds::apply_formal_bounds;
 mod bound_inner_aliases;
 mod bound_inner_constructors;
 #[cfg(test)]
@@ -17,7 +18,9 @@ pub(crate) use receiver_parameter_overrides::extension_overrides_receiver_parame
 mod result_enhancement;
 mod result_refinement;
 use result_refinement::side_by_side_result_order;
-pub(crate) use result_refinement::{checked_function_result_refines, function_result_refines};
+pub(crate) use result_refinement::{
+    applied_result_refines, checked_function_result_refines, function_result_refines,
+};
 
 pub(crate) use bound_inner_aliases::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
@@ -34,7 +37,9 @@ use super::{
     resolution_subtype, specialize_call_sig, specialize_callable, specialize_member_type,
     ty_subst_keep_unbound, PropertyAccess, TypePosition,
 };
-use crate::libraries::{Callables, FnKind, FunctionInfo, FunctionSet, PropKind, PropertySet};
+use crate::libraries::{
+    Callables, FnKind, FunctionInfo, FunctionSet, GenericSig, PropKind, PropertySet,
+};
 use crate::symbol_source::{HierarchyMemberView, SymbolNamespace, SymbolSource};
 use crate::types::{Ty, TyKind, TypeName};
 use std::sync::Arc;
@@ -379,15 +384,7 @@ fn specialize_declared_callables(
         // diagnostics. Property-owned formals were removed from `bindings` above and stay open.
         let mut refreshed = crate::fx_hash::HashMap::default();
         if let Some(signature) = &mut property.getter.generic_sig {
-            let declared_bounds = (0..signature.formals.len())
-                .map(|ordinal| signature.primary_formal_bound(ordinal))
-                .collect::<Vec<_>>();
-            for bounds in &mut signature.formal_bounds {
-                for bound in bounds {
-                    *bound = ty_subst_keep_unbound(*bound, &bindings);
-                }
-            }
-            refreshed = applied_formal_bounds::refreshed_formal_bounds(signature, &declared_bounds);
+            refreshed = apply_formal_bounds(signature, &bindings);
             if !refreshed.is_empty() {
                 let refresh =
                     |ty: Ty| crate::types::ty_with_transitive_param_bounds(ty, &refreshed);
@@ -538,15 +535,7 @@ pub(crate) fn specialize_member_function(
         if signature.ret != declared_ret {
             function.callable.ret = signature.ret;
         }
-        let declared_bounds = (0..signature.formals.len())
-            .map(|ordinal| signature.primary_formal_bound(ordinal))
-            .collect::<Vec<_>>();
-        for bounds in &mut signature.formal_bounds {
-            for bound in bounds {
-                *bound = ty_subst_keep_unbound(*bound, &bindings);
-            }
-        }
-        let refreshed = applied_formal_bounds::refreshed_formal_bounds(signature, &declared_bounds);
+        let refreshed = apply_formal_bounds(signature, &bindings);
         if !refreshed.is_empty() {
             let refresh = |ty: Ty| crate::types::ty_with_transitive_param_bounds(ty, &refreshed);
             signature.receiver = signature.receiver.map(refresh);
@@ -567,7 +556,7 @@ pub(crate) fn specialize_member_function(
 }
 
 /// The existing logical suspend-member view, shared with the retained declaration snapshot.
-fn normalize_suspend_member_signature(signature: &mut crate::libraries::GenericSig, suspend: bool) {
+fn normalize_suspend_member_signature(signature: &mut GenericSig, suspend: bool) {
     let suspend_ret = suspend
         .then(|| {
             let continuation = *signature.params.last()?;
@@ -2386,7 +2375,7 @@ mod tests {
             let result = Ty::ty_param(formal, bound);
             let mut function = member("sample/Owner", 0, vec![result], None);
             function.callable.ret = result;
-            function.generic_sig = Some(crate::libraries::GenericSig {
+            function.generic_sig = Some(GenericSig {
                 formals: vec![crate::types::TyParamName::new(formal)],
                 formal_bounds: vec![Vec::new()],
                 receiver: None,
