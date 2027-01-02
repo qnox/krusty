@@ -144,6 +144,32 @@ impl BuiltinImplementationMemo {
     }
 }
 
+/// A provider's class member overrides by the class they were derived for, kept as
+/// [`BuiltinImplementationMemo`] keeps its facts.
+#[derive(Default)]
+pub struct ClassMemberOverrideMemo {
+    facts: crate::worker_cells::SharedCell<
+        crate::fx_hash::HashMap<TypeName, Box<[crate::fir::ClassMemberOverride]>>,
+    >,
+}
+
+impl ClassMemberOverrideMemo {
+    /// The overrides recorded for `class`, from `compute` on its first request. No borrow is held
+    /// while `compute` reads the provider.
+    pub(crate) fn get_or_compute(
+        &self,
+        class: TypeName,
+        compute: impl FnOnce() -> Box<[crate::fir::ClassMemberOverride]>,
+    ) -> Box<[crate::fir::ClassMemberOverride]> {
+        if let Some(facts) = self.facts.borrow().get(&class) {
+            return facts.clone();
+        }
+        let facts = compute();
+        self.facts.borrow_mut().insert(class, facts.clone());
+        facts
+    }
+}
+
 /// The view of a hierarchy's members a caller wants.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum HierarchyMemberView {
@@ -289,6 +315,7 @@ impl GroundSubtypeMemo {
 #[derive(Default)]
 pub struct ProviderMemos {
     pub(crate) builtin_implementations: BuiltinImplementationMemo,
+    pub(crate) class_member_overrides: ClassMemberOverrideMemo,
     pub(crate) hierarchy_members: HierarchyMemberMemo,
     pub(crate) declaration_walks: ProviderMemoSlot,
 }
@@ -320,6 +347,13 @@ pub trait SymbolSource {
     /// The provider's memo of builtin implementation facts, for a provider whose declarations are
     /// fixed for its lifetime. A source that combines others, or whose declarations change, has none.
     fn builtin_implementation_memo(&self) -> Option<&BuiltinImplementationMemo> {
+        None
+    }
+
+    /// The provider's memo of the supertype members its classes override. A provider whose library
+    /// bodies common IR never expands has none: no call in IR names a supertype's member where the
+    /// class is known, so nothing records the overrides.
+    fn class_member_override_memo(&self) -> Option<&ClassMemberOverrideMemo> {
         None
     }
 
