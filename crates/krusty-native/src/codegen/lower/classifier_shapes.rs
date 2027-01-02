@@ -70,9 +70,12 @@ pub(super) fn has_runtime_collections(
     classifiers: &dyn BackendClassifierSource,
     class: TypeName,
 ) -> bool {
+    // A read-only list of the runtime's is an `AbstractList`, which none of the classes above is.
     RUNTIME_COLLECTIONS
         .iter()
-        .any(|(name, _)| classifiers.is_subclassifier(krusty::types::type_name(name), class))
+        .map(|&(name, _)| name)
+        .chain(["kotlin/collections/AbstractList"])
+        .any(|name| classifiers.is_subclassifier(krusty::types::type_name(name), class))
 }
 
 pub(super) fn is_read_only_property(internal: TypeName) -> bool {

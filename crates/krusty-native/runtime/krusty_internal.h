@@ -239,6 +239,42 @@ typedef struct KList {
     KRef elements;
 } KList;
 
+typedef struct KMutableList {
+    KObjectHeader header;
+    KRef elements;
+    kt_int size;
+    uint32_t modifications;
+    kt_boolean read_only;
+} KMutableList;
+
+typedef struct KSubList {
+    KObjectHeader header;
+    KRef parent;
+    kt_int offset;
+    kt_int size;
+    uint32_t modifications;
+    uint32_t version;
+    kt_boolean writable;
+} KSubList;
+
+typedef struct KListIterator {
+    KObjectHeader header;
+    KRef list;
+    kt_int at;
+    uint32_t modifications;
+    kt_int last;
+} KListIterator;
+
+extern const KType kt_type_array_view_list;
+extern const KType kt_type_classless_list;
+extern const KType kt_type_enum_entries;
+extern const KType kt_type_classless_sub_list;
+
+kt_boolean kt_list_equals(KRef self, KRef other);
+kt_int kt_list_hash_code(KRef self);
+KRef kt_list_to_string(KRef self);
+kt_int kt_sub_list_collection_size(KRef self);
+
 static inline KRef *kt_elements_of(KRef array) { return (KRef *)((KArray *)array + 1); }
 
 /* An array's element count, from the header every array begins with. */
