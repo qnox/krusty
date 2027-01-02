@@ -20,6 +20,7 @@ mod class_annotations;
 pub(crate) mod collection_stub_replacements;
 mod constructor_arguments;
 mod constructor_bodies;
+mod constructor_default_stubs;
 pub(crate) mod declaration_inventory;
 mod default_calls;
 mod default_constructions;
@@ -77,6 +78,9 @@ use boxing_rewrites::{
 };
 use call_results::CallTypes;
 pub(crate) use class_annotations::class_file_annotations;
+pub(crate) use constructor_default_stubs::{
+    boxed_parameter as constructor_entry_box, prefix_count as constructor_entry_prefix,
+};
 pub(crate) use declaration_inventory::record_referenced as record_referenced_value_classes;
 use descriptor_parameters::erase_descriptor;
 pub(crate) use inherited_default_calls::InheritedDefaultStatics;
@@ -427,6 +431,7 @@ pub(crate) fn lower_value_classes(
                 .collect()
         })
         .collect();
+    constructor_default_stubs::record(ir, &under);
     // Constructor-owned bodies' slot types, captured before expression erasure.
     let constructor_slots =
         constructor_bodies::ConstructorSlots::capture(ir, &orig_ctor_args, &orig_secondary);
@@ -1601,32 +1606,15 @@ pub(crate) fn lower_value_classes(
             carrier_unboxes: &carrier_unboxes,
         };
         let i = id as usize;
-        if let IrExpr::New {
-            internal,
-            args,
-            ctor_params,
-            defaults,
-            default_prefix_count,
-            ..
-        } = &ir.exprs[i]
+        if matches!(ir.exprs[i], IrExpr::New { .. })
+            && !serialization_constructor_calls.contains(&id)
         {
-            if serialization_constructor_calls.contains(&id) {
-                continue;
-            }
-            let fields;
-            let params: &[Ty] = match cls_by_name.get(internal) {
-                Some(&class) if !orig_fields[class].is_empty() => {
-                    fields = orig_fields[class].clone();
-                    &fields
-                }
-                _ => constructor_arguments::parameters(ir, id, ctor_params),
-            };
-            for (&argument, parameter) in args.iter().zip(
-                constructor_arguments::supplied_parameters(params, defaults, *default_prefix_count),
-            ) {
+            for (argument, parameter) in
+                constructor_arguments::targets(ir, id, &cls_by_name, &orig_fields)
+            {
                 // This pass owns the edges into an unboxed value-class parameter; the boundary
                 // operation itself is the one every parameter takes.
-                if !matches!(target(parameter, &under), Target::UnboxedX(_)) {
+                if !matches!(target(&parameter, &under), Target::UnboxedX(_)) {
                     continue;
                 }
                 record_value_boundary(
@@ -1634,7 +1622,7 @@ pub(crate) fn lower_value_classes(
                     &ir.exprs,
                     &repr_ctx,
                     argument,
-                    *parameter,
+                    parameter,
                     &under,
                 );
             }
@@ -2880,33 +2868,11 @@ pub(crate) fn lower_value_classes(
                 // (an in-IR primary ctor), otherwise the node's explicit `ctor_params` (a fieldless
                 // synthesized ctor like a `FunctionReferenceImpl` subclass, OR an other-file/module ctor
                 // whose param types krusty carries on the node). No same-file/other-file branch.
-                IrExpr::New {
-                    internal,
-                    args,
-                    ctor_params,
-                    defaults,
-                    default_prefix_count,
-                    ..
-                } => {
+                IrExpr::New { .. } => {
                     if serialization_constructor_calls.contains(&id) {
                         Vec::new()
                     } else {
-                        let fields;
-                        let targets: &[Ty] = match cls_by_name.get(internal) {
-                            Some(&c) if !orig_fields[c].is_empty() => {
-                                fields = orig_fields[c].clone();
-                                &fields
-                            }
-                            _ => constructor_arguments::parameters(ir, id, ctor_params),
-                        };
-                        args.iter()
-                            .zip(constructor_arguments::supplied_parameters(
-                                targets,
-                                defaults,
-                                *default_prefix_count,
-                            ))
-                            .map(|(a, p)| (*a, *p))
-                            .collect()
+                        constructor_arguments::targets(ir, id, &cls_by_name, &orig_fields)
                     }
                 }
                 // `Array<T>.set(index, value)` stores into the receiver array's semantic element
@@ -3092,8 +3058,11 @@ pub(crate) fn lower_value_classes(
     // operation using the checker-selected parameter types retained beside those arguments. A static
     // initializer, which `<clinit>` stores with no write node, is the same boundary.
     let initializers = static_storage::initializer_stores(ir, &orig_static_slots, &under);
+    let initializers = initializers.map(|(slots, arguments, parameters)| {
+        (slots, arguments, std::borrow::Cow::Borrowed(parameters))
+    });
     for (slots, arguments, parameters) in constructor_slots.delegations(ir).chain(initializers) {
-        for (&argument, &parameter) in arguments.iter().zip(parameters) {
+        for (&argument, &parameter) in arguments.iter().zip(parameters.iter()) {
             let repr_ctx = ReprCtx {
                 exprs: &ir.exprs,
                 funcs: &ir.functions,

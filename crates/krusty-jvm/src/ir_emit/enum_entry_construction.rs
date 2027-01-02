@@ -52,8 +52,16 @@ impl Emitter<'_> {
             clinit.dup();
             clinit.push_string(&entry.name, self.cw);
             clinit.push_int(i as i32, self.cw);
-            let entry_parameter_types = &entry.constructor_parameter_types;
-            let physical = jvm_tys(entry_parameter_types);
+            let mut entry_parameter_types = entry.constructor_parameter_types.clone();
+            if !entry.default_parameters.is_empty() {
+                super::constructor_defaults::box_entry_parameters(
+                    self.ir,
+                    (c.fq_name, entry.constructor.ordinal),
+                    0,
+                    &mut entry_parameter_types,
+                );
+            }
+            let physical = jvm_tys(&entry_parameter_types);
             // The entry owns the operands a default-argument realization synthesizes for it, so its
             // line goes back into effect at the start of each run of them, as for any call.
             let mut inside_run = false;

@@ -21,7 +21,8 @@ use krusty::types::{Ty, TypeName};
 /// of positional arguments.
 pub(super) struct ConstructorDefaultStub<'a> {
     pub(super) owner: &'a str,
-    pub(super) owner_identity: TypeName,
+    /// The constructed class and the ordinal of the constructor among its constructors.
+    pub(super) constructor: (TypeName, u32),
     pub(super) facade: &'a str,
     /// Compiler-supplied parameters before the source declaration's parameters, in identity order.
     /// Enum constructors contribute `(name, ordinal)` here; captured/local constructors contribute
@@ -63,7 +64,7 @@ pub(super) fn emit_constructor_default_stub(
 ) {
     let ConstructorDefaultStub {
         owner,
-        owner_identity,
+        constructor: (owner_identity, ordinal),
         facade,
         prefix,
         logical_prefix_count,
@@ -91,7 +92,23 @@ pub(super) fn emit_constructor_default_stub(
         .map(|&index| prefix[index])
         .chain(real_params.iter().copied())
         .collect::<Vec<_>>();
-    let mut stub_params = physical_params.clone();
+    // The entry takes some parameters boxed, which the constructor itself takes as carriers.
+    let boxed: Vec<Option<Ty>> = (0..n)
+        .map(|index| {
+            let position = parameter_ordinals.map_or(index, |ordinals| ordinals[index]);
+            crate::value_classes::constructor_entry_box(ir, owner_identity, ordinal, position)
+        })
+        .collect();
+    let entry_params = real_params
+        .iter()
+        .zip(&boxed)
+        .map(|(&real, boxed)| boxed.unwrap_or(real))
+        .collect::<Vec<_>>();
+    let mut stub_params = prefix_identities
+        .iter()
+        .map(|&index| prefix[index])
+        .chain(entry_params.iter().copied())
+        .collect::<Vec<_>>();
     stub_params.extend(std::iter::repeat_n(Ty::Int, mask_count));
     stub_params.push(marker);
     let desc = method_descriptor(&stub_params, Ty::Unit);
@@ -140,7 +157,7 @@ pub(super) fn emit_constructor_default_stub(
         }
     }
     let mut param_slots: Vec<(u16, Ty)> = Vec::new();
-    for (i, t) in real_params.iter().enumerate() {
+    for (i, t) in entry_params.iter().enumerate() {
         let ordinal = parameter_ordinals.map_or(i, |ordinals| ordinals[i]);
         let value = (logical_prefix_count + ordinal + 1) as u32;
         let slot = e.frame.enter(FrameKey::Value(value), *t);
@@ -210,8 +227,11 @@ pub(super) fn emit_constructor_default_stub(
     for &(prefix_slot, prefix_ty) in &prefix_slots {
         load(prefix_ty, prefix_slot, &mut code);
     }
-    for &(pslot, pty) in &param_slots {
+    for (&(pslot, pty), boxed) in param_slots.iter().zip(&boxed) {
         load(pty, pslot, &mut code);
+        if let Some(value_class) = boxed {
+            super::emit_unbox_impl(ir, e.cw, value_class, &mut code);
+        }
     }
     // A constructor hidden for its value-class parameters is reached through its marker accessor,
     // as every construction outside the accessor is.
@@ -357,10 +377,27 @@ pub(super) struct MarkerAccessorAttributes<'a> {
     pub(super) parameters: &'a [krusty::ir::DeclarationAnnotations],
 }
 
+/// Box the `parameters` after `prefix` that the entry of `(class, ordinal)` takes boxed.
+pub(super) fn box_entry_parameters(
+    ir: &IrFile,
+    (class, ordinal): (TypeName, u32),
+    prefix: usize,
+    parameters: &mut [Ty],
+) {
+    for (position, parameter) in parameters.iter_mut().skip(prefix).enumerate() {
+        if let Some(boxed) =
+            crate::value_classes::constructor_entry_box(ir, class, ordinal, position)
+        {
+            *parameter = boxed;
+        }
+    }
+}
+
 /// Leading `Capture` parameters on a constructed class's constructors that kotlinc's
 /// `LocalDeclarationsLowering` prepends before `DefaultParameterStubGenerator` numbers
 /// default-argument mask bits. `EnclosingInstance` (`inner class` dispatch receiver) and enum
 /// `(name, ordinal)` prefixes are not counted.
+/// How far a construction's default masks shift past `owner`'s leading captures.
 pub(super) fn construction_default_mask_shift(
     ir: &IrFile,
     expression: krusty::ir::ExprId,
@@ -548,6 +585,8 @@ mod tests {
             parameters: Box::default(),
             outer: None,
             owner_type_parameters: Box::default(),
+            ordinal: 0,
+            default_parameters: Box::default(),
         }
     }
 

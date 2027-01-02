@@ -950,7 +950,7 @@ fn emit_primary_overloads(
         version_overloads,
         constructor_defaults::ConstructorDefaultStub {
             owner: primary.location.owner,
-            owner_identity: class.fq_name,
+            constructor: (class.fq_name, 0),
             facade: primary.location.facade,
             prefix: &prefix,
             logical_prefix_count: prefix_count,
@@ -1078,7 +1078,10 @@ fn emit_secondary_overloads(
         version_overloads,
         constructor_defaults::ConstructorDefaultStub {
             owner,
-            owner_identity: class.fq_name,
+            constructor: (
+                class.fq_name,
+                u32::try_from(ordinal + 1).expect("too many constructors"),
+            ),
             facade,
             prefix: &prefix,
             logical_prefix_count: prefix.len() - owner_prefix.types.len(),
@@ -1120,7 +1123,13 @@ pub(super) fn emit_default_constructor(
             .last()
             .is_some_and(|version| version.kept.is_empty());
     if c.has_primary_ctor && !declares_no_arg_ctor {
-        let param_tys = class_ctor_jvm_tys(ir, c);
+        let mut param_tys = class_ctor_jvm_tys(ir, c);
+        super::constructor_defaults::box_entry_parameters(
+            ir,
+            (c.fq_name, 0),
+            c.constructor_prefix_count as usize,
+            &mut param_tys,
+        );
         let ctor_access = if is_continuation || c.is_anonymous_object {
             0x0000
         } else if c.is_singleton() || c.is_value || c.is_sealed {

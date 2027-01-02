@@ -477,6 +477,18 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             } else {
                 semantic_default_masks.as_slice()
             };
+            if let CtorDelegateTarget::This { target, .. }
+            | CtorDelegateTarget::Super { target, .. } = &sc.delegate
+            {
+                if !sc.default_parameters.is_empty() {
+                    super::constructor_defaults::box_entry_parameters(
+                        ir,
+                        (target_owner, target.ordinal),
+                        target_prefix_count,
+                        &mut target_jvm_tys,
+                    );
+                }
+            }
             if !emitted_default_masks.is_empty() {
                 for &mask in emitted_default_masks {
                     sctor.push_int(mask, e.cw);
@@ -761,7 +773,10 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                 ir,
                 super::constructor_defaults::ConstructorDefaultStub {
                     owner: fq_name,
-                    owner_identity: c.fq_name,
+                    constructor: (
+                        c.fq_name,
+                        u32::try_from(secondary_ordinal + 1).expect("too many constructors"),
+                    ),
                     facade,
                     prefix: &owner_prefix_tys
                         .iter()

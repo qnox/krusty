@@ -635,6 +635,17 @@ fn publish_constructor(
             owner_type_parameters: callable_type_parameters(
                 super::generics::classifier_type_parameters(index, owner.declaration),
             ),
+            ordinal: index
+                .declaration_anchor(constructor)
+                .ok_or_else(missing)?
+                .sibling,
+            default_parameters: index
+                .callable_default_bitmap(callable.id)
+                .ok_or_else(missing)?
+                .iter()
+                .enumerate()
+                .filter_map(|(position, &default)| default.then_some(position))
+                .collect(),
         },
     );
     Ok(())
@@ -1010,6 +1021,7 @@ pub(super) fn publish_referenced(
         .selected
         .values()
         .chain(ir.checked_constructor_bodies.keys())
+        .chain(&ir.module_constructions.delegated)
         .copied()
         .collect::<Vec<_>>();
     constructors.sort_unstable_by_key(|constructor| constructor.raw());
@@ -1057,6 +1069,8 @@ mod tests {
                     captured_from_enclosing: false,
                     erased_upper_bound: None,
                 }]),
+                ordinal: 0,
+                default_parameters: Box::default(),
             },
         );
 

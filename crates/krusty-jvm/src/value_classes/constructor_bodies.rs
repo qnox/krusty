@@ -8,11 +8,13 @@
 //! companion's constructor code, now over no parameters at all. Their slot types are captured before expression erasure, since afterwards a local
 //! `val tmp: Money` reads as its carrier and hides the box a generic slot needs.
 
-use super::collect_reachable;
+use super::{collect_reachable, constructor_default_stubs};
+use std::borrow::Cow;
+
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{CtorDelegateTarget, ExprId, IrExpr, IrFile};
 use krusty::jvm::physical_type::ir_ty_to_jvm;
-use krusty::types::Ty;
+use krusty::types::{Ty, TypeName};
 
 pub(super) type SlotTypes = HashMap<u32, Ty>;
 
@@ -45,8 +47,12 @@ pub(super) struct ConstructorSlots {
     secondary: Vec<Vec<SlotTypes>>,
     super_args: Vec<SlotTypes>,
     primary_defaults: Vec<Vec<(ExprId, SlotTypes)>>,
+    /// Each secondary constructor default, over the parameters its entry takes.
+    secondary_defaults: Vec<Vec<(ExprId, SlotTypes)>>,
     /// The companion initializer each class's `<clinit>` runs, with the locals it declares.
     companion_initializer: Vec<Option<(ExprId, SlotTypes)>>,
+    /// The slot types of an operand that reads no local, as an enum entry's argument is.
+    no_slots: SlotTypes,
 }
 
 impl ConstructorSlots {
@@ -56,6 +62,7 @@ impl ConstructorSlots {
         let exprs = &ir.exprs;
         let classes = ir.classes.iter().enumerate();
         Self {
+            no_slots: SlotTypes::default(),
             init: classes
                 .clone()
                 .map(|(class, declaration)| {
@@ -76,7 +83,6 @@ impl ConstructorSlots {
                                 .delegate_prelude
                                 .iter()
                                 .chain(&constructor.delegate_args)
-                                .chain(constructor.defaults.iter().flatten())
                                 .copied()
                                 .chain(constructor.body);
                             slot_map(exprs, roots, params)
@@ -102,50 +108,180 @@ impl ConstructorSlots {
                         .map(|root| (root, slot_map(exprs, [root], &[])))
                 })
                 .collect(),
+            secondary_defaults: classes
+                .clone()
+                .map(|(class, declaration)| {
+                    (1..)
+                        .zip(declaration.secondary_ctors.iter().zip(&secondary[class]))
+                        .flat_map(|(ordinal, (constructor, params))| {
+                            let entry = constructor_default_stubs::entry_parameters(
+                                ir,
+                                declaration.fq_name,
+                                ordinal,
+                                constructor.prefix_params.len(),
+                                params,
+                            );
+                            constructor
+                                .defaults
+                                .iter()
+                                .flatten()
+                                .map(move |&root| (root, slot_map(exprs, [root], &entry)))
+                        })
+                        .collect()
+                })
+                .collect(),
             primary_defaults: classes
                 .map(|(class, declaration)| {
+                    let entry = constructor_default_stubs::entry_parameters(
+                        ir,
+                        declaration.fq_name,
+                        0,
+                        declaration.constructor_prefix_count as usize,
+                        &primary[class],
+                    );
                     ir.class_ctor_defaults_name(declaration.fq_name)
                         .into_iter()
                         .flatten()
                         .flatten()
-                        .map(|&root| (root, slot_map(exprs, [root], &primary[class])))
+                        .map(|&root| (root, slot_map(exprs, [root], &entry)))
                         .collect()
                 })
                 .collect(),
         }
     }
 
-    /// Every constructor delegation's arguments with the parameters they are passed to and the
-    /// slot types they run over: each class's superclass call, then each secondary constructor's
-    /// `this(...)` or `super(...)`. The parameters are the selected declaration's, so a generic
-    /// target's bare `T` still says the argument crosses as a box.
+    /// Every constructor-owned operand passed to a parameter, with the parameters and the slot
+    /// types it runs over: each class's superclass call, each secondary constructor's `this(...)`
+    /// or `super(...)`, and each default stored into a boxed parameter of a default-argument entry.
+    /// The parameters are the selected declaration's, so a generic target's bare `T` still says the
+    /// argument crosses as a box; a delegation that leaves arguments out passes them to the
+    /// target's entry.
     pub(super) fn delegations<'a>(
         &'a self,
         ir: &'a IrFile,
-    ) -> impl Iterator<Item = (&'a SlotTypes, &'a [ExprId], &'a [Ty])> {
+    ) -> impl Iterator<Item = (&'a SlotTypes, &'a [ExprId], Cow<'a, [Ty]>)> {
         ir.classes
             .iter()
             .enumerate()
             .flat_map(move |(class, declaration)| {
+                let target_parameters = move |owner: TypeName, ordinal: u32, params: &'a [Ty]| {
+                    Cow::Owned(constructor_default_stubs::entry_parameters(
+                        ir,
+                        owner,
+                        ordinal,
+                        constructor_default_stubs::prefix_count(ir, owner, ordinal),
+                        params,
+                    ))
+                };
                 let primary = std::iter::once((
                     &self.super_args[class],
                     declaration.super_args.as_slice(),
-                    declaration.super_ctor_params.as_slice(),
+                    if ir
+                        .super_constructor_default_arguments
+                        .contains_key(&declaration.fq_name)
+                    {
+                        target_parameters(
+                            declaration.superclass,
+                            declaration.super_ctor.ordinal,
+                            &declaration.super_ctor_params,
+                        )
+                    } else {
+                        Cow::Borrowed(declaration.super_ctor_params.as_slice())
+                    },
                 ));
                 let secondary = declaration
                     .secondary_ctors
                     .iter()
                     .zip(&self.secondary[class])
-                    .filter_map(|(constructor, slots)| match &constructor.delegate {
-                        CtorDelegateTarget::This { target_params, .. }
-                        | CtorDelegateTarget::Super { target_params, .. } => Some((
-                            slots,
-                            constructor.delegate_args.as_slice(),
-                            target_params.as_slice(),
-                        )),
-                        CtorDelegateTarget::ImplicitEnumBase => None,
+                    .filter_map(move |(constructor, slots)| {
+                        let (owner, target, params) = match &constructor.delegate {
+                            CtorDelegateTarget::This {
+                                target,
+                                target_params,
+                                ..
+                            } => (declaration.fq_name, target, target_params),
+                            CtorDelegateTarget::Super {
+                                owner,
+                                target,
+                                target_params,
+                                ..
+                            } => (*owner, target, target_params),
+                            CtorDelegateTarget::ImplicitEnumBase => return None,
+                        };
+                        let params = if constructor.default_parameters.is_empty() {
+                            Cow::Borrowed(params.as_slice())
+                        } else {
+                            target_parameters(owner, target.ordinal, params)
+                        };
+                        Some((slots, constructor.delegate_args.as_slice(), params))
                     });
-                primary.chain(secondary)
+                let primary_defaults = (0..)
+                    .zip(
+                        ir.class_ctor_defaults_name(declaration.fq_name)
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .filter_map(|(index, default)| Some((index, default.as_ref()?)))
+                    .zip(&self.primary_defaults[class])
+                    .filter_map(move |((index, root), (_, slots)): ((usize, &ExprId), _)| {
+                        let position =
+                            index.checked_sub(declaration.constructor_prefix_count as usize)?;
+                        let boxed = constructor_default_stubs::boxed_parameter(
+                            ir,
+                            declaration.fq_name,
+                            0,
+                            position,
+                        )?;
+                        let parameter = Cow::Owned(vec![Ty::nullable(boxed)]);
+                        Some((slots, std::slice::from_ref(root), parameter))
+                    });
+                let secondary_defaults = (1..)
+                    .zip(&declaration.secondary_ctors)
+                    .flat_map(|(ordinal, constructor)| {
+                        (0..)
+                            .zip(&constructor.defaults)
+                            .filter_map(|(position, default)| Some((position, default.as_ref()?)))
+                            .map(move |(position, root)| (ordinal, position, root))
+                    })
+                    .zip(&self.secondary_defaults[class])
+                    .filter_map(move |((ordinal, position, root), (_, slots))| {
+                        let boxed = constructor_default_stubs::boxed_parameter(
+                            ir,
+                            declaration.fq_name,
+                            ordinal,
+                            position,
+                        )?;
+                        let parameter = Cow::Owned(vec![Ty::nullable(boxed)]);
+                        Some((slots, std::slice::from_ref(root), parameter))
+                    });
+                let entries = declaration
+                    .enum_entries
+                    .iter()
+                    .filter(|entry| !entry.default_parameters.is_empty())
+                    .map(move |entry| {
+                        let mut parameters = constructor_default_stubs::entry_parameters(
+                            ir,
+                            declaration.fq_name,
+                            entry.constructor.ordinal,
+                            0,
+                            &entry.constructor_parameter_types,
+                        );
+                        let mut position = 0;
+                        parameters.retain(|_| {
+                            position += 1;
+                            !entry.default_parameters.contains(&(position - 1))
+                        });
+                        (
+                            &self.no_slots,
+                            entry.args.as_slice(),
+                            Cow::Owned(parameters),
+                        )
+                    });
+                primary
+                    .chain(secondary)
+                    .chain(entries)
+                    .chain(primary_defaults)
+                    .chain(secondary_defaults)
             })
     }
 
@@ -174,6 +310,7 @@ impl ConstructorSlots {
             out.extend(roots.map(|root| (root, slots.clone())));
         }
         out.extend(self.primary_defaults[class].iter().cloned());
+        out.extend(self.secondary_defaults[class].iter().cloned());
         out.extend(self.companion_initializer[class].iter().cloned());
         let super_roots = declaration
             .super_arg_prelude
