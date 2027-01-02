@@ -712,7 +712,7 @@ fn default_expression_lambda(ir: &IrFile, expression: ExprId) -> Option<FunId> {
 
 /// Whether `node` is an argument of a call to an inline declaration, whose splice consumes the
 /// lambda's body in place of its value.
-fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
+pub(crate) fn inline_call_argument(ir: &IrFile, node: ExprId) -> bool {
     ir.compiled_inline_calls().any(|(call, _)| {
         let takes_body = |parameter| {
             crate::inline_parameters::is_inline_parameter(ir, call, parameter) == Some(true)

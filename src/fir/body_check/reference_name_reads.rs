@@ -64,10 +64,11 @@ impl BodyFirChecker<'_> {
                 Ok(Some(receiver.value))
             }
             Some(NameReadReceiver::Expression(receiver)) => {
-                let written_this = matches!(
-                    self.file.expr(receiver),
-                    Expr::Name(name) if name == "this" || name.starts_with("this@")
-                );
+                let written_this = !self.file.is_escaped_name_expr(receiver)
+                    && matches!(
+                        self.file.expr(receiver),
+                        Expr::Name(name) if name == "this" || name.starts_with("this@")
+                    );
                 // A smart-cast value is a cast of the read, which is not a plain read.
                 let smart_cast = self.info.selected_value_smartcasts.contains_key(&receiver);
                 let dropped = if written_this {

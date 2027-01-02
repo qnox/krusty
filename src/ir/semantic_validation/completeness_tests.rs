@@ -338,6 +338,7 @@ fn a_callable_reference_capture_obliges_the_adapter_parameter() {
     let captured = ir.add_expr(IrExpr::GetValue(0));
     let reference = ir.add_expr(IrExpr::CallableReference(Box::new(
         crate::ir::IrCallableReference {
+            lifting: None,
             target: crate::ir::IrCallableReferenceTarget::FunctionValueConversion { ordinal: 0 },
             adapter,
             captures: vec![captured],
