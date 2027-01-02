@@ -337,7 +337,7 @@ pub(super) fn declared_conditional_result(
     let Some(expected) = fixed_expected else {
         return joined;
     };
-    if checker.is_inferred_lambda_result(expression) {
+    if checker.is_open_lambda_result(expression) {
         return joined;
     }
     if matches!(joined, Ty::Nothing | Ty::Error)
@@ -831,9 +831,7 @@ impl Checker<'_> {
         }
         let declared = self
             .expectation_fixes_branches(scope, conditional, expected)
-            .filter(|_| {
-                !self.is_inferred_lambda_result(conditional) && !self.is_assigned(conditional)
-            });
+            .filter(|_| !self.is_open_lambda_result(conditional) && !self.is_assigned(conditional));
         nullable_primitive_result(declared, result)
     }
 
@@ -984,8 +982,20 @@ impl Checker<'_> {
         })
     }
 
+    /// Whether `conditional` is a lambda result whose outer expectation leaves its branches open
+    /// (an inferred/bounded lambda result, or a call-argument lambda checked under an open bound)
+    /// rather than closing the conditional itself at the expected type.
+    fn is_open_lambda_result(&self, conditional: ExprId) -> bool {
+        self.is_inferred_lambda_result(conditional)
+            || self
+                .conditional_flow
+                .expectation_frames
+                .last()
+                .is_some_and(|frame| frame.expression == conditional && frame.open_bound)
+    }
+
     /// Whether an elvis expression checked under a declared expectation forwards that provenance to
-    /// its right-hand fallback branch (excluding inferred expression-body roots and unfixed lambda
+    /// its right-hand fallback branch (excluding inferred expression-body roots and unclosed lambda
     /// results).
     pub(super) fn elvis_forwards_declared_expectation(&self, elvis: ExprId) -> bool {
         self.conditional_flow
@@ -993,7 +1003,7 @@ impl Checker<'_> {
             .last()
             .is_some_and(|frame| frame.expression == elvis && frame.declared)
             && self.lambda_returns.inferred_expression_body_expr() != Some(elvis)
-            && !self.is_inferred_lambda_result(elvis)
+            && !self.is_open_lambda_result(elvis)
     }
 
     /// Check `e` against a declared expectation: a declaration's type, an assignment target's, or
