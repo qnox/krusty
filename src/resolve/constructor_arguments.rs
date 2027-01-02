@@ -2,16 +2,6 @@
 
 use super::*;
 
-fn constructor_parameter_constraint(expected: Ty) -> ConstructorParameterConstraint {
-    if !expected.mentions_ty_param() {
-        ConstructorParameterConstraint::Concrete
-    } else if expected.non_null().is_fun() {
-        ConstructorParameterConstraint::GenericFunction
-    } else {
-        ConstructorParameterConstraint::Inferred
-    }
-}
-
 pub(super) enum SourceConstructorSelection {
     Selected {
         candidate_index: usize,
@@ -86,6 +76,77 @@ pub(super) struct ConstructionExpectations {
 }
 
 impl Checker<'_> {
+    fn constructor_expected_constraint(&self, expected: Ty) -> ConstructorParameterConstraint {
+        if !expected.mentions_ty_param() {
+            ConstructorParameterConstraint::Concrete
+        } else if self
+            .declared_function_semantic_type(expected)
+            .non_null()
+            .is_fun()
+        {
+            ConstructorParameterConstraint::GenericFunction
+        } else {
+            ConstructorParameterConstraint::Inferred
+        }
+    }
+
+    fn constructor_call_sig(&self, candidate: &CtorDelegationCandidate, params: &[Ty]) -> CallSig {
+        let functional_params = params
+            .iter()
+            .map(|&parameter| self.declared_function_semantic_type(parameter))
+            .collect::<Vec<_>>();
+        CallSig::source(
+            candidate.param_names.clone(),
+            candidate.defaults.clone(),
+            functional_params
+                .iter()
+                .map(|parameter| match parameter.non_null().kind() {
+                    TyKind::Fun(function) => function.params.clone(),
+                    _ => Vec::new(),
+                })
+                .collect(),
+            candidate.lambda_receivers.clone(),
+            functional_params
+                .iter()
+                .map(|parameter| match parameter.non_null().kind() {
+                    TyKind::Fun(function) => function.context_count,
+                    _ => 0,
+                })
+                .collect(),
+            required_arity(params.len(), &candidate.defaults),
+            candidate.vararg,
+        )
+    }
+
+    pub(super) fn check_seeded_source_constructor_argument(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        argument: ExprId,
+        expected: Ty,
+    ) -> Option<Ty> {
+        let semantic_expected = self.declared_function_semantic_type(expected);
+        match (
+            self.file.expr(argument),
+            semantic_expected.non_null().kind(),
+        ) {
+            (Expr::Lambda { .. }, TyKind::Fun(signature)) => Some(
+                self.check_lambda_with_fixed_function_type_and_params_labeled(
+                    scope,
+                    argument,
+                    signature,
+                    &signature.params,
+                    signature.has_receiver,
+                    None,
+                ),
+            ),
+            (Expr::CallableRef { .. }, _) => Some(self.expr_expected(scope, argument, expected)),
+            _ if self.call_result_can_bind_expected(argument, expected) => {
+                Some(self.expr_expected(scope, argument, expected))
+            }
+            _ => None,
+        }
+    }
+
     /// Report why the only constructor a delegation or entry could reach rejected its arguments.
     ///
     /// kotlinc checks `super(...)`, `this(...)`, a class-header base call, and an enum entry's
@@ -661,27 +722,7 @@ impl Checker<'_> {
                     return None;
                 };
                 let params = candidate.target.params();
-                let call_sig = CallSig::source(
-                    candidate.param_names.clone(),
-                    candidate.defaults.clone(),
-                    params
-                        .iter()
-                        .map(|parameter| match parameter.non_null().kind() {
-                            TyKind::Fun(function) => function.params.clone(),
-                            _ => Vec::new(),
-                        })
-                        .collect(),
-                    candidate.lambda_receivers.clone(),
-                    params
-                        .iter()
-                        .map(|parameter| match parameter.non_null().kind() {
-                            TyKind::Fun(function) => function.context_count,
-                            _ => 0,
-                        })
-                        .collect(),
-                    required_arity(params.len(), &candidate.defaults),
-                    candidate.vararg,
-                );
+                let call_sig = self.constructor_call_sig(candidate, params);
                 let contextual = self.contextual_call_shape(
                     scope,
                     params,
@@ -930,7 +971,10 @@ impl Checker<'_> {
                 .is_none_or(|name| name.is_none())
         {
             parameter.array_read_elem()?
-        } else if candidate.vararg != Some(slot) && self.file.is_spread_arg(argument) {
+        } else if candidate.vararg == Some(slot) {
+            // A spread or named whole array fills a reference `vararg` as `Array<out E>`.
+            parameter.vararg_whole_array_expectation()
+        } else if self.file.is_spread_arg(argument) {
             return None;
         } else {
             parameter
@@ -941,7 +985,7 @@ impl Checker<'_> {
             .parameter_constraints
             .get(slot)
             .copied()
-            .unwrap_or_else(|| constructor_parameter_constraint(expected));
+            .unwrap_or_else(|| self.constructor_expected_constraint(expected));
         let lambda_literal = self.file.yields_lambda_literal(argument);
         let fits = self.constructor_argument_fits(scope, argument, expected, actual, constraint);
         let mismatch = if (lambda_literal || actual != Ty::Error) && !fits {
@@ -1026,6 +1070,12 @@ impl Checker<'_> {
         constraint: ConstructorParameterConstraint,
     ) -> bool {
         let lambda_literal = self.file.yields_lambda_literal(argument);
+        // A parameter written through its function classifier (`Function1<A, R>`) is a function
+        // slot like the written `(A) -> R`.
+        let function_slot = self
+            .declared_function_semantic_type(expected)
+            .non_null()
+            .is_fun();
         self.sam_argument_fits(scope, expected, actual, argument)
             || match constraint {
                 // A lambda literal must first land in a FUNCTION slot; its actual type is contextual
@@ -1033,7 +1083,7 @@ impl Checker<'_> {
                 // constructor matcher, makes primary/secondary and file/module/classpath delegation
                 // agree instead of teaching the class-header path a private lambda exception.
                 ConstructorParameterConstraint::Concrete if lambda_literal => {
-                    self.parameter_admits_function_value(expected)
+                    function_slot || self.parameter_admits_function_value(expected)
                 }
                 // A numeric argument reaches another primitive slot the same way it does at a function
                 // call (`L(b: Long)` accepts `L(1)`): the emit site inserts the conversion. Subtyping
@@ -1052,6 +1102,13 @@ impl Checker<'_> {
                         || self.argument_result_may_bind_expected(scope, argument, expected)
                 }
                 ConstructorParameterConstraint::Inferred => true,
+                // A lambda's arity is contextual, so its provisional type cannot reject a function
+                // slot that mentions the class's type parameters either.
+                ConstructorParameterConstraint::GenericConstructed
+                    if lambda_literal && function_slot =>
+                {
+                    true
+                }
                 ConstructorParameterConstraint::GenericConstructed => {
                     if actual == Ty::Null {
                         expected.is_nullable()
@@ -1112,27 +1169,7 @@ impl Checker<'_> {
             } => None,
         };
         let params = candidate.target.params();
-        let full_call_sig = CallSig::source(
-            candidate.param_names.clone(),
-            candidate.defaults.clone(),
-            params
-                .iter()
-                .map(|parameter| match parameter.non_null().kind() {
-                    TyKind::Fun(function) => function.params.clone(),
-                    _ => Vec::new(),
-                })
-                .collect(),
-            candidate.lambda_receivers.clone(),
-            params
-                .iter()
-                .map(|parameter| match parameter.non_null().kind() {
-                    TyKind::Fun(function) => function.context_count,
-                    _ => 0,
-                })
-                .collect(),
-            required_arity(params.len(), &candidate.defaults),
-            candidate.vararg,
-        );
+        let full_call_sig = self.constructor_call_sig(candidate, params);
         let contextual = self.contextual_call_shape(
             scope,
             params,
@@ -1245,6 +1282,7 @@ impl Checker<'_> {
                     .get(slot)
                     .copied()
                     .unwrap_or_else(|| {
+                        let expected = self.declared_function_semantic_type(expected);
                         matches!(expected.non_null().kind(), TyKind::Fun(signature) if signature.has_receiver)
                     }),
             );

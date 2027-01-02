@@ -4,8 +4,6 @@
 # Regenerate both exact inventories with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local
 # native-klib run. The lists only shrink.
 annotations/instances/AnnotationInstantiationWithArray.kt
-basics/unchecked_cast6.kt
-basics/unchecked_cast6x.kt
 basics/unchecked_cast8.kt
 boxing/kt84727_if.kt
 bridges/internalMethodOverrideInFriendModule.kt
@@ -16,7 +14,6 @@ bridges/test23.kt
 bridges/test24.kt
 callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
 callableReference/function/local/enumExtendsTrait.kt
-casts/kt80795.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccess.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccessFromInterface.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccessFromInterface2.kt
@@ -38,7 +35,6 @@ coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/unit/functionReference.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
 delegatedProperty/delegatedOverride.kt
-delegatedProperty/genericDelegateUncheckedCast1.kt
 delegatedProperty/local/localDelegatedPropertyCall.kt
 delegatedProperty/provideDelegate/genericProvideDelegateOnNumberLiteral.kt
 delegatedProperty/valByMapDelegatedProperty.kt
