@@ -370,6 +370,42 @@ fn delegated_property_key(property: &crate::fir::ResolvedDelegatedProperty) -> P
     }
 }
 
+fn local_member_extension_property_key(
+    name: &str,
+    property: &super::member_extension_properties::MemberExtPropSig,
+) -> PropertyKey {
+    let normalize = |ty| {
+        crate::types::ty_canonicalize_params(
+            neutral_formal_occurrences(ty, &property.type_params),
+            &property.type_params,
+        )
+    };
+    PropertyKey {
+        name: name.to_owned(),
+        formal_count: property.type_params.len(),
+        formal_bounds: (0..property.type_params.len())
+            .map(|index| {
+                semantic_bound_set(
+                    property
+                        .formal_bounds
+                        .get(index)
+                        .into_iter()
+                        .flatten()
+                        .copied(),
+                    &normalize,
+                )
+            })
+            .collect(),
+        receiver: Some(normalize(property.receiver)),
+        context_parameters: property
+            .context_params
+            .iter()
+            .copied()
+            .map(normalize)
+            .collect(),
+    }
+}
+
 impl Checker<'_> {
     /// The abstract members of `owner`'s normalized hierarchy whose nearest declaration is not
     /// implemented, in hierarchy and declaration order.
@@ -387,13 +423,66 @@ impl Checker<'_> {
             self.libraries,
             self.resolved_index,
             owner,
-            |root, family_names| {
-                if self.checked_local_methods.contains_key(&owner) {
-                    family_names
+            |root| self.body_local_hierarchy(root),
+            |root, name| {
+                crate::symbol_resolver::member_hierarchy::member_declarations_in_hierarchy_with_supertypes(
+                    &source,
+                    root,
+                    name,
+                    &|internal, applied| {
+                        self.resolved_body_local_supertypes
+                            .contains_key(&internal)
+                            .then(|| self.body_local_supertypes(applied))
+                    },
+                )
+            },
+            |hierarchy, family_names| {
+                // The methods a body-local class declares are an overlay its walk publishes, and
+                // so are those of every body-local class it inherits from.
+                let local_receivers = hierarchy
+                    .iter()
+                    .copied()
+                    .filter(|receiver| {
+                        receiver.kotlin_class_internal().is_some_and(|classifier| {
+                            self.checked_local_methods.contains_key(&classifier)
+                                || self
+                                    .checked_local_member_extension_properties
+                                    .contains_key(&classifier)
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if !local_receivers.is_empty() {
+                    let member_extension_properties = family_names
                         .iter()
                         .map(|name| {
-                            let (candidates, _) =
-                                self.body_local_declared_member_candidates_at(root, name);
+                            let properties = local_receivers
+                                .iter()
+                                .filter_map(|receiver| receiver.kotlin_class_internal())
+                                .filter_map(|classifier| {
+                                    self.checked_local_member_extension_properties
+                                        .get(&classifier)?
+                                        .get(name)
+                                })
+                                .flatten()
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            (name.clone(), properties)
+                        })
+                        .collect::<crate::fx_hash::HashMap<_, _>>();
+                    let functions = family_names
+                        .iter()
+                        .map(|name| {
+                            let candidates = local_receivers
+                                .iter()
+                                .flat_map(|&receiver| {
+                                    self.body_local_declared_callable_candidates_at(
+                                        receiver,
+                                        name,
+                                        |kind| kind != crate::libraries::FnKind::TopLevel,
+                                    )
+                                    .0
+                                })
+                                .collect::<Vec<_>>();
                             let candidates = candidates
                                 .into_iter()
                                 .filter_map(|mut candidate| {
@@ -422,9 +511,13 @@ impl Checker<'_> {
                                 .collect::<Vec<_>>();
                             (name.clone(), candidates)
                         })
-                        .collect::<crate::fx_hash::HashMap<_, _>>()
+                        .collect::<crate::fx_hash::HashMap<_, _>>();
+                    LocalImplementations {
+                        functions,
+                        member_extension_properties,
+                    }
                 } else {
-                    crate::fx_hash::HashMap::default()
+                    LocalImplementations::default()
                 }
             },
         )
@@ -438,10 +531,25 @@ pub(super) fn has_unimplemented_abstract_members(
     resolved_index: Option<&crate::fir::ResolvedModuleIndex>,
     owner: TypeName,
 ) -> bool {
-    !unimplemented_abstract_members_in_source(source, libraries, resolved_index, owner, |_, _| {
-        crate::fx_hash::HashMap::default()
-    })
+    !unimplemented_abstract_members_in_source(
+        source,
+        libraries,
+        resolved_index,
+        owner,
+        |root| crate::symbol_resolver::applied_hierarchy(source, root),
+        |root, name| crate::symbol_resolver::member_declarations_in_hierarchy(source, root, name),
+        |_, _| LocalImplementations::default(),
+    )
     .is_empty()
+}
+
+/// The implementations a body-local class and its body-local ancestors publish as an overlay,
+/// because the provider has no header for them until the body is finalized.
+#[derive(Default)]
+pub(super) struct LocalImplementations {
+    functions: crate::fx_hash::HashMap<String, Vec<FunctionInfo>>,
+    member_extension_properties:
+        crate::fx_hash::HashMap<String, Vec<super::member_extension_properties::MemberExtPropSig>>,
 }
 
 fn unimplemented_abstract_members_in_source(
@@ -449,17 +557,15 @@ fn unimplemented_abstract_members_in_source(
     libraries: &dyn crate::libraries::SemanticPlatform,
     resolved_index: Option<&crate::fir::ResolvedModuleIndex>,
     owner: TypeName,
-    collect_local_implementations: impl FnOnce(
-        Ty,
-        &[String],
-    )
-        -> crate::fx_hash::HashMap<String, Vec<FunctionInfo>>,
+    hierarchy_of: impl FnOnce(Ty) -> Vec<(TypeName, Ty, usize)>,
+    member_family: impl Fn(Ty, &str) -> crate::libraries::Callables,
+    collect_local_implementations: impl FnOnce(&[Ty], &[String]) -> LocalImplementations,
 ) -> Vec<UnimplementedMember> {
     let root = source.classifier(owner).map_or_else(
         || Ty::obj_name(owner),
         |classifier| classifier.declared_self_type(owner),
     );
-    let hierarchy = crate::symbol_resolver::applied_hierarchy(source, root);
+    let hierarchy = hierarchy_of(root);
     let hierarchy_classifiers = hierarchy
         .iter()
         .map(|(owner, _, _)| *owner)
@@ -489,12 +595,7 @@ fn unimplemented_abstract_members_in_source(
         .collect::<crate::fx_hash::HashSet<_>>();
     let families = names
         .iter()
-        .map(|name| {
-            (
-                (*name).clone(),
-                crate::symbol_resolver::member_declarations_in_hierarchy(source, root, name),
-            )
-        })
+        .map(|name| ((*name).clone(), member_family(root, name)))
         .collect::<Vec<_>>();
     // Preserve normalized declaration views across callable spellings. A provider may expose
     // one declaration as both a function and a property; its recorded override edge, not either
@@ -591,7 +692,16 @@ fn unimplemented_abstract_members_in_source(
         .iter()
         .map(|(name, _)| name.clone())
         .collect::<Vec<_>>();
-    let local_implementations = collect_local_implementations(root, &family_names);
+    let LocalImplementations {
+        functions: local_implementations,
+        member_extension_properties: local_member_extension_properties,
+    } = collect_local_implementations(
+        &hierarchy
+            .iter()
+            .map(|(_, applied, _)| *applied)
+            .collect::<Vec<_>>(),
+        &family_names,
+    );
 
     let mut unresolved = Vec::<UnimplementedMember>::new();
     let mut unresolved_functions = Vec::<(&FunctionInfo, FunctionKey)>::new();
@@ -677,21 +787,38 @@ fn unimplemented_abstract_members_in_source(
             let requires_getter = declarations
                 .iter()
                 .any(|property| property.getter.is_abstract);
-            let has_concrete_getter = declarations
-                .iter()
-                .any(|property| !property.getter.is_abstract);
+            let local_property = |writable: bool| {
+                local_member_extension_properties
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .any(|local| {
+                        !local.is_abstract
+                            && (!writable || local.is_var)
+                            && property_slots_match(
+                                source,
+                                &local_member_extension_property_key(name, local),
+                                &key,
+                            )
+                    })
+            };
+            let has_concrete_getter = local_property(false)
+                || declarations
+                    .iter()
+                    .any(|property| !property.getter.is_abstract);
             let requires_setter = declarations.iter().any(|property| {
                 property
                     .setter
                     .as_ref()
                     .is_some_and(|setter| setter.is_abstract)
             });
-            let has_concrete_setter = declarations.iter().any(|property| {
-                property
-                    .setter
-                    .as_ref()
-                    .is_some_and(|setter| !setter.is_abstract)
-            });
+            let has_concrete_setter = local_property(true)
+                || declarations.iter().any(|property| {
+                    property
+                        .setter
+                        .as_ref()
+                        .is_some_and(|setter| !setter.is_abstract)
+                });
             let missing_getter = requires_getter && !has_concrete_getter;
             let missing_setter = requires_setter && !has_concrete_setter;
             if (!missing_getter && !missing_setter) || delegated_properties.contains(&key) {

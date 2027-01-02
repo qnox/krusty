@@ -269,3 +269,24 @@ open class Outer {
     )
     .expect("checked local signatures must publish");
 }
+
+#[test]
+fn nested_local_parent_uses_outer_function_capture_not_nearer_class_formal() {
+    assert_streaming_frontend(
+        r#"interface Callback { fun foo() }
+           interface Values<in T> { fun accept(value: T) }
+           interface Combined<in T> : Values<T>, Callback
+           interface Observer<in T>
+           interface CombinedObserver<in T> : Observer<T>, Combined<T>
+           fun <Outer> test(emitter: Combined<Outer>) {
+               class Local<Near> : CombinedObserver<Outer>, Callback by emitter {
+                   override fun accept(value: Outer) {}
+                   fun enter(value: Outer) {
+                       class Nested : CombinedObserver<Outer>, Observer<Outer> by this,
+                           Combined<Outer> by emitter
+                   }
+               }
+           }"#,
+        "NestedLocalCaptureIdentity",
+    );
+}

@@ -96,9 +96,10 @@ impl StreamedModuleProjectionCacheRef<'_> {
 
 /// Transient semantic projections shared by the bounded checkers of one Pass-2 source stream.
 /// The cache contains no syntax, source coordinates, or temporary signature graph. Publishing a
-/// body-local declaration changes the stable index size and invalidates every earlier projection.
-/// The symbol records one source view built, by name. A source view sees its own declarations, so
-/// it is part of the key.
+/// new body-local declaration changes the stable index size and invalidates every earlier
+/// projection, while publishing checked local headers onto already-allocated declarations updates
+/// existing entries in place and requires an explicit [`Self::invalidate`]. The symbol records one
+/// source view built, by name. A source view sees its own declarations, so it is part of the key.
 type SymbolRecords = crate::fx_hash::HashMap<
     (Option<u32>, SymbolNamespace),
     crate::fx_hash::HashMap<Box<str>, std::sync::Arc<ResolvedSymbols>>,
@@ -114,12 +115,16 @@ pub(crate) struct StreamedModuleProjectionCache {
 }
 
 impl StreamedModuleProjectionCache {
+    pub(crate) fn invalidate(&self) {
+        self.classifiers.borrow_mut().clear();
+        self.records.borrow_mut().clear();
+    }
+
     fn prepare(&self, declaration_count: usize) {
         if self.declaration_count.get() == declaration_count {
             return;
         }
-        self.classifiers.borrow_mut().clear();
-        self.records.borrow_mut().clear();
+        self.invalidate();
         self.declaration_count.set(declaration_count);
     }
 }
