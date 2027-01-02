@@ -96,7 +96,7 @@ impl Checker<'_> {
             // The dispatch instance is uninitialized in `super(…)` arguments. A selected
             // enclosing object or superclass companion is the only constructor-header `this`;
             // a receiver function argument may introduce a still-nearer receiver of its own.
-            self.with_this_unavailable(|c| {
+            self.with_this_unavailable(ConstructorHeader::Primary, |c| {
                 // Property reads in an anonymous super-constructor argument run at the
                 // construction site. Counting them here would capture an enclosing
                 // instance the anonymous constructor does not use.
@@ -122,7 +122,13 @@ impl Checker<'_> {
                         .and_then(|argument| c.file.base_arg_names.get(&argument.0))
                         .cloned()
                         .unwrap_or_else(|| vec![None; cl.base_args.len()]);
-                    let arguments = CtorDelegationCall::new(cl.base_args.clone(), names, false);
+                    let mut arguments = CtorDelegationCall::new(cl.base_args.clone(), names, false);
+                    arguments.name_spans = cl
+                        .base_args
+                        .first()
+                        .and_then(|argument| c.file.base_arg_name_spans.get(&argument.0))
+                        .cloned()
+                        .unwrap_or_default();
                     let candidates = c.super_ctor_delegation_candidates(current_owner);
                     crate::trace_compiler!(
                         "fir",
@@ -140,12 +146,37 @@ impl Checker<'_> {
                     let selection =
                         c.select_source_constructor(header_scope, &arguments, &candidates, true);
                     if let SourceConstructorSelection::NoMatch { rejected, .. } = &selection {
-                        c.report_single_constructor_argument_mismatches(
-                            header_scope,
-                            &arguments,
-                            &candidates,
-                            rejected,
-                        );
+                        if cl.primary_ctor_annotations.is_some() {
+                            if let Some(keyword) = cl.base_class_span {
+                                let reported = c.report_rejected_delegation(
+                                    header_scope,
+                                    &arguments,
+                                    &candidates,
+                                    rejected,
+                                    (d, keyword),
+                                );
+                                if !reported
+                                    && !c.report_delegation_mapping_error(
+                                        keyword,
+                                        &cl.name,
+                                        &arguments,
+                                        &arguments.name_spans,
+                                        &candidates,
+                                    )
+                                    && candidates.len() >= 2
+                                {
+                                    c.diags
+                                        .error(keyword, INAPPLICABLE_OVERLOAD_PREFIX.to_string());
+                                }
+                            }
+                        } else {
+                            c.report_single_constructor_argument_mismatches(
+                                header_scope,
+                                &arguments,
+                                &candidates,
+                                rejected,
+                            );
+                        }
                     }
                     if let SourceConstructorSelection::Selected {
                         resolved: selected, ..

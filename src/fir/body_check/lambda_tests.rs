@@ -846,6 +846,8 @@ fn selected_sam_recheck_keeps_members_from_every_type_parameter_bound() {
 
 #[test]
 fn postponed_call_solution_rechecks_earlier_lambda_body_with_concrete_parameter() {
+    // `consume(it)` constrains `T` before the member lookup, which kotlinc requires: it rejects a
+    // lookup on a variable nothing constrains yet.
     let (body, index) = checked_function_body(
         "class Concrete\n\
          open class TargetBase { val member: Concrete = Concrete() }\n\
@@ -855,7 +857,7 @@ fn postponed_call_solution_rechecks_earlier_lambda_body_with_concrete_parameter(
          fun <T> build(first: Builder<T>.(T) -> T, second: Builder<T>.(T) -> Unit) {}\n\
          fun run() {\n\
              build(\n\
-                 { it.member; Target() },\n\
+                 { consume(it); it.member; Target() },\n\
                  { consume(it) },\n\
              )\n\
          }\n",

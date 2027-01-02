@@ -1800,7 +1800,7 @@ mod tests {
 
         // Recognition belongs to the exact declaration body, not the source spelling used to find
         // that declaration. Renaming only this test carrier must not change the decoded plan.
-        declaration.name = "visitEveryElement".to_string();
+        declaration.name = "visitEveryElement".to_string().into();
         assert!(matches!(
             recognize_body(&declaration, &instructions, &source_cp, &handlers),
             Some((
