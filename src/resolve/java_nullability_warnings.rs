@@ -415,9 +415,13 @@ impl Checker<'_> {
         actual: Ty,
         expected: Ty,
     ) -> Option<Ty> {
-        let (TyKind::Fun(taken), TyKind::Fun(given)) =
-            (expected.non_null().kind(), actual.non_null().kind())
-        else {
+        let TyKind::Fun(taken) = expected.non_null().kind() else {
+            return None;
+        };
+        let given_shape = self.functional_parameter_shape(actual).or_else(|| {
+            crate::symbol_resolver::classifier_callable_signature(&self.fed_source(), actual)
+        })?;
+        let TyKind::Fun(given) = given_shape.non_null().kind() else {
             return None;
         };
         let inputs = self.committed_function_inputs(call, argument)?;
