@@ -199,10 +199,13 @@ fn specificity_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
 /// function type is its classifier too (arity, receiver and suspend flags) when `erase_functions`:
 /// a generic declaration's type variables arrive read as their bounds, and a function type's
 /// parameters are contravariant, so comparing them would rank `(T) -> Unit` over `(X) -> Unit`
-/// although `T` is a variable that accepts `X`. The generic signature steps that follow compare
-/// the components. Nullability stays on an erased function type.
+/// although `T` is a variable that accepts `X`. Each erased input preserves its own nullability
+/// (`Any?` vs `Any`) so opposing nullable constraints (`A<T>.foo((T?) -> Unit)` against
+/// `B<T>.foo((T) -> Unit)`) stay incomparable for the generic signature steps that follow.
+/// Nullability stays on an erased function type.
 fn classifier_shape(receiver: Option<Ty>, parameters: &[Ty], erase_functions: bool) -> Vec<Ty> {
     let top = Ty::nullable(Ty::obj("kotlin/Any"));
+    let non_null_top = Ty::obj("kotlin/Any");
     receiver
         .iter()
         .chain(parameters.iter())
@@ -212,7 +215,17 @@ fn classifier_shape(receiver: Option<Ty>, parameters: &[Ty], erase_functions: bo
             if erase_functions {
                 if let TyKind::Fun(signature) = parameter.kind() {
                     let shape = Ty::fun_with_shape(
-                        vec![top; signature.params.len()],
+                        signature
+                            .params
+                            .iter()
+                            .map(|&input| {
+                                if input.is_nullable() {
+                                    top
+                                } else {
+                                    non_null_top
+                                }
+                            })
+                            .collect(),
                         top,
                         signature.context_count,
                         signature.has_receiver,

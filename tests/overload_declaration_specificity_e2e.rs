@@ -268,3 +268,34 @@ class Mod
     );
     assert_eq!(common::compiler_errors(&outcome.krusty_stderr), diagnostics);
 }
+
+/// An extension on a narrower generic receiver (`B<T> : A<T>`) with a non-null lambda input `(T)`
+/// must not beat the base extension with a nullable lambda input `(T?)`: the receiver and the
+/// contravariant parameter constrain specificity in opposite directions, so the call stays
+/// ambiguous as kotlinc reports it.
+#[test]
+fn an_extension_receiver_narrowing_does_not_beat_an_opposing_nullable_function_input() {
+    let source = r#"
+open class A<T>(val value: T)
+class B<T>(value: T) : A<T>(value)
+
+fun <T> A<T>.foo(block: (T?) -> Unit) {}
+fun <T> B<T>.foo(block: (T) -> Unit) {}
+
+fun main() {
+    B("string").foo {}
+}
+"#;
+    let outcome = common::compiler_diagnostics(&[("OpposingNullableFunction.kt", source)], &[]);
+    assert_eq!(outcome.reference_code, 1, "{}", outcome.reference_stderr);
+    assert_eq!(outcome.krusty_code, 1, "{}", outcome.krusty_stderr);
+    let diagnostics = common::compiler_errors(&outcome.reference_stderr);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(
+        diagnostics[0]
+            .message
+            .starts_with("overload resolution ambiguity"),
+        "{diagnostics:?}"
+    );
+    assert_eq!(common::compiler_errors(&outcome.krusty_stderr), diagnostics);
+}
