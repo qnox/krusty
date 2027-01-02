@@ -30,6 +30,8 @@
 //! * `krusty_string_search.c` is the stdlib's native `String` searches, by UTF-16 unit.
 //! * `krusty_string_builder_insert.c` is `StringBuilder.insert`, built from the builder's own cut and
 //!   append.
+//! * `krusty_string_builder_sequence.c` adapts `CharSequence?` operands for `StringBuilder` append and
+//!   insert.
 //! * `krusty_unsigned_arrays.c` is unsigned array value-class identity and its retained signed
 //!   storage, equality, content hashing and rendering.
 //! * `krusty_collections.c` is lists, and how any `Iterable` is walked; `krusty_maps.c` is maps

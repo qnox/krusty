@@ -109,3 +109,36 @@ fn a_for_loop_walks_a_programs_own_text() {
          }\n";
     every_backend_agrees_with_kotlinc("WalkableTextForLoop", source);
 }
+
+/// A builder's `append`, `appendLine` and `insert` of a `CharSequence` read the characters a class
+/// answers through `length` and `get`, whatever its `toString` says. A builder renders it through
+/// `toString` only where the operand is typed `Any`.
+///
+/// PLATFORM-SPECIFIC: kotlinc-wasm-js appends a sequence's `toString()`, so this is not a shared
+/// box program.
+#[test]
+fn a_programs_char_sequence_is_appended_by_its_characters() {
+    let source = r#"class Tagged(private val text: String) : CharSequence {
+    override val length: Int get() = text.length
+    override fun get(index: Int): Char = text[index]
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+        Tagged(text.substring(startIndex, endIndex))
+    override fun toString(): String = "Tagged($text)"
+}
+
+fun box(): String {
+    val value: CharSequence = Tagged("ab")
+    val missing: CharSequence? = null
+    val built = StringBuilder().append(value).append(missing)
+    built.appendLine(value)
+    built.insert(0, value)
+    if (built.toString() != "ababnullab\n") return "FAIL: builder: $built"
+    val rendered = StringBuilder().append(value as Any).toString()
+    if (rendered != "Tagged(ab)") return "FAIL: append(Any): $rendered"
+    val pair = Tagged("a\uD83D\uDE00b").reversed().toString()
+    if (pair != "b\uD83D\uDE00a") return "FAIL: surrogate: $pair"
+    return "OK"
+}
+"#;
+    every_backend_agrees_with_kotlinc("WalkableTextAppended", source);
+}
