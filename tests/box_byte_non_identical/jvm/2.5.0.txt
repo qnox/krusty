@@ -60,7 +60,6 @@ callableReference/function/kt32462.kt
 callableReference/function/specialCalls.kt
 callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
-callableReference/kt47988.kt
 callableReference/kt49526a.kt
 callableReference/property/extensionPropertyWithExtensionType.kt
 callableReference/property/kt12044.kt

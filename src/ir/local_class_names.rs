@@ -2287,6 +2287,52 @@ mod tests {
         crate::fir::ResolvedTy::new(value).expect("test type is publishable")
     }
 
+    fn sample_remap_invoke_ir() -> (
+        super::super::IrFile,
+        FunId,
+        HashMap<TypeName, TypeName>,
+        TypeName,
+        TypeName,
+    ) {
+        let source = crate::types::type_name("sample/Source");
+        let target = crate::types::type_name("sample/Target");
+        let names = HashMap::from_iter([(source, target)]);
+        let mut ir = super::super::IrFile::default();
+        let implementation = ir.add_fun(IrFunction {
+            name: "invoke".to_string(),
+            params: vec![Ty::obj_name(source)],
+            ret: Ty::obj_name(source),
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        (ir, implementation, names, source, target)
+    }
+
+    fn insert_box_lambda_origin(ir: &mut super::super::IrFile, implementation: FunId) {
+        ir.lambda_origins.insert(
+            implementation,
+            crate::ir::IrLambdaOrigin {
+                identity: 0,
+                lexical_owner: None,
+                enclosing_name: "box".to_string(),
+                binding_name: None,
+                ordinal: 0,
+                implementation_name: "box".to_string(),
+                implementation_ordinal: 0,
+                receiver_parameter: None,
+                label: None,
+                form: crate::ir::IrLambdaForm::Literal,
+                explicit_suspend: false,
+                restricted_receiver: false,
+                result_spelling: Default::default(),
+                class_provenance: None,
+                deep_copy: false,
+            },
+        );
+    }
+
     #[test]
     fn classifier_remap_follows_a_specialization_chain_to_its_terminal_identity() {
         let declaration = crate::types::type_name("sample/Declaration");
@@ -2377,6 +2423,7 @@ mod tests {
         let names = HashMap::from_iter([(source, target)]);
 
         let mut callable = IrExpr::CallableReference(Box::new(IrCallableReference {
+            lifting: None,
             target: IrCallableReferenceTarget::FunctionValueConversion { ordinal: 0 },
             adapter: 0,
             captures: Vec::new(),
@@ -2761,19 +2808,7 @@ mod tests {
 
     #[test]
     fn reachable_remap_detaches_an_implementation_owned_by_the_remapped_class() {
-        let source = crate::types::type_name("sample/Source");
-        let target = crate::types::type_name("sample/Target");
-        let names = HashMap::from_iter([(source, target)]);
-        let mut ir = super::super::IrFile::default();
-        let implementation = ir.add_fun(IrFunction {
-            name: "invoke".to_string(),
-            params: vec![Ty::obj_name(source)],
-            ret: Ty::obj_name(source),
-            body: None,
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
+        let (mut ir, implementation, names, _source, target) = sample_remap_invoke_ir();
         let mut declaration = crate::plugins::synthetic_class("sample/Source");
         declaration.methods.push(implementation);
         let declaration = ir.add_class(declaration);
@@ -2809,39 +2844,8 @@ mod tests {
 
     #[test]
     fn reachable_remap_detaches_a_consumed_lambda_direct_call() {
-        let source = crate::types::type_name("sample/Source");
-        let target = crate::types::type_name("sample/Target");
-        let names = HashMap::from_iter([(source, target)]);
-        let mut ir = super::super::IrFile::default();
-        let implementation = ir.add_fun(IrFunction {
-            name: "invoke".to_string(),
-            params: vec![Ty::obj_name(source)],
-            ret: Ty::obj_name(source),
-            body: None,
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        ir.lambda_origins.insert(
-            implementation,
-            crate::ir::IrLambdaOrigin {
-                identity: 0,
-                lexical_owner: None,
-                enclosing_name: "box".to_string(),
-                binding_name: None,
-                ordinal: 0,
-                implementation_name: "box".to_string(),
-                implementation_ordinal: 0,
-                receiver_parameter: None,
-                label: None,
-                form: crate::ir::IrLambdaForm::Literal,
-                explicit_suspend: false,
-                restricted_receiver: false,
-                result_spelling: Default::default(),
-                class_provenance: None,
-                deep_copy: false,
-            },
-        );
+        let (mut ir, implementation, names, _source, target) = sample_remap_invoke_ir();
+        insert_box_lambda_origin(&mut ir, implementation);
         let reachable = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
@@ -2884,39 +2888,8 @@ mod tests {
 
     #[test]
     fn reachable_remap_specializes_a_consumed_lambda_with_no_other_site() {
-        let source = crate::types::type_name("sample/Source");
-        let target = crate::types::type_name("sample/Target");
-        let names = HashMap::from_iter([(source, target)]);
-        let mut ir = super::super::IrFile::default();
-        let implementation = ir.add_fun(IrFunction {
-            name: "invoke".to_string(),
-            params: vec![Ty::obj_name(source)],
-            ret: Ty::obj_name(source),
-            body: None,
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        ir.lambda_origins.insert(
-            implementation,
-            crate::ir::IrLambdaOrigin {
-                identity: 0,
-                lexical_owner: None,
-                enclosing_name: "box".to_string(),
-                binding_name: None,
-                ordinal: 0,
-                implementation_name: "box".to_string(),
-                implementation_ordinal: 0,
-                receiver_parameter: None,
-                label: None,
-                form: crate::ir::IrLambdaForm::Literal,
-                explicit_suspend: false,
-                restricted_receiver: false,
-                result_spelling: Default::default(),
-                class_provenance: None,
-                deep_copy: false,
-            },
-        );
+        let (mut ir, implementation, names, _source, target) = sample_remap_invoke_ir();
+        insert_box_lambda_origin(&mut ir, implementation);
         let reachable = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
@@ -2949,19 +2922,7 @@ mod tests {
 
     #[test]
     fn reachable_remap_does_not_take_ownership_of_a_substituted_caller_lambda() {
-        let source = crate::types::type_name("sample/Source");
-        let target = crate::types::type_name("sample/Target");
-        let names = HashMap::from_iter([(source, target)]);
-        let mut ir = super::super::IrFile::default();
-        let implementation = ir.add_fun(IrFunction {
-            name: "invoke".to_string(),
-            params: vec![Ty::obj_name(source)],
-            ret: Ty::obj_name(source),
-            body: None,
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
+        let (mut ir, implementation, names, source, _target) = sample_remap_invoke_ir();
         let caller_lambda = ir.add_expr(IrExpr::Lambda {
             impl_fn: implementation,
             arity: 0,
