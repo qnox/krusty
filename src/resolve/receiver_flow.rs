@@ -290,6 +290,8 @@ impl Checker<'_> {
         }
         // `this@label` names its receiver explicitly, so `@DslMarker` scope control never applies.
         receiver.dsl_shadowed = false;
+        self.read_flow_roots
+            .insert(read, PathRoot::Receiver(receiver.identity));
         self.note_labelled_lambda_receiver(scope, read, receiver);
         self.mark_implicit_receiver_selection(read, receiver);
         narrowed
@@ -949,6 +951,13 @@ impl Checker<'_> {
     pub(super) fn effective_this_narrow(&self, scope: &CheckerScope<'_>) -> Option<Ty> {
         self.current_receiver_narrowing(scope).or_else(|| {
             self.lookup(scope, "this")
+                .filter(|local| {
+                    !matches!(
+                        local.origin,
+                        ReceiverFnValueOrigin::DispatchProperty { .. }
+                            | ReceiverFnValueOrigin::ClassStorage(_)
+                    )
+                })
                 .map(|local| self.local_narrowing(scope, "this").unwrap_or(local.ty))
         })
     }
@@ -987,7 +996,16 @@ impl Checker<'_> {
             .or_else(|| self.lookup_path_narrowing(scope, &path?))
             .or_else(|| {
                 let declared = scope.this_ty()?;
-                let shadow = self.lookup(scope, "this")?.ty;
+                let shadow = self
+                    .lookup(scope, "this")
+                    .filter(|local| {
+                        !matches!(
+                            local.origin,
+                            ReceiverFnValueOrigin::DispatchProperty { .. }
+                                | ReceiverFnValueOrigin::ClassStorage(_)
+                        )
+                    })?
+                    .ty;
                 (shadow != declared).then_some(shadow)
             })
     }

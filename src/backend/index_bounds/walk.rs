@@ -719,7 +719,8 @@ impl Walk<'_> {
             | IrExpr::RefNew { .. }
             | IrExpr::RefGet { .. }
             | IrExpr::RefSet { .. }
-            | IrExpr::ForwardedSuperArgument { .. } => {
+            | IrExpr::ForwardedSuperArgument { .. }
+            | IrExpr::LocalClassDeclaration(_) => {
                 for child in children_of(ir, expression) {
                     self.eval(state, child);
                 }

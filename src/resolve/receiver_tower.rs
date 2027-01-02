@@ -120,7 +120,12 @@ pub(super) fn unqualified_this(
     expression: ExprId,
 ) -> (Ty, Option<ImplicitReceiver>) {
     let receivers = checker.implicit_receivers(scope);
-    if let Some(local) = checker.lookup(scope, "this") {
+    if let Some(local) = checker.lookup(scope, "this").filter(|local| {
+        !matches!(
+            local.origin,
+            ReceiverFnValueOrigin::DispatchProperty { .. } | ReceiverFnValueOrigin::ClassStorage(_)
+        )
+    }) {
         return (local.ty, receivers.into_iter().next());
     }
     let Some(ty) = scope.this_ty() else {

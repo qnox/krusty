@@ -149,7 +149,7 @@ impl<'a> Checker<'a> {
                 if !self.callable_ref_is_compatible(
                     &adapted_expected.params,
                     function.callable.ret,
-                    expected.suspend,
+                    function.callable.suspend,
                     expected,
                     true,
                 ) {

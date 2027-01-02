@@ -854,7 +854,7 @@ fn projected_expected_result_does_not_widen_an_argument_binding() {
         0,
         &GSigBinds::default(),
         &mut bindings,
-        ExpectedResult::new(&expected_bindings, expected),
+        ExpectedResult::new(&expected_bindings, expected, &Default::default()),
         |actual, bound| actual == bound || bound == nullable_any,
     );
 
