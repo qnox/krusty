@@ -924,10 +924,12 @@ impl BodyFirChecker<'_> {
         crate::fir::FirConstructorCaptureSite::Captured { enclosing_depth }
     }
 
-    /// Read a captured delegated local's immutable delegate holder from its constructor parameter
-    /// when checked in constructor code (outside non-contextual property-reference delegates), and
-    /// otherwise from its backing storage.
-    pub(super) fn delegate_class_storage_read_kind(
+    /// Read an immutable captured holder (a receiver, a context value, or a delegated local's
+    /// delegate) from its
+    /// constructor parameter when checked in constructor code, a lambda's included (outside
+    /// non-contextual property-reference delegates), as kotlinc's constructor code does. A later
+    /// body reads the captured field instead.
+    pub(super) fn constructor_code_capture_read(
         &mut self,
         binding: ClassCaptureBinding,
         origin: OriginId,
@@ -936,7 +938,7 @@ impl BodyFirChecker<'_> {
             return Ok(FirExprKind::ConstructorCaptureRead {
                 owner: binding.owner,
                 field: binding.field,
-                shared_cell: false,
+                shared_cell: binding.shared_cell,
                 site: self.capture_constructor_prefix(binding, origin),
             });
         }
