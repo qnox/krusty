@@ -521,13 +521,11 @@ impl BodyFirChecker<'_> {
                 }
             }
         };
-        let read = self.body.add_expr(FirExpr {
+        Ok(self.body.add_expr(FirExpr {
             origin,
             ty: delegate.storage.ty(),
             kind,
-        });
-        self.body.mark_delegate_read(read);
-        Ok(read)
+        }))
     }
 
     fn synthetic_null(&mut self, cause: OriginId) -> FirExprId {

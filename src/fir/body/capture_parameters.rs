@@ -5,10 +5,9 @@
 //! the body reads itself, where it first reads them: `prefix + count` in a member captures `this`
 //! first, `count + prefix` captures `count` first, and `if (length > 0) "" + count + prefix` in a
 //! member extension takes the extension receiver, then `count`, then `this`. After those come the
-//! captures of each nested lambda, called local function, created anonymous object and
-//! constructed local class, in the order the body meets them and each in that callee's own order: `plainIt { prefix } + count`
-//! captures `count`, then `this`. A delegated local is read through its local accessor, so its
-//! delegate is one of those callees' captures, not a read of the body's own.
+//! captures of each nested lambda, called local function, accessed delegated local, created
+//! anonymous object and constructed local class, in the order the body meets them and each in that callee's own order: `plainIt { prefix } + count`
+//! captures `count`, then `this`.
 
 use crate::fx_hash::{HashMap, HashSet};
 
@@ -16,7 +15,8 @@ use super::{
     DeclarationId, FirBody, FirCaptureSource, FirExprId, FirExprKind, FirStatementKind,
     LocalCallableId, OriginStore,
 };
-use crate::fir::{FirConstructorCaptureSite, FirLocalClassCaptureSource};
+use crate::fir::FirConstructorCaptureSite;
+use crate::fir::FirLocalClassCaptureSource;
 
 /// One lifted capture parameter, by its ordinal among the body's values or receivers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,11 +26,6 @@ pub enum FirCaptureParameter {
 }
 
 impl FirBody {
-    /// Record that `read` loads a delegated local's delegate for an accessor call.
-    pub(crate) fn mark_delegate_read(&mut self, read: FirExprId) {
-        self.delegate_reads.push(read);
-    }
-
     /// The lifted capture parameters in physical order.
     pub fn capture_parameters(&self) -> Vec<FirCaptureParameter> {
         if !self.capture_parameters.is_empty() {
@@ -122,8 +117,8 @@ struct Closure {
     includes: Vec<Include>,
 }
 
-/// A closure a body meets: a nested or called lifted callable, or an anonymous object, local
-/// class or delegated local's accessor, whose captures are already final in its own order.
+/// A closure a body meets: a nested or called lifted callable, or an anonymous object or local
+/// class, whose captures are already final in its own order.
 enum Include {
     Callable(usize),
     Object(Vec<CaptureKey>),
@@ -251,8 +246,19 @@ fn closure_of(
             supplier: supplier(*enclosing_depth)?,
             source: FirCaptureSource::Value(*source),
         }),
-        // A local class member's lambda takes the values the class captured as captures of its
-        // own, so reading one ranks it like any other captured value.
+        FirExprKind::CapturedImplicitReceiver {
+            enclosing_depth,
+            current,
+            depth,
+            path,
+        } => Some(CaptureKey::Receiver {
+            supplier: supplier(*enclosing_depth)?,
+            current: *current,
+            depth: *depth,
+            path: path.clone(),
+        }),
+        // A value this body captures out of class storage, or out of the constructor parameter
+        // that will fill it, is read here like any other capture.
         FirExprKind::ClassStorageCaptureRead {
             owner,
             field,
@@ -289,31 +295,25 @@ fn closure_of(
                 field: *field,
             },
         }),
-        FirExprKind::CapturedImplicitReceiver {
-            enclosing_depth,
-            current,
-            depth,
-            path,
-        } => Some(CaptureKey::Receiver {
-            supplier: supplier(*enclosing_depth)?,
-            current: *current,
-            depth: *depth,
-            path: path.clone(),
-        }),
         _ => None,
     };
     // A local class declared outside this body takes its captures as operands of the
-    // construction: those reads are the class's closure, not ones the source writes here. So are
+    // construction, and a delegated local's delegate is the operand of each access: those reads
+    // belong to the class's closure and the accessor's, not ones the source writes here. So are
     // the captured class values a call passes to a local function declared outside the class.
     let operands = body
         .expressions
         .iter()
-        .filter_map(|expression| match &expression.kind {
-            FirExprKind::ConstructorCall(call) => call.external_capture_arguments.as_deref(),
-            _ => None,
+        .flat_map(|expression| match &expression.kind {
+            FirExprKind::ConstructorCall(call) => call
+                .external_capture_arguments
+                .iter()
+                .flat_map(|arguments| arguments.iter())
+                .map(|argument| argument.value)
+                .collect(),
+            FirExprKind::LocalDelegateAccess { delegate, .. } => vec![*delegate],
+            _ => Vec::new(),
         })
-        .flatten()
-        .map(|argument| argument.value)
         .chain(class_storage_call_operands(body))
         .collect::<HashSet<_>>();
     let mut reads = Vec::new();
@@ -327,9 +327,7 @@ fn closure_of(
         };
         let id = FirExprId::from_raw(index(raw));
         if let Some(key) = read_key(&expression.kind) {
-            if body.delegate_reads.contains(&id) {
-                includes.push((position, Include::Object(vec![key])));
-            } else if !operands.contains(&id) {
+            if !operands.contains(&id) {
                 reads.push((position, key));
             }
             continue;
@@ -343,6 +341,12 @@ fn closure_of(
                     .filter_map(|argument| {
                         read_key(&body.expressions[argument.value.raw() as usize].kind)
                     })
+                    .collect();
+                includes.push((position, Include::Object(keys)));
+            }
+            FirExprKind::LocalDelegateAccess { delegate, .. } => {
+                let keys = read_key(&body.expressions[delegate.raw() as usize].kind)
+                    .into_iter()
                     .collect();
                 includes.push((position, Include::Object(keys)));
             }

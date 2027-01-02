@@ -13,6 +13,21 @@ pub struct IrLiftingSequence {
     pub container: Box<str>,
 }
 
+impl IrLiftingSequence {
+    /// Sequence owned by a file-level declaration or a named class member.
+    pub fn for_member(
+        source: crate::fir::SourceFileId,
+        member: Option<&str>,
+        container: impl Into<Box<str>>,
+    ) -> Self {
+        Self {
+            source,
+            owner: member.map_or(LiftingOwner::File, |name| LiftingOwner::Class(name.into())),
+            container: container.into(),
+        }
+    }
+}
+
 /// The outermost position of the path a callable was lifted along: the declaration whose body it
 /// is written in, through every enclosing local callable. A callable that stops being lifted (a
 /// lambda realized as a class of its own) keeps it, so a target can still find that declaration's

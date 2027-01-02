@@ -621,18 +621,17 @@ pub(super) fn record(
             include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
             continue;
         }
+        let member_name = declaration
+            .member
+            .as_ref()
+            .map(|member| member.simple.as_str());
         // The recompose lambda is numbered after the lambdas the function keeps and the lambdas of
         // the overloads written before it.
-        let lifting = crate::ir::IrLiftingSequence {
-            source: source.source,
-            owner: declaration
-                .member
-                .as_ref()
-                .map_or(crate::ir::LiftingOwner::File, |member| {
-                    crate::ir::LiftingOwner::Class(member.simple.to_string().into())
-                }),
-            container: declaration.name.as_str().into(),
-        };
+        let lifting = crate::ir::IrLiftingSequence::for_member(
+            source.source,
+            member_name,
+            declaration.name.as_str(),
+        );
         if let Some(what) = unsupported_lambda_use(
             ir,
             source,
@@ -820,10 +819,7 @@ pub(super) fn record(
             package: &package,
             file_name: source.file_name,
             within: None,
-            class: declaration
-                .member
-                .as_ref()
-                .map(|member| member.simple.as_str()),
+            class: member_name,
             property: None,
         };
         scope.register_lambdas(

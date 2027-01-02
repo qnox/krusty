@@ -397,14 +397,14 @@ fn function_invoke_reference_becomes_a_capturing_suspend_forwarder() {
     ));
     assert_eq!(ir.functions[wrapper as usize].ret, Ty::obj("kotlin/Unit"));
     assert!(ir.suspend_funs.contains(&wrapper));
+    // The reference is the reference carrier every other reference uses, bound to the function
+    // value, whether or not its public type is reflective.
     assert!(ir.exprs.iter().any(|expression| matches!(
         expression,
-        IrExpr::Lambda {
-            impl_fn,
-            arity: 1,
-            captures,
-            ..
-        } if *impl_fn == wrapper && captures.len() == 1
+        IrExpr::CallableReference(reference)
+            if matches!(reference.target, crate::ir::IrCallableReferenceTarget::FunctionInvoke)
+                && reference.adapter == wrapper
+                && reference.bound_receiver.is_some()
     )));
     assert!(ir.exprs.iter().enumerate().any(|(expression, node)| {
         matches!(node, IrExpr::InvokeFunction { args, params, ret, .. }
