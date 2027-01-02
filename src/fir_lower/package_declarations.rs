@@ -198,6 +198,10 @@ pub(super) fn publish(
                                 .collect(),
                         }
                     }),
+                    parameter_spans: index
+                        .callable_parameter_spans(declaration)
+                        .map(Box::from)
+                        .unwrap_or_default(),
                 });
             }
             DeclarationKind::Property => {

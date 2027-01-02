@@ -704,9 +704,9 @@ pub struct FuncRef {
     /// The selected declaration itself is suspend, as recorded when it was selected. It differs
     /// from `is_suspend` when an ordinary function is converted to a suspend function type.
     pub declaration_suspend: bool,
-    /// Exact current-module declaration selected by the frontend when this carrier invokes a
-    /// source callable directly. A backend uses the stable identity only to realize physical
-    /// naming/layout; reflection continues to expose `fn_name`, the Kotlin declaration name.
+    /// Exact current-module declaration the frontend selected for this reference. A backend uses
+    /// the stable identity only to realize physical naming/layout; reflection continues to expose
+    /// `fn_name`, the Kotlin declaration name.
     pub module_target: Option<crate::fir::CallableId>,
     /// Exact common-IR helper invoked by this carrier when callable-reference adaptation generated
     /// a local wrapper. This is a stable IR identity, so backend liveness and access-bridge planning

@@ -285,6 +285,16 @@ impl BodyLowering<'_> {
                 .ok_or(FirLoweringFailure::UnsupportedExternalProperty(*property))?
             }
         };
+        // A module getter is called on the class the reference names, which may only inherit the
+        // property, as a source read is called on its receiver's class.
+        if matches!(
+            target,
+            FirPropertyReferenceTarget::Module(_)
+                | FirPropertyReferenceTarget::SpecializedModule { .. }
+        ) && !target_is_extension
+        {
+            self.record_dispatch_class(read, Self::static_class(receiver_type));
+        }
         // A module read is a checked operation whose result is the property's declared type; it
         // names no type of its own, so its producer records it, as every source read's does.
         if matches!(

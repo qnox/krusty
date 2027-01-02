@@ -309,7 +309,6 @@ impl CraneliftBackend {
             );
             return None;
         }
-        lower::type_inline_locals(&mut file.ir);
         // Every body now says which accesses it makes; record how each function uses its
         // parameters for the lowering to read.
         // With one source file in the program, that file holds every override of its members. A
@@ -753,6 +752,11 @@ impl CraneliftBackend {
 }
 
 impl Backend for CraneliftBackend {
+    /// A value boxed for a supertype is the cost this target pays for a call through it.
+    fn calls_members_of_exact_receivers(&self) -> bool {
+        true
+    }
+
     type State = CodegenModule;
 
     fn compilation_target(&self) -> krusty::compilation_target::CompilationTarget {
