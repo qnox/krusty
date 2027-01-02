@@ -49,3 +49,43 @@ pub(super) fn scalar_member(
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        runtime_implementation, scalar_member, DeclarationOwner, FunctionSignature,
+    };
+    use krusty::types::{type_name, wk, Ty};
+
+    #[test]
+    fn builder_realizes_sub_sequence_directly_and_through_char_sequence() {
+        let builder = type_name("kotlin/text/StringBuilder");
+        let char_sequence_ty = Ty::obj_name(wk::char_sequence());
+        let reference = Ty::nullable(Ty::obj_name(wk::any()));
+        let expected = Some((
+            "kt_string_substring",
+            vec![reference, Ty::Int, Ty::Int],
+            char_sequence_ty,
+        ));
+        assert_eq!(
+            scalar_member(
+                DeclarationOwner::classifier(builder),
+                "subSequence",
+                &[Ty::Int, Ty::Int],
+            ),
+            expected
+        );
+        assert_eq!(
+            runtime_implementation(
+                builder,
+                FunctionSignature::new(
+                    DeclarationOwner::classifier(wk::char_sequence()),
+                    "subSequence",
+                    &[Ty::Int, Ty::Int],
+                    char_sequence_ty,
+                ),
+            ),
+            expected
+        );
+    }
+}

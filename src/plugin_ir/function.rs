@@ -173,6 +173,7 @@ pub(super) fn encode_declared_function(
             annotations,
             name: written.name.clone(),
             ty: ty(parameter.get(), written.span)?,
+            default: None,
         });
     }
     let return_type = ty(signature.result.get(), syntax.span)?;
@@ -329,13 +330,12 @@ pub(super) fn type_annotation(file: &File, span: Span) -> Option<&AnnotationRef>
 }
 
 /// What `parameter` has that [`ParameterIr`] does not carry, which kotlinc's IR records. Its
+/// default is checked apart and attached to it later. Its
 /// `crossinline` and `noinline` modifiers belong to an `inline` function, which is refused before
 /// this.
 fn parameter_shape(parameter: &Param) -> Option<&'static str> {
     if parameter.is_vararg {
         Some("the `vararg` modifier")
-    } else if parameter.default.is_some() {
-        Some("the default value")
     } else {
         None
     }
@@ -390,22 +390,23 @@ pub(super) struct BodyEncoder<'a, 'o> {
 }
 
 impl<'a, 'o> BodyEncoder<'a, 'o> {
-    /// An encoder of a property's initializer. A class's sees its `this`, then its primary
-    /// constructor's parameters; a top-level one sees neither.
+    /// An encoder of an expression checked outside a function's body: a property's initializer or a
+    /// parameter's default. A member's sees its `this`; both see the parameters of the fragment
+    /// that was checked, which for an initializer are its class's primary constructor's.
     pub(super) fn for_initializer(scope: BodyScope<'a, 'o>) -> Self {
         let mut encoder = Self::without_receiver(scope);
         if scope.owner_is_class {
             encoder.has_dispatch_receiver = true;
             encoder.values.push(ValueSlot::DispatchReceiver);
-            encoder.values.extend(
-                scope
-                    .observed
-                    .body
-                    .parameters()
-                    .iter()
-                    .map(|parameter| ValueSlot::Local(parameter.value)),
-            );
         }
+        encoder.values.extend(
+            scope
+                .observed
+                .body
+                .parameters()
+                .iter()
+                .map(|parameter| ValueSlot::Local(parameter.value)),
+        );
         encoder
     }
 
