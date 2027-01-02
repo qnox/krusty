@@ -1317,17 +1317,12 @@ pub(crate) fn lower_value_classes(
     let mut value_class_parameter_constructions = serialization_constructor_accessor_calls;
     let primary_constructor_selection =
         hidden_constructors::PrimaryConstructorSelection::record(ir);
-    let frame_results = inline_body_slots::type_parameter_frame_results(ir, &under);
-    let inline_boxed_vars = inline_body_slots::erased_type_parameter_boxes(ir, &under);
+    let inline_slots = inline_body_slots::prepare(ir, &under);
     let supertype_property_writes = value_boundaries::supertype_property_writes(ir, &under);
-    inline_body_slots::erase_side_table_slots(ir, &under);
     for (i, e) in ir.exprs.iter_mut().enumerate() {
         match e {
             IrExpr::Variable { ty, init, .. } => {
-                let erased = inline_boxed_vars
-                    .get(&(i as ExprId))
-                    .copied()
-                    .unwrap_or_else(|| erase(ty, &under));
+                let erased = inline_slots.erased_variable_ty(i as ExprId, ty, &under);
                 if is_ref(ty) && erased.is_jvm_scalar() {
                     if let Some(init) = init {
                         erased_variable_defaults.push((*init, erased));
@@ -2701,11 +2696,7 @@ pub(crate) fn lower_value_classes(
                 }
             }
             value_boundaries::record_receiver_boundary(&mut ops, &ir.exprs, &repr_ctx, id, &under);
-            if let Some(&result) = frame_results.get(&id) {
-                if let Repr::Unboxed(x) = repr_ctx.repr(result) {
-                    ops.push((result, repr_ctx.box_op(result, x)));
-                }
-            }
+            inline_slots.record_frame_result_box(&mut ops, &repr_ctx, id);
             // A member call (`toString`/`equals`/`hashCode`/user method) on an UNBOXED value class
             // dispatches on the boxed object — box the receiver. (Getter calls were already rewritten to
             // identity property access in step 4, so only real instance-method calls remain here.)

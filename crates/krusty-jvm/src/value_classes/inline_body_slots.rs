@@ -115,9 +115,55 @@ pub(super) fn erased_type_parameter_slot_ty(
     }
 }
 
+/// Pre-erasure slot adjustments collected before step-3 erasure mutates `ir.exprs`: the
+/// boxed slot types for inline type-parameter variables and the constructed results of inline
+/// type-parameter frames.
+pub(super) struct PreparedSlots {
+    frame_results: HashMap<ExprId, ExprId>,
+    boxed_vars: HashMap<ExprId, Ty>,
+}
+
+/// Prepares inline type-parameter slot and frame-result facts before step-3 erasure mutates
+/// `ir.exprs`, and erases side-table slot declarations.
+pub(super) fn prepare(ir: &mut IrFile, under: &super::Under) -> PreparedSlots {
+    let frame_results = type_parameter_frame_results(ir, under);
+    let boxed_vars = erased_type_parameter_boxes(ir, under);
+    erase_side_table_slots(ir, under);
+    PreparedSlots {
+        frame_results,
+        boxed_vars,
+    }
+}
+
+impl PreparedSlots {
+    /// Returns the erased slot type for variable expression `id`, keeping boxed inline
+    /// type-parameter variables boxed when their nullable form is boxed.
+    pub(super) fn erased_variable_ty(&self, id: ExprId, ty: &Ty, under: &super::Under) -> Ty {
+        self.boxed_vars
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| super::erase(ty, under))
+    }
+
+    /// Boxes the constructed value-class result of an expanded inline type-parameter frame `id`
+    /// when its producer is still unboxed.
+    pub(super) fn record_frame_result_box(
+        &self,
+        ops: &mut Vec<(ExprId, super::BoxOp)>,
+        repr_ctx: &super::ReprCtx<'_>,
+        id: ExprId,
+    ) {
+        if let Some(&result) = self.frame_results.get(&id) {
+            if let super::Repr::Unboxed(x) = repr_ctx.repr(result) {
+                ops.push((result, repr_ctx.box_op(result, x)));
+            }
+        }
+    }
+}
+
 /// Pre-erasure boxed slot types for inline type-parameter variables before step-3 erasure mutates
 /// `ir.exprs`.
-pub(super) fn erased_type_parameter_boxes(
+fn erased_type_parameter_boxes(
     ir: &IrFile,
     under: &super::Under,
 ) -> HashMap<krusty::ir::ExprId, Ty> {
@@ -139,10 +185,7 @@ pub(super) fn erased_type_parameter_boxes(
 /// is a value class constructed there, with that construction. kotlinc boxes it where it is made:
 /// this records on the body that its result is the box, so whoever takes it unboxes, and returns
 /// the construction to box. Any other producer may hold the box already and is left as it is.
-pub(super) fn type_parameter_frame_results(
-    ir: &mut IrFile,
-    under: &super::Under,
-) -> HashMap<ExprId, ExprId> {
+fn type_parameter_frame_results(ir: &mut IrFile, under: &super::Under) -> HashMap<ExprId, ExprId> {
     let results = (0..ir.exprs.len() as ExprId)
         .filter_map(|frame| {
             let declared = ir.inline_declared_type(frame)?;
@@ -195,7 +238,7 @@ fn trailing_producer(ir: &IrFile, mut value: ExprId) -> ExprId {
 /// element type beside its field: it erases where that changes the holder, or the class would
 /// expect another one than its caller makes. An `ObjectRef` keeps the declared element, which its
 /// generic signature names.
-pub(super) fn erase_side_table_slots(ir: &mut IrFile, under: &super::Under) {
+fn erase_side_table_slots(ir: &mut IrFile, under: &super::Under) {
     for declared in ir.deferred_local_types.values_mut() {
         *declared = super::erase(declared, under);
     }
