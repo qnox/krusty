@@ -1383,6 +1383,9 @@ where
         for error in spacing {
             diags.error_named(error.span, error.name, error.message);
         }
+        for &(span, message) in &file.recovered_syntax_errors {
+            diags.syntax_error(span, message);
+        }
         diags.sort_source_order_from(diagnostics_before);
         let extracted = pass1_builder.add_source(
             index,
