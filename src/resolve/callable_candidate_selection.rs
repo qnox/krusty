@@ -1,6 +1,7 @@
 //! Applicability and ranking of one already-collected callable candidate family.
 
 use super::candidate_mapping_failures::RecordedFamily;
+use super::literal_argument_adaptation::AdaptedInferenceActuals;
 use super::*;
 
 /// Whether an argument of exactly the parameter's type takes the top specificity rank. A type
@@ -124,6 +125,7 @@ impl Checker<'_> {
         let mut mapped_declarations = HashMap::<usize, crate::libraries::GenericSig>::default();
         let mut unreachable_results = crate::fx_hash::HashSet::default();
         let mut discarded_reference_results = crate::fx_hash::HashSet::default();
+        let mut unresolved_context_names = crate::fx_hash::HashSet::default();
         let mut empty_intersection_diagnostics = HashMap::default();
         for (index, mut candidate) in overloads.iter().cloned().enumerate() {
             // Inference inputs belong to this call, not to the declaration selection publishes.
@@ -265,6 +267,12 @@ impl Checker<'_> {
                     actual,
                     &mut bindings,
                 );
+                crate::symbol_resolver::fix_receiver_identity_arguments(
+                    &source,
+                    declared,
+                    actual,
+                    &mut bindings,
+                );
             }
             let mut receiver_bindings = bindings.clone();
             bind_context_argument_types(
@@ -377,136 +385,18 @@ impl Checker<'_> {
                 )
                 .flatten()
                 .collect::<Vec<_>>();
-            // Kotlin integer literals are adaptable constraints, not fixed primitive types. Let
-            // non-literal arguments solve first; when they already fix every formal touched by a
-            // literal to a representable type, the literal adds no competing lower bound. Thus the
-            // `0` in `foldl(0) { _, acc: Long -> ... }` conforms to `A = Long` instead of widening
-            // the lambda's independent `A = Long` constraint with a premature `A = Int` to `Any`.
-            // With no other evidence the literal remains in the ordinary solver and still infers
-            // `Int` for calls such as `identity(0)`.
-            let preliminary =
-                crate::symbol_resolver::infer_generic_call_constraints_with_receiver_from_symbols(
-                    &source,
-                    &signature,
-                    inference_receiver,
-                    inference_actuals.iter().filter_map(
-                        |&(argument, parameter, actual, whole_array)| {
-                            (!matches!(
-                                argument_kinds[argument],
-                                CallArgKind::IntegerLiteral { .. }
-                                    | CallArgKind::CollectionLiteral { .. }
-                            ))
-                            .then_some((
-                                parameter,
-                                actual,
-                                whole_array,
-                            ))
-                        },
-                    ),
-                    candidate.call_sig.vararg_index,
-                );
-            let expected_literal_targets = expected.and_then(|expected| {
-                crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
-                    &source,
-                    &signature,
-                    expected,
-                    |actual, bound| self.receiver_is_assignable(actual, bound),
-                )
-            });
-            let adapted_inference_actuals = inference_actuals
-                .iter()
-                .filter_map(|&(argument, parameter, actual, whole_array)| {
-                    let mut actual = (parameter, actual, whole_array);
-                    let kind = match argument_kinds[argument].clone() {
-                        CallArgKind::IntegerLiteral { ty, constant } => {
-                            CallArgKind::integer_constant(
-                                self.integer_literal_semantic_type(ty),
-                                constant,
-                            )
-                        }
-                        kind => kind,
-                    };
-                    if matches!(kind, CallArgKind::CollectionLiteral { .. }) {
-                        // A collection literal is built from the type its parameter ends up with,
-                        // so its expectation-free `List<T>` reading is evidence only for a formal
-                        // nothing else constrains: `select(mutableSetOf<Int>(), [1])` is a
-                        // `MutableSet<Int>`, not the `Collection<Int>` joined with that reading.
-                        let literal =
-                            crate::symbol_resolver::infer_generic_call_constraints_from_symbols(
-                                &source,
-                                &signature,
-                                [actual],
-                                candidate.call_sig.vararg_index,
-                            );
-                        let constrained_elsewhere = !literal.bindings.is_empty()
-                            && literal
-                                .bindings
-                                .keys()
-                                .all(|formal| preliminary.bindings.contains_key(formal));
-                        return (!constrained_elsewhere).then_some(actual);
-                    }
-                    if !matches!(kind, CallArgKind::IntegerLiteral { .. }) {
-                        return Some(actual);
-                    }
-                    let literal =
-                        crate::symbol_resolver::infer_generic_call_constraints_from_symbols(
-                            &source,
-                            &signature,
-                            [actual],
-                            candidate.call_sig.vararg_index,
-                        );
-                    let adapts_to = |target: Ty| {
-                        kind.adapts_integer_literal_to(self.integer_literal_semantic_type(target))
-                    };
-                    if crate::symbol_resolver::integer_literal_adapts_to_existing_bindings(
-                        &source,
-                        &signature,
-                        actual,
-                        candidate.call_sig.vararg_index,
-                        &preliminary.bindings,
-                        adapts_to,
-                    ) {
-                        return None;
-                    }
-                    // The literal is an adaptable lower bound, not a fixed `Int`/`UInt`: when the
-                    // result expectation bounds its formal by a type the literal adapts to
-                    // (`List<UShort?>`, `Array<Short?>`), it constrains the formal as that type,
-                    // joining the other evidence (`null`) under the same expected upper bound.
-                    if let Some(target) = literal.bindings.keys().find_map(|formal| {
-                        expected_literal_targets
-                            .as_ref()
-                            .and_then(|targets| targets.get(formal))
-                            .copied()
-                            .filter(|&target| adapts_to(target.non_null()))
-                    }) {
-                        if literal.bindings.len() == 1 {
-                            actual.1 = self.integer_literal_semantic_type(target.non_null());
-                            return Some(actual);
-                        }
-                    }
-                    // When a literal is the only evidence for a directly declared type
-                    // parameter, its scalar upper bound is its contextual type. This keeps
-                    // `f(1u)` at `T = UByte` for `<T : UByte>` while an unbounded
-                    // `identity(1u)` still takes the ordinary `T = UInt` path. Library
-                    // signatures may expose the bound as its reference classifier, so ask the
-                    // semantic platform for the equivalent value form before testing the
-                    // literal range and feeding the constraint solver.
-                    let mut declared = signature.params[actual.0];
-                    if candidate.call_sig.vararg_index == Some(actual.0) && !actual.2 {
-                        declared = declared.array_read_elem().unwrap_or(declared);
-                    }
-                    let mut bounded = declared.non_null();
-                    while let TyKind::TyParam(_, bound) | TyKind::Var(_, bound) = bounded.kind() {
-                        let value_bound = self.integer_literal_semantic_type(bound);
-                        if kind.adapts_integer_literal_to(value_bound) {
-                            actual.1 = value_bound;
-                            break;
-                        }
-                        bounded = bound.non_null();
-                    }
-                    Some(actual)
-                })
-                .collect::<Vec<_>>();
+            let AdaptedInferenceActuals {
+                actuals: adapted_inference_actuals,
+                preliminary,
+                expected_literal_targets,
+            } = self.adapt_literal_inference_actuals(
+                &signature,
+                inference_receiver,
+                candidate.call_sig.vararg_index,
+                expected,
+                &inference_actuals,
+                &argument_kinds,
+            );
             let mut inferred =
                 crate::symbol_resolver::infer_generic_call_constraints_with_receiver_from_symbols(
                     &source,
@@ -896,8 +786,11 @@ impl Checker<'_> {
                         .variables()
                         .declared_formal(intersection.formal.as_str());
                     let bounds = intersection
-                        .incompatible
-                        .map(|ty| self.diagnostic_type_name(ty, &intersection.incompatible));
+                        .display_bounds
+                        .iter()
+                        .map(|&ty| self.diagnostic_type_name(ty, &intersection.display_bounds))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     let (factory, prefix, reason) = match intersection.kind {
                         crate::symbol_resolver::EmptyIntersectionKind::IncompatibleClasses => (
                             "INFERRED_TYPE_VARIABLE_INTO_EMPTY_INTERSECTION_WARNING",
@@ -910,13 +803,20 @@ impl Checker<'_> {
                             "final class and interface",
                         ),
                     };
+                    let detail = if intersection.nullable || intersection.display_bounds.len() > 2 {
+                        let incompatible = intersection
+                            .incompatible
+                            .map(|ty| self.internal_diagnostic_type_name(ty));
+                        format!("{reason}: {}, {}", incompatible[0], incompatible[1])
+                    } else {
+                        reason.to_string()
+                    };
                     let report = (
-                        crate::diag::DiagnosticName::parse(factory).expect("cataloged inference diagnostic"),
+                        crate::diag::DiagnosticName::parse(factory)
+                            .expect("cataloged inference diagnostic"),
                         format!(
-                            "Type argument for type parameter '{}' has {prefix} upper bounds: {}, {} ({reason}).",
+                            "Type argument for type parameter '{}' has {prefix} upper bounds: {bounds} ({detail}).",
                             crate::types::type_parameter_source_name(formal.as_str()),
-                            bounds[0],
-                            bounds[1],
                         ),
                     );
                     empty_intersection_diagnostics
@@ -941,6 +841,35 @@ impl Checker<'_> {
                 crate::trace_compiler!(
                     "resolve",
                     "candidate {} rejected: inferred type arguments violate declared bounds bindings={bindings:?}",
+                    candidate.callable.name,
+                );
+                continue;
+            }
+            if !crate::symbol_resolver::generic_witnesses_satisfy_bounds(
+                &result_signature,
+                &bindings,
+                result_signature
+                    .receiver
+                    .zip(candidate_receiver)
+                    .map(|(declared, actual)| (declared, actual, None))
+                    .into_iter()
+                    .chain(only_input_actuals.iter().filter_map(
+                        |(parameter, argument, whole_array)| {
+                            let declared = *result_signature.params.get(*parameter)?;
+                            (!whole_array).then(|| (declared, argument.ty(), Some(argument)))
+                        },
+                    )),
+                |actual, bound| {
+                    self.generic_bound_admits_with_flow_intersection(
+                        actual,
+                        bound,
+                        &flow_intersections,
+                    )
+                },
+            ) {
+                crate::trace_compiler!(
+                    "resolve",
+                    "candidate {} rejected: an argument does not meet the bound its solution implies bindings={bindings:?}",
                     candidate.callable.name,
                 );
                 continue;
@@ -1245,6 +1174,24 @@ impl Checker<'_> {
             // inference can make `<T> f(T)` and `<T> f(() -> T)` both specialize to the same lambda
             // type, but Kotlin still chooses the structurally functional declaration. Named/vararg
             // calls need this exact mapping; positional reconstruction would depend on spelling.
+            // An argument adapted through SAM conversion is compared as the function type its
+            // parameter converts to: kotlinc ranks `Fn<Any, Any>` over `Fn<String, Any>` there
+            // because `(Any) -> Any` is the more specific function type.
+            let converted_function = |argument: usize| {
+                score
+                    .sam_signatures
+                    .get(argument)
+                    .and_then(Option::as_ref)
+                    .map(|sam| {
+                        Ty::fun_with_shape(
+                            sam.params.clone(),
+                            sam.ret,
+                            sam.context_count,
+                            sam.has_receiver,
+                            sam.suspend,
+                        )
+                    })
+            };
             let declaration_specificity_params = argument_parameters
                 .iter()
                 .copied()
@@ -1252,6 +1199,9 @@ impl Checker<'_> {
                 .enumerate()
                 .map(|(argument, (visible_parameter, whole_array))| {
                     let parameter = *shape.parameter_indices.get(visible_parameter)?;
+                    if let Some(function) = converted_function(argument) {
+                        return Some(function);
+                    }
                     let mut declared = *signature.params.get(parameter)?;
                     if shape.call_sig.vararg_index == Some(visible_parameter)
                         && !whole_array
@@ -1275,6 +1225,9 @@ impl Checker<'_> {
                 .enumerate()
                 .map(|(argument, (visible_parameter, whole_array))| {
                     let parameter = *shape.parameter_indices.get(visible_parameter)?;
+                    if let Some(function) = converted_function(argument) {
+                        return Some(function);
+                    }
                     let declared = *declared_signature.params.get(parameter)?;
                     Some(
                         if shape.call_sig.vararg_index == Some(visible_parameter)
@@ -1336,9 +1289,9 @@ impl Checker<'_> {
                 // slot `libraries::extension_receiver_index` names.
                 let mut physical = params.clone();
                 physical.insert(candidate.context_count.min(physical.len()), receiver);
-                candidate.callable.params = physical;
+                candidate.callable.params = physical.into();
             } else {
-                candidate.callable.params = params.clone();
+                candidate.callable.params = params.clone().into();
             }
             candidate.callable.ret = ret;
             if let Some(vararg) = packed_vararg {
@@ -1441,6 +1394,9 @@ impl Checker<'_> {
             if score.unreachable_result {
                 unreachable_results.insert(index);
             }
+            if score.context_name_unresolved {
+                unresolved_context_names.insert(index);
+            }
             if score.discards_reference_result {
                 discarded_reference_results.insert(index);
             }
@@ -1488,6 +1444,11 @@ impl Checker<'_> {
             |candidate| unreachable_results.contains(&candidate.2),
             |candidate| discarded_reference_results.contains(&candidate.2),
         );
+        // A postponed context-sensitive name no candidate resolves still reports its own
+        // unresolved reference; where one candidate's parameter supplies it, the others drop.
+        call_applicability::retain_preferred(&mut applicable, |candidate| {
+            !unresolved_context_names.contains(&candidate.2)
+        });
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as
@@ -1593,13 +1554,39 @@ impl Checker<'_> {
         let selecting_extension = applicable
             .iter()
             .all(|(_, _, _, _, _, candidate, _, _)| candidate.is_extension());
-        let mut maximal = applicable
+        // A candidate with more exact argument fits ranks above another only where its declaration
+        // is also the more specific one. kotlinc compares declarations, never counts exact fits, so
+        // candidates whose declarations are incomparable (`f(Any, Int)` beside `f(String, Number)`)
+        // stay together for the specificity and ambiguity steps below.
+        let source = self.fed_source();
+        let in_scope = applicable
             .into_iter()
-            .filter(|(rank, _, _, missing_context, _, candidate, _, _)| {
-                rank.0 == best
-                    && (!has_context || !missing_context)
+            .filter(|(_, _, _, missing_context, _, candidate, _, _)| {
+                (!has_context || !missing_context)
                     && tower_receiver_rank(candidate) == nearest_receiver
             })
+            .collect::<Vec<_>>();
+        let retained = crate::symbol_resolver::declaration_specificity::retain_not_outranked(
+            &source,
+            &in_scope,
+            |(rank, ..)| rank.0,
+            |(_, generic, _, _, _, candidate, _, parameters)| {
+                let receiver = candidate
+                    .is_extension()
+                    .then(|| candidate.semantic_receiver())
+                    .flatten()
+                    .map(|receiver| {
+                        crate::types::ty_subst(receiver, &crate::types::TyParamBindings::default())
+                    });
+                let member_owner = (candidate.kind == crate::libraries::FnKind::Member)
+                    .then_some(candidate.callable.owner);
+                (receiver, parameters, *generic, member_owner)
+            },
+        );
+        let mut maximal = in_scope
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, entry)| retained.contains(&index).then_some(entry))
             .collect::<Vec<_>>();
         let declared_receiver = |candidate: &SelectedCallable| {
             candidate

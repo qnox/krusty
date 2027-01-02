@@ -76,6 +76,33 @@ impl BodyLowering<'_> {
         };
     }
 
+    /// A lambda implements a method whose declared result is flexible (`T!`) as returning that
+    /// instantiation, a Java value: the implementation function returns the reference type, not
+    /// the primitive its body computes, as kotlinc's does.
+    pub(super) fn give_lambda_flexible_sam_result(
+        functions: &mut [crate::ir::IrFunction],
+        implementation: crate::ir::FunId,
+        result: Ty,
+        declared_result: Ty,
+        suspend: bool,
+    ) {
+        use crate::types::TyKind;
+        let flexible = match result.kind() {
+            TyKind::PlatformNullable(_) => result,
+            _ if matches!(declared_result.kind(), TyKind::PlatformNullable(_))
+                && !result.is_nullable() =>
+            {
+                Ty::platform_nullable(result)
+            }
+            _ => return,
+        };
+        let function = &mut functions[implementation as usize];
+        if !suspend && function.ret.non_null() == flexible.non_null() && !function.ret.is_nullable()
+        {
+            function.ret = flexible;
+        }
+    }
+
     /// Adapt an already-materialized function value to the selected SAM declaration. The generated
     /// implementation captures that value and forwards the interface method's checked arguments to
     /// `FunctionN.invoke`; target representation remains a backend decision.
@@ -84,6 +111,16 @@ impl BodyLowering<'_> {
         conversion: &FirSamConversion,
         function: ExprId,
     ) -> Option<ExprId> {
+        if let IrExpr::Lambda { impl_fn, .. } = self.ir.expr(function) {
+            let impl_fn = *impl_fn;
+            Self::give_lambda_flexible_sam_result(
+                &mut self.ir.functions,
+                impl_fn,
+                conversion.result.get(),
+                conversion.declared_result.get(),
+                conversion.suspend,
+            );
+        }
         let target = IrSamTarget {
             classifier: conversion.classifier,
             method: conversion.method.to_string(),
@@ -371,9 +408,6 @@ impl BodyLowering<'_> {
     }
 }
 
-/// The frontend's lifting owner for a declaration that lifts nothing else: a file member, or
-/// `class:<name>` for a classifier member. A body that already lifts a callable keeps that
-/// callable's owner instead.
 /// Whether `body` is written in a local class or an anonymous object.
 fn in_local_classifier(
     index: &crate::fir::ResolvedModuleIndex,
@@ -389,6 +423,9 @@ fn in_local_classifier(
         })
 }
 
+/// The frontend's lifting owner for a declaration that lifts nothing else: a file member, or
+/// `class:<name>` for a classifier member. A body that already lifts a callable keeps that
+/// callable's owner instead.
 fn lifting_owner_label(
     index: &crate::fir::ResolvedModuleIndex,
     body: &crate::fir::FirBody,

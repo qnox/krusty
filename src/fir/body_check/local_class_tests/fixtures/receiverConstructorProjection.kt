@@ -1,22 +1,16 @@
-// WITH_STDLIB
+class Kitchen(val servings: Int)
 
-class Environment(
-    val fieldAccessedInsideChild: Int,
-    val how: Environment.() -> Unit
-)
+fun <R> Kitchen.plan(block: Kitchen.() -> R): R = block()
+
 fun box(): String {
-    Environment(
-        3,
-        {
-            class Child {
-                val a = fieldAccessedInsideChild
-            }
-            class Parent {
-                val children: List<Child> =
-                    (0..4).map { Child() }
-            }
+    val planned = Kitchen(4).plan {
+        class Portion {
+            val share = 100 / servings
         }
-    )
-
-    return "OK"
+        class Menu {
+            val portion: () -> Portion = { Portion() }
+        }
+        servings
+    }
+    return if (planned == 4) "OK" else "Fail: $planned"
 }

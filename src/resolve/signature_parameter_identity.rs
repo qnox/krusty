@@ -24,7 +24,7 @@ pub(super) fn copy_parameter_identities(
         param_count,
         "a source signature's parameter identities must cover its logical parameters"
     );
-    call_sig.parameter_identities = identities.to_vec();
+    call_sig.parameter_identities = identities.to_vec().into();
 }
 
 /// Identities for a local function's declared parameters, in source order.
@@ -48,7 +48,7 @@ pub(super) fn aligned_parameter_identities(
     aligned: bool,
 ) -> Vec<ResolvedParameterIdentity> {
     if aligned {
-        call_sig.parameter_identities.clone()
+        call_sig.parameter_identities.to_vec()
     } else {
         Vec::new()
     }
@@ -73,7 +73,7 @@ pub(super) fn signature_from_resolved_function(function: &FunctionInfo) -> Signa
             .with_is_suspend(function.flags.suspend)
             .with_has_reified_type_params(function.flags.reified)
             .with_requires_splice(function.flags.inline.must_inline()),
-        annotations: function.callable.annotations.clone(),
+        annotations: function.callable.annotations.to_vec(),
         equality_bound: function.callable.equality_bound,
         vararg_index: function.call_sig.vararg_index,
         required: function.call_sig.required,
@@ -82,9 +82,9 @@ pub(super) fn signature_from_resolved_function(function: &FunctionInfo) -> Signa
         no_infer_params: function.call_sig.no_infer_params,
         implicit_integer_coercion: function.call_sig.implicit_integer_coercion,
         param_default_values: Vec::new(),
-        param_names: function.call_sig.param_names.clone(),
-        parameter_identities: function.call_sig.parameter_identities.clone(),
-        lambda_param_types: function.call_sig.lambda_param_types.clone(),
+        param_names: function.call_sig.param_names.to_vec(),
+        parameter_identities: function.call_sig.parameter_identities.to_vec(),
+        lambda_param_types: function.call_sig.lambda_param_types.to_vec(),
         lambda_recv: function.call_sig.lambda_receiver_params,
         inline_modifiers: function.call_sig.inline_modifiers.clone(),
         visibility: function.visibility,

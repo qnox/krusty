@@ -24,8 +24,8 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{
-    ClassDecl, ClassInit, CtorDelegation, Decl, Expr, ExprId, File, FunBody, FunDecl, LiftingSite,
-    LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
+    ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, File, FunBody, FunDecl,
+    LiftingSite, LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
 };
 use crate::lifting_provenance::LiftingCallableKind;
 
@@ -57,10 +57,10 @@ struct Scope {
 }
 
 impl Scope {
-    fn new(owner: &str, container: impl Into<String>) -> Self {
+    fn new(owner: Owner<'_>, container: impl Into<String>) -> Self {
         Self {
-            owner: owner.to_string(),
-            owner_is_local: is_local_owner(owner),
+            owner: owner.label.to_string(),
+            owner_is_local: owner.is_local,
             container: container.into(),
             path: Vec::new(),
             in_parameter_default: false,
@@ -68,13 +68,10 @@ impl Scope {
     }
 }
 
-/// Separates the kind from the position in the owner of a local class or anonymous object. A
-/// top-level or nested classifier's owner is its `class:` name, which cannot contain it, and an
-/// enum entry's owner keeps its enum's.
-const LOCAL_OWNER_MARK: char = '@';
-
-fn is_local_owner(owner: &str) -> bool {
-    owner.contains(LOCAL_OWNER_MARK)
+#[derive(Clone, Copy)]
+struct Owner<'a> {
+    label: &'a str,
+    is_local: bool,
 }
 
 enum Child {
@@ -87,6 +84,7 @@ struct Walker<'a> {
     counters: &'a mut LiftingCounters,
     sites: LiftingSites,
     visited_exprs: HashSet<ExprId>,
+    visited_nested_classifiers: HashSet<DeclId>,
     /// Each local delegated property walked, with its lexical owner.
     local_delegate_owners: Vec<(StmtId, String)>,
 }
@@ -98,6 +96,7 @@ pub(super) fn record(file: &File, counters: &mut LiftingCounters) -> LiftingSite
         counters,
         sites: LiftingSites::default(),
         visited_exprs: HashSet::default(),
+        visited_nested_classifiers: HashSet::default(),
         local_delegate_owners: Vec::new(),
     };
     let anonymous = file
@@ -110,9 +109,31 @@ pub(super) fn record(file: &File, counters: &mut LiftingCounters) -> LiftingSite
             continue;
         }
         match file.decl(declaration) {
-            Decl::Fun(function) => walker.function(function, "file"),
-            Decl::Property(property) => walker.property(property, "file"),
-            Decl::Class(class) => walker.class_body(class, &format!("class:{}", class.name), false),
+            Decl::Fun(function) => walker.function(
+                function,
+                Owner {
+                    label: "file",
+                    is_local: false,
+                },
+            ),
+            Decl::Property(property) => walker.property(
+                property,
+                Owner {
+                    label: "file",
+                    is_local: false,
+                },
+            ),
+            Decl::Class(class) => {
+                let label = format!("class:{}", class.name);
+                walker.class_body(
+                    class,
+                    Owner {
+                        label: &label,
+                        is_local: false,
+                    },
+                    false,
+                );
+            }
         }
     }
     walker.number_local_delegates();
@@ -184,7 +205,7 @@ impl Walker<'_> {
         }
     }
 
-    fn function(&mut self, function: &FunDecl, owner: &str) {
+    fn function(&mut self, function: &FunDecl, owner: Owner<'_>) {
         let scope = Scope::new(owner, function.name.as_str());
         self.function_body(function, &scope);
     }
@@ -211,7 +232,7 @@ impl Walker<'_> {
         }
     }
 
-    fn property(&mut self, property: &PropDecl, owner: &str) {
+    fn property(&mut self, property: &PropDecl, owner: Owner<'_>) {
         if let Some(initializer) = property.init {
             self.expr(initializer, &Scope::new(owner, property.name.as_str()));
         }
@@ -238,7 +259,7 @@ impl Walker<'_> {
 
     /// Walk a classifier's members under `owner`. `anonymous` is set for an anonymous object, whose
     /// super-constructor arguments its construction site has already walked.
-    fn class_body(&mut self, class: &ClassDecl, owner: &str, anonymous: bool) {
+    fn class_body(&mut self, class: &ClassDecl, owner: Owner<'_>, anonymous: bool) {
         let initializer = Scope::new(owner, "<init>");
         for default in class.props.iter().filter_map(|parameter| parameter.default) {
             self.expr(default, &initializer);
@@ -255,20 +276,28 @@ impl Walker<'_> {
             );
         }
         for entry in &class.enum_entries {
-            let has_body = !entry.methods.is_empty()
-                || !entry.props.is_empty()
-                || !entry.init_order.is_empty();
+            let has_body = !self.file.enum_entry_methods(entry).is_empty()
+                || !self.file.enum_entry_properties(entry).is_empty()
+                || !self.file.enum_entry_init_order(entry).is_empty();
             // An entry with a body is its own class, whose constructor evaluates the entry's
             // arguments, so kotlinc numbers them there, ahead of the entry's initializers.
             if has_body {
-                let entry_owner = format!("{owner}.{}", entry.name);
-                let entry_initializer = Scope::new(&entry_owner, "<init>");
+                let entry_label = format!("{}.{}", owner.label, entry.name);
+                let entry_owner = Owner {
+                    label: &entry_label,
+                    is_local: owner.is_local,
+                };
+                let entry_initializer = Scope::new(entry_owner, "<init>");
                 for argument in &entry.args {
                     self.expr(*argument, &entry_initializer);
                 }
-                self.initializers(&entry.init_order, &entry.props, &entry_owner);
-                for method in &entry.methods {
-                    self.function(method, &entry_owner);
+                self.initializers(
+                    self.file.enum_entry_init_order(entry),
+                    self.file.enum_entry_properties(entry),
+                    entry_owner,
+                );
+                for method in self.file.enum_entry_methods(entry) {
+                    self.function(method, entry_owner);
                 }
             } else {
                 for argument in &entry.args {
@@ -303,7 +332,7 @@ impl Walker<'_> {
         }
     }
 
-    fn initializers(&mut self, order: &[ClassInit], properties: &[PropDecl], owner: &str) {
+    fn initializers(&mut self, order: &[ClassInit], properties: &[PropDecl], owner: Owner<'_>) {
         let initializer = Scope::new(owner, "<init>");
         for step in order {
             match step {
@@ -320,7 +349,7 @@ impl Walker<'_> {
         &mut self,
         order: &[ClassInit],
         properties: &[PropDecl],
-        owner: &str,
+        owner: Owner<'_>,
     ) {
         for (index, property) in properties.iter().enumerate() {
             let initialized = order.iter().any(
@@ -374,7 +403,14 @@ impl Walker<'_> {
                     self.expr(*argument, scope);
                 }
                 let owner = Self::local_owner("anonymous", file.expr_spans[expression.0 as usize]);
-                self.class_body(class, &owner, true);
+                self.class_body(
+                    class,
+                    Owner {
+                        label: &owner,
+                        is_local: true,
+                    },
+                    true,
+                );
             }
             _ => {
                 let children = std::cell::RefCell::new(Vec::new());
@@ -403,7 +439,40 @@ impl Walker<'_> {
     /// A declaration id is only unique within its declaration unit, while the sequences span the
     /// whole file: two units' anonymous objects would otherwise share one owner and number on.
     fn local_owner(kind: &str, written: crate::diag::Span) -> String {
-        format!("{kind}{LOCAL_OWNER_MARK}{}", written.lo)
+        format!("{kind}@{}", written.lo)
+    }
+
+    /// Walk the classifiers nested in the local class `statement` declares. They are hoisted out
+    /// of its body, and the file walk skips every declaration of a local class, so nothing else
+    /// reaches their members. A hoisted anonymous object is walked where it is constructed.
+    fn local_class_members(&mut self, statement: StmtId) {
+        let file = self.file;
+        let Some(nested) = file.local_class_nested.get(&statement) else {
+            return;
+        };
+        for &declaration in nested {
+            // A local class declared inside a member lists its own nested classifiers too, so
+            // the outer class's list repeats them.
+            if file
+                .anonymous_object_classes
+                .values()
+                .any(|&object| object == declaration)
+                || !self.visited_nested_classifiers.insert(declaration)
+            {
+                continue;
+            }
+            if let Decl::Class(class) = file.decl(declaration) {
+                let owner = Self::local_owner("local", class.name_span);
+                self.class_body(
+                    class,
+                    Owner {
+                        label: &owner,
+                        is_local: true,
+                    },
+                    false,
+                );
+            }
+        }
     }
 
     fn stmt(&mut self, statement: StmtId, scope: &Scope) {
@@ -452,9 +521,17 @@ impl Walker<'_> {
                     if let Decl::Class(hoisted) = file.decl(declaration) {
                         let owner =
                             Self::local_owner("local", file.stmt_spans[statement.0 as usize]);
-                        self.class_body(hoisted, &owner, false);
+                        self.class_body(
+                            hoisted,
+                            Owner {
+                                label: &owner,
+                                is_local: true,
+                            },
+                            false,
+                        );
                     }
                 }
+                self.local_class_members(statement);
             }
             _ => {
                 let mut children = Vec::new();
@@ -559,5 +636,56 @@ fun compoundIndex(arr: IntArray) {
         assert_eq!(compound_lambdas.len(), 2);
         assert_eq!(compound_lambdas[0].1, 0);
         assert_eq!(compound_lambdas[1].1, 1);
+    }
+
+    #[test]
+    fn backticked_top_level_class_is_not_treated_as_local_owner() {
+        let source = r#"
+inline fun <T> r(noinline f: () -> T): T = f()
+class `a@b`(val p: Int) {
+    fun a() = r { p }
+    fun b() = r { p + 1 }
+    val c = r { p }
+}
+fun outer(p: Int) {
+    class Local {
+        fun a() = r { p }
+        fun b() = r { p + 1 }
+    }
+    val obj = object {
+        fun a() = r { p }
+    }
+}
+"#;
+        let mut diags = crate::diag::DiagSink::new();
+        let tokens = crate::lexer::lex(source, &mut diags);
+        let file = crate::parser::parse(source, &tokens, &mut diags);
+        assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+
+        let sites = record(&file, &mut LiftingCounters::default());
+        for container in ["a", "b", "c"] {
+            let site = sites
+                .lambdas
+                .values()
+                .find(|site| site.owner == "class:a@b" && site.container == container)
+                .unwrap_or_else(|| panic!("missing lambda site for `a@b`.{container}"));
+            assert!(!site.owner_is_local);
+            assert_eq!(site.path[0].position, 0);
+        }
+
+        let local_sites: Vec<_> = sites
+            .lambdas
+            .values()
+            .filter(|site| site.owner.starts_with("local@"))
+            .collect();
+        assert_eq!(local_sites.len(), 2);
+        assert!(local_sites.iter().all(|site| site.owner_is_local));
+
+        let anon_site = sites
+            .lambdas
+            .values()
+            .find(|site| site.owner.starts_with("anonymous@"))
+            .expect("missing anonymous object lambda site");
+        assert!(anon_site.owner_is_local);
     }
 }

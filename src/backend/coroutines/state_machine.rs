@@ -44,7 +44,8 @@ pub(super) fn realize(
         .get(&function)
         .cloned()
         .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
-    let pre_values = super::value_namespace::function_value_types(ir, function, body);
+    let mut pre_values = super::value_namespace::function_value_types(ir, function, body);
+    erase_inlined_type_parameters(ir, function, &mut pre_values);
     let mut type_parameters = machine_type_parameters(ir, function);
     adopt_value_type_parameters(
         ir,
@@ -62,7 +63,8 @@ pub(super) fn realize(
         suspend_functions,
         &type_parameters,
     );
-    let source_values = super::value_namespace::function_value_types(ir, function, body);
+    let mut source_values = super::value_namespace::function_value_types(ir, function, body);
+    erase_inlined_type_parameters(ir, function, &mut source_values);
     adopt_value_type_parameters(
         ir,
         function,
@@ -103,7 +105,9 @@ pub(super) fn realize(
                         .and_then(|slot| source_values.get(&slot))
                         != Some(&element)
             });
-    if has_unplanned_shared_parameter || body_contains_unplanned_shared_cell(ir, body) {
+    if has_unplanned_shared_parameter
+        || body_contains_unplanned_shared_cell(ir, body, &source_values)
+    {
         // Every shared capture parameter must have the matching semantic element type in the
         // source value namespace. Its frame field is then emitted as the existing target-owned
         // shared-cell carrier.
@@ -498,7 +502,11 @@ fn publish_context_override(
         });
 }
 
-fn body_contains_unplanned_shared_cell(ir: &IrFile, body: ExprId) -> bool {
+fn body_contains_unplanned_shared_cell(
+    ir: &IrFile,
+    body: ExprId,
+    source_values: &HashMap<u32, Ty>,
+) -> bool {
     let mut pending = vec![body];
     let mut seen = HashSet::default();
     let mut planned = HashSet::default();
@@ -507,11 +515,17 @@ fn body_contains_unplanned_shared_cell(ir: &IrFile, body: ExprId) -> bool {
             continue;
         }
         if let IrExpr::Variable {
+            index,
             init: Some(initializer),
             ..
         } = ir.expr(expression)
         {
-            if matches!(ir.expr(*initializer), IrExpr::RefNew { .. }) {
+            if let Some(element) = ir.shared_cell_element(*initializer) {
+                if matches!(ir.expr(*initializer), IrExpr::GetField { .. })
+                    && source_values.get(index) != Some(&crate::types::stored_value_ty(element))
+                {
+                    return true;
+                }
                 planned.insert(*initializer);
             }
         }
@@ -522,6 +536,8 @@ fn body_contains_unplanned_shared_cell(ir: &IrFile, body: ExprId) -> bool {
             }
         }
     }
+    // Every fresh cell needs storage. A capture-field read can also be passed
+    // directly to a holder consumer, such as a closure or `RefGet`.
     seen.into_iter().any(|expression| {
         matches!(ir.expr(expression), IrExpr::RefNew { .. }) && !planned.contains(&expression)
     })
@@ -540,6 +556,7 @@ fn frame_declared_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypePara
         if let Some(signature) = ir.class_signature_name(owner) {
             declared.extend(signature.type_params.iter());
         }
+        declared.extend(enclosing_class_type_parameters(ir, owner));
     }
     if let Some(signature) = ir.signatures.get(&function) {
         declared.extend(signature.type_params.iter());
@@ -549,6 +566,15 @@ fn frame_declared_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypePara
             .into_iter()
             .flatten(),
     );
+    // An inner class names the parameters of the classes around it, which it captures without
+    // declaring: each is declared by the class that owns it.
+    if let Some(owner) = ir
+        .functions
+        .get(function as usize)
+        .and_then(|function| function.dispatch_receiver)
+    {
+        declared.extend(ir.captured_class_type_parameters(owner));
+    }
     // A parameter only the lambda's captured values name is still the frame's to declare.
     declared.extend(
         ir.recorded_lambda_closure_type_parameters(function)
@@ -565,6 +591,24 @@ fn frame_declared_type_parameters(ir: &IrFile, function: u32) -> Vec<&IrTypePara
         declared.extend(ir.enclosing_callable_type_parameters(owner));
     }
     declared
+}
+
+/// The type parameters an inner class names from the classes enclosing it: its own signature
+/// declares only its own, while its members read the enclosing instance's. The class records the
+/// identities it captures, and the enclosing class's signature declares each.
+fn enclosing_class_type_parameters(ir: &IrFile, class: TypeName) -> Vec<&IrTypeParameter> {
+    let Some(class) = ir
+        .classes
+        .iter()
+        .find(|candidate| candidate.fq_name_id() == class)
+    else {
+        return Vec::new();
+    };
+    class
+        .captured_type_params
+        .iter()
+        .filter_map(|captured| ir.class_type_parameter_by_identity(captured))
+        .collect()
 }
 
 /// Type parameters a generated machine must carry to keep its spilled fields exact. A local
@@ -584,6 +628,34 @@ pub(super) fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeP
             Some(parameter)
         })
         .collect()
+}
+
+/// A value an inlined body declares at a non-reified type parameter keeps that parameter as its
+/// type, erased: the inline function's own parameter is declared by no frame that contains the
+/// expansion. Such a value holds its erasure, the parameter's bound, so the machine stores it as
+/// that bound instead of capturing a parameter nothing can supply.
+fn erase_inlined_type_parameters(ir: &IrFile, function: u32, values: &mut HashMap<u32, Ty>) {
+    let declared = frame_declared_type_parameters(ir, function)
+        .iter()
+        .map(|parameter| parameter.semantic_name.clone())
+        .collect::<Vec<_>>();
+    for ty in values.values_mut() {
+        let mut inlined = Vec::new();
+        crate::types::undeclared_type_parameters(*ty, &declared, &mut inlined);
+        if inlined.is_empty() {
+            continue;
+        }
+        let erasures = inlined
+            .iter()
+            .filter_map(|parameter| {
+                Some((
+                    parameter.ty_param_name()?.to_string(),
+                    parameter.ty_param_bound()?,
+                ))
+            })
+            .collect::<HashMap<_, _>>();
+        *ty = crate::types::ty_subst_keep_unbound_closed(*ty, &erasures);
+    }
 }
 
 fn adopt_value_type_parameters(
