@@ -34,6 +34,21 @@ impl Emitter<'_> {
         }
     }
 
+    /// Open the builder of a concatenation, on the concatenation's line: the builder is the
+    /// concatenation. An `invokedynamic` concatenation has no constructor and leaves the line to
+    /// its operands.
+    fn open_string_builder(
+        &mut self,
+        concat: u32,
+        (builder, constructor): (u16, u16),
+        code: &mut CodeBuilder,
+    ) {
+        self.mark_expression_start(concat, code);
+        code.new_obj(builder);
+        code.dup();
+        code.invokespecial(constructor, 0, 0);
+    }
+
     fn emit_string_concat_parts(&mut self, concat: u32, parts: &[u32], code: &mut CodeBuilder) {
         if parts.len() == 1 {
             let part = parts[0];
@@ -81,17 +96,33 @@ impl Emitter<'_> {
             .methodref("java/lang/StringBuilder", "<init>", "()V");
         // A part that cannot carry the operand stack (e.g. a suspension or branching inline call)
         // is spilled with every other part to a temp first, then the builder is built.
-        if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
+        if let Some((invoke, scalar)) = self.sole_inlined_invoke_part(parts) {
+            // kotlinc keeps the builder on the stack: it is saved as the invoke is reached, the
+            // invoke's result stays the `Object` it returns, and a scalar is unboxed once the
+            // builder is loaded back.
+            self.open_string_builder(concat, (builder, constructor), code);
+            let builder_ty = Ty::obj("java/lang/StringBuilder");
+            for (index, &part) in parts.iter().enumerate() {
+                if index != invoke {
+                    self.append_part(concat, part, code);
+                    continue;
+                }
+                let held_builder = self.spill_pushed_operands(&[builder_ty], code);
+                let result = self.spill_erased_invoke_result(part, code);
+                load(builder_ty, held_builder[0].0, code);
+                let semantic = self.value_ty(part);
+                self.load_unboxed_invoke_result(semantic, result, scalar, code);
+                self.release_operand_spills(&[held_builder[0], result]);
+                self.append_top(scalar, code);
+            }
+        } else if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
             let temps = parts
                 .iter()
                 .map(|&part| self.spill_string_part(part, code))
                 .collect::<Vec<_>>();
             // Spilling the parts leaves the last part's line in effect. The builder is the
             // concatenation, so it opens on the concatenation's line.
-            self.mark_expression_start(concat, code);
-            code.new_obj(builder);
-            code.dup();
-            code.invokespecial(constructor, 0, 0);
+            self.open_string_builder(concat, (builder, constructor), code);
             for &(slot, ty, _) in &temps {
                 load(ty, slot, code);
                 self.mark_expression_start(concat, code);
@@ -101,10 +132,7 @@ impl Emitter<'_> {
         } else {
             // The builder is the concatenation, so it opens on the concatenation's line. An
             // `invokedynamic` concatenation has no constructor and leaves the line to its operands.
-            self.mark_expression_start(concat, code);
-            code.new_obj(builder);
-            code.dup();
-            code.invokespecial(constructor, 0, 0);
+            self.open_string_builder(concat, (builder, constructor), code);
             if parts.len() < APPEND_CHUNK {
                 for &part in parts {
                     self.append_part(concat, part, code);
@@ -136,6 +164,21 @@ impl Emitter<'_> {
         code.invokevirtual(to_string, 0, 1);
     }
 
+    /// The index and scalar type of the only part that cannot carry the builder when it invokes an
+    /// inline lambda the caller replaces.
+    fn sole_inlined_invoke_part(&self, parts: &[u32]) -> Option<(usize, Ty)> {
+        let mut spilling = parts
+            .iter()
+            .enumerate()
+            .filter(|&(_, &part)| self.spills_operand_prefix(part));
+        let (index, &part) = spilling.next()?;
+        if spilling.next().is_some() || self.rendered_by_value_class_to_string(part) {
+            return None;
+        }
+        self.inlined_invoke_scalar(part)
+            .map(|scalar| (index, scalar))
+    }
+
     /// Evaluate one concatenation part into a spill slot. A `Unit` part leaves nothing, so the
     /// slot holds `kotlin/Unit.INSTANCE`, the value kotlinc appends.
     fn spill_string_part(
@@ -161,7 +204,13 @@ impl Emitter<'_> {
     fn rendered_by_value_class_to_string(&self, part: u32) -> bool {
         let ty = self.value_ty(part);
         let semantic = self.ir.logical_type(part).unwrap_or(ty);
-        !semantic.is_nullable()
+        // A part the value-class pass boxed is the box itself, which `String.valueOf` renders.
+        let boxed = self
+            .ir
+            .physical_type(part)
+            .is_some_and(|physical| self.is_value_class_ty(&physical));
+        !boxed
+            && !semantic.is_nullable()
             && (self.is_value_class_ty(&semantic)
                 || matches!(
                     self.ir.expr(part),
@@ -339,6 +388,16 @@ impl Emitter<'_> {
         let ty = self.value_ty(part);
         let object = Ty::obj("java/lang/Object");
         if !ty.is_reference() {
+            // A smart cast of a box to its primitive is kotlinc's `IMPLICIT_CAST`: the
+            // bootstrap takes the box already on hand, with no cast or unboxing.
+            if let Some(boxed) = self.smart_cast_box(part) {
+                return self.emit_indy_concat_operand(boxed, code);
+            }
+            // A non-null cast from a reference to a primitive (`x as Long`) already produces the
+            // target wrapper box after its check; `StringConcatFactory` takes that box directly.
+            if let Some(boxed) = self.emit_non_null_cast_box(part, code) {
+                return boxed;
+            }
             // A generic declaration's result read as a primitive reaches the bootstrap as the box
             // the declaration returns, as kotlinc passes it, with no cast or unboxing.
             if let Some((result, slot)) = self.erased_scalar_result(part) {

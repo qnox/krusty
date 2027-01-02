@@ -79,6 +79,7 @@ impl Checker<'_> {
         callable_bounds: bool,
     ) -> Vec<bool> {
         let diags = &mut *self.diags;
+        let file = self.file;
         super::cyclic_upper_bounds::report(
             source_names,
             source_bounds.iter().map(|(owner, reference)| {
@@ -95,14 +96,10 @@ impl Checker<'_> {
             !callable_bounds,
             super::cyclic_upper_bounds::forbids_array_upper_bounds(self.compilation_target),
             &mut |kind, span, message| {
-                let name = match kind {
-                    super::cyclic_upper_bounds::UpperBoundDiagnostic::Cyclic => {
-                        crate::diag::names::CYCLIC_GENERIC_UPPER_BOUND
-                    }
-                    super::cyclic_upper_bounds::UpperBoundDiagnostic::Array => {
-                        crate::diag::names::UPPER_BOUND_CANNOT_BE_ARRAY
-                    }
-                };
+                let name = kind
+                    .factory_name()
+                    .unwrap_or(crate::diag::names::CYCLIC_GENERIC_UPPER_BOUND);
+                let span = kind.anchor(span, |bound| file.written_type_span(bound));
                 diags.error_named(span, name, message)
             },
         )
@@ -189,17 +186,7 @@ impl Checker<'_> {
                 )
             })
             .collect::<crate::types::TyParamBindings>();
-        let corrected = checked
-            .iter()
-            .map(|bounds| {
-                bounds
-                    .iter()
-                    .map(|&bound| {
-                        crate::types::ty_with_transitive_param_bounds(bound, &semantic_bounds)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
+        let corrected = super::resolved_bound_view::unfold_declared_bounds(&identities, &checked);
         let mut bound_ordinals = vec![0usize; source_names.len()];
         for (owner, reference) in source_bounds {
             let Some(parameter) = source_names.iter().position(|source| source == owner) else {

@@ -53,7 +53,7 @@ fn choose_bare_local(
             local_call_applicability::LocalCallRank,
             Box<LexicalCallable>,
         ),
-        LexicalCallableOrigin,
+        StmtId,
     )>,
 ) -> BareLocalSelection {
     let best = applicable
@@ -92,9 +92,7 @@ impl Checker<'_> {
         } = request;
         let mut ranked = Vec::new();
         for callable in rung {
-            let LexicalCallableOrigin::Local(statement) = callable.origin else {
-                continue;
-            };
+            let statement = callable.declaration;
             let Stmt::LocalFun(function) = self.file.stmt(statement) else {
                 continue;
             };
@@ -162,12 +160,7 @@ impl Checker<'_> {
         for rung in rungs {
             let direct = rung
                 .iter()
-                .filter(|candidate| match candidate.origin {
-                    LexicalCallableOrigin::Local(statement) => {
-                        matches!(self.file.stmt(statement), Stmt::LocalFun(function) if function.receiver.is_none())
-                    }
-                    LexicalCallableOrigin::Member { .. } => true,
-                })
+                .filter(|candidate| matches!(self.file.stmt(candidate.declaration), Stmt::LocalFun(function) if function.receiver.is_none()))
                 .map(|candidate| {
                     let signature = &candidate.signature;
                     let applicability = local_call_applicability::score(
@@ -191,7 +184,7 @@ impl Checker<'_> {
                     })
                     .map_err(|level| candidate_applicability::Inapplicable { level, detail: () });
                     candidate_applicability::RankedCandidate {
-                        candidate: candidate.origin,
+                        candidate: candidate.declaration,
                         applicability,
                     }
                 });
@@ -228,7 +221,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn is_local_extension(&self, candidate: &LexicalCallable) -> bool {
-        matches!(candidate.origin, LexicalCallableOrigin::Local(statement)
+        matches!(candidate.declaration, statement
             if matches!(self.file.stmt(statement), Stmt::LocalFun(function) if function.receiver.is_some()))
     }
 

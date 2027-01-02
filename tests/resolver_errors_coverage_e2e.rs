@@ -74,7 +74,7 @@ fn constructor_too_few_args() {
 
 #[test]
 fn local_function_wrong_arity() {
-    let d = diags("fun box(): Int { fun g(a: Int): Int = a; return g(1, 2) }");
+    let d = diags("fun box(): Int { fun g(a: Int): Int = a\n return g(1, 2) }");
     assert_rejected(&d, "local function wrong arity");
 }
 
@@ -213,7 +213,7 @@ fn for_over_boolean() {
 
 #[test]
 fn generic_local_function_is_accepted() {
-    let d = diags("fun box(): Int { fun <T> id(x: T): T = x; return id(1) }");
+    let d = diags("fun box(): Int {\n    fun <T> id(x: T): T = x\n    return id(1)\n}");
     assert!(
         d.is_empty(),
         "generic local functions are valid Kotlin: {d:?}"

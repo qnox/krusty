@@ -12,18 +12,29 @@ use crate::types::{Ty, TyKind, TypeName};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// An abstract member a concrete class inherits and does not implement, as its supertype declares
-/// it: unsubstituted, with the supertype's own type parameters.
+/// An abstract member a concrete class inherits and does not implement: `declaration` keeps the
+/// supertype's own unsubstituted shape (`ABSTRACT_MEMBER_NOT_IMPLEMENTED`), while `specialized`
+/// keeps the hierarchy-applied shape (`ABSTRACT_MEMBER_NOT_IMPLEMENTED_BY_ENUM_ENTRY`).
 pub(super) struct UnimplementedMember {
     pub(super) declaration: UnimplementedDeclaration,
+    pub(super) specialized: UnimplementedDeclaration,
     /// Whether an interface declares it, rather than a class.
     pub(super) in_interface: bool,
-    /// kotlinc's listing order: the declaring supertype's place in the hierarchy, then functions
-    /// before properties, each in declaration order.
-    order: (usize, bool, usize, usize),
+    /// kotlinc's listing order: the declaring supertype's place in the hierarchy, then the
+    /// declaration's place among its callables, a function before a property of the same name.
+    order: (usize, usize, bool, usize),
 }
 
 impl UnimplementedMember {
+    /// Whether `class` itself declares the member.
+    pub(super) fn is_declared_by(&self, class: TypeName) -> bool {
+        let declaring = match &self.declaration {
+            UnimplementedDeclaration::Function(function) => function.callable.owner_type(),
+            UnimplementedDeclaration::Property(property) => property.owner,
+        };
+        declaring == class
+    }
+
     /// Whether the member is package-private to a package other than `class`'s own, so no
     /// subclass there can implement it.
     pub(super) fn is_invisible_from(&self, class: TypeName) -> bool {
@@ -145,7 +156,7 @@ fn function_key(function: &FunctionInfo) -> FunctionKey {
     let normalize =
         |ty| crate::types::ty_canonicalize_params(neutral_formal_occurrences(ty, formals), formals);
     FunctionKey {
-        name: function.callable.name.clone(),
+        name: function.callable.name.to_string(),
         suspend: function.flags.suspend,
         context_count: function.context_count,
         formal_count: formals.len(),
@@ -222,9 +233,6 @@ fn delegated_function_key(
     }
 }
 
-/// Whether two properties occupy one override slot. A member-extension receiver compares as an
-/// override input does, so a common declaration's `expect` class and its `actual` typealias are
-/// one slot, as they are for a function's inputs.
 fn property_slots_match(
     source: &dyn SymbolSource,
     left: &PropertyKey,
@@ -505,7 +513,19 @@ fn unimplemented_abstract_members_in_source(
     // not count its duplicate function facet independently.
     let property_accessor_targets = families
         .iter()
-        .flat_map(|(_, callables)| callables.properties())
+        .flat_map(|(_, callables)| {
+            // A synthetic property over a Java accessor is a use-site view, not a declaration:
+            // the accessor method itself is the obligation, unless a declared property of that
+            // name is what the hierarchy implements it with (a Kotlin property over a Java
+            // getter, as `specialFunctionInJava_3` has).
+            let properties = callables.properties();
+            let declared = properties
+                .iter()
+                .any(|property| !property.accessor_derived());
+            properties
+                .iter()
+                .filter(move |property| declared || !property.accessor_derived())
+        })
         .flat_map(|property| {
             std::iter::once(property.getter.external_identity).chain(std::iter::once(
                 property
@@ -524,7 +544,11 @@ fn unimplemented_abstract_members_in_source(
     // still implemented: the unresolved type is its own diagnostic. Its stable declaration,
     // not a signature key, is the identity, because a failed signature is re-projected with
     // error types in every position and would not match the declaration's real parameters.
-    let mut delegated_functions = crate::fx_hash::HashSet::<FunctionKey>::default();
+    let mut delegated_functions = crate::fx_hash::HashMap::<FunctionKey, Vec<Ty>>::default();
+    // The declarations a delegation overrides, by identity: a subclass states the member in its
+    // own type arguments, which the signature above does not follow.
+    let mut delegated_targets =
+        crate::fx_hash::HashSet::<crate::fir::ResolvedFunctionOverrideTarget>::default();
     let mut delegated_properties = crate::fx_hash::HashSet::<PropertyKey>::default();
     let mut error_signature_delegations =
         crate::fx_hash::HashSet::<crate::fir::DeclarationId>::default();
@@ -544,7 +568,10 @@ fn unimplemented_abstract_members_in_source(
                         crate::fir::ResolvedDelegatedMember::Function(function) => {
                             for overridden in &function.overridden {
                                 delegated_functions
-                                    .insert(delegated_function_key(function, overridden));
+                                    .entry(delegated_function_key(function, overridden))
+                                    .or_default()
+                                    .push(overridden.applied_result.get());
+                                delegated_targets.insert(overridden.target);
                             }
                         }
                         crate::fir::ResolvedDelegatedMember::Property(property) => {
@@ -594,7 +621,16 @@ fn unimplemented_abstract_members_in_source(
                 continue;
             }
             let key = function_key(function);
-            if delegated_functions.contains(&key)
+            // A forwarder with the same inputs implements the member when its result refines the
+            // member's own: a clashing result is its own diagnostic, not an implementation.
+            let declared_result = function.ret.apply(function.callable.ret);
+            if delegated_functions.get(&key).is_some_and(|results| {
+                results.iter().any(|&result| {
+                    crate::symbol_resolver::resolution_subtype(source, result, declared_result)
+                })
+            }) || resolved_index
+                .and_then(|index| super::override_plans::function_target(index, function))
+                .is_some_and(|target| delegated_targets.contains(&target))
                 || function
                     .stable_declaration
                     .is_some_and(|declaration| error_signature_delegations.contains(&declaration))
@@ -756,11 +792,12 @@ fn declared_function(
                 })?;
             Some(UnimplementedMember {
                 declaration: UnimplementedDeclaration::Function(Box::new(declaration.clone())),
+                specialized: UnimplementedDeclaration::Function(Box::new(function.clone())),
                 in_interface: classifier.is_interface(),
                 order: (
                     place,
-                    false,
                     declaration_order(classifier, &function.callable.name),
+                    false,
                     overload,
                 ),
             })
@@ -769,8 +806,9 @@ fn declared_function(
         // the hierarchy presents it, after every directly declared one.
         .unwrap_or_else(|| UnimplementedMember {
             declaration: UnimplementedDeclaration::Function(Box::new(function.clone())),
+            specialized: UnimplementedDeclaration::Function(Box::new(function.clone())),
             in_interface: false,
-            order: (classifiers.len(), false, 0, 0),
+            order: (classifiers.len(), 0, false, 0),
         })
 }
 
@@ -936,10 +974,11 @@ fn declared_property(
     };
     UnimplementedMember {
         declaration: UnimplementedDeclaration::Property(Box::new(declaration)),
+        specialized: UnimplementedDeclaration::Property(Box::new(obligation.clone())),
         // A fake override does not redeclare its interface accessor in the abstract class that
         // merely inherits it. The nearest direct declaration/accessor remains the diagnostic owner.
         in_interface: declaring_interface,
-        order: (place, true, position, overload),
+        order: (place, position, true, overload),
     }
 }
 
