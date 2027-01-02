@@ -3,8 +3,8 @@
 use super::{
     concrete_class_implements_abstract_interface, function_input_shapes_match,
     function_result_refines, overrides_through_declared_inputs,
-    owners_share_intersection_component, resolution_subtype, FunctionInfo, FunctionSet,
-    SymbolSource, Ty,
+    owners_share_intersection_component, resolution_subtype, side_by_side_result_order,
+    FunctionInfo, FunctionSet, SymbolSource, Ty,
 };
 
 fn function_fake_override_sibling(
@@ -62,6 +62,31 @@ pub(super) fn retain_covariant_inherited_overrides(
                 std::cell::LazyCell::new(|| function_result_refines(source, &candidate, existing));
             let existing_result_refines_candidate =
                 std::cell::LazyCell::new(|| function_result_refines(source, existing, &candidate));
+            let unrelated_owners = || {
+                intersection_parts.is_none()
+                    && candidate.callable.owner != existing.callable.owner
+                    && !resolution_subtype(
+                        source,
+                        Ty::obj_name(candidate.callable.owner),
+                        Ty::obj_name(existing.callable.owner),
+                    )
+                    && !resolution_subtype(
+                        source,
+                        Ty::obj_name(existing.callable.owner),
+                        Ty::obj_name(candidate.callable.owner),
+                    )
+            };
+            match side_by_side_result_order(source, &candidate, existing) {
+                Some(std::cmp::Ordering::Less) => {
+                    shadowed.push((index, unrelated_owners()));
+                    continue;
+                }
+                Some(std::cmp::Ordering::Greater) => {
+                    shadowed_by = Some((index, unrelated_owners()));
+                    break;
+                }
+                _ => {}
+            }
             // A concrete class member implements a matching abstract interface member even when
             // the interface is reached at a shallower receiver depth, provided the interface does
             // not itself override that class (e.g., an interface declaring a `kotlin/Any` member).
@@ -79,18 +104,7 @@ pub(super) fn retain_covariant_inherited_overrides(
                 class_implements_interface(existing, &candidate)
                     && *existing_result_refines_candidate;
             if candidate_class_implements_interface || existing_class_implements_interface {
-                let is_unrelated = intersection_parts.is_none()
-                    && candidate.callable.owner != existing.callable.owner
-                    && !resolution_subtype(
-                        source,
-                        Ty::obj_name(candidate.callable.owner),
-                        Ty::obj_name(existing.callable.owner),
-                    )
-                    && !resolution_subtype(
-                        source,
-                        Ty::obj_name(existing.callable.owner),
-                        Ty::obj_name(candidate.callable.owner),
-                    );
+                let is_unrelated = unrelated_owners();
                 if candidate_class_implements_interface {
                     shadowed.push((index, is_unrelated));
                     continue;

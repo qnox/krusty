@@ -90,7 +90,7 @@ use argument_compatibility::arg_fits;
 use argument_compatibility::{arg_fits_platform, arg_fits_source, untyped_lambda_pertinent};
 pub(crate) use argument_compatibility::{
     function_input_types, lambda_input_types, resolution_subtype, sam_arg_matches,
-    sam_parameters_admit, sam_result_is_discarded, sam_return_matches,
+    sam_parameters_admit_where_open, sam_result_is_discarded, sam_return_matches,
 };
 pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, reached_through_bounds, CallArgKind, ProvisionalResult,
@@ -163,7 +163,7 @@ use overload_selection::{
     SelectionMode,
 };
 use property_candidates::source_property_visible;
-pub(crate) use receiver_mro::{function_shape_matches, ReceiverMro};
+pub(crate) use receiver_mro::{bind_receiver_type_variables, function_shape_matches, ReceiverMro};
 pub(crate) use resolved_symbol::ErrorReceiverSelection;
 pub use resolved_symbol::{
     AmbiguousExtensionProperty, EqualCandidates, MemberFacets, ResolvedPropertySetter, SymRecv,

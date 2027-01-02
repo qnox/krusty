@@ -17,6 +17,9 @@ pub(crate) use override_inputs::inherited_override_inputs;
 use override_inputs::with_plain_vararg_array;
 pub(crate) use receiver_parameter_overrides::extension_overrides_receiver_parameter;
 mod result_enhancement;
+mod result_refinement;
+use result_refinement::side_by_side_result_order;
+pub(crate) use result_refinement::{checked_function_result_refines, function_result_refines};
 
 pub(crate) use bound_inner_aliases::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
@@ -1120,76 +1123,6 @@ fn overrides_in_family(
         })
         && function_override_input_slots_match(source, inherited, implementation)
         && function_result_refines(source, implementation, inherited)
-}
-
-/// Whether `implementation` has a result that may override `inherited`'s result. Input-slot
-/// equivalence and result covariance are separate semantic facts: a provider-normalized input key
-/// must never by itself discharge a declaration with a narrower result.
-pub(crate) fn function_result_refines(
-    source: &dyn SymbolSource,
-    implementation: &FunctionInfo,
-    inherited: &FunctionInfo,
-) -> bool {
-    checked_function_result_refines(
-        source,
-        (
-            implementation,
-            implementation.ret.apply(implementation.callable.ret),
-        ),
-        (inherited, inherited.ret.apply(inherited.callable.ret)),
-    )
-}
-
-/// [`function_result_refines`] over the results each side supplies: a checked body's result
-/// rather than its published header, and an inherited result as its call site publishes it.
-pub(crate) fn checked_function_result_refines(
-    source: &dyn SymbolSource,
-    (implementation, result): (&FunctionInfo, Ty),
-    (inherited, inherited_result): (&FunctionInfo, Ty),
-) -> bool {
-    let result = if source.precise_flexible_lower_constraint() {
-        result.platform_lower_bound()
-    } else {
-        result
-    };
-    resolution_subtype(
-        source,
-        normalized_function_result(implementation, result),
-        normalized_function_result(inherited, inherited_result),
-    )
-}
-
-/// A result under alpha-normalized declaration variables and their complete declared bounds.
-/// Override input matching has already established that the declarations have the same generic
-/// shape; result covariance must therefore compare their variables by ordinal, not by source or
-/// metadata spelling (`fun <T> f(): T` and `fun <U> f(): U` are the same contract).
-fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
-    let Some(signature) = function.generic_sig.as_ref() else {
-        return result;
-    };
-    let default_bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
-    let bounds = signature
-        .formals
-        .iter()
-        .enumerate()
-        .map(|(index, formal)| {
-            let declared = signature
-                .formal_bounds
-                .get(index)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let bound = match declared {
-                [] => default_bound,
-                [bound] => *bound,
-                bounds => Ty::intersection(bounds),
-            };
-            (*formal, bound)
-        })
-        .collect::<crate::fx_hash::HashMap<_, _>>();
-    crate::types::ty_canonicalize_params(
-        crate::types::ty_with_transitive_param_bounds(result, &bounds),
-        &signature.formals,
-    )
 }
 
 /// Freeze on each declaration the exact identities of the declarations it overrides.

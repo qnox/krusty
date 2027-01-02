@@ -59,6 +59,8 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
         .forbid_array_of_nothing_in_lhs_of_class_literal =
         features.has("ForbidArrayOfNothingInLhsOfClassLiteral");
     file.language.enum_entries_enabled = features.has("EnumEntries");
+    file.language.forbid_java_default_super_call = !features.has("AllowSuperCallToJavaInterface")
+        && !features.has("JvmDefaultEnableByDefault");
     file.language
         .precise_simplification_to_flexible_lower_constraint =
         features.has("PreciseSimplificationToFlexibleLowerConstraint");
@@ -228,6 +230,10 @@ pub(super) fn apply_file_features(file: &mut File, features: &LangFeatures) {
             .deprecation_warning_format("ProhibitIntersectionReifiedTypeParameter"),
         nullable_nothing: features.has("NullableNothingInReifiedPosition"),
     };
+    file.language.forbid_private_type_exposed_by_inline =
+        features.has("ForbidExposingLessVisibleTypesInInline");
+    file.language.private_type_exposed_by_inline_warning_format =
+        features.deprecation_warning_format("ForbidExposingLessVisibleTypesInInline");
     file.language.recursive_type_of = features.has("JvmSupportRecursiveTypeOf");
     file.language.api_version = features.api_version();
     file.language.opted_in_markers = features.opted_in().map(str::to_string).collect();
