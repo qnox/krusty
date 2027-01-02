@@ -10,6 +10,7 @@ use crate::kotlin_version::KotlinVersion;
 use crate::symbol_source::CompositeSource;
 use crate::types::{Ty, TypeName};
 
+const FINAL_SUPERTYPE: &str = "this type is final, so it cannot be extended.";
 const SUPERTYPE_WITHOUT_PRIMARY: &str =
     "supertype initialization is impossible without a primary constructor.";
 
@@ -240,7 +241,7 @@ impl Checker<'_> {
                     (
                         self.file
                             .written_type_span(class.base_class_span.unwrap_or(class.span)),
-                        "this type is final, so it cannot be extended.".into(),
+                        FINAL_SUPERTYPE.into(),
                     )
                 } else {
                     let superclass = superclass.render();
@@ -505,8 +506,37 @@ impl Checker<'_> {
             self.diags.error_named(
                 self.file.written_type_span(span),
                 crate::diag::names::NULLABLE_SUPERTYPE_THROUGH_TYPEALIAS_ERROR,
-                "supertypes through typealias cannot be nullable.",
+                "Supertypes through typealias cannot be nullable.",
             );
+        }
+    }
+
+    fn written_supertype_classifier(
+        &self,
+        span: Span,
+        superclass: Option<TypeName>,
+    ) -> Option<TypeName> {
+        superclass.or_else(|| {
+            self.resolved_type_tys
+                .get(&(span.lo, span.hi))
+                .copied()
+                .filter(|ty| !ty.mentions_error())
+                .and_then(|ty| {
+                    crate::libraries::function_classifiers::supertype_classifier(ty.non_null())
+                        .kotlin_class_internal()
+                })
+        })
+    }
+
+    fn check_repeated_supertype(&mut self, seen: &mut Vec<TypeName>, parent: TypeName, span: Span) {
+        if seen.contains(&parent) {
+            self.diags.error_named(
+                self.file.written_type_span(span),
+                crate::diag::names::SUPERTYPE_APPEARS_TWICE,
+                "A supertype appears twice.",
+            );
+        } else {
+            seen.push(parent);
         }
     }
 
@@ -519,14 +549,9 @@ impl Checker<'_> {
         if self.has_cyclic_supertype_diagnostic(class) {
             return;
         }
-        if class.is_enum() {
-            for reference in &class.supertypes {
-                self.check_nullable_supertype(reference.span);
-            }
-            return;
-        }
-        let requires_init =
-            self.requires_superclass_initialization(declaration, class, current_owner);
+        // An enum class extends no class, so none of its supertypes waits for a constructor call.
+        let requires_init = !class.is_enum()
+            && self.requires_superclass_initialization(declaration, class, current_owner);
         // The supertypes in written order, the superclass among them.
         let mut written = class
             .supertypes
@@ -554,6 +579,7 @@ impl Checker<'_> {
         // One constructor call anywhere is the superclass call, so no other class lacks one.
         let initialized = synthesized_call || written.iter().any(|&(span, _)| call(span).is_some());
         let mut classes = 0;
+        let mut seen = Vec::new();
         for (span, superclass) in written {
             let ty = self.resolved_type_tys.get(&(span.lo, span.hi)).copied();
             if ty.is_some_and(|ty| ty.non_null().is_ty_param()) {
@@ -575,12 +601,7 @@ impl Checker<'_> {
                     "extension or contextual function type is not allowed as a supertype.",
                 );
             }
-            let Some(parent) = superclass.or_else(|| {
-                ty.filter(|ty| !ty.mentions_error()).and_then(|ty| {
-                    crate::libraries::function_classifiers::supertype_classifier(ty.non_null())
-                        .kotlin_class_internal()
-                })
-            }) else {
+            let Some(parent) = self.written_supertype_classifier(span, superclass) else {
                 continue;
             };
             let Some(kind) = self.resolver().classifier(parent).map(|shape| shape.kind) else {
@@ -592,15 +613,33 @@ impl Checker<'_> {
             }
             if is_class {
                 classes += 1;
+                // `Enum<…>` itself is refused as a class that cannot be extended directly.
+                if classes == 1 && class.is_enum() && parent != crate::types::wk::kotlin_enum() {
+                    self.diags.error_named(
+                        self.file.written_type_span(span),
+                        crate::diag::names::CLASS_IN_SUPERTYPE_FOR_ENUM,
+                        "enum classes cannot extend classes.",
+                    );
+                    // An enum class selects no superclass, so its final one is reported here.
+                    let extensible = self
+                        .resolver()
+                        .classifier(parent)
+                        .is_some_and(|shape| shape.inheritance.is_extensible);
+                    if !extensible && kind != crate::libraries::TypeKind::Object {
+                        self.diags
+                            .error(self.file.written_type_span(span), FINAL_SUPERTYPE);
+                    }
+                }
                 if classes > 1 {
                     self.diags.error_named(
                         self.file.written_type_span(span),
                         crate::diag::names::MANY_CLASSES_IN_SUPERTYPE_LIST,
-                        "only one class can appear in a supertype list.",
+                        "Only one class can appear in a supertype list.",
                     );
                 }
             }
             self.check_nullable_supertype(span);
+            self.check_repeated_supertype(&mut seen, parent, span);
             let arguments = self.file.supertype_call_spans.get(&span.lo).copied();
             if class.is_interface() && arguments.is_some() {
                 self.diags.error_named(

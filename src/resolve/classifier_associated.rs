@@ -326,8 +326,13 @@ impl Checker<'_> {
             }
             return None;
         }
-        let (arg_tys, probe_mark) = self.probe_argument_types(scope, call, args);
         let explicit_type_args = self.explicit_call_type_args(scope, call);
+        let (arg_tys, probe_mark) = self.probe_function_family_arguments(
+            scope,
+            (call, name, args),
+            (&candidates, &explicit_type_args),
+            expected,
+        );
         let candidates = match self.associated_call(
             scope,
             CallArgs {
