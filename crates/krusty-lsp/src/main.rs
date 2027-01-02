@@ -463,7 +463,8 @@ fn run_parity_command(args: &[String]) -> bool {
             {
                 eprintln!("krusty-lsp: {}: {error}", path.display());
                 done += 1;
-                let line = parity_failure_line(&plan.module, "plan-write-failed", Duration::ZERO);
+                let line =
+                    parity_failure_line(&plan.module, "plan-write-failed", Duration::ZERO, None);
                 if let Err(error) = write_parity_line(&mut sink, &line) {
                     eprintln!("krusty-lsp parity: cannot write report: {error}");
                     return false;
@@ -476,7 +477,7 @@ fn run_parity_command(args: &[String]) -> bool {
                 .arg(&path)
                 .arg(scratch.join(format!("report-{index}.json")))
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stderr(worker_stderr_file(&scratch, index))
                 .spawn()
             {
                 Ok(child) => {
@@ -487,7 +488,8 @@ fn run_parity_command(args: &[String]) -> bool {
                 Err(error) => {
                     eprintln!("krusty-lsp: cannot start parity worker: {error}");
                     done += 1;
-                    let line = parity_failure_line(&plan.module, "spawn-failed", Duration::ZERO);
+                    let line =
+                        parity_failure_line(&plan.module, "spawn-failed", Duration::ZERO, None);
                     if let Err(error) = write_parity_line(&mut sink, &line) {
                         eprintln!("krusty-lsp parity: cannot write report: {error}");
                         return false;
@@ -509,7 +511,13 @@ fn run_parity_command(args: &[String]) -> bool {
                     let line = if status.success() && !text.trim().is_empty() {
                         text.trim().to_string()
                     } else {
-                        parity_failure_line(&module, &format!("crash ({status})"), start.elapsed())
+                        parity_failure_line(
+                            &module,
+                            &format!("crash ({status})"),
+                            start.elapsed(),
+                            worker_failure_detail(&scratch.join(format!("stderr-{index}.log")))
+                                .as_deref(),
+                        )
                     };
                     if let Err(error) = write_parity_line(&mut sink, &line) {
                         eprintln!("krusty-lsp parity: cannot write report: {error}");
@@ -517,13 +525,14 @@ fn run_parity_command(args: &[String]) -> bool {
                     }
                     let _ = std::fs::remove_file(scratch.join(format!("plan-{index}.json")));
                     let _ = std::fs::remove_file(&report);
+                    let _ = std::fs::remove_file(scratch.join(format!("stderr-{index}.log")));
                     eprint!("\rkrusty-lsp parity: {done}/{total}    ");
                 }
                 Ok(None) if start.elapsed() > command.timeout => {
                     done += 1;
                     let _ = child.kill();
                     let _ = child.wait();
-                    let line = parity_failure_line(&module, "timeout", start.elapsed());
+                    let line = parity_failure_line(&module, "timeout", start.elapsed(), None);
                     if let Err(error) = write_parity_line(&mut sink, &line) {
                         eprintln!("krusty-lsp parity: cannot write report: {error}");
                         return false;
@@ -540,7 +549,7 @@ fn run_parity_command(args: &[String]) -> bool {
                     eprintln!("krusty-lsp: {module}: {error}");
                     let _ = child.kill();
                     let _ = child.wait();
-                    let line = parity_failure_line(&module, "wait-failed", start.elapsed());
+                    let line = parity_failure_line(&module, "wait-failed", start.elapsed(), None);
                     if let Err(write_error) = write_parity_line(&mut sink, &line) {
                         eprintln!("krusty-lsp parity: cannot write report: {write_error}");
                         return false;
@@ -562,11 +571,52 @@ fn run_parity_command(args: &[String]) -> bool {
     true
 }
 
-/// The record written for a module whose worker never produced one.
-fn parity_failure_line(module: &str, status: &str, elapsed: Duration) -> String {
+/// Where a worker's standard error goes: a per-module file the driver reads back if the worker
+/// dies, so a crash row says why. Falls back to discarding it when the file cannot be created.
+fn worker_stderr_file(scratch: &Path, index: usize) -> std::process::Stdio {
+    std::fs::File::create(scratch.join(format!("stderr-{index}.log")))
+        .map(std::process::Stdio::from)
+        .unwrap_or_else(|_| std::process::Stdio::null())
+}
+
+/// Longest failure reason kept in a record, in characters.
+const WORKER_FAILURE_DETAIL_CHARS: usize = 600;
+
+/// The reason a worker gave before it died: its panic message when it panicked, otherwise the last
+/// line it wrote (a stack overflow or an abort reports itself there). `None` when it wrote nothing.
+fn worker_failure_detail(stderr: &Path) -> Option<String> {
+    let bytes = std::fs::read(stderr).ok()?;
+    // A panicking worker can write a long backtrace; the tail holds the failure.
+    let tail = &bytes[bytes.len().saturating_sub(16 * 1024)..];
+    failure_detail_from_stderr(&String::from_utf8_lossy(tail))
+}
+
+fn failure_detail_from_stderr(text: &str) -> Option<String> {
+    let lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    let detail = match lines.iter().position(|line| line.contains("panicked at")) {
+        // Rust prints `thread 'x' panicked at <location>:` and then the message on the next line.
+        Some(at) => lines[at..lines.len().min(at + 2)].join(" "),
+        None => (*lines.last()?).to_string(),
+    };
+    Some(detail.chars().take(WORKER_FAILURE_DETAIL_CHARS).collect())
+}
+
+/// The record written for a module whose worker never produced one. `detail` is why the worker
+/// died when it said so.
+fn parity_failure_line(
+    module: &str,
+    status: &str,
+    elapsed: Duration,
+    detail: Option<&str>,
+) -> String {
     serde_json::json!({
         "module": module,
         "status": status,
+        "failure_detail": detail,
         "elapsed_ms": elapsed.as_millis() as u64,
         "checked_files": 0,
         "inferred_files": 0,
@@ -2210,8 +2260,32 @@ mod tests {
     }
 
     #[test]
+    fn a_crash_record_carries_the_panic_message_the_worker_wrote() {
+        let stderr = "warming up\nthread 'main' panicked at src/x.rs:3:9:\nclass literal header missing\nnote: run with RUST_BACKTRACE=1\n";
+        let detail = failure_detail_from_stderr(stderr).expect("a panic names itself");
+        assert_eq!(
+            detail,
+            "thread 'main' panicked at src/x.rs:3:9: class literal header missing"
+        );
+        let line = parity_failure_line(
+            "a:b",
+            "crash (exit status: 101)",
+            Duration::ZERO,
+            Some(&detail),
+        );
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["failure_detail"], detail.as_str());
+        assert_eq!(
+            failure_detail_from_stderr("fatal runtime error: stack overflow\n").as_deref(),
+            Some("fatal runtime error: stack overflow"),
+            "without a panic the last line is the reason"
+        );
+        assert_eq!(failure_detail_from_stderr("  \n"), None);
+    }
+
+    #[test]
     fn a_failure_line_is_a_complete_record() {
-        let line = parity_failure_line("app:main", "spawn-failed", Duration::from_millis(5));
+        let line = parity_failure_line("app:main", "spawn-failed", Duration::from_millis(5), None);
         let value: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(value["module"], "app:main");
         assert_eq!(value["status"], "spawn-failed");

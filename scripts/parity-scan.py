@@ -329,6 +329,13 @@ def summarize(
 ) -> dict:
     declared = declared or set()
     status = collections.Counter(report["status"] for report in reports)
+    # Why workers died, from the stderr the driver kept. A crash recorded before that field existed
+    # has no reason; it is counted under its status alone.
+    failure_reasons = collections.Counter(
+        (report["status"], report["failure_detail"])
+        for report in reports
+        if report.get("failure_detail")
+    )
     clusters: collections.Counter[str] = collections.Counter()
     examples: dict[str, dict] = {}
     modules_per_cluster: dict[str, set[str]] = collections.defaultdict(set)
@@ -393,6 +400,10 @@ def summarize(
         "clean_but_for_unseen": modules_clean_but_for_unseen,
         "checked_files": checked,
         "status": dict(status),
+        "failure_reasons": [
+            {"status": key[0], "detail": key[1], "modules": count}
+            for key, count in failure_reasons.most_common()
+        ],
         "unseen_declaration_errors": unseen,
         "total_errors": sum(report.get("error_count", 0) for report in reports),
         "open_complete_modules": flagged("open_complete"),
@@ -590,6 +601,17 @@ def render_markdown(summary: dict, root: Path, jsonl: Path) -> str:
     ]
     for name, count in sorted(summary["status"].items(), key=lambda entry: -entry[1]):
         lines.append(f"| `{name}` | {count} |")
+    if summary["failure_reasons"]:
+        lines += [
+            "",
+            "## Worker failure reasons",
+            "",
+            "| modules | status | reason |",
+            "| ---: | --- | --- |",
+        ]
+        for reason in summary["failure_reasons"]:
+            detail = reason["detail"].replace("|", "\\|")
+            lines.append(f"| {reason['modules']} | `{reason['status']}` | {detail} |")
     lines += [
         "",
         "## Top error clusters",
