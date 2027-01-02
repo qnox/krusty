@@ -110,6 +110,7 @@ impl super::Checker<'_> {
     ) -> Vec<MemberExtensionFunctionShape> {
         member_extension_function_shapes_in(
             &self.fed_source(),
+            Some(&self.checked_local_methods),
             &member_extension_selection::ordinary_dispatch_first(
                 scope,
                 self.implicit_receivers(scope),
@@ -679,6 +680,7 @@ impl Checker<'_> {
                 return Err(());
             }
         };
+        self.settle_member_extension_result(scope, &mut candidate, span);
         if candidate.visibility != Visibility::Public {
             self.reject_callable_if_inaccessible(
                 candidate.visibility,
@@ -775,7 +777,13 @@ pub(super) fn member_extension_lambda_shape_with(
     let arguments = call.args.len();
     let mut plans = Vec::new();
     let receiver = (call.extension_receiver, probes.deferred_type_variables);
-    for shape in member_extension_function_shapes_in(source, receivers, receiver, call.name) {
+    for shape in member_extension_function_shapes_in(
+        source,
+        probes.body_local,
+        receivers,
+        receiver,
+        call.name,
+    ) {
         let Some(instantiated) = instantiate_member_extension_with(
             source,
             probes,

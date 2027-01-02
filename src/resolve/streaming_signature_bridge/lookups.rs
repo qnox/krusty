@@ -1195,6 +1195,7 @@ impl ProductionSignatureSemantics<'_> {
             &oracle,
             &receivers,
             super::super::MemberExtensionProbes {
+                body_local: None,
                 explicit_context_arguments,
                 deferred_type_variables: &deferred_type_variables,
                 select_context_arguments: &|parameters| {
