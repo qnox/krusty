@@ -257,3 +257,31 @@ fun screen() {
 "#;
     assert_release_matches_kotlinc(krusty::kotlin_version::environment_release(), source);
 }
+
+/// An inline composable function is emitted without a group, trace markers or `$dirty`: its body
+/// reads `$changed` itself and evaluates an omitted default in place.
+#[test]
+fn an_inline_composable_function_is_emitted_as_kotlinc_emits_it() {
+    const INLINE: &str = r#"package screens
+
+import androidx.compose.runtime.Composable
+
+@Composable
+fun Leaf(n: Int) {
+    println(n)
+}
+
+@Composable
+inline fun Twice(content: @Composable () -> Unit) {
+    content()
+    content()
+}
+
+@Composable
+inline fun Show(n: Int = 7) {
+    Leaf(n)
+}
+
+"#;
+    assert_release_matches_kotlinc(krusty::kotlin_version::environment_release(), INLINE);
+}

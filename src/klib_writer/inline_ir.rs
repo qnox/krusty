@@ -343,14 +343,17 @@ pub(super) fn collect(
 
 /// Match recorded inline-parameter modifiers to `identities`: non-inline functions record none
 /// (every non-receiver parameter is plain), while a non-empty modifier list must name one entry
-/// for every non-extension-receiver parameter without padding.
+/// for every declared non-extension-receiver parameter without padding. A parameter a compiler
+/// plugin appended (Compose's `$composer` and `$changed`) is no declared one: it is plain.
 fn parameter_inline_modifiers(
     identities: &[crate::ir::IrParameterIdentity],
     declared_modifiers: &[crate::types::InlineParameterModifier],
 ) -> Option<Vec<crate::types::InlineParameterModifier>> {
     let non_receiver_count = identities
         .iter()
-        .filter(|identity| identity.role != IrParameterRole::ExtensionReceiver)
+        .filter(|identity| {
+            identity.role != IrParameterRole::ExtensionReceiver && !is_plugin_appended(identity)
+        })
         .count();
     if !declared_modifiers.is_empty() && declared_modifiers.len() != non_receiver_count {
         return None;
@@ -359,6 +362,7 @@ fn parameter_inline_modifiers(
     let mut modifiers = Vec::with_capacity(identities.len());
     for identity in identities {
         let modifier = if identity.role == IrParameterRole::ExtensionReceiver
+            || is_plugin_appended(identity)
             || declared_modifiers.is_empty()
         {
             crate::types::InlineParameterModifier::None
@@ -368,6 +372,11 @@ fn parameter_inline_modifiers(
         modifiers.push(modifier);
     }
     Some(modifiers)
+}
+
+/// Whether `identity` is a value parameter a compiler plugin appended to the declared ones.
+fn is_plugin_appended(identity: &crate::ir::IrParameterIdentity) -> bool {
+    identity.provenance == crate::ir::IrParameterProvenance::CompilerGenerated
 }
 
 pub(super) fn prepared_function(

@@ -32,6 +32,7 @@ mod declarations;
 mod inline_library_calls;
 mod plain_lambdas;
 mod property_reads;
+mod restartable_function;
 mod returned_lambdas;
 mod static_values;
 pub(super) use branches::{BranchGroup, BranchGroups};
@@ -49,6 +50,7 @@ use declarations::{
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
 };
+pub(super) use restartable_function::RestartableFunction;
 pub(super) use returned_lambdas::LambdaSite;
 use returned_lambdas::{
     getter_lambda_names, getter_lambda_taker, returned_lambda, returned_lambda_of,
@@ -88,68 +90,6 @@ pub(super) struct LambdaTaker {
     pub(super) returns_lambda: bool,
     /// The `@ComposableInferredTarget` scheme kotlinc infers from the functions it passes them to.
     pub(super) inferred_target: Option<String>,
-}
-
-/// A composable function the transform turns into a restartable group.
-pub(super) struct RestartableFunction {
-    pub(super) function: FunId,
-    /// Whether the function owns a restartable group. A traced result function uses the incoming
-    /// composer and change mask for any callback invocation inside its source and trace markers.
-    pub(super) restartable: bool,
-    /// A function that is not restartable is in a replace group instead of source-information
-    /// markers: it overrides a declaration.
-    pub(super) replace_group: bool,
-    /// The function has no body, so it takes the composer parameters and nothing else.
-    pub(super) bodiless: bool,
-    /// The durable group key, `DurableFunctionKeyTransformer`'s hash of the function's path.
-    pub(super) key: i32,
-    /// The declaration's UTF-16 start and end offsets, which `@FunctionKeyMeta` records.
-    pub(super) offsets: (i32, i32),
-    /// The `sourceInformation` string, when the option asks for it.
-    pub(super) source_information: Option<String>,
-    /// The `traceEventStart` string, when trace markers are enabled.
-    pub(super) trace: Option<String>,
-    /// Whether the function is annotated with its key.
-    pub(super) key_meta: bool,
-    /// The applier scheme inferred for its composable lambda parameters, which
-    /// `@ComposableInferredTarget` records.
-    pub(super) inferred_target: Option<String>,
-    /// The concrete applier the function's own calls need, which `@ComposableTarget` records.
-    pub(super) applier_target: Option<String>,
-    /// The 1-based line of the body's opening brace, where the group starts.
-    pub(super) opening_line: u32,
-    /// The 1-based line of the `fun` keyword, where the group is skipped.
-    pub(super) declaration_line: u32,
-    /// The 1-based line of the body's closing brace, where the group ends.
-    pub(super) closing_line: u32,
-    /// The function's value parameters, which its `$changed` bits track slot by slot. An extension
-    /// function's receiver is the first, and `$default` bits number the parameters after it.
-    pub(super) parameters: Vec<TrackedParameter>,
-    /// Whether the first tracked parameter is the extension receiver.
-    pub(super) receiver: bool,
-    /// Whether the last tracked parameter is the dispatch receiver of a member, which is the first
-    /// value of the function's frame.
-    pub(super) dispatch: bool,
-    /// The function's direct composable calls, in source order, then those of its branches.
-    pub(super) calls: Vec<ComposableCallSite>,
-    /// The `if` statements whose branches call composables, each branch a replace group.
-    pub(super) branches: Vec<BranchGroups>,
-    /// The lifting sequence the function's recompose lambda is numbered in, and the function's
-    /// source order among the file's declarations, when it has a recompose lambda.
-    pub(super) lifting: Option<(crate::ir::IrLiftingSequence, u32)>,
-}
-
-impl RestartableFunction {
-    /// The tracked parameters the function declares: all but a member's dispatch receiver.
-    pub(super) fn declared_parameters(&self) -> &[TrackedParameter] {
-        &self.parameters[..self.parameters.len() - usize::from(self.dispatch)]
-    }
-
-    /// The tracked parameter of a member's dispatch receiver.
-    pub(super) fn dispatch_parameter(&self) -> Option<&TrackedParameter> {
-        self.dispatch
-            .then(|| &self.parameters[self.parameters.len() - 1])
-    }
 }
 
 /// A composable lambda passed to a composable call or returned, which kotlinc's
@@ -863,9 +803,10 @@ pub(super) fn record(
         let branches = branched.groups(ir, &placement, &bucketed, span, rejections);
         functions.push(RestartableFunction {
             function: declaration.function,
-            restartable: !plain,
-            replace_group: declaration.overrides,
+            restartable: !plain && !declaration.inline,
+            replace_group: declaration.overrides && !declaration.inline,
             bodiless: false,
+            inline: declaration.inline,
             key: path.key(),
             offsets: (
                 positions.unit(span.lo) as i32,
