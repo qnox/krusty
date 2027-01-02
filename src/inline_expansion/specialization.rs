@@ -99,8 +99,12 @@ fn adapt_erased_cell_access(
     else {
         return;
     };
-    let specialized = ty_subst_keep_unbound(elem, bindings).canonical_semantic();
-    if !is_type_parameter(elem) || specialized == elem {
+    if !is_type_parameter(elem) {
+        return;
+    }
+    let mut specialized = elem;
+    specialize_ty(&mut specialized, bindings);
+    if specialized == elem {
         return;
     }
     let coerce = |ir: &mut crate::ir::IrFile, value, target| {
