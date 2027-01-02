@@ -247,8 +247,6 @@ fn preprocess_node_before_inline(
 ) -> Result<MethodNode, InlineError> {
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
-    crate::jvm::bytecode_passes::coroutines::process_uninitialized_stores(&mut editable)
-        .map_err(|error| InlineError::Analysis(format!("{error:?}")))?;
     let mut node = editable.finish();
     temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
     Ok(node)
@@ -265,7 +263,7 @@ fn preprocess_lambda_before_inline(
     let mut editable = EditableMethod::new(node);
     fix_stack(&mut editable, "fake").map_err(InlineError::FixStack)?;
     let mut node = editable.finish();
-    temporaries::eliminate_before_inlining(&mut node, &parameters.captured_slots());
+    temporaries::eliminate_lambda_before_inlining(&mut node, &parameters.captured_slots());
     Ok(node)
 }
 

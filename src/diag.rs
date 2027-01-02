@@ -59,6 +59,8 @@ pub enum DiagnosticIdentity {
     CyclicUpperBound { reference: Span },
     /// A type parameter whose written upper bound is a disallowed array type.
     ArrayUpperBound { parameter: Span },
+    /// A written upper bound that is an extension or contextual function type.
+    ExtensionFunctionUpperBound { reference: Span },
     /// A classifier or typealias applied with the wrong number of type arguments. The source
     /// occurrence identifies the report however many times its declaration's types are resolved.
     TypeArgumentCount { reference: Span },
@@ -710,6 +712,15 @@ impl DiagSink {
         }
     }
 
+    /// Keep the errors alone: kotlinc reports no warning of a compilation that failed, unless
+    /// `-Xreport-all-warnings` asks for them.
+    pub fn retain_errors(&mut self) {
+        self.diags
+            .retain(|diagnostic| diagnostic.severity == Severity::Error);
+        self.module_diagnostics
+            .retain(|diagnostic| diagnostic.severity == Severity::Error);
+    }
+
     pub fn has_errors(&self) -> bool {
         self.earlier_errors
             || !self.module_errors.is_empty()
@@ -746,7 +757,7 @@ impl DiagSink {
             out.push_str(&diagnostic.message(names));
             out.push('\n');
         }
-        for d in &self.diags {
+        for d in in_source_path_order(&self.diags, files) {
             let (path, src) = files
                 .get(d.file as usize)
                 .copied()
@@ -761,6 +772,29 @@ impl DiagSink {
         }
         out
     }
+}
+
+/// The diagnostics as kotlinc lists them: by their file's path, one file's in the order they
+/// stand. The path is the absolute one with `.` and `..` folded, symlinks unresolved, compared as
+/// Java compares strings.
+fn in_source_path_order<'a>(
+    diagnostics: &'a [Diagnostic],
+    files: &[(&str, &str)],
+) -> Vec<&'a Diagnostic> {
+    let directory = std::env::current_dir().unwrap_or_default();
+    let paths = files
+        .iter()
+        .map(|(path, _)| {
+            let absolute = directory.join(path);
+            crate::source::folded_path(&absolute.to_string_lossy())
+                .to_string_lossy()
+                .encode_utf16()
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let mut ordered = diagnostics.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|d| paths.get(d.file as usize).or_else(|| paths.first()));
+    ordered
 }
 
 fn render_one(d: &Diagnostic, path: &str, src: &str, names: DiagnosticNames) -> String {

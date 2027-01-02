@@ -26,6 +26,12 @@ pub(super) fn java_field_type(
     } else {
         annotated
     };
+    // A `@NullMarked` container makes the field's own type not-null, but kotlinc leaves the types
+    // written inside it flexible.
+    if scope == JavaNullnessScope::Marked && !ty.is_ty_param() {
+        let nullability = nullability.or(Some(JavaNullability::NotNull));
+        return java_qualified_type(ty, nullability, qualifiers, JavaNullnessScope::Unmarked);
+    }
     java_qualified_type(ty, nullability, qualifiers, scope)
 }
 
@@ -569,6 +575,18 @@ fn marked_result(ty: Ty) -> crate::libraries::TypeEnhancement {
     }
 }
 
+/// A marked scope makes an unannotated result not-null, except for a type variable whose bound
+/// admits null: its value takes the nullability of the substitution. A variable with a non-null
+/// bound (`<V> V` in a marked scope is `V : Any`) never holds null.
+fn declared_result_is_not_null_in_marked_scope(declared_result: Ty) -> bool {
+    match declared_result.non_null().kind() {
+        TyKind::TyParam(_, bound) => {
+            !bound.is_nullable() && !matches!(bound.kind(), TyKind::PlatformNullable(_))
+        }
+        _ => true,
+    }
+}
+
 fn java_result_enhancement(
     owner: TypeName,
     enhancement_owner: TypeName,
@@ -579,7 +597,7 @@ fn java_result_enhancement(
     if method.return_nullability == Some(JavaNullability::NotNull)
         || (method.return_nullability.is_none()
             && scope == JavaNullnessScope::Marked
-            && !declared_result.non_null().is_ty_param()
+            && declared_result_is_not_null_in_marked_scope(declared_result)
             && super::super::physical_type::method_return_slot(&method.descriptor).reference)
         || crate::jvm::mapped_builtin_declarations::classpath_jdk_result_is_not_null(
             enhancement_owner,

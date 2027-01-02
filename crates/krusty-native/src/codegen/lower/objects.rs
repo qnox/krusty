@@ -66,9 +66,11 @@ pub(super) mod ktype {
     /// Nonzero on a descriptor that names a dependency class by identity alone; see the note on
     /// `KType`.
     pub const NOMINAL: u32 = 188;
-    /// The `order_kind` word at 192 is the runtime's own to set and stays zero in every descriptor
+    /// A `Map.Entry` implementor's member table; see the note on `KType`.
+    pub const ENTRY_MEMBERS: u32 = 192;
+    /// The `order_kind` word at 200 is the runtime's own to set and stays zero in every descriptor
     /// emitted here, which is why it has no named offset.
-    pub const SIZE: usize = 200;
+    pub const SIZE: usize = 208;
 }
 
 const CLASS_NAMES_MEMBER: u32 = 1;
@@ -812,6 +814,7 @@ impl<'a> FileLowering<'a> {
             (ktype::QUALIFIED_NAME, qualified_name_data),
             (ktype::SIMPLE_NAME, simple_name_data),
             (ktype::MAP_MEMBERS, walk.map_members),
+            (ktype::ENTRY_MEMBERS, walk.entry_members),
         ] {
             let Some(data) = data else {
                 continue;
@@ -1281,7 +1284,15 @@ impl<'a> FileLowering<'a> {
                                 })?
                             }
                         };
-                        (Some(target), target_params.clone())
+                        // What the parent's constructor carries, as the primary's `super(…)`
+                        // passes it: a captured `var` crosses as its cell.
+                        let parameters = match sibling {
+                            Some(sibling) => {
+                                secondary_constructor_parameters(self.ir, parent, sibling)
+                            }
+                            None => constructor_parameters(self.ir, parent),
+                        };
+                        (Some(target), parameters)
                     }
                     // `kotlin.Any` is the root and declares no state, so `super()` reaching it has
                     // nothing to run — the same reason `define_constructor` calls no parent for a class
@@ -1340,19 +1351,10 @@ impl<'a> FileLowering<'a> {
                     }
                 }
             }
-            // An enum secondary constructor with no written `this(…)`: Kotlin initializes the
-            // language enum base with the compiler-supplied entry name and ordinal, which this
-            // generator has no base to initialize and no prefix storage to put them in. It is the
-            // same shape the constructor SELECTION path already declines a line at a time
-            // ("a secondary constructor with compiler-supplied parameters"), so it declines by
-            // name here rather than emitting a constructor that leaves `name` and `ordinal`
-            // unwritten.
-            krusty::ir::CtorDelegateTarget::ImplicitEnumBase => {
-                return Err(declined!(
-                    "an enum secondary constructor initializing the implicit enum base (`{}`)",
-                    declaration.fq_name()
-                ))
-            }
+            // An enum secondary constructor with no written `this(…)`. The `kotlin.Enum` storage
+            // is filled where the constant is allocated, so there is no base constructor to call;
+            // the class's initializers are already in this constructor's body.
+            krusty::ir::CtorDelegateTarget::ImplicitEnumBase => (None, Vec::new()),
         };
         // A delegation argument may call a companion member (`constructor() : this(foo() + prop)`),
         // and those run before the primary constructor this delegates to would have created the

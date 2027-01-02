@@ -342,3 +342,26 @@ fun box(): String {\n\
 }\n";
     assert_rejected(SRC);
 }
+
+/// What a `try` body, a catch or a default proves holds afterwards only on the paths that ran it:
+/// never in a catch, the finalizer or a later parameter's default, and after the `try` only when
+/// every edge that completes proved it.
+#[test]
+fn a_fact_proved_on_one_edge_of_a_try_or_in_a_default_stays_there_like_kotlinc() {
+    const SRC: &str = "import kotlin.contracts.*\n\
+open class B\n\
+class M : B() { val c = \"c\" }\n\
+@OptIn(ExperimentalContracts::class)\n\
+fun B.mock(): M { contract { returns() implies (this@mock is M) }; return this as M }\n\
+fun f(b: B): String { try { b.mock() } catch (e: Exception) { }; return b.c }\n\
+fun f2(b: B): String { try { b.mock(); Unit } catch (e: Exception) { }; return b.c }\n\
+fun f3(b: B): String { try { b as M } catch (e: Exception) { }; return b.c }\n\
+fun k(s: String?): Int { try { requireNotNull(s) } catch (e: Exception) { }; return s.length }\n\
+fun fin(b: B): String { try { b.mock() } finally { b.c }; return \"\" }\n\
+fun fin2(b: B): String { try { b as M } finally { b.c }; return \"\" }\n\
+fun caught(b: B): String { try { b as M } catch (e: Exception) { b.c }; return \"\" }\n\
+fun h(b: B, d: Any? = b.mock(), e: String = b.c) = e\n\
+fun h2(b: B, d: Any? = b as M, e: String = b.c) = e\n\
+fun written(b: B): String { var x: B = b; try { x as M } finally { x = B() }; return x.c }\n";
+    common::assert_errors_match_kotlinc(&[("Main.kt", SRC)], &[]);
+}
