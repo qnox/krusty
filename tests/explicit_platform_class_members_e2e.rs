@@ -22,3 +22,14 @@ fn explicit_platform_class_members_run() {
         "ExplicitPlatformClassMembers",
     );
 }
+
+/// The Kotlin-only members are absent from the explicit Java classes, exactly as kotlinc reports.
+#[test]
+fn kotlin_only_members_are_unresolved_on_explicit_platform_classes() {
+    const SOURCE: &str = r#"fun use(s: Any, n: Any) {
+    (s as java.lang.String).charAt(0)
+    (n as java.lang.Number).toInt()
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("Members.kt", SOURCE)]);
+}
