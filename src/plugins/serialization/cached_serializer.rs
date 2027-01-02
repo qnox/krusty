@@ -640,7 +640,8 @@ pub(super) fn read_lazy_value(ir: &mut IrFile, lazy: ExprId) -> ExprId {
         Some(lazy),
         Vec::new(),
     );
-    ir.dispatch_classes
+    ir.member_dispatch
+        .classes
         .insert(value, type_name(super::runtime_bindings::LAZY));
     value
 }

@@ -122,7 +122,7 @@ impl Realizer<'_> {
             property.ty,
         );
         if let Some(class) = view.non_null().obj_internal() {
-            self.ir.dispatch_classes.insert(read, class);
+            self.ir.member_dispatch.classes.insert(read, class);
         }
         read
     }
@@ -324,7 +324,8 @@ impl Realizer<'_> {
             compare_to.result,
         );
         self.ir
-            .dispatch_classes
+            .member_dispatch
+            .classes
             .insert(call, crate::types::wk::comparable());
         call
     }

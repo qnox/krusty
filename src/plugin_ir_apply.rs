@@ -1425,7 +1425,7 @@ impl BodyDecoder<'_, '_> {
         };
         let expr = self.ir.add_expr(IrExpr::Checked(Box::new(operation)));
         if let Some(owner) = owner {
-            self.ir.dispatch_classes.insert(expr, owner);
+            self.ir.member_dispatch.classes.insert(expr, owner);
         }
         self.ir.set_logical_type(expr, result);
         Ok((expr, result))

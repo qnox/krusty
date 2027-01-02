@@ -614,6 +614,7 @@ impl BodyLowering<'_> {
             arguments: &arguments,
             specialized_parameters: &signature_parameters,
             substitutions,
+            fake_override_siblings: &[],
             source_line: None,
         });
         self.next_temporary = enclosing_temporary;
@@ -820,6 +821,7 @@ impl BodyLowering<'_> {
                         arguments: &arguments,
                         specialized_parameters: &parameter_types,
                         substitutions: &call.substitutions,
+                        fake_override_siblings: &call.fake_override_siblings,
                         source_line: Some(source_line),
                     })
                     .transpose()?
@@ -833,9 +835,10 @@ impl BodyLowering<'_> {
                     arguments,
                     substitutions: lower_substitutions(&call.substitutions),
                 };
-                let call = self.ir.add_expr(IrExpr::Checked(Box::new(operation)));
-                self.record_dispatch_class(call, dispatch_class);
-                Ok(call)
+                let expr = self.ir.add_expr(IrExpr::Checked(Box::new(operation)));
+                self.record_dispatch_class(expr, dispatch_class);
+                self.record_fake_override_siblings(expr, &call.fake_override_siblings);
+                Ok(expr)
             }
             FirCallTarget::External {
                 declaration,
@@ -884,6 +887,7 @@ impl BodyLowering<'_> {
                     dispatch_class,
                     extension_receiver,
                     arguments: &arguments,
+                    fake_override_siblings: &call.fake_override_siblings,
                     source_line: Some(source_line),
                 })
                 .ok_or(FirLoweringFailure::UnsupportedExternalCall(*declaration))
