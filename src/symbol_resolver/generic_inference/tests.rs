@@ -1614,3 +1614,135 @@ fn return_inference_keeps_same_name_type_param_when_returned_by_lambda_parameter
     );
     assert_eq!(star_projected, None);
 }
+
+#[test]
+fn inferred_empty_intersections_recognizes_pre_met_contravariant_intersection() {
+    struct FinalAndInterface;
+
+    impl SymbolSource for FinalAndInterface {
+        fn symbols(
+            &self,
+            namespace: crate::symbol_source::SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+            let identity = namespace.existing_classifier(name);
+            let classifier = identity.and_then(|id| {
+                if id.matches("test/Final") || id.matches("test/Other") {
+                    Some(std::sync::Arc::new(
+                        crate::libraries::LibraryType::declaration_header(),
+                    ))
+                } else if id.matches("test/Iface") {
+                    let mut iface = crate::libraries::LibraryType::declaration_header();
+                    iface.kind = crate::libraries::TypeKind::Interface;
+                    Some(std::sync::Arc::new(iface))
+                } else {
+                    None
+                }
+            });
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
+                classifier_name: classifier.as_ref().and(identity),
+                classifier,
+                ..crate::libraries::ResolvedSymbols::default()
+            })
+        }
+    }
+
+    let s = crate::types::TyParamName::new("S");
+    let final_ty = Ty::obj("test/Final");
+    let iface_ty = Ty::obj("test/Iface");
+    let other_ty = Ty::obj("test/Other");
+    let signature = GenericSig {
+        formals: vec![s],
+        formal_bounds: vec![vec![iface_ty]],
+        receiver: None,
+        params: Vec::new(),
+        ret: Ty::Unit,
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let denotable_uppers = vec![("S".to_string(), final_ty)];
+
+    let mut pre_met = GSigBinds::default();
+    pre_met.insert(s, Ty::intersection(&[final_ty, iface_ty]));
+    let reported = inferred_empty_intersections(
+        &FinalAndInterface,
+        &signature,
+        &pre_met,
+        &denotable_uppers,
+        &[],
+        false,
+    );
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].formal, s);
+    assert!(matches!(
+        reported[0].kind,
+        EmptyIntersectionKind::FinalClassAndInterface
+    ));
+    assert_eq!(
+        reported[0].solution,
+        Ty::intersection(&[iface_ty, final_ty])
+    );
+    assert_eq!(reported[0].display_bounds, vec![iface_ty, final_ty]);
+    assert!(!reported[0].nullable);
+
+    // When `S`'s bound depends on `T` (`<T, S : T?>`), the receiver's upper bound precedes the
+    // substituted bound and nullable bounds retain `?` on both display parts.
+    let t = crate::types::TyParamName::new("T");
+    let dependent_sig = GenericSig {
+        formals: vec![t, s],
+        formal_bounds: vec![
+            vec![],
+            vec![Ty::nullable(Ty::ty_param(
+                "T",
+                Ty::nullable(Ty::obj("kotlin/Any")),
+            ))],
+        ],
+        receiver: None,
+        params: Vec::new(),
+        ret: Ty::Unit,
+        return_policy: crate::libraries::GenericReturnPolicy::Exact,
+    };
+    let final_nullable = Ty::nullable(final_ty);
+    let iface_nullable = Ty::nullable(iface_ty);
+    let mut dependent_binds = GSigBinds::default();
+    dependent_binds.insert(t, iface_ty);
+    dependent_binds.insert(s, Ty::intersection(&[final_nullable, iface_nullable]));
+    let dependent_reported = inferred_empty_intersections(
+        &FinalAndInterface,
+        &dependent_sig,
+        &dependent_binds,
+        &[("S".to_string(), final_nullable)],
+        &[],
+        false,
+    );
+    assert_eq!(dependent_reported.len(), 1);
+    assert_eq!(
+        dependent_reported[0].display_bounds,
+        vec![final_nullable, iface_nullable]
+    );
+    assert_eq!(dependent_reported[0].incompatible, [final_ty, iface_ty]);
+    assert!(dependent_reported[0].nullable);
+
+    let mut nothing_override = GSigBinds::default();
+    nothing_override.insert(s, Ty::Nothing);
+    assert!(inferred_empty_intersections(
+        &FinalAndInterface,
+        &signature,
+        &nothing_override,
+        &denotable_uppers,
+        &[],
+        false,
+    )
+    .is_empty());
+
+    let mut concrete_lower = GSigBinds::default();
+    concrete_lower.insert(s, other_ty);
+    assert!(inferred_empty_intersections(
+        &FinalAndInterface,
+        &signature,
+        &concrete_lower,
+        &denotable_uppers,
+        &[],
+        false,
+    )
+    .is_empty());
+}

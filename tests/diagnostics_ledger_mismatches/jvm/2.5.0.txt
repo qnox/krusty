@@ -2393,7 +2393,6 @@ compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt48935_6.k
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt48987.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt49661.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt52393.kt
-compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/kt52431.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/nullableEmptyIntersection.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/selectFromCovariantAndContravariantTypes.kt
 compiler/testData/diagnostics/tests/inference/emptyIntersectionTypes/substitutingSuperTypes.kt
@@ -4218,9 +4217,7 @@ compiler/testData/diagnostics/tests/resolve/overloadConflicts/emptyLambdaUnitNoD
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/filteringOutOverrides.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/genericClash.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/genericWithProjection.kt
-compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31670.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt31758.kt
-compiler/testData/diagnostics/tests/resolve/overloadConflicts/kt37692.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsInDifferentPositions.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/varargsMixed.kt
 compiler/testData/diagnostics/tests/resolve/overloadConflicts/withVariance.kt
