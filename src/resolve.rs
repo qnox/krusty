@@ -360,6 +360,7 @@ mod local_call_arguments;
 mod local_callable_reference_selection;
 mod local_capture_dependencies;
 mod local_class_scope;
+pub(crate) mod result_settling;
 use local_call_arguments::LocalArguments;
 mod local_extension_applicability;
 mod local_initialization;
@@ -37876,18 +37877,11 @@ impl<'a> Checker<'a> {
                 Some(te) => {
                     let trailing_ty = if suppressed_continuation && !diverged {
                         self.unreachable_statement_depth += 1;
-                        let ty = self
-                            .type_open_lambda_unit_tail(scope, e, te)
-                            .unwrap_or_else(|| {
-                                self.expr_result(scope, te, expected, value_required)
-                            });
+                        let ty = self.expr_result(scope, te, expected, value_required);
                         self.unreachable_statement_depth -= 1;
                         ty
                     } else {
-                        self.type_open_lambda_unit_tail(scope, e, te)
-                            .unwrap_or_else(|| {
-                                self.expr_result(scope, te, expected, value_required)
-                            })
+                        self.expr_result(scope, te, expected, value_required)
                     };
                     // Only where the block's VALUE is used. A statement block after a diverging
                     // statement transfers control and produces nothing — `fun f() { return "OK"; …

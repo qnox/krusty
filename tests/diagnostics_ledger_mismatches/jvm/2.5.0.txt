@@ -2036,9 +2036,6 @@ compiler/testData/diagnostics/tests/functionLiterals/missedTypeMismatch.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/AutoLabelsNonLocal.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/ForbiddenNonLocalReturnNoType.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/IfWithoutElseWithExplicitType.kt
-compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnNoCoercionToUnit.kt
-compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnSecondUnit.kt
-compiler/testData/diagnostics/tests/functionLiterals/return/LocalReturnUnitAndDontCareType.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/kt66277.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/kt66512.kt
 compiler/testData/diagnostics/tests/functionLiterals/return/kt66534.kt
@@ -4491,7 +4488,6 @@ compiler/testData/diagnostics/tests/smartCasts/kt87278/primitiveNullableAndNulla
 compiler/testData/diagnostics/tests/smartCasts/kt87278/stringFromFlexibleString.kt
 compiler/testData/diagnostics/tests/smartCasts/lambdaAndArgumentFun.kt
 compiler/testData/diagnostics/tests/smartCasts/lambdaArgumentWithBoundWithoutType.kt
-compiler/testData/diagnostics/tests/smartCasts/lambdaDeclaresAndModifiesWithDirectEq.kt
 compiler/testData/diagnostics/tests/smartCasts/lambdas/lambdaInWhenBranch.kt
 compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithAssignment.kt
 compiler/testData/diagnostics/tests/smartCasts/lambdasWithContracts/lambdaWithCallInPlace.kt
