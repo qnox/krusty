@@ -17,6 +17,7 @@ use crate::libraries::{
 };
 
 use super::super_calls::ResolvedSuperCall;
+use super::ReceiverFunctionPropertyCallee;
 use super::{
     CallableReferenceTarget, CompoundAssignmentTarget, DelegateGetValueTarget, ExprLowering,
     ForRangeIteratorTarget, ImplicitPropertyWriteTarget, InvokeKind, IteratorProtocolTarget,
@@ -419,6 +420,10 @@ impl SelectsExternalMembers for ExprLowering {
                 getter.selected_external_members(record);
             }
             Self::Invoke { kind, .. } => kind.selected_external_members(record),
+            Self::ReceiverFnInvoke {
+                property_callee: Some(ReceiverFunctionPropertyCallee::Selected { property, .. }),
+                ..
+            } => property.selected_external_members(record),
             Self::SafePropertyInvoke { property, kind, .. } => {
                 property.selected_external_members(record);
                 kind.selected_external_members(record);
@@ -437,8 +442,6 @@ impl SelectsExternalMembers for ExprLowering {
             | Self::RuntimeCast { .. }
             | Self::ExtensionFunctionBinding { .. }
             | Self::ClassStorageRead(_)
-            | Self::EnumEntryStorageRead { .. }
-            | Self::EnumEntryPropertyRead { .. }
             | Self::BackingFieldRead { .. }
             | Self::LateinitInitialized { .. }
             | Self::LocalFunction { .. }
@@ -560,6 +563,20 @@ impl SelectsExternalMembers for crate::fir::ResolvedDelegateMemberCalls {
                 getter.selected_external_members(record);
                 setter.selected_external_members(record);
             }
+        }
+    }
+}
+
+impl SelectsExternalMembers for super::interface_delegate_calls::CheckedInterfaceDelegate {
+    fn selected_external_members(&self, record: &mut dyn FnMut(SelectedExternal)) {
+        match self {
+            Self::Selected(calls) => {
+                for call in calls {
+                    call.selected_external_members(record);
+                }
+            }
+            // Its calls are selected, and their declarations recorded, once its signatures are.
+            Self::AwaitsLocalSignatures { .. } => {}
         }
     }
 }

@@ -66,6 +66,7 @@ mod tests {
             has_initializer,
             is_lateinit,
             declaration_span: Span::new(10, 20),
+            type_use: None,
         }
     }
 
@@ -81,6 +82,8 @@ mod tests {
             name_span: crate::diag::Span::new(0, 0),
             annotation_class_arguments: class_arguments,
             properties,
+            file_annotations: &[],
+            file_served_classifiers: &[],
         })
         .collect()
     }

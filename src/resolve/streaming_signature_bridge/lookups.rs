@@ -1328,6 +1328,8 @@ impl ProductionSignatureSemantics<'_> {
         );
         match selected {
             super::super::MemberExtensionFunctionSelection::Selected(selected) => {
+                let declared = Some(selected.extension_receiver);
+                self.commit_postponed_assignability(scope, declared, extension_receiver);
                 SignatureMemberExtensionCallSelection::Selected {
                     result: selected.ret,
                     declaration: selected.stable_declaration,
@@ -1611,6 +1613,51 @@ impl ProductionSignatureSemantics<'_> {
         receivers
     }
 
+    /// The member extension `spelling` selected on the first implicit dispatch receiver that
+    /// declares one, with its result demanded when the declaration still has to infer it.
+    pub(super) fn dispatched_member_extension_call(
+        &self,
+        scope: crate::fir::SignatureScope,
+        call: super::super::DispatchedMemberExtension<'_, SignatureMemberExtensionArguments<'_>>,
+        demand: &mut crate::fir::SignatureDemand<'_>,
+    ) -> Result<
+        Option<(crate::fir::ResolvedTy, Option<crate::fir::DeclarationId>)>,
+        crate::fir::DiagnosticId,
+    > {
+        let spelling = call.spelling;
+        for dispatch_receiver in self.signature_dispatch_receivers(scope) {
+            let (result, declaration) = match self.signature_member_extension_call(
+                scope,
+                call.extension_receiver,
+                dispatch_receiver,
+                spelling,
+                call.arguments,
+                call.constraint,
+                call.selection,
+            ) {
+                SignatureMemberExtensionCallSelection::Selected {
+                    result,
+                    declaration,
+                } => (result, declaration),
+                SignatureMemberExtensionCallSelection::None(_) => continue,
+                SignatureMemberExtensionCallSelection::Ambiguous(_) => {
+                    return Err(self.record_ambiguous_member(scope.owner, call.origin, spelling));
+                }
+            };
+            let inferred = declaration.filter(|&declaration| {
+                self.headers
+                    .stub(declaration)
+                    .is_some_and(|stub| stub.signature_inference.is_some())
+            });
+            let result = match inferred {
+                Some(declaration) => demand(declaration)?.result,
+                None => Self::resolved(result)?,
+            };
+            return Ok(Some((result, declaration)));
+        }
+        Ok(None)
+    }
+
     /// Dispatch receivers visible to member-extension selection at this signature site. Runtime
     /// implicit receivers keep their scope-tower priority; lexically enclosing companions follow
     /// because their members are in scope without an enclosing instance.
@@ -1886,6 +1933,7 @@ impl ProductionSignatureSemantics<'_> {
         )];
         let selected = super::super::member_extension_properties::select(
             super::super::member_extension_properties::MemberExtensionPropertySources {
+                open_variables: &self.active_postponed_type_variables(scope),
                 source: &source,
                 oracle: &oracle,
                 implicit_receivers: &receivers,
@@ -1913,7 +1961,11 @@ impl ProductionSignatureSemantics<'_> {
             name,
             crate::symbol_resolver::PropertyAccess::Read,
         )?;
-        Ok(selected.map(|selected| (selected.ty, selected.stable_declaration)))
+        Ok(selected.map(|selected| {
+            let declared = Some(selected.declared_receiver);
+            self.commit_postponed_assignability(scope, declared, extension_receiver);
+            (selected.ty, selected.stable_declaration)
+        }))
     }
 }
 

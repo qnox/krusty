@@ -95,6 +95,47 @@ impl Checker<'_> {
         }
     }
 
+    /// The receiver of a subscript `receiver[…]` read at `read`: the intersection the flow proved
+    /// for it, whose every constituent contributes its `get` members and whose extensions apply
+    /// to any of them. Instantiations of one classifier are not a class intersection: the latest
+    /// proof, which is the read type, selects whenever its own `get` takes the indices, and the
+    /// intersection only when it does not.
+    pub(super) fn indexed_receiver(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        receiver: ExprId,
+        read: Ty,
+        indices: &[crate::symbol_resolver::CallArgKind],
+    ) -> Ty {
+        let Some(view) = self.receiver_intersection_view(scope, receiver) else {
+            return read;
+        };
+        if same_classifier_intersection(view) && self.own_get_takes(read, indices) {
+            return read;
+        }
+        view
+    }
+
+    /// Whether a member `get` of `receiver` is applicable to `indices`.
+    fn own_get_takes(&self, receiver: Ty, indices: &[crate::symbol_resolver::CallArgKind]) -> bool {
+        let (mut members, properties) =
+            self.stable_receiver_callables(receiver, "get").into_parts();
+        members.overloads.retain(|candidate| {
+            candidate.kind == crate::libraries::FnKind::Member && candidate.context_count == 0
+        });
+        !matches!(
+            self.resolver()
+                .select_receiver_indexed_get_function_with_params(
+                    receiver,
+                    indices,
+                    &[],
+                    &crate::libraries::Callables::from_parts(members, properties),
+                    None,
+                ),
+            crate::symbol_resolver::CandidateSelection::None
+        )
+    }
+
     /// The view a property access `receiver.name` selects through: a flow intersection's
     /// constituent that supplies the getter (or, for a `write`, the setter), else the
     /// type-parameter bound that declares the property.
@@ -249,6 +290,8 @@ impl Checker<'_> {
         }
         // `this@label` names its receiver explicitly, so `@DslMarker` scope control never applies.
         receiver.dsl_shadowed = false;
+        self.read_flow_roots
+            .insert(read, PathRoot::Receiver(receiver.identity));
         self.note_labelled_lambda_receiver(scope, read, receiver);
         self.mark_implicit_receiver_selection(read, receiver);
         narrowed
@@ -908,6 +951,13 @@ impl Checker<'_> {
     pub(super) fn effective_this_narrow(&self, scope: &CheckerScope<'_>) -> Option<Ty> {
         self.current_receiver_narrowing(scope).or_else(|| {
             self.lookup(scope, "this")
+                .filter(|local| {
+                    !matches!(
+                        local.origin,
+                        ReceiverFnValueOrigin::DispatchProperty { .. }
+                            | ReceiverFnValueOrigin::ClassStorage(_)
+                    )
+                })
                 .map(|local| self.local_narrowing(scope, "this").unwrap_or(local.ty))
         })
     }
@@ -946,7 +996,16 @@ impl Checker<'_> {
             .or_else(|| self.lookup_path_narrowing(scope, &path?))
             .or_else(|| {
                 let declared = scope.this_ty()?;
-                let shadow = self.lookup(scope, "this")?.ty;
+                let shadow = self
+                    .lookup(scope, "this")
+                    .filter(|local| {
+                        !matches!(
+                            local.origin,
+                            ReceiverFnValueOrigin::DispatchProperty { .. }
+                                | ReceiverFnValueOrigin::ClassStorage(_)
+                        )
+                    })?
+                    .ty;
                 (shadow != declared).then_some(shadow)
             })
     }
@@ -1011,4 +1070,16 @@ impl Checker<'_> {
             ty: runtime_tt,
         })
     }
+}
+
+/// Whether every constituent of the intersection `view` is an instantiation of one classifier.
+fn same_classifier_intersection(view: Ty) -> bool {
+    let TyKind::Intersection(bounds) = view.kind() else {
+        return false;
+    };
+    let mut owners = bounds.iter().map(|bound| bound.non_null().obj_internal());
+    owners
+        .next()
+        .flatten()
+        .is_some_and(|first| owners.all(|owner| owner == Some(first)))
 }

@@ -1,7 +1,7 @@
 //! How an inlined lambda's frame opens and returns in kotlinc's `MethodInliner`.
 
 use super::{jump_to_next, CodeBuilder, Emitter};
-use krusty::ir::IrDebugLocalProvenance;
+use krusty::ir::{Callee, IrDebugLocalProvenance, IrExpr, IrTypeOp};
 
 impl Emitter<'_> {
     /// kotlinc's `MethodInliner` stores an inlined lambda's arguments where the callee invokes it,
@@ -53,5 +53,76 @@ impl Emitter<'_> {
         code.nop();
         jump_to_next(code);
         true
+    }
+
+    /// An inlined `return this` (`also`, `apply`): the block's value reads a local this block
+    /// declared, and the block opened a spliced lambda frame. A read of an outer capture is the
+    /// lambda's own value and stays inside the frame.
+    pub(super) fn spliced_lambda_result_read(&self, stmts: &[u32], value: u32) -> bool {
+        // A value-class receiver reads back through its `unbox-impl` cast or `box-impl` wrapper,
+        // which writes no bytecode here, so the local under it is what the block returns.
+        let mut read = value;
+        while let Some(operand) = self.value_class_wrapper_operand(read) {
+            read = operand;
+        }
+        let IrExpr::GetValue(slot) = self.ir.expr(read) else {
+            return false;
+        };
+        let Some(marker_pos) = stmts.iter().position(|&statement| {
+            matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
+            )
+        }) else {
+            return false;
+        };
+        // Only temporaries declared ahead of the frame marker (such as `also`/`apply`'s saved
+        // receiver) are outer returned receivers; body locals declared after it stay inside.
+        stmts[..marker_pos].iter().any(|&statement| {
+            matches!(
+                self.ir.expr(statement),
+                IrExpr::Variable { index, .. } if *index == *slot
+            ) && !matches!(
+                self.ir.debug_local_provenance(statement),
+                Some(
+                    krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
+                        | krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
+                )
+            )
+        })
+    }
+
+    /// The operand of a backend-inserted value-class `box-impl` or `unbox-impl` that carries no
+    /// source line: a change of representation only, never a user's cast or call.
+    pub(in crate::ir_emit) fn value_class_wrapper_operand(&self, wrapper: u32) -> Option<u32> {
+        if self.ir.source_line(wrapper).is_some() {
+            return None;
+        }
+        let IrExpr::Call {
+            callee,
+            dispatch_receiver,
+            args,
+        } = self.ir.expr(wrapper)
+        else {
+            return None;
+        };
+        match (callee.as_ref(), dispatch_receiver) {
+            (Callee::Static { name, .. }, None) if name == "box-impl" && args.len() == 1 => {
+                Some(args[0])
+            }
+            (Callee::Virtual { name, .. }, Some(receiver))
+                if name == "unbox-impl" && args.is_empty() =>
+            {
+                match self.ir.expr(*receiver) {
+                    IrExpr::TypeOp {
+                        op: IrTypeOp::Cast,
+                        arg,
+                        ..
+                    } if self.ir.source_line(*receiver).is_none() => Some(*arg),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 }

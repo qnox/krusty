@@ -194,6 +194,13 @@ impl Split<'_> {
                 }
                 self.count(ir, *body)
             }
+            // A statement's value is discarded, so the coercion that would adapt it is not
+            // run: the statement is its operand.
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.count(ir, *arg),
             // A suspension in the protected region only: the handlers and the `finally` run
             // straight through, which is the shape a resumed activation can re-enter.
             IrExpr::Try {
@@ -280,6 +287,11 @@ impl Split<'_> {
                 }
                 Ok(when(ir, rewritten))
             }
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => self.stmt(ir, arg),
             IrExpr::While {
                 cond,
                 body,

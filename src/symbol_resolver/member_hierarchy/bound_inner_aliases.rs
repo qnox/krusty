@@ -169,7 +169,8 @@ fn bound_inner_alias_constructor_candidates(
             candidate.scope_rank = selected.scope_rank;
             candidate.callable.params = signature
                 .parameters_with_receiver(candidate.context_count)
-                .into_vec();
+                .into_vec()
+                .into();
             let mut declared = constructor.constructor_declaration_params().to_vec();
             declared.insert(candidate.context_count.min(declared.len()), receiver);
             candidate.callable.declared_params = Some(declared.into_boxed_slice());

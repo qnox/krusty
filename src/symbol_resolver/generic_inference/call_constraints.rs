@@ -393,6 +393,8 @@ pub(crate) struct InferredCallBindings {
     pub lower_inputs: crate::fx_hash::HashMap<String, Vec<Ty>>,
     pub upper_only: crate::fx_hash::HashSet<String>,
     pub upper_bounds: crate::fx_hash::HashMap<String, Vec<Ty>>,
+    /// Variables an argument fixes exactly, through an invariant position (`T` from a `Class<T>`).
+    pub invariantly_fixed: crate::fx_hash::HashSet<String>,
     /// Variables whose flexible root parameter was collapsed to a nullable argument.
     pub nullable_flexible_roots: crate::fx_hash::HashSet<String>,
     /// A definite violation from argument evidence. Bounds still containing this call's open
@@ -706,7 +708,9 @@ impl CallInferenceConstraints {
             let upper = self.upper.clone();
             for (formal, bounds) in signature.formals.iter().zip(&signature.formal_bounds) {
                 for bound in bounds {
-                    if matches!(bound.non_null().kind(), TyKind::Obj(..))
+                    // A function type is a classifier bound like any other: `T : (A) -> R`
+                    // reads `A` and `R` from the function `T` is bound to.
+                    if matches!(bound.non_null().kind(), TyKind::Obj(..) | TyKind::Fun(_))
                         && crate::types::ty_mentions_param(*bound, &signature.formals)
                         && !crate::types::ty_mentions_param(*bound, std::slice::from_ref(formal))
                     {
@@ -1067,6 +1071,7 @@ impl CallInferenceConstraints {
                 .collect(),
             upper_only,
             upper_bounds: self.upper,
+            invariantly_fixed: self.invariant_arguments.into_keys().collect(),
             nullable_flexible_roots: self.nullable_flexible_roots,
             bound_violation: bound_violations.first().copied(),
             bound_violations,
@@ -1201,14 +1206,14 @@ fn collect_call_inference_constraints(
         // uninferred and reports the mismatch, as kotlinc does.
         TyKind::DefinitelyNotNull(_) if matches!(actual.kind(), TyKind::Nullable(_)) => {}
         TyKind::DefinitelyNotNull(inner) => {
-            collect_call_inference_constraints(
-                source,
-                inner,
-                actual.non_null(),
-                position,
-                origin,
-                constraints,
-            );
+            // A flexible actual already stands for its non-null face: `String! <: T & Any` fixes
+            // `T` to `String!`, as kotlinc keeps the platform type of a bounded `T : Any`.
+            let face = if actual.is_platform_nullable() {
+                actual
+            } else {
+                actual.non_null()
+            };
+            collect_call_inference_constraints(source, inner, face, position, origin, constraints);
         }
         TyKind::PlatformNullable(inner) => {
             let actual = constraints.through_nullable_formal(actual, origin);
@@ -1257,30 +1262,17 @@ fn collect_call_inference_constraints(
         TyKind::Fun(function) => {
             // A nominal callable (`KFunction1<K, String>`, a class implementing `(A) -> R`) reaches
             // a function-typed formal through the callable supertype view of the formal's own
-            // shape, as extension-receiver applicability reads it. A class that implements several
-            // function supertypes contributes only the view with the formal's arity and
-            // suspension; views of another shape say nothing about this formal.
+            // shape, as extension-receiver applicability reads it.
             let actual = match actual.non_null().kind() {
                 TyKind::Fun(_) => actual.non_null(),
-                _ => {
-                    let mut views = crate::symbol_resolver::classifier_callable_signatures(
-                        source,
-                        actual.non_null(),
-                    )
-                    .into_iter()
-                    .filter(|view| {
-                        matches!(
-                            view.kind(),
-                            TyKind::Fun(view)
-                                if view.params.len() == function.params.len()
-                                    && view.suspend == function.suspend
-                        )
-                    });
-                    match (views.next(), views.next()) {
-                        (Some(view), None) => view,
-                        _ => return,
-                    }
-                }
+                _ => match crate::symbol_resolver::classifier_callable_view(
+                    source,
+                    actual.non_null(),
+                    function,
+                ) {
+                    Some(view) => view,
+                    None => return,
+                },
             };
             let TyKind::Fun(actual) = actual.kind() else {
                 return;

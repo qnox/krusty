@@ -41,9 +41,8 @@ fun box(): String = probe(Recorder(), Scope()) {{ m {{ it.contains(\"a\") }} }}\
 
 #[test]
 fn unbound_top_level_and_member_lambda_inputs_are_reported_in_statement_position() {
-    // Nothing fixes `T` here and no enclosing call re-checks the lambda. The top-level call reports
-    // the uninferable formal with either an invalid or clean body; the member call also has a body
-    // probe verdict to commit at statement end.
+    // Nothing fixes `T` here and no enclosing call re-checks the lambda. Both top-level and member
+    // calls report their unresolved body call beside the uninferable formal, matching kotlinc.
     let src = format!(
         "{LIB}fun f(scope: Scope) {{\n    matching {{ it.foo() }}\n    matching {{ true }}\n    scope.m {{ it.bar() }}\n}}\n"
     );

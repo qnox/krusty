@@ -57,12 +57,94 @@ pub(crate) fn classifier_callable_signatures(source: &dyn SymbolSource, ty: Ty) 
     signatures
 }
 
+/// Every function type a value of type `value` implements: its classifier's, and those the bounds
+/// of its type parameter carry. `classifier` answers for one classifier type, and `extra_bounds`
+/// supplies a type parameter's bounds after its first.
+pub(crate) fn value_callable_signatures(
+    classifier: &dyn Fn(Ty) -> Vec<Ty>,
+    extra_bounds: &dyn Fn(Ty) -> Vec<Ty>,
+    value: Ty,
+) -> Vec<Ty> {
+    let mut functions = classifier(value);
+    let mut visited = crate::fx_hash::HashSet::default();
+    let mut parameters = vec![value.non_null()];
+    while let Some(parameter) = parameters.pop() {
+        let Some(name) = parameter.ty_param_name() else {
+            continue;
+        };
+        if !visited.insert(name) {
+            continue;
+        }
+        let mut nested = Vec::new();
+        for bound in parameter
+            .ty_param_bound()
+            .into_iter()
+            .chain(extra_bounds(parameter))
+        {
+            let bound = bound.non_null();
+            let callables = match bound.kind() {
+                TyKind::Fun(_) => vec![bound],
+                TyKind::TyParam(..) | TyKind::Var(..) => {
+                    nested.push(bound);
+                    Vec::new()
+                }
+                _ => classifier(bound),
+            };
+            for callable in callables {
+                if !functions.contains(&callable) {
+                    functions.push(callable);
+                }
+            }
+        }
+        parameters.extend(nested.into_iter().rev());
+    }
+    functions
+}
+
 /// One callable shape for consumers whose declaration is known to represent exactly one function
 /// type. Expected-shape consumers must use [`classifier_callable_signatures`] instead.
 pub(crate) fn classifier_callable_signature(source: &dyn SymbolSource, ty: Ty) -> Option<Ty> {
     classifier_callable_signatures(source, ty)
         .into_iter()
         .next()
+}
+
+/// The callable view of `ty` with `expected`'s arity and suspension. A classifier that implements
+/// several function supertypes contributes only that view; views of another shape say nothing
+/// about the expectation, and two views of its shape choose neither.
+pub(crate) fn classifier_callable_view(
+    source: &dyn SymbolSource,
+    ty: Ty,
+    expected: &crate::types::FnSig,
+) -> Option<Ty> {
+    let mut views = classifier_callable_signatures(source, ty)
+        .into_iter()
+        .filter(|view| {
+            matches!(
+                view.kind(),
+                TyKind::Fun(view)
+                    if view.params.len() == expected.params.len() && view.suspend == expected.suspend
+            )
+        });
+    match (views.next(), views.next()) {
+        (view, None) => view,
+        _ => None,
+    }
+}
+
+/// `declared` restated as the function shape it has where `expected` is wanted: the function type
+/// it is a subtype of (`KFunction1<A, B>` against `(A) -> B`), or, for a functional interface (a
+/// signature-stage expectation for a SAM parameter), its single abstract method's shape, so that
+/// `Comparator<T>` against `(J, J) -> Int` binds `T`.
+pub(super) fn function_face(
+    source: &dyn SymbolSource,
+    declared: Ty,
+    expected: &crate::types::FnSig,
+) -> Ty {
+    classifier_callable_view(source, declared, expected).unwrap_or_else(|| {
+        super::sam::semantic_sam_signature(source, declared)
+            .map_or(declared, |signature| signature.function_shape())
+    })
 }
 
 /// Normalize an applied Kotlin function classifier (`Function0<R>`, `Function2<A, B, R>`, …) to
@@ -79,25 +161,11 @@ pub(crate) fn declared_function_type(source: &dyn SymbolSource, ty: Ty) -> Optio
 }
 
 impl SymbolResolver<'_> {
-    /// Normalize a Kotlin function type or SAM classifier to the callable shape used to check a
-    /// postponed lambda. Candidate selection still retains the nominal SAM target separately; this
-    /// operation exposes only its semantic input/result contract.
+    /// Normalize a Kotlin function type, `FunctionN` classifier, or SAM classifier to the callable
+    /// shape used to check a postponed lambda. Candidate selection still retains the nominal SAM
+    /// target separately; this operation exposes only its semantic input/result contract.
     pub(crate) fn functional_expectation(&self, target: Ty) -> Option<Ty> {
-        let target = target.non_null();
-        if target.is_fun() {
-            return Some(target);
-        }
-        if let Some(function) = declared_function_type(&self.src, target) {
-            return Some(function);
-        }
-        let sam = semantic_sam_signature(&self.src, target)?;
-        Some(Ty::fun_with_shape(
-            sam.params,
-            sam.ret,
-            sam.context_count,
-            sam.has_receiver,
-            sam.suspend,
-        ))
+        super::function_shape(&self.src, target)
     }
 }
 

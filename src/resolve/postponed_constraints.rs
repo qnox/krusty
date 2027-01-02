@@ -166,6 +166,50 @@ pub(super) struct PostponedCallConstraints {
     bare_inputs: crate::fx_hash::HashSet<crate::types::TyParamName>,
 }
 
+/// Each declared bound of a solved callee formal, read through `bindings`, with the value solved
+/// for that formal. A bound that still names an unsolved formal of the callee waits for it.
+fn solved_declaration_bounds<'a>(
+    signature: &'a crate::libraries::GenericSig,
+    bindings: &'a crate::symbol_resolver::GSigBinds,
+) -> impl Iterator<Item = (Ty, Ty)> + 'a {
+    let awaits_callee = |bound: Ty| {
+        signature.formals.iter().any(|open| {
+            !bindings.contains_key(open.as_str())
+                && ty_mentions_param(bound, std::slice::from_ref(open))
+        })
+    };
+    signature
+        .formals
+        .iter()
+        .zip(&signature.formal_bounds)
+        .filter_map(|(formal, bounds)| Some((*bindings.get(formal.as_str())?, bounds)))
+        .flat_map(|(actual, bounds)| bounds.iter().map(move |&bound| (bound, actual)))
+        .map(|(bound, actual)| {
+            let bound = crate::symbol_resolver::ty_subst_keep_unbound(bound, bindings);
+            (bound, actual)
+        })
+        .filter(move |&(bound, _)| !awaits_callee(bound))
+}
+
+/// What the declared bounds of the solved callee formals require of a builder's `open` variables:
+/// `<R : T> resume(value: R)` makes whatever solves `R` evidence for `T`. A bound that names no
+/// open variable only limits the value from above and says nothing about what `T` must admit.
+pub(super) fn declared_bound_constraints(
+    source: &dyn SymbolSource,
+    signature: &crate::libraries::GenericSig,
+    bindings: &crate::symbol_resolver::GSigBinds,
+    open: &crate::fx_hash::HashSet<&str>,
+) -> Vec<crate::symbol_resolver::AssignabilityConstraints> {
+    solved_declaration_bounds(signature, bindings)
+        .filter(|(bound, _)| bound.mentions_open_ty_param(&|name| !open.contains(name)))
+        .map(|(bound, actual)| {
+            crate::symbol_resolver::collect_assignability_constraints_from_symbols(
+                source, bound, actual,
+            )
+        })
+        .collect()
+}
+
 impl PostponedCallConstraints {
     pub(super) fn for_call(site: PostponedCallSite, formals: &[crate::types::TyParamName]) -> Self {
         let variables = crate::symbol_resolver::CallSiteVariableMap::for_postponed_call(
@@ -738,30 +782,67 @@ impl Checker<'_> {
         arguments: &[ExprId],
         solution: Ty,
     ) -> bool {
+        self.lambda_result_open_producer(arguments, solution)
+            .is_some()
+    }
+
+    /// Whether a lambda among `arguments` returns an unconstrained producer, as its trailing value
+    /// or through a `return@`.
+    pub(super) fn lambda_values_include_open_producer(&self, arguments: &[ExprId]) -> bool {
+        arguments.iter().any(|&argument| {
+            let Expr::Lambda { body, .. } = self.file.expr(argument) else {
+                return false;
+            };
+            let mut values = Vec::new();
+            self.lambda_return_values(argument, *body, &mut values);
+            values
+                .into_iter()
+                .any(|value| self.is_result_only_producer(value))
+        })
+    }
+
+    /// Whether `value` is a call to a generic callable whose result variable no argument
+    /// constrains and no written type argument fixes (`make(): T`). Whether a later recheck has
+    /// recorded a solution for that variable does not change what the callable declares.
+    fn is_result_only_producer(&self, value: ExprId) -> bool {
+        let written = self
+            .file
+            .call_type_args
+            .get(&value.0)
+            .is_some_and(|arguments| !arguments.is_empty());
+        !written
+            && self
+                .selected_generic_call_signature(value)
+                .is_some_and(crate::symbol_resolver::has_result_only_formal)
+    }
+
+    /// The unconstrained producer returned from one of `arguments`' lambdas whose completion is
+    /// `solution` (see [`Self::lambda_result_completes_unconstrained_producer`]), as its declared
+    /// signature.
+    pub(super) fn lambda_result_open_producer(
+        &self,
+        arguments: &[ExprId],
+        solution: Ty,
+    ) -> Option<GenericSig> {
         self.lambda_terminal_values(arguments)
             .into_iter()
-            .any(|call| {
-                self.unbound_call_result_signature(call)
-                    .is_some_and(|signature| {
-                        solution
-                            == crate::symbol_resolver::instantiate_unconstrained_result(
-                                &signature,
-                                self.expr_types[call.0 as usize],
-                            )
-                    })
+            .find_map(|call| {
+                let signature = self.unbound_call_result_signature(call)?;
+                (solution
+                    == crate::symbol_resolver::instantiate_unconstrained_result(
+                        &signature,
+                        self.expr_types[call.0 as usize],
+                    ))
+                .then(|| signature.into_owned())
             })
     }
 
-    fn lambda_terminal_values(&self, arguments: &[ExprId]) -> Vec<ExprId> {
+    /// The values a call's lambda arguments produce: each trailing value and each returned one.
+    pub(super) fn lambda_terminal_values(&self, arguments: &[ExprId]) -> Vec<ExprId> {
         let mut values = Vec::new();
         for argument in arguments {
             if let Expr::Lambda { body, .. } = self.file.expr(*argument) {
-                super::conditional_branch::terminal_value_expressions(
-                    self.file,
-                    *body,
-                    &|_| false,
-                    &mut values,
-                );
+                self.lambda_return_values(*argument, *body, &mut values);
             }
         }
         values
@@ -1173,6 +1254,15 @@ impl Checker<'_> {
             .any(|constraints| constraints.mentions_formal(ty))
     }
 
+    /// A selected extension whose `actual` receiver names a postponed call's type variables adds
+    /// the constraint against its `declared` receiver to that call. Only the commit of the
+    /// selection records it, so a candidate that loses leaves no evidence.
+    pub(super) fn constrain_postponed_receiver(&mut self, declared: Ty, actual: Ty, span: Span) {
+        if self.postponed_call_mentions(actual) {
+            self.expect_assignable(declared, actual, span, "extension receiver");
+        }
+    }
+
     /// Remember `ty` while it still names an enclosing postponed variable. A closed recheck
     /// substitutes the solution, but a relation no instantiation can meet is reported against
     /// this open type.
@@ -1391,31 +1481,17 @@ impl Checker<'_> {
         signature: &crate::libraries::GenericSig,
         bindings: &crate::symbol_resolver::GSigBinds,
     ) {
-        for (index, formal) in signature.formals.iter().enumerate() {
-            let Some(actual) = bindings.get(formal.as_str()).copied() else {
-                continue;
-            };
-            for &bound in signature.formal_bounds.get(index).into_iter().flatten() {
-                let expected = crate::symbol_resolver::ty_subst_keep_unbound(bound, bindings);
-                let bound_awaits_callee = signature.formals.iter().any(|open| {
-                    !bindings.contains_key(open.as_str())
-                        && ty_mentions_param(expected, std::slice::from_ref(open))
-                });
-                if bound_awaits_callee {
-                    continue;
-                }
-                if !self.receiver_is_assignable(actual, expected)
-                    && !self.nominal_function_bound_admits(actual, expected)
-                    && (self.postponed_call_mentions(actual)
-                        || self.postponed_call_mentions(expected))
-                {
-                    self.expect_assignable(
-                        expected,
-                        actual,
-                        self.call_callee_name_span(call),
-                        "type argument",
-                    );
-                }
+        for (expected, actual) in solved_declaration_bounds(signature, bindings) {
+            if !self.receiver_is_assignable(actual, expected)
+                && !self.nominal_function_bound_admits(actual, expected)
+                && (self.postponed_call_mentions(actual) || self.postponed_call_mentions(expected))
+            {
+                self.expect_assignable(
+                    expected,
+                    actual,
+                    self.call_callee_name_span(call),
+                    "type argument",
+                );
             }
         }
     }

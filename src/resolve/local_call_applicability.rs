@@ -36,32 +36,49 @@ pub(super) fn score(
     let (selected, bindings) = if let Some(generic) = signature.generic_sig.as_ref() {
         let source = checker.fed_source();
         let whole_arrays = named_whole_array_varargs(&mapping, arg_names, &call_sig);
+        let kinds = args
+            .iter()
+            .zip(arg_tys)
+            .map(|(&argument, &actual)| checker.call_arg_kind_with_type(scope, argument, actual))
+            .collect::<Vec<_>>();
+        let inference_actuals = mapping
+            .iter()
+            .zip(args)
+            .zip(&kinds)
+            .zip(whole_arrays)
+            .enumerate()
+            .filter_map(
+                |(argument, (((&parameter, &expression), kind), whole_array))| {
+                    if !call_sig.parameter_contributes_to_inference(parameter)
+                        || kind.is_expected_type_callable()
+                    {
+                        return None;
+                    }
+                    let parameter = parameter + context_count;
+                    let declared = *generic.params.get(parameter)?;
+                    Some((
+                        argument,
+                        parameter,
+                        kind.inference_type(&source, declared),
+                        whole_array || checker.file.is_spread_arg(expression),
+                    ))
+                },
+            )
+            .collect::<Vec<_>>();
+        let adapted = checker.adapt_literal_inference_actuals(
+            generic,
+            signature.source_receiver,
+            signature.vararg_index,
+            None,
+            &inference_actuals,
+            &kinds,
+        );
         let mut bindings =
             crate::symbol_resolver::infer_generic_call_bindings_with_receiver_from_symbols(
                 &source,
                 generic,
                 signature.source_receiver,
-                mapping
-                    .iter()
-                    .copied()
-                    .zip(args.iter().copied())
-                    .zip(arg_tys.iter().copied())
-                    .zip(whole_arrays)
-                    .filter_map(|(((parameter, argument), actual), whole_array)| {
-                        if !call_sig.parameter_contributes_to_inference(parameter) {
-                            return None;
-                        }
-                        let parameter = parameter + context_count;
-                        let declared = *generic.params.get(parameter)?;
-                        let actual = checker.call_arg_kind_with_type(scope, argument, actual);
-                        (!actual.is_expected_type_callable()).then(|| {
-                            (
-                                parameter,
-                                actual.inference_type(&source, declared),
-                                whole_array || checker.file.is_spread_arg(argument),
-                            )
-                        })
-                    }),
+                adapted.actuals.iter().copied(),
                 signature.vararg_index,
             );
         // A call inside the function's own body passes its own type parameter on: general
@@ -88,6 +105,21 @@ pub(super) fn score(
         if !crate::symbol_resolver::generic_bindings_satisfy_bounds(
             generic,
             &bindings,
+            |actual, bound| checker.generic_bound_admits(actual, bound),
+        ) || !crate::symbol_resolver::generic_witnesses_satisfy_bounds(
+            generic,
+            &bindings,
+            generic
+                .receiver
+                .zip(signature.source_receiver)
+                .map(|(declared, actual)| (declared, actual, None))
+                .into_iter()
+                .chain(mapping.iter().zip(arg_tys).zip(&kinds).filter_map(
+                    |((&parameter, &actual), kind)| {
+                        let declared = *generic.params.get(parameter + context_count)?;
+                        Some((declared, actual, Some(kind)))
+                    },
+                )),
             |actual, bound| checker.generic_bound_admits(actual, bound),
         ) {
             return Err(ApplicabilityLevel::Inapplicable);
@@ -146,15 +178,14 @@ pub(super) struct LexicalCallArguments<'a> {
     pub(super) args: &'a [ExprId],
     pub(super) candidate_tys: Option<&'a Vec<Ty>>,
     pub(super) callee: &'a str,
-    pub(super) origin: super::LexicalCallableOrigin,
+    pub(super) declaration: crate::ast::StmtId,
     pub(super) expected: Option<Ty>,
 }
 
 impl<'a> Checker<'a> {
-    /// Applies the shared candidate inference to one lexical call: `sig` takes the solved
-    /// parameters and result, and a generic callable's type arguments are returned in formal
-    /// order, together with the selected context arguments.
-    pub(super) fn infer_lexical_call(
+    /// Specializes a generic lexical callable for one call and returns the selected type
+    /// arguments, in formal order, when the callable is generic.
+    pub(super) fn specialize_lexical_generic_callable(
         &mut self,
         scope: &CheckerScope<'_>,
         call: ExprId,
@@ -167,6 +198,7 @@ impl<'a> Checker<'a> {
         let mut inferred_type_arguments = None;
         let context_sources;
         let mut selected_context_sources = None;
+        let mut checked_actuals = Vec::new();
         // Lexical member callables (notably methods on an enum-entry subclass) own the
         // same generic specialization step as local functions. The origin changes only
         // receiver realization; it must not leave `T` unsubstituted before argument
@@ -194,16 +226,11 @@ impl<'a> Checker<'a> {
             });
             // The call is inferred like any other: the declaration enters the shared candidate
             // selection, which relates arguments, explicit type arguments and the expected result.
-            let owner = match arguments.origin {
-                super::LexicalCallableOrigin::Member { owner, .. } => owner,
-                // A local function has no classifier owner; selection publishes nothing by it.
-                super::LexicalCallableOrigin::Local(_) => crate::types::TypeName::ROOT,
-            };
             let candidate = crate::module_symbols::source_member_function(
                 arguments.callee,
                 sig,
                 None,
-                owner,
+                crate::types::TypeName::ROOT,
                 false,
             );
             let explicit = self.resolved_explicit_type_args(scope, call);
@@ -219,6 +246,7 @@ impl<'a> Checker<'a> {
                 super::CallResultConstraint::direct(arguments.expected),
                 vec![candidate],
             );
+            checked_actuals = actuals;
             let mut bindings = match selection {
                 Some(
                     super::CallableCandidateSelection::Selected(mut selected)
@@ -252,7 +280,7 @@ impl<'a> Checker<'a> {
             let wanted: Vec<Ty> = generic
                 .params
                 .iter()
-                .take(self.lexical_context_count(arguments.origin))
+                .take(self.local_function_context_count(arguments.declaration))
                 .map(|&parameter| substitute(parameter, &bindings))
                 .collect();
             // Selection already chose the context values within their bounds; asking again over
@@ -280,23 +308,22 @@ impl<'a> Checker<'a> {
             );
         } else {
             let wanted = &sig.params[..self
-                .lexical_context_count(arguments.origin)
+                .local_function_context_count(arguments.declaration)
                 .min(sig.params.len())];
             context_sources = self.context_arguments_for_lexical_call(scope, wanted, None, sig);
         }
         // A local function's call is committed like every other selected generic call, so a
-        // formal the arguments leave open can still bind to a cast target or be reported. A
-        // lexical member commits after its arguments are checked.
-        if let super::LexicalCallableOrigin::Local(_) = arguments.origin {
-            let argument_types = arguments.candidate_tys.map_or(&[][..], Vec::as_slice);
-            sig.ret = self.commit_lexical_call(
-                scope,
-                call,
-                sig,
-                inferred_type_arguments.clone(),
-                argument_types,
-            );
-        }
+        // formal the arguments leave open can still bind to a cast target or be reported.
+        let argument_types = arguments
+            .candidate_tys
+            .map_or(checked_actuals.as_slice(), Vec::as_slice);
+        sig.ret = self.commit_lexical_call(
+            scope,
+            call,
+            sig,
+            inferred_type_arguments.clone(),
+            argument_types,
+        );
         (inferred_type_arguments, context_sources)
     }
 

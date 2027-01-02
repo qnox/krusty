@@ -17,21 +17,33 @@ pub(crate) use common_supertype::{
     common_super_types, published_declaration_type, reified_runtime_type, ReifiedDeclarations,
 };
 mod conditional_result;
+mod expected_result;
+pub(crate) use expected_result::ExpectedResult;
 mod declaration_comparison;
 pub(crate) use declaration_comparison::generic_declaration_accepts_parameters_of;
+mod expected_result_bounds;
+pub(crate) use expected_result_bounds::{
+    commit_expected_result_equality, expected_result_equality_formals,
+};
 mod intersection_fixation;
 pub(crate) use intersection_fixation::with_intersection_upper_types;
 mod constructor_result_seed;
 mod postponed_result;
 mod receiver_constraints;
-pub(crate) use receiver_constraints::unify_receiver_from_symbols;
+pub(crate) use receiver_constraints::{
+    fix_receiver_identity_arguments, unify_receiver_from_symbols,
+};
+mod result_classifier_reachability;
+pub(crate) use result_classifier_reachability::result_classifier_reaches;
+use result_classifier_reachability::{matched_result_shapes, return_shape_at_expected_owner};
 
 pub(crate) use bound_relations::{
     complete_dependency_instantiated_bound_bindings,
     complete_return_only_captured_receiver_bindings, enclosing_bound_is_satisfiable,
     formals_contradicted_by_expected_result, generic_binding_bound_violation,
     generic_bindings_admit_expected_return_intersection, generic_bindings_satisfy_bounds,
-    generic_bound_failures_wait_on, resolve_bound_violating_bindings, unsolved_formal_bound,
+    generic_bound_failures_wait_on, generic_witnesses_satisfy_bounds,
+    resolve_bound_violating_bindings, unsolved_formal_bound,
 };
 use bound_relations::{complete_dependent_bound_bindings, expected_result_meets_bounds};
 pub(crate) use call_constraints::{
@@ -40,7 +52,7 @@ pub(crate) use call_constraints::{
     infer_generic_call_constraints_with_receiver_from_symbols,
     integer_literal_adapts_to_existing_bindings, publish_denotable_upper_bindings,
     seed_denotable_upper_placeholders, update_preliminary_argument_bindings,
-    AssignabilityConstraints, GenericBoundViolation,
+    AssignabilityConstraints, GenericBoundViolation, InferredCallBindings,
 };
 pub(crate) use call_site_variables::{CallSiteVariableMap, CallSiteVariables};
 pub(crate) use conditional_result::{
@@ -686,131 +698,6 @@ pub(crate) fn callable_reference_expected_bindings(
     expected
 }
 
-/// Commit the equality `formal = fixed` that an expected result imposes, replacing whatever
-/// argument evidence bound `formal` before. The equality is accepted only when the complete
-/// substitution still satisfies every declared bound (`bound_admits`) and every argument the
-/// caller checks (`arguments_admit`, given the substitution): argument evidence is a bound on the
-/// variable, not its value, but a value the arguments cannot take is no solution. Ordinary calls
-/// and constructors share this commitment; each supplies only how its own arguments are admitted.
-pub(crate) fn commit_expected_result_equality(
-    signature: &GenericSig,
-    bindings: &mut GSigBinds,
-    formal: crate::types::TyParamName,
-    fixed: Ty,
-    bound_admits: impl FnMut(Ty, Ty) -> bool,
-    arguments_admit: impl FnOnce(&GSigBinds) -> bool,
-) -> bool {
-    let mut trial = bindings.clone();
-    trial.insert(formal, fixed);
-    if !generic_bindings_satisfy_bounds(signature, &trial, bound_admits) || !arguments_admit(&trial)
-    {
-        return false;
-    }
-    *bindings = trial;
-    true
-}
-
-/// Type variables fixed by an expected-result equality.
-///
-/// An invariant return constructor imposes the ordinary equality. A provider-flexible variable at
-/// a nested covariant result position also takes the fixed expected face: `Box<T!>` expected as
-/// `Box<String>` fixes `T` to `String`. A contravariant occurrence remains a lower bound, while a
-/// root `T!` is deliberately excluded; nullable value arguments own that root collapse and must
-/// remain rejected by a non-null expected result.
-pub(crate) fn expected_result_equality_formals(
-    source: &dyn SymbolSource,
-    signature: &GenericSig,
-    expected: Ty,
-    expected_bindings: &GSigBinds,
-) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
-    let Some((declared, expected)) = matched_result_shapes(source, signature.ret, expected) else {
-        return crate::fx_hash::HashSet::default();
-    };
-    signature
-        .formals
-        .iter()
-        .filter(|formal| {
-            expected_bindings.get((*formal).as_str()).is_some()
-                && formal_has_unprojected_expected_occurrence(declared, expected, formal)
-                && match formal_variance_in_type(source, declared, formal) {
-                    Some(crate::types::TypeVariance::Invariant) => true,
-                    Some(crate::types::TypeVariance::Out) => {
-                        formal_has_nested_flexible_expected_occurrence(declared, expected, formal)
-                    }
-                    Some(crate::types::TypeVariance::In) | None => false,
-                }
-        })
-        .cloned()
-        .collect()
-}
-
-/// Whether `formal` occurs under a provider-flexible wrapper below the result root and the paired
-/// expected occurrence rejects null. Outer nullability wrappers do not make an occurrence nested;
-/// only entering an object/function component does.
-fn formal_has_nested_flexible_expected_occurrence(
-    declared: Ty,
-    expected: Ty,
-    formal: &str,
-) -> bool {
-    fn visit(declared: Ty, expected: Ty, formal: &str, nested: bool) -> bool {
-        match declared.kind() {
-            TyKind::PlatformNullable(inner) => {
-                if nested
-                    && matches!(inner.kind(), TyKind::TyParam(name, _) | TyKind::Var(name, _) if name == formal)
-                    && !expected.admits_null()
-                {
-                    return true;
-                }
-                visit(inner, expected.non_null(), formal, nested)
-            }
-            TyKind::Nullable(inner)
-            | TyKind::DefinitelyNotNull(inner)
-            | TyKind::MutabilityFlexible(inner) => {
-                visit(inner, expected.non_null(), formal, nested)
-            }
-            TyKind::InProjection(inner) | TyKind::OutProjection(inner) => visit(
-                inner,
-                expected.projection_inner().unwrap_or(expected),
-                formal,
-                nested,
-            ),
-            TyKind::StarProjection(_) => false,
-            TyKind::Obj(declared_owner, declared_arguments) => {
-                let TyKind::Obj(expected_owner, expected_arguments) = expected.non_null().kind()
-                else {
-                    return false;
-                };
-                declared_owner == expected_owner
-                    && declared_arguments.len() == expected_arguments.len()
-                    && declared_arguments
-                        .iter()
-                        .copied()
-                        .zip(expected_arguments.iter().copied())
-                        .any(|(declared, expected)| visit(declared, expected, formal, true))
-            }
-            TyKind::Fun(declared) => {
-                let TyKind::Fun(expected) = expected.non_null().kind() else {
-                    return false;
-                };
-                declared.params.len() == expected.params.len()
-                    && declared.context_count == expected.context_count
-                    && declared.has_receiver == expected.has_receiver
-                    && declared.suspend == expected.suspend
-                    && (declared
-                        .params
-                        .iter()
-                        .copied()
-                        .zip(expected.params.iter().copied())
-                        .any(|(declared, expected)| visit(declared, expected, formal, true))
-                        || visit(declared.ret, expected.ret, formal, true))
-            }
-            _ => false,
-        }
-    }
-
-    visit(declared, expected, formal, false)
-}
-
 /// Result formals whose matching expected occurrence is not a use-site projection. These may be
 /// used to contextualize a postponed nested producer before its argument constraint is materialized;
 /// a star/`in`/`out` expectation remains only an upper/lower bound and must not become an equality.
@@ -837,7 +724,11 @@ pub(crate) fn unprojected_expected_result_formals(
 /// Whether at least one occurrence of `formal` in the declared result is paired with an
 /// unprojected expected type. Inference bindings have already stripped use-site projections, so
 /// inspecting the bound value cannot distinguish invariant `Box<Any?>` from `Box<out Any?>`.
-fn formal_has_unprojected_expected_occurrence(declared: Ty, expected: Ty, formal: &str) -> bool {
+pub(super) fn formal_has_unprojected_expected_occurrence(
+    declared: Ty,
+    expected: Ty,
+    formal: &str,
+) -> bool {
     // An occurrence under a projection is only bounded by it (`List<T>` against `out List<String>`
     // is `T <: String`), never equal to the expected argument.
     formal_has_expected_occurrence(declared, expected, formal, false, &|expected| {
@@ -1022,14 +913,15 @@ pub(crate) fn merge_generic_bindings_from(
 }
 
 /// Merge constraints contributed by an expected call result. These are upper bounds: they can fill
-/// an otherwise unbound formal, but cannot overwrite a lower bound already established by a receiver
-/// or value argument. An incompatible pair makes the specialized result inapplicable later.
+/// an otherwise unbound formal, and raise a null-only lower bound (`Nothing?`) to an admitted
+/// nullable upper bound (`Any?`, `String?`), while keeping every proper or non-null bottom bound.
+/// An incompatible pair makes the specialized result inapplicable later.
 pub(crate) fn merge_generic_upper_bindings(
     signature: &GenericSig,
     explicit_type_arguments: impl ExplicitTypeArgumentFixity,
     bindings: &mut GSigBinds,
     inferred: GSigBinds,
-    _admits: impl FnMut(Ty, Ty) -> bool,
+    mut admits: impl FnMut(Ty, Ty) -> bool,
 ) {
     for (formal, upper) in inferred {
         let Some(formal_index) = signature
@@ -1042,7 +934,16 @@ pub(crate) fn merge_generic_upper_bindings(
         if explicit_type_arguments.fixes(formal_index) {
             continue;
         }
-        let selected = bindings.get(&formal).copied().unwrap_or(upper);
+        let selected = bindings
+            .get(&formal)
+            .copied()
+            .filter(|&current| {
+                !null_only(current)
+                    || upper.mentions_error()
+                    || upper.mentions_pending()
+                    || !admits(inference_actual(current), upper)
+            })
+            .unwrap_or(upper);
         bindings.insert(formal, selected);
     }
 }
@@ -1800,94 +1701,6 @@ pub(crate) fn infer_generic_call_bindings_with_receiver_from_symbols(
     inferred.bindings
 }
 
-/// Specialize a fully typed call against one semantic declaration signature.
-///
-/// Signature-graph evaluation reaches this operation after postponed arguments have acquired their
-/// semantic types. It must use the same constraint solver and source hierarchy as ordinary overload
-/// selection: comparing an argument directly with a `TyParam` only checks its erased inline bound,
-/// loses the inferred substitution, and can reject a source subtype such as `Token : Marker`.
-pub(crate) fn specialize_typed_call_signature(
-    source: &dyn SymbolSource,
-    signature: &GenericSig,
-    arguments: &[Ty],
-    type_arguments: &[Ty],
-    expected: Option<Ty>,
-) -> Option<(Vec<Ty>, Ty)> {
-    if arguments.len() != signature.params.len() || type_arguments.len() > signature.formals.len() {
-        return None;
-    }
-
-    let mut bindings = seeded_gsig_binds(signature, type_arguments);
-    let inferred = infer_generic_call_bindings_from_symbols(
-        source,
-        signature,
-        arguments
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(parameter, actual)| (parameter, actual, true)),
-        None,
-    );
-    merge_call_argument_bindings(
-        source,
-        signature,
-        type_arguments,
-        &GSigBinds::default(),
-        &mut bindings,
-        inferred,
-    );
-    if let Some(expected) = expected {
-        if let Some(inferred) = infer_generic_return_bindings_from_symbols(
-            source,
-            signature,
-            expected,
-            |actual, bound| resolution_subtype(source, actual, bound),
-        ) {
-            for (formal, actual) in inferred {
-                bindings.entry(formal).or_insert(actual);
-            }
-        }
-    }
-    if !generic_bindings_satisfy_bounds(signature, &bindings, |actual, bound| {
-        resolution_subtype(source, actual, bound)
-    }) {
-        return None;
-    }
-
-    let parameters = signature
-        .params
-        .iter()
-        .map(|parameter| {
-            super::instantiate_slot(
-                source,
-                Some(signature),
-                *parameter,
-                &bindings,
-                super::TypePosition::In,
-                super::UnboundSpecialization::Preserve,
-            )
-        })
-        .collect::<Vec<_>>();
-    if !parameters
-        .iter()
-        .zip(arguments)
-        .all(|(parameter, actual)| resolution_subtype(source, *actual, *parameter))
-    {
-        return None;
-    }
-    Some((
-        parameters,
-        super::instantiate_slot(
-            source,
-            Some(signature),
-            signature.ret,
-            &bindings,
-            super::TypePosition::Out,
-            super::UnboundSpecialization::Preserve,
-        ),
-    ))
-}
-
 /// One call's `@OnlyInputTypes` evidence: the declaration signature, its receiver, each mapped
 /// value argument, and the expected result. These occurrences travel together into the search that
 /// keeps a solution only when every input admits it.
@@ -2553,79 +2366,6 @@ fn platform_flexible_upper_bound(source: Option<&dyn SymbolSource>, ty: Ty) -> O
     (upper != lower).then(|| wrap(upper))
 }
 
-/// Pair the declared result with the face of the expectation it reaches. Binding and occurrence
-/// classification use the same pair so a real constraint from a Java collection's read-only
-/// face does not disappear when the selected call commits its result.
-fn matched_result_shapes(
-    source: &dyn SymbolSource,
-    declared: Ty,
-    expected: Ty,
-) -> Option<(Ty, Ty)> {
-    if let Some(declared) = return_shape_at_expected_owner(source, declared, expected) {
-        return Some((declared, expected));
-    }
-    let upper = platform_flexible_upper_bound(Some(source), expected)?;
-    Some((
-        return_shape_at_expected_owner(source, declared, upper)?,
-        upper,
-    ))
-}
-
-/// The declared return restated at the expected type's own constructor. `MutableReply<T>` used where
-/// `Reply<Any>` is expected relates through the applied supertype `Reply<T>`; equal constructors are
-/// already comparable, and an unrelated constructor has no relation to report.
-fn return_shape_at_expected_owner(
-    source: &dyn SymbolSource,
-    declared: Ty,
-    expected: Ty,
-) -> Option<Ty> {
-    match (declared.non_null().kind(), expected.non_null().kind()) {
-        (TyKind::Obj(declared_owner, _), TyKind::Obj(expected_owner, _))
-            if declared_owner != expected_owner =>
-        {
-            receiver_hierarchy(source, declared.non_null())
-                .into_iter()
-                .map(|(ty, _)| ty)
-                .find(|ty| {
-                    ty.obj_internal()
-                        .is_some_and(|owner| owner == expected_owner)
-                })
-        }
-        // A functional interface produced where its function type is expected (a signature-stage
-        // expectation for a SAM parameter) relates through its single abstract method's shape:
-        // `Comparator<T>` against `(J, J) -> Int` binds `T`.
-        (TyKind::Obj(..), TyKind::Fun(_)) => Some(
-            super::sam::semantic_sam_signature(source, declared.non_null())
-                .map_or(declared, |signature| signature.function_shape()),
-        ),
-        _ => Some(declared),
-    }
-}
-
-/// Whether the declared result `declared` is, or is a subtype of, the classifier `expected` names.
-/// A result or expectation that is not a plain classifier (a type variable, a function type) is
-/// not decided here and reaches.
-pub(crate) fn result_classifier_reaches(
-    source: &dyn SymbolSource,
-    declared: Ty,
-    expected: Ty,
-) -> bool {
-    return_shape_at_expected_owner(source, declared, expected).is_some()
-}
-
-/// What a call's expected result asks of its formals: the bindings the expected type spells for
-/// them, and that type.
-pub(crate) struct ExpectedResult<'a> {
-    bindings: &'a GSigBinds,
-    ty: Ty,
-}
-
-impl<'a> ExpectedResult<'a> {
-    pub(crate) fn new(bindings: &'a GSigBinds, ty: Ty) -> Self {
-        Self { bindings, ty }
-    }
-}
-
 /// Widen argument-derived bindings that an expected result fixes invariantly. Value arguments only
 /// contribute lower bounds — `reply("s")` infers `T = String` — but an invariant occurrence of the
 /// formal in the declared return admits exactly one solution, so `Reply<Any>` in return position
@@ -2649,7 +2389,8 @@ pub(crate) fn widen_invariant_expected_bindings(
     // Declaration order, not map order: a widening is accepted against the bindings the earlier
     // formals already settled, so the outcome must not depend on iteration order.
     for (index, formal) in signature.formals.iter().enumerate() {
-        if explicit_type_arguments.fixes(index) {
+        if explicit_type_arguments.fixes(index) || expected.argument_fixed.contains(formal.as_str())
+        {
             continue;
         }
         let Some((&expected_argument, &inferred)) = expected
