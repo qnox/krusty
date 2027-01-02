@@ -436,3 +436,29 @@ pub(crate) fn fresh_value_base(ir: &IrFile) -> u32 {
     }
     max_index.saturating_add(1)
 }
+
+/// Bind the caller's current continuation to `slot` when splicing a suspend lambda invocation.
+pub(crate) fn spliced_continuation_binding(
+    ir: &mut IrFile,
+    invocation: ExprId,
+    slot: u32,
+) -> ExprId {
+    let continuation = ir.add_expr(IrExpr::CurrentContinuation);
+    ir.copy_position(invocation, continuation);
+    ir.copy_inline_copy_mark(invocation, continuation);
+    let ty = Ty::obj("kotlin/coroutines/Continuation");
+    ir.set_logical_type(continuation, ty);
+    let declaration = ir.add_expr(IrExpr::Variable {
+        index: slot,
+        ty,
+        init: Some(continuation),
+        named: true,
+    });
+    ir.set_debug_local_provenance(
+        declaration,
+        IrDebugLocalProvenance::InlineLambdaContinuation { depth: 0 },
+    );
+    ir.copy_position(invocation, declaration);
+    ir.copy_inline_copy_mark(invocation, declaration);
+    declaration
+}

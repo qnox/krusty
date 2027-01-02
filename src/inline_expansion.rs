@@ -14,8 +14,8 @@ mod specialization;
 mod value_numbering;
 
 pub(crate) use body_splice::{
-    fresh_value_base, splice_inline_body, InlineBodySplice, InlineBodySpliceFailure, InlineOperand,
-    SplicedResult,
+    fresh_value_base, splice_inline_body, spliced_continuation_binding, InlineBodySplice,
+    InlineBodySpliceFailure, InlineOperand, SplicedResult,
 };
 pub(crate) use enclosure::default_enclosure;
 pub(crate) use escaping_lambda::{
