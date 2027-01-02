@@ -1050,6 +1050,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::GetStatic(_)
         | IrExpr::SetStatic { .. }
         | IrExpr::StaticInstance { .. }
+        | IrExpr::LocalClassDeclaration(_)
         | IrExpr::UnitInstance
         | IrExpr::NoResult
         | IrExpr::CurrentContinuation

@@ -503,6 +503,7 @@ impl Checker<'_> {
             }
             let inferred_lower_inputs = inferred.lower_inputs.clone();
             let nullable_flexible_roots = inferred.nullable_flexible_roots.clone();
+            let invariantly_fixed = inferred.invariantly_fixed.clone();
             let upper_argument_bindings = if candidate.projected_return_hazard {
                 crate::symbol_resolver::GSigBinds::default()
             } else {
@@ -633,7 +634,11 @@ impl Checker<'_> {
                         type_args,
                         &receiver_bindings,
                         &mut bindings,
-                        crate::symbol_resolver::ExpectedResult::new(&widening_bindings, expected),
+                        crate::symbol_resolver::ExpectedResult::new(
+                            &widening_bindings,
+                            expected,
+                            &invariantly_fixed,
+                        ),
                         |actual, bound| self.receiver_is_assignable(actual, bound),
                     );
                     // A nested generic call may already have a concrete probe type even though the
