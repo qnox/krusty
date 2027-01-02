@@ -95,8 +95,30 @@ impl MemberExtensionConventionDiagnosticCandidate {
             params: shape.declared_params.clone(),
             context_count: signature.context_count,
             ret: apply_inference_bindings(declared_ret, &shape.class_bindings),
-            parameter_names: signature.call_sig().param_names,
+            parameter_names: signature.call_sig().param_names.to_vec(),
         }
+    }
+}
+
+impl super::Checker<'_> {
+    pub(super) fn member_extension_function_shapes(
+        &self,
+        scope: &CheckerScope<'_>,
+        extension_receiver: Ty,
+        name: &str,
+    ) -> Vec<MemberExtensionFunctionShape> {
+        member_extension_function_shapes_in(
+            &self.fed_source(),
+            &member_extension_selection::ordinary_dispatch_first(
+                scope,
+                self.implicit_receivers(scope),
+            ),
+            (
+                extension_receiver,
+                &self.postponed_type_variables_in(extension_receiver),
+            ),
+            name,
+        )
     }
 }
 
@@ -431,7 +453,7 @@ pub(super) fn candidate(
         ret: instantiated.ret,
         physical_ret: shape.function.signature.ret,
         call_sig: instantiated.call_sig,
-        diagnostic_param_names: shape.function.signature.call_sig().param_names,
+        diagnostic_param_names: shape.function.signature.call_sig().param_names.to_vec(),
         physical_vararg_index: instantiated.physical_vararg_index,
         argument_parameters: instantiated.argument_parameters,
         visibility: shape.function.signature.visibility,
@@ -658,6 +680,7 @@ impl Checker<'_> {
         ) {
             return Err(());
         }
+        self.constrain_postponed_receiver(candidate.extension_receiver, extension_receiver, span);
         let interface = self
             .resolver()
             .classifier(candidate.owner)
@@ -693,9 +716,8 @@ pub(super) fn member_extension_lambda_shape_with(
 ) -> MemberExtensionLambdaShape {
     let arguments = call.args.len();
     let mut plans = Vec::new();
-    for shape in
-        member_extension_function_shapes_in(source, receivers, call.extension_receiver, call.name)
-    {
+    let receiver = (call.extension_receiver, probes.deferred_type_variables);
+    for shape in member_extension_function_shapes_in(source, receivers, receiver, call.name) {
         let Some(instantiated) = instantiate_member_extension_with(
             source,
             probes,

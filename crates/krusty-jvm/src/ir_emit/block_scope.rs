@@ -3,6 +3,7 @@
 use krusty::fx_hash::{HashMap, HashSet};
 
 mod copied_frame_results;
+mod inline_body_opening;
 mod inline_coercion;
 mod spliced_lambda_frame_close;
 mod spliced_lambda_return;
@@ -13,6 +14,7 @@ use super::frame_map::{FrameKey, Mark};
 use super::local_variable_representation::is_defaulted_parameter;
 use super::{CodeBuilder, Emitter, Label, Ty};
 use copied_frame_results::{CopiedFrameResult, CopiedFrameTail};
+use inline_body_opening::InlineBodyOpening;
 use krusty::ir::{IrDebugLocalProvenance, IrExpr, IrInlineLocalRole};
 use krusty::jvm::classfile::InlineLocalScope;
 
@@ -26,10 +28,13 @@ impl Emitter<'_> {
         value: Option<u32>,
         code: &mut CodeBuilder,
     ) {
+        // A folded chain of safe calls writes its innermost selector's line first.
+        let active_chain = self.mark_safe_call_chain_start(block, code);
         if crate::line_numbers::marks_line_at_start(self.ir, block) {
             self.mark_expression_start(block, code);
         }
         self.emit_statement_block(block, stmts, value, code);
+        self.finish_safe_call_chain(active_chain);
     }
 
     /// Emit a block in statement position within its own lexical slot scope. Restoring the slot
@@ -162,6 +167,9 @@ impl Emitter<'_> {
                     .push_lambda_frame(frame_depth, body);
                 frame_depth
             });
+        // What an inlined lambda body drops is not dropped by the block that calls it.
+        let outer_dropped =
+            lambda_body_frame.map(|_| self.operand_lines.discarded_values.enter_initializer());
         let EmittedBlock {
             discard_after_close,
             retains_postfix_temporary,
@@ -173,6 +181,9 @@ impl Emitter<'_> {
             close_discarded_provider_frame,
             discard_after_scope,
         } = self.emit_open_block_with_frame_body(input, terminal_target, entry, code);
+        if let Some(outer) = outer_dropped {
+            self.operand_lines.discarded_values.restore(outer);
+        }
         let mut discard_after_frame = discard_after_frame;
         if discard_after_frame.is_some() && self.active_safe_call_selector_contains(block) {
             // The guard restores the caller's line after the copied selector discards its result.
@@ -381,6 +392,7 @@ impl Emitter<'_> {
                     )
                 {
                     self.inside_condition = false;
+                    self.inside_folded_elvis_safe_call = false;
                     lambda_frame_open = true;
                 }
                 if normalize_at_frame.is_some_and(|marker| marker.opens_at(self.ir, statement)) {
@@ -968,37 +980,6 @@ impl Emitter<'_> {
             && !self.machine_suspensions.contains_key(&value)
     }
 
-    /// An inlined `return this` (`also`, `apply`): the block's value reads a local this block
-    /// declared, and the block opened a spliced lambda frame. A read of an outer capture is the
-    /// lambda's own value and stays inside the frame.
-    fn spliced_lambda_result_read(&self, stmts: &[u32], value: u32) -> bool {
-        let IrExpr::GetValue(slot) = self.ir.expr(value) else {
-            return false;
-        };
-        let Some(marker_pos) = stmts.iter().position(|&statement| {
-            matches!(
-                self.ir.debug_local_provenance(statement),
-                Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
-            )
-        }) else {
-            return false;
-        };
-        // Only temporaries declared ahead of the frame marker (such as `also`/`apply`'s saved
-        // receiver) are outer returned receivers; body locals declared after it stay inside.
-        stmts[..marker_pos].iter().any(|&statement| {
-            matches!(
-                self.ir.expr(statement),
-                IrExpr::Variable { index, .. } if *index == *slot
-            ) && !matches!(
-                self.ir.debug_local_provenance(statement),
-                Some(
-                    krusty::ir::IrDebugLocalProvenance::InlineLambdaParameter { .. }
-                        | krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { .. }
-                )
-            )
-        })
-    }
-
     /// Put the inline call's line on the instruction that follows, without a `nop`. The result
     /// load is that instruction; kotlinc's line table records the call there.
     fn anchor_spliced_lambda_result(&mut self, block: u32, code: &mut CodeBuilder) {
@@ -1160,15 +1141,17 @@ impl Emitter<'_> {
             .then_some(EnclosingOperandBinding(
                 self.copied_operand_binding,
                 self.inside_condition,
+                self.inside_folded_elvis_safe_call,
             ))
     }
 
     /// Leave a library inline expansion entered by [`Self::enter_external_operand_scope`],
     /// restoring the enclosing operand binding on every exit.
     fn leave_external_operand_scope(&mut self, enclosing: Option<EnclosingOperandBinding>) {
-        if let Some(EnclosingOperandBinding(binding, inside_condition)) = enclosing {
+        if let Some(EnclosingOperandBinding(binding, inside_condition, folded_elvis)) = enclosing {
             self.copied_operand_binding = binding;
             self.inside_condition = inside_condition;
+            self.inside_folded_elvis_safe_call = folded_elvis;
         }
     }
 
@@ -1385,174 +1368,15 @@ impl Emitter<'_> {
         caller.line
     }
 
-    /// kotlinc's `InlineCodegen` starts every inlined body with a `nop` on the call's line, after
-    /// the call's operands and before the body's first frame marker. The redundant-`nop` sweep
-    /// keeps it only when that line has no other instruction: `run { 1 }` keeps it, while
-    /// `value.let { ... }` loses it to the receiver load already on that line.
-    fn external_inline_body_opening(&self, block: u32, stmts: &[u32]) -> Option<InlineBodyOpening> {
-        if !self.ir.external_inline_expansions.contains(&block) {
-            return None;
-        }
-        let line = self.ir.source_line(block).filter(|line| *line != 0);
-        let marker_index = stmts.iter().position(|&statement| {
-            matches!(
-                self.ir.debug_local_provenance(statement),
-                Some(
-                    IrDebugLocalProvenance::FunctionFrameMarker { .. }
-                        | IrDebugLocalProvenance::AccessorFrameMarker { .. }
-                        | IrDebugLocalProvenance::LambdaFrameMarker { .. }
-                )
-            )
-        });
-        // A body with no frame marker of its own (a function value invoked directly) still opens
-        // where the call's operand stores end.
-        let marker_index = marker_index.or_else(|| {
-            let bound = stmts
-                .iter()
-                .take_while(|&&statement| self.ir.call_operand_bindings.contains(&statement))
-                .count();
-            (bound > 0 && bound < stmts.len()).then_some(bound)
-        })?;
-        let marker = self.ir.debug_local_provenance(stmts[marker_index]);
-        let binds_operands = !matches!(
-            marker,
-            Some(IrDebugLocalProvenance::LambdaFrameMarker { .. })
-        );
-        let receiver_anchor = marker_index.checked_sub(1).filter(|&index| {
-            let Some(IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. }) = marker
-            else {
-                return false;
-            };
-            let receiver = stmts[index];
-            self.ir.debug_local_provenance(receiver)
-                == Some(IrDebugLocalProvenance::InlineLambdaReceiver { implementation })
-                && matches!(
-                    self.ir.expr(receiver),
-                    IrExpr::Variable { init: Some(init), .. }
-                        if matches!(self.ir.expr(*init), IrExpr::GetValue(_))
-                )
-        });
-        Some(InlineBodyOpening {
-            block,
-            marker_index,
-            binds_operands,
-            receiver_anchor,
-            line,
-        })
-    }
-
     pub(super) fn chained_inline_receiver_result_line(&self, block: u32) -> Option<u32> {
-        let IrExpr::Block {
-            stmts,
-            value: Some(value),
-        } = self.ir.expr(block)
-        else {
+        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
             return None;
         };
         let opening = self.external_inline_body_opening(block, stmts)?;
         let line = opening.line?;
         (self.ir.start_line(block) != Some(line)
-            && opening.receiver_anchor.is_some()
-            && self.spliced_lambda_result_read(stmts, *value)
             && !self.ir.inline_result_adaptation_restores_caller(block))
         .then_some(line)
-    }
-
-    /// Whether the variable `declaration` is bound straight from a local's read.
-    fn binds_local_read(&self, declaration: u32) -> bool {
-        matches!(
-            self.ir.expr(declaration),
-            IrExpr::Variable { init: Some(init), .. } if self.plain_local_operand(*init)
-        )
-    }
-
-    /// Whether the variable `declaration` is bound straight from a read of an earlier variable of
-    /// `block` itself (the call's receiver operand): the read is the first instruction of its
-    /// store, where the call's line starts. A local read from outside the block keeps the lines
-    /// its own emission writes.
-    fn reads_variable_of_block(&self, block: u32, declaration: u32) -> bool {
-        let IrExpr::Block { stmts, .. } = self.ir.expr(block) else {
-            return false;
-        };
-        let IrExpr::Variable {
-            init: Some(init), ..
-        } = self.ir.expr(declaration)
-        else {
-            return false;
-        };
-        let IrExpr::GetValue(read) = self.ir.expr(*init) else {
-            return false;
-        };
-        stmts.iter().take_while(|&&statement| statement != declaration).any(|&statement| {
-            matches!(self.ir.expr(statement), IrExpr::Variable { index, .. } if index == read)
-        })
-    }
-
-    /// The inline callable's parameters bound before an external expansion's first frame marker hold
-    /// the call's operands. kotlinc's `genValueAndPut` stores each straight into its parameter
-    /// slot, with no line of its own, as a same-module call's operands are bound
-    /// ([`Self::enter_copied_function_frame`]). A spliced lambda's own parameter is stored inside
-    /// the body, after the opening, and keeps the call's line.
-    fn open_external_inline_body(
-        &mut self,
-        opening: Option<InlineBodyOpening>,
-        index: usize,
-        statement: u32,
-        code: &mut CodeBuilder,
-    ) {
-        let Some(opening) = opening else {
-            return;
-        };
-        if index < opening.marker_index {
-            if opening.binds_operands {
-                self.copied_operand_binding = Some(statement);
-            } else if matches!(
-                self.ir.debug_local_provenance(statement),
-                Some(IrDebugLocalProvenance::InlineLambdaParameter { .. })
-            ) && !code.is_dead()
-            {
-                // The lambda's parameter takes the call's operand ahead of the frame marker, and
-                // the call's line starts at that store, after the operand's own lines.
-                if let Some(line) = opening.line {
-                    if self.reads_variable_of_block(opening.block, statement) {
-                        self.mark_expression_line(opening.block, line, code);
-                        self.operand_lines.receiver_line_written = Some(statement);
-                    } else if !self.binds_local_read(statement) {
-                        self.operand_lines.value_class_receiver_line =
-                            Some((statement, opening.block, line));
-                    }
-                }
-            } else if self.ir.debug_local_provenance(statement).is_none()
-                && self.ir.call_operand_bindings.contains(&statement)
-                && !self.binds_local_read(statement)
-            {
-                // The call's receiver is evaluated first and stored into its parameter slot with
-                // no line of its own.
-                self.copied_operand_binding = Some(statement);
-            } else if opening.receiver_anchor == Some(index) && !code.is_dead() {
-                // In a direct lambda expansion, the receiver load starts the call's line.
-                // A value class local is stored into the receiver through the box coercion the
-                // inliner erases, so the line starts at that store.
-                if let Some(line) = opening.line {
-                    if self.receiver_stores_value_class_local(statement) {
-                        self.operand_lines.value_class_receiver_line =
-                            Some((statement, opening.block, line));
-                    } else {
-                        self.mark_expression_line(opening.block, line, code);
-                    }
-                }
-            }
-            return;
-        }
-        if index != opening.marker_index || code.is_dead() {
-            return;
-        }
-        if let Some(line) = opening.line {
-            self.mark_expression_line(opening.block, line, code);
-            code.nop();
-            // The inlined body's first label follows the inliner's leading `nop`.
-            code.mark_unnamed_label();
-        }
     }
 
     /// Whether the variable `statements` starts with holds an argument that the next variable
@@ -1879,6 +1703,8 @@ impl Emitter<'_> {
             // FixStack replaces the opening marker with the saved caller stack. Keep that
             // generated store inside the lambda frame's mapped line interval.
             self.mark_statement_line(statement, code);
+            // A folded chain of safe calls writes its innermost selector's line first.
+            let active_chain = self.mark_safe_call_chain_start(statement, code);
             // A statement that states its own line before its operands (a safe call, an
             // intrinsic call) keeps that entry where an operand marks another line.
             if crate::line_numbers::marks_line_before_operands(
@@ -1900,6 +1726,7 @@ impl Emitter<'_> {
             bound_operands = self.emit_invocation_operand_bindings(&stmts[index..], code);
             if bound_operands > 0 {
                 bound_operands -= 1;
+                self.finish_safe_call_chain(active_chain);
                 code.restore_stack(&base);
                 continue;
             }
@@ -1912,6 +1739,7 @@ impl Emitter<'_> {
                 && self.is_unit_switch(statement)
             {
                 self.emit_unit_switch_value(statement, code);
+                self.finish_safe_call_chain(active_chain);
                 if code.is_dead() {
                     dead = true;
                 } else {
@@ -1929,6 +1757,7 @@ impl Emitter<'_> {
                 && !lambda_frame_open
                 && self.feeds_lambda_receiver(&stmts[index..], value);
             self.emit(statement, code);
+            self.finish_safe_call_chain(active_chain);
             self.operand_lines.binds_external_operand = false;
             if self.discarding_diverges(statement) {
                 self.record_dead_lambda_locals(&stmts[index + 1..], value, code);
@@ -1991,6 +1820,7 @@ impl Emitter<'_> {
                     let before = code.stack_height();
                     self.emit_spliced_lambda_value(block, &stmts, value, code);
                     self.mark_lambda_result_return(value, code);
+                    self.unbox_library_inline_result(block, value, code);
                     let words = code.stack_height() - before;
                     discard_after_frame =
                         (!code.is_dead() && matches!(words, 1 | 2)).then_some(words as u16);
@@ -2567,7 +2397,7 @@ pub(super) struct OpenBlock {
 
 /// The same-module operand binding in effect when a library inline expansion began.
 #[derive(Clone, Copy)]
-struct EnclosingOperandBinding(Option<krusty::ir::ExprId>, bool);
+struct EnclosingOperandBinding(Option<krusty::ir::ExprId>, bool, bool);
 
 /// How a block that may be an external inline expansion enters its inlined body.
 #[derive(Clone, Copy, Default)]
@@ -2608,19 +2438,6 @@ impl StackFrameMarker {
             )
         )
     }
-}
-
-/// The position of an external inline expansion's first frame marker, after the bindings of the
-/// call's operands, and the call line its opening `nop` carries.
-#[derive(Clone, Copy)]
-struct InlineBodyOpening {
-    block: u32,
-    marker_index: usize,
-    /// The expansion opens its own function frame, so the statements before it bind the inline
-    /// callable's parameters.
-    binds_operands: bool,
-    receiver_anchor: Option<usize>,
-    line: Option<u32>,
 }
 
 pub(super) struct EmittedBlock {

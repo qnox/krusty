@@ -67,6 +67,8 @@ mod plugin_file_facts;
 pub use plugin_file_facts::PluginFileFacts;
 mod enums;
 mod fresh_values;
+mod parameter_flow;
+pub use parameter_flow::{is_dispatch_final, Escape, FunctionFlow, ParamFlow};
 mod host_imports;
 mod value_constructors;
 pub use host_imports::IrHostImport;
@@ -95,6 +97,7 @@ pub use generic_signature::{
     erased_occurrence, erased_upper_bound, primary_bound, IrGenericSig, IrTypeParameter,
 };
 mod coroutine_runtime;
+pub mod exact_receiver_calls;
 mod held_types;
 mod inline_copies;
 pub mod number_runtime;
@@ -194,8 +197,8 @@ pub use bridges::{
     CollectionBarrierCheck, CollectionBarrierParameter, CollectionBarrierPlan,
 };
 pub use callee::{
-    Callee, DependencySupportEntry, IrCallOperator, IrDelegatedForwarder, IrSuperCallKind,
-    IrVirtualTarget, ValueClassAdapter,
+    Callee, DependencySupportEntry, IrCallOperator, IrDelegatedForwarder, IrForwarderResults,
+    IrSuperCallKind, IrVirtualTarget, ValueClassAdapter,
 };
 pub use catches::IrCatch;
 pub use class_activation::{IrActivationTriggers, IrClassActivation, IrClassActivationStep};
@@ -222,7 +225,7 @@ pub use expression_provenance::{
 pub use field_flags::IrfFlags;
 pub use fields::IrField;
 pub use function_scope::IrFunctionScope;
-pub use intrinsic::IrIntrinsic;
+pub use intrinsic::{IrIndexCheck, IrIntrinsic};
 pub use ktype_construction::{KTypeConstruction, ListFunction};
 pub use lambda_classes::{IrInvokeBridge, IrLambdaCapture, IrLambdaClass, IrSamWrapperClass};
 pub(crate) use lifting_sequences::IrLiftingEntry;
@@ -1389,6 +1392,10 @@ pub struct IrClass {
     /// application like every other declaration's. Empty for a class with no primary constructor, or
     /// one that carries none.
     pub primary_ctor_annotations: DeclarationAnnotations,
+    /// The checked source spellings of the PRIMARY constructor's parameter types, in declaration
+    /// order, which a plugin reads where the stored `ctor_args` types have lost the annotations
+    /// that were written on them. `None` for a class with no source primary constructor.
+    pub primary_ctor_spellings: Option<crate::spelling::DeclaredSpellings>,
     /// For an `annotation class`: its declared Kotlin retention. `None` for every other class. Drives the
     /// meta-annotations the emitter stamps on the annotation interface — kotlinc writes
     /// `@kotlin.annotation.Retention(<declared>)` for an EXPLICIT `@Retention(…)` plus
@@ -1904,9 +1911,9 @@ pub struct IrFile {
     /// that property's annotations. The property's `JvmPropertySignature` names the marker, so
     /// emission reads its FINAL name from here (the value-class pass may have mangled it).
     pub property_annotation_markers: crate::fx_hash::HashMap<(TypeName, u32), u32>,
-    /// Package property declaration → the JVM facade's synthetic annotation marker. Populated only
-    /// by JVM realization; common lowering carries only the property's semantic annotation facts.
-    jvm_package_property_annotation_markers: crate::fx_hash::HashMap<crate::fir::PropertyId, u32>,
+    /// Package property and typealias facade synthetic annotation markers. Populated only by JVM
+    /// realization; common lowering carries only semantic annotation facts.
+    jvm_package_annotation_markers: jvm_static_realization::JvmPackageAnnotationMarkers,
     pub exprs: Vec<IrExpr>,
     /// Checked source/synthetic origin for every expression produced by FIR lowering. Legacy IR may
     /// leave this sparse during migration; the consuming FIR path records every generated node.
@@ -2587,10 +2594,8 @@ pub struct IrFile {
     pub semantic_call_roles: crate::fx_hash::HashMap<ExprId, crate::types::SemanticCallRole>,
     /// See [`external_overrides::ExternalOverriddenDeclarations`].
     pub external_overridden_declarations: external_overrides::ExternalOverriddenDeclarations,
-    /// Builtin override implementations computed by the checker for selected external members.
-    /// Backends consume this fact table without traversing the source member hierarchy.
-    pub(crate) external_builtin_implementations:
-        crate::fx_hash::HashMap<ExternalCallableId, Box<[crate::fir::BuiltinImplementation]>>,
+    /// See [`crate::fir::ExternalMemberFacts`].
+    pub(crate) external_member_facts: crate::fir::ExternalMemberFacts,
     /// The dependency member declarations this file emits as methods of a class it materializes,
     /// so an override edge naming one is an override of a method of this file.
     pub dependency_methods: crate::fx_hash::HashMap<crate::fir::ExternalCallableId, FunId>,
@@ -3008,7 +3013,6 @@ mod data_class_members;
 mod debug_lines;
 pub use debug_lines::IrExternalFrameLine;
 mod debug_locals;
-mod external_builtin_implementations;
 mod external_overrides;
 mod generated_members;
 pub use data_class_members::IrDataClassMemberRole;

@@ -32,6 +32,7 @@ __declspec(dllimport) void WakeByAddressSingle(void *address);
 __declspec(dllimport) void WakeByAddressAll(void *address);
 __declspec(dllimport) int32_t QueryPerformanceCounter(int64_t *ticks);
 __declspec(dllimport) int32_t QueryPerformanceFrequency(int64_t *ticks_per_second);
+__declspec(dllimport) void GetSystemTimePreciseAsFileTime(int64_t *hundred_nanoseconds_since_1601);
 
 #define KT_EINTR 4
 #define KT_EAGAIN 11
@@ -174,6 +175,14 @@ static inline int64_t kt_os_monotonic_ns(void) {
     int64_t remainder = ticks % frequency;
     int64_t nanos = (int64_t)((double)remainder * 1000000000.0 / (double)frequency);
     return seconds * INT64_C(1000000000) + nanos;
+}
+
+/* The wall clock in nanoseconds since the Unix epoch: the file-time clock counts 100 ns steps from
+   1601-01-01, which is 11644473600 seconds earlier. */
+static inline int64_t kt_os_realtime_ns(void) {
+    int64_t steps;
+    GetSystemTimePreciseAsFileTime(&steps);
+    return (steps - INT64_C(116444736000000000)) * 100;
 }
 
 /* Sleep while `*word` still holds `expected`, and wake sleepers on `word`. A wait can return early,

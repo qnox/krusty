@@ -211,6 +211,9 @@ pub struct CodegenModule {
     unimplementable_interface_members: krusty::fx_hash::HashMap<Vec<u8>, String>,
     /// What the files lowered so far declare; see [`lower::ProgramDeclarations`].
     program_declarations: lower::ProgramDeclarations,
+    /// How many source files the program has. A class can be extended only by a file of the
+    /// program, so with one file that file holds every override its members have.
+    program_source_files: usize,
     /// The exported entry answering each object instance and enum constant another file reads,
     /// linked by the instance (see `krusty::backend::instance_links`).
     instances: krusty::backend::module_links::ModuleLinks<
@@ -306,7 +309,14 @@ impl CraneliftBackend {
             );
             return None;
         }
-        lower::type_inline_locals(&mut file.ir);
+        // Every body now says which accesses it makes; record how each function uses its
+        // parameters for the lowering to read.
+        // With one source file in the program, that file holds every override of its members. A
+        // library's unit does not: the program may override what it declares.
+        file.ir.compute_function_flows(
+            state.program_source_files == 1
+                && file.kind == krusty::backend::CheckedIrUnitKind::Source,
+        );
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();
@@ -742,6 +752,11 @@ impl CraneliftBackend {
 }
 
 impl Backend for CraneliftBackend {
+    /// A value boxed for a supertype is the cost this target pays for a call through it.
+    fn calls_members_of_exact_receivers(&self) -> bool {
+        true
+    }
+
     type State = CodegenModule;
 
     fn compilation_target(&self) -> krusty::compilation_target::CompilationTarget {
@@ -757,6 +772,7 @@ impl Backend for CraneliftBackend {
     }
 
     fn observe_program_sources(&self, state: &mut Self::State, sources: &[&CheckedIrFile<'_>]) {
+        state.program_source_files = sources.len();
         for file in sources {
             state
                 .program_declarations
@@ -903,6 +919,16 @@ impl Backend for CraneliftBackend {
             krusty::backend::kotlinc_crashes::KlibCompiler::Native,
         ) {
             diags.error(krusty::diag::Span::new(0, 0), message.to_string());
+            return Vec::new();
+        }
+        if file.kind == krusty::backend::CheckedIrUnitKind::Source
+            && self
+                .entry
+                .for_module(file.module_name)
+                .is_some_and(|entry| entry.selects_suspend_function(&file.ir))
+        {
+            // kotlinc-native has no launcher that could start a coroutine for the program.
+            diags.module_error("entry point can not be a suspend function.");
             return Vec::new();
         }
         let plan = match state.planned_units.remove(file.module_name) {
@@ -1056,6 +1082,11 @@ impl Backend for CraneliftBackend {
         }
         for (class, record) in lowered.laid_out {
             state.laid_out.insert(class, record);
+        }
+        for (interface, defaults) in lowered.interface_defaults {
+            state
+                .laid_out
+                .insert_interface_defaults(interface, defaults);
         }
         vec![(format!("{object_stem}.o"), lowered.object)]
     }

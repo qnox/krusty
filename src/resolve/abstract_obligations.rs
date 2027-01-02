@@ -153,7 +153,7 @@ fn function_key(function: &FunctionInfo) -> FunctionKey {
     let normalize =
         |ty| crate::types::ty_canonicalize_params(neutral_formal_occurrences(ty, formals), formals);
     FunctionKey {
-        name: function.callable.name.clone(),
+        name: function.callable.name.to_string(),
         suspend: function.flags.suspend,
         context_count: function.context_count,
         formal_count: formals.len(),
@@ -423,6 +423,19 @@ impl Checker<'_> {
             self.libraries,
             self.resolved_index,
             owner,
+            |root| self.body_local_hierarchy(root),
+            |root, name| {
+                crate::symbol_resolver::member_hierarchy::member_declarations_in_hierarchy_with_supertypes(
+                    &source,
+                    root,
+                    name,
+                    &|internal, applied| {
+                        self.resolved_body_local_supertypes
+                            .contains_key(&internal)
+                            .then(|| self.body_local_supertypes(applied))
+                    },
+                )
+            },
             |hierarchy, family_names| {
                 // The methods a body-local class declares are an overlay its walk publishes, and
                 // so are those of every body-local class it inherits from.
@@ -518,9 +531,15 @@ pub(super) fn has_unimplemented_abstract_members(
     resolved_index: Option<&crate::fir::ResolvedModuleIndex>,
     owner: TypeName,
 ) -> bool {
-    !unimplemented_abstract_members_in_source(source, libraries, resolved_index, owner, |_, _| {
-        LocalImplementations::default()
-    })
+    !unimplemented_abstract_members_in_source(
+        source,
+        libraries,
+        resolved_index,
+        owner,
+        |root| crate::symbol_resolver::applied_hierarchy(source, root),
+        |root, name| crate::symbol_resolver::member_declarations_in_hierarchy(source, root, name),
+        |_, _| LocalImplementations::default(),
+    )
     .is_empty()
 }
 
@@ -538,13 +557,15 @@ fn unimplemented_abstract_members_in_source(
     libraries: &dyn crate::libraries::SemanticPlatform,
     resolved_index: Option<&crate::fir::ResolvedModuleIndex>,
     owner: TypeName,
+    hierarchy_of: impl FnOnce(Ty) -> Vec<(TypeName, Ty, usize)>,
+    member_family: impl Fn(Ty, &str) -> crate::libraries::Callables,
     collect_local_implementations: impl FnOnce(&[Ty], &[String]) -> LocalImplementations,
 ) -> Vec<UnimplementedMember> {
     let root = source.classifier(owner).map_or_else(
         || Ty::obj_name(owner),
         |classifier| classifier.declared_self_type(owner),
     );
-    let hierarchy = crate::symbol_resolver::applied_hierarchy(source, root);
+    let hierarchy = hierarchy_of(root);
     let hierarchy_classifiers = hierarchy
         .iter()
         .map(|(owner, _, _)| *owner)
@@ -574,12 +595,7 @@ fn unimplemented_abstract_members_in_source(
         .collect::<crate::fx_hash::HashSet<_>>();
     let families = names
         .iter()
-        .map(|name| {
-            (
-                (*name).clone(),
-                crate::symbol_resolver::member_declarations_in_hierarchy(source, root, name),
-            )
-        })
+        .map(|name| ((*name).clone(), member_family(root, name)))
         .collect::<Vec<_>>();
     // Preserve normalized declaration views across callable spellings. A provider may expose
     // one declaration as both a function and a property; its recorded override edge, not either
@@ -598,7 +614,19 @@ fn unimplemented_abstract_members_in_source(
     // not count its duplicate function facet independently.
     let property_accessor_targets = families
         .iter()
-        .flat_map(|(_, callables)| callables.properties())
+        .flat_map(|(_, callables)| {
+            // A synthetic property over a Java accessor is a use-site view, not a declaration:
+            // the accessor method itself is the obligation, unless a declared property of that
+            // name is what the hierarchy implements it with (a Kotlin property over a Java
+            // getter, as `specialFunctionInJava_3` has).
+            let properties = callables.properties();
+            let declared = properties
+                .iter()
+                .any(|property| !property.accessor_derived());
+            properties
+                .iter()
+                .filter(move |property| declared || !property.accessor_derived())
+        })
         .flat_map(|property| {
             std::iter::once(property.getter.external_identity).chain(std::iter::once(
                 property

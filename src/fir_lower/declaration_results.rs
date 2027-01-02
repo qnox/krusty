@@ -36,6 +36,45 @@ impl BodyLowering<'_> {
         }
     }
 
+    /// The result `target` leaves before the call site reads it at its substituted type.
+    pub(super) fn declared_call_result(
+        &self,
+        target: &crate::fir::FirCallTarget,
+    ) -> Option<crate::fir::ResolvedTy> {
+        match target {
+            crate::fir::FirCallTarget::Module(target) => self
+                .index
+                .callable(super::expect_realization::realized_callable(
+                    self.index, *target,
+                ))
+                .and_then(|callable| self.index.signature(callable.declaration))
+                .map(|signature| signature.result),
+            // Only a declaration that returns a bare type parameter hands the call an erased
+            // reference to read at the substituted type. An expanded inline body leaves its
+            // result at the call-site type: no erased slot remains.
+            crate::fir::FirCallTarget::External {
+                result,
+                declared_result,
+                inline,
+                ..
+            } => Some(
+                declared_result
+                    .filter(|declared| {
+                        !inline.can_inline() && declared.get().non_null().is_ty_param()
+                    })
+                    .unwrap_or(*result),
+            ),
+            crate::fir::FirCallTarget::Intrinsic { result, .. }
+            | crate::fir::FirCallTarget::Classifier { result, .. } => Some(*result),
+            // The PHYSICAL result is what the emitted call leaves on the stack; a generic
+            // supertype declaration returns its erasure, so the coercion to the logical result
+            // has to be an explicit IR node.
+            crate::fir::FirCallTarget::Super {
+                physical_result, ..
+            } => Some(*physical_result),
+        }
+    }
+
     /// Preserve the checked semantic conversion from a declaration's result to its call-site
     /// substitution. Whether that conversion crosses a physical ABI boundary is target-owned; the
     /// JVM records its answer after generic erasure.

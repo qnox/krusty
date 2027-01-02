@@ -343,7 +343,7 @@ fn values_and_value_of_build_the_enum_first() {
                 assert!(matches!(
                     **callee,
                     Callee::Intrinsic {
-                        operation: crate::ir::IrIntrinsic::ArraySet,
+                        operation: crate::ir::IrIntrinsic::ArraySet { .. },
                         ..
                     }
                 ));

@@ -4,7 +4,10 @@
 use crate::fir::ClassCaptureIdentity;
 use crate::fx_hash::{HashMap, HashSet};
 
-use super::{ClassId, IrCtorArg, IrCtorParameterProvenance, IrExpr, IrFile, IrLocalPropertyLayout};
+use super::{
+    ClassId, IrAtomicFieldStorage, IrCheckedOperation, IrCtorArg, IrCtorParameterProvenance,
+    IrExpr, IrFile, IrLocalPropertyLayout,
+};
 
 type Removed = HashMap<ClassId, HashSet<u32>>;
 struct Plan {
@@ -77,6 +80,16 @@ fn candidates(ir: &IrFile, captures: &HashSet<(ClassId, u32)>) -> Removed {
             | IrExpr::LateinitInitialized { class, index, .. } => {
                 used.entry(*class).or_default().insert(*index);
             }
+            IrExpr::Checked(operation) => match operation.as_ref() {
+                IrCheckedOperation::AtomicField {
+                    storage: IrAtomicFieldStorage::Instance { class, index, .. },
+                    ..
+                }
+                | IrCheckedOperation::FieldDesignation { class, index, .. } => {
+                    used.entry(*class).or_default().insert(*index);
+                }
+                _ => {}
+            },
             IrExpr::EnclosingInstance { inner: owner, .. } => {
                 opaque.insert(*owner);
             }
@@ -312,6 +325,16 @@ fn physical_indices(ir: &mut IrFile, mut visit: impl FnMut(ClassId, &mut u32, bo
             IrExpr::GetField { class, index, .. }
             | IrExpr::SetField { class, index, .. }
             | IrExpr::LateinitInitialized { class, index, .. } => visit(*class, index, false),
+            IrExpr::Checked(operation) => match operation.as_mut() {
+                IrCheckedOperation::AtomicField {
+                    storage: IrAtomicFieldStorage::Instance { class, index, .. },
+                    ..
+                }
+                | IrCheckedOperation::FieldDesignation { class, index, .. } => {
+                    visit(*class, index, false)
+                }
+                _ => {}
+            },
             _ => {}
         }
     }

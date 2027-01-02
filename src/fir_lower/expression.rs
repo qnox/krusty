@@ -389,47 +389,13 @@ impl BodyLowering<'_> {
                 if self.body.is_enhanced_result(expression_id) {
                     self.ir.mark_enhanced_value(lowered);
                 }
-                let declared_result = if let Some(forwarder_id) = call.delegated_forwarder {
+                let declared_result = if let Some(forwarder_id) = call.dispatched_forwarder() {
                     self.index
                         .delegated_function(forwarder_id)
                         .map(|function| function.call.result.get())
                 } else {
-                    match call.target {
-                        crate::fir::FirCallTarget::Module(target) => self
-                            .index
-                            .callable(super::expect_realization::realized_callable(
-                                self.index, target,
-                            ))
-                            .and_then(|callable| self.index.signature(callable.declaration))
-                            .map(|signature| signature.result.get()),
-                        // Only a declaration that returns a bare type parameter hands the call an
-                        // erased reference to read at the substituted type. An expanded inline body
-                        // leaves its result at the call-site type: no erased slot remains.
-                        crate::fir::FirCallTarget::External {
-                            result,
-                            declared_result,
-                            inline,
-                            ..
-                        } => Some(
-                            declared_result
-                                .filter(|declared| {
-                                    !inline.can_inline() && declared.get().non_null().is_ty_param()
-                                })
-                                .unwrap_or(result)
-                                .get(),
-                        ),
-                        crate::fir::FirCallTarget::Intrinsic { result, .. }
-                        | crate::fir::FirCallTarget::Classifier { result, .. } => {
-                            Some(result.get())
-                        }
-                        // The PHYSICAL result is what the emitted call leaves on the stack; a generic
-                        // supertype declaration returns its erasure, so the coercion to the logical
-                        // result has to be an explicit IR node.
-                        crate::fir::FirCallTarget::Super {
-                            ref physical_result,
-                            ..
-                        } => Some(physical_result.get()),
-                    }
+                    self.declared_call_result(&call.target)
+                        .map(|declared| declared.get())
                 };
                 let result = self.declaration_result(
                     lowered,
@@ -1038,7 +1004,6 @@ impl BodyLowering<'_> {
                         reference_parameters,
                         reference_result: *reference_result,
                         suspend: *suspend,
-                        reflective: *reflective,
                     },
                 )?;
                 if *reflective {
@@ -1810,7 +1775,7 @@ impl BodyLowering<'_> {
         } = conversion.kind
         {
             let converted = self
-                .function_value_conversion(from, to, ordinal, keeps_null, expression)
+                .function_value_conversion(from, to, ordinal, keeps_null, expression, from.get())
                 .ok_or(FirLoweringFailure::UnsupportedConversion {
                     origin: conversion_origin,
                 })?;
@@ -1834,6 +1799,7 @@ impl BodyLowering<'_> {
                         operand.ordinal,
                         operand.keeps_null,
                         expression,
+                        source_type,
                     )
                     .ok_or(FirLoweringFailure::UnsupportedConversion {
                         origin: conversion_origin,
@@ -1846,18 +1812,22 @@ impl BodyLowering<'_> {
             FirConversionKind::NumericWidening { to }
             | FirConversionKind::NumericConversion { to }
             | FirConversionKind::NumericClassConversion { to } => {
-                // A platform receiver is read as its own primitive first, so kotlinc unboxes a
-                // `Double!` with `doubleValue()` whatever it converts to.
+                // Unbox a platform receiver or scalar-bounded parameter to its scalar first.
                 let receiver = source_type.platform_lower_bound();
+                let scalar = source_type.through_scalar_bound();
                 let operand = if source_type.is_platform_nullable()
                     && receiver.is_jvm_scalar()
                     && receiver != to.get()
                 {
                     self.lower_numeric_conversion(expression, receiver)
                 } else {
-                    expression
+                    self.coerce_to_declared(expression, source_type, scalar)
                 };
-                self.lower_numeric_conversion(operand, to.get())
+                if scalar != source_type && scalar == to.get() {
+                    operand
+                } else {
+                    self.lower_numeric_conversion(operand, to.get())
+                }
             }
             FirConversionKind::NullabilityWidening { .. }
                 if source_type == crate::types::Ty::Unit
@@ -2063,6 +2033,15 @@ impl BodyLowering<'_> {
                             .collect(),
                         placement: crate::ir::IrSamPlacement::ThisFile,
                     };
+                    let (impl_id, result, declared) =
+                        (*impl_fn, target.result, target.declared_result);
+                    Self::give_lambda_flexible_sam_result(
+                        &mut self.ir.functions,
+                        impl_id,
+                        result,
+                        declared,
+                        target.suspend,
+                    );
                     self.ir.lambda_sam_signature.insert(
                         *impl_fn,
                         (target.declared_parameters.clone(), target.declared_result),
@@ -2431,6 +2410,7 @@ impl BodyLowering<'_> {
             branches: vec![(Some(condition), null_result), (None, selector)],
             origin: crate::ir::IrWhenOrigin::SafeCallGuard {
                 guarded_local: temporary,
+                chain_line: 0,
             },
         });
         // The checker already selected the safe-call result. Record that semantic join on the

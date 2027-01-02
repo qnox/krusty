@@ -325,7 +325,8 @@ impl<'a> CommonIrBodySink<'a> {
         defer_local_capture_owners: bool,
     ) -> Result<(), FirFileLoweringFailure> {
         self.ir
-            .record_external_builtin_implementations(bodies.builtin_implementations())
+            .external_member_facts
+            .merge(bodies.external_member_facts())
             .map_err(FirFileLoweringFailure::BuiltinImplementationConflict)?;
         // A retained body-local template whose exact owner is still deferred has no common-IR
         // callable yet; its first checked caller may materialize it through
@@ -779,7 +780,8 @@ impl<'a> CommonIrBodySink<'a> {
         bodies: &mut crate::fir::DefaultArgumentStore,
     ) -> Result<(), FirFileLoweringFailure> {
         self.ir
-            .record_external_builtin_implementations(bodies.builtin_implementations())
+            .external_member_facts
+            .merge(bodies.external_member_facts())
             .map_err(FirFileLoweringFailure::BuiltinImplementationConflict)?;
         let ready = bodies.take_for_source_matching(index, self.source, |_, body| {
             let declaration = DeclarationId::from_raw(body.owner().raw());
@@ -820,9 +822,11 @@ impl<'a> CommonIrBodySink<'a> {
         for (&key, construction) in index.serialization_type_use_serializer_constructors() {
             let target = match construction.target {
                 crate::fir::ResolvedCustomSerializerConstructorTarget::Module(declaration) => {
+                    super::module_declarations::publish_constructible(index, self.ir, declaration)?;
                     crate::ir::IrCustomSerializerConstructorTarget::Module(
                         super::constructors::module_constructor_target(index, declaration)
                             .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?,
+                        declaration,
                     )
                 }
                 crate::fir::ResolvedCustomSerializerConstructorTarget::External(declaration) => {
@@ -1004,6 +1008,7 @@ impl<'a> CommonIrBodySink<'a> {
             if let Some((constructor, operands)) =
                 index.serialization_custom_serializer_constructor(declaration)
             {
+                super::module_declarations::publish_constructible(index, self.ir, constructor)?;
                 let construction = crate::ir::IrCustomSerializerConstruction {
                     serializer: index
                         .enclosing_classifier(constructor)
@@ -1020,6 +1025,7 @@ impl<'a> CommonIrBodySink<'a> {
                     target: crate::ir::IrCustomSerializerConstructorTarget::Module(
                         super::constructors::module_constructor_target(index, constructor)
                             .ok_or(FirFileLoweringFailure::MissingCallable(constructor))?,
+                        constructor,
                     ),
                 };
                 self.ir
@@ -1127,6 +1133,7 @@ impl<'a> CommonIrBodySink<'a> {
                     source_order: index
                         .source_order(alias)
                         .ok_or(FirFileLoweringFailure::MissingSourceOrder(alias))?,
+                    annotations: Default::default(),
                 });
             }
             if !type_aliases.is_empty() {

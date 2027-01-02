@@ -302,6 +302,7 @@ fn run_backend_passes_after_plugins(
     // declaration that has no class-file form. Before the value-class pass, which renames a marker
     // together with its mangled getter.
     crate::property_annotations::synthesize_property_annotation_markers(ir);
+    crate::property_annotations::synthesize_type_alias_annotation_markers(ir);
     // A package property remains a semantic declaration plus a checked common-IR layout. Join the
     // stable identities here, where `@JvmField` becomes a JVM storage decision.
     crate::property_storage::realize_top_level_jvm_fields(ir);
@@ -531,6 +532,7 @@ fn run_backend_passes_after_plugins(
             suspended_result_returns: &mut facts.suspended_result_returns,
             intrinsic_probe_continuations: &mut facts.intrinsic_probe_continuations,
             specialized_lambda_classes: &mut facts.specialized_suspend_lambda_classes,
+            super_accessors: &facts.super_accessors,
         },
         null_out_dead_spills,
     ) {
@@ -1728,6 +1730,16 @@ impl Backend for JvmBackend {
             );
             return Vec::new();
         }
+        if !crate::value_classes::declaration_inventory::record_super_signatures(
+            &mut file.ir,
+            &file.classifiers,
+        ) {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                "internal error: cyclic value class in a super call".to_string(),
+            );
+            return Vec::new();
+        }
         if let Err(target) = crate::module_calls::realize(
             &mut file.ir,
             &file_classes,
@@ -2736,6 +2748,7 @@ mod tests {
                 suspended_result_returns: &mut suspended_result_returns,
                 intrinsic_probe_continuations: &mut intrinsic_probe_continuations,
                 specialized_lambda_classes: &mut specialized_lambda_classes,
+                super_accessors: &crate::module_calls::SuperAccessors::default(),
             },
             true,
         ));
