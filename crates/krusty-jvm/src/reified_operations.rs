@@ -306,7 +306,8 @@ fn owns_reified_parameter(ir: &IrFile, function: FunId) -> bool {
 }
 
 fn in_reified_body(ir: &IrFile, enclosure: Option<IrEnclosure>) -> bool {
-    super::ir_emit::enclosure::enclosing_functions(ir, enclosure)
+    // A declaration inside a lambda is code of the function the lambda is written in.
+    super::ir_emit::enclosure::enclosing_functions_with_literal_code(ir, enclosure)
         .any(|(function, _)| owns_reified_parameter(ir, function))
 }
 
@@ -736,8 +737,8 @@ fn expression_reified_parameters(
         } if let krusty::ir::Callee::Intrinsic {
             operation:
                 krusty::ir::IrIntrinsic::TypeOf { ty: classifier }
-                | krusty::ir::IrIntrinsic::EnumValueOf { classifier }
-                | krusty::ir::IrIntrinsic::EnumValues { classifier }
+                | krusty::ir::IrIntrinsic::EnumValueOf { classifier, .. }
+                | krusty::ir::IrIntrinsic::EnumValues { classifier, .. }
                 | krusty::ir::IrIntrinsic::EnumEntries { classifier },
             ..
         } = &**call_callee =>
@@ -827,8 +828,15 @@ pub(super) fn realize(ir: &mut IrFile, lambdas: &super::lambda_classes::LambdaMe
     let parameters = collect_reified_parameters(ir);
     let functions = reified_marker_functions(ir, lambdas);
     ir.reified_markers.arrays.clear();
+    // An implicit coercion erases to its operand's bound and executes no marker.
     let marker_identities = (0..ir.exprs.len() as ExprId)
-        .map(|expression| expression_reified_parameters(ir, expression, &parameters))
+        .map(|expression| match ir.expr(expression) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                ..
+            } => HashSet::default(),
+            _ => expression_reified_parameters(ir, expression, &parameters),
+        })
         .collect::<Vec<_>>();
     let mut reifying = Vec::new();
     for &function in &functions {
@@ -862,6 +870,14 @@ pub(super) fn realize(ir: &mut IrFile, lambdas: &super::lambda_classes::LambdaMe
         // generic signature, which code inlining the body specializes as kotlinc does.
         for &supertype in &declaration.supertypes {
             collect_type_reified_parameters(supertype, &parameters, &mut used_parameters);
+        }
+        // A function reference class states its function type in that signature too.
+        if let Some(reference) = &declaration.func_ref {
+            collect_type_reified_parameters(
+                reference.function_type,
+                &parameters,
+                &mut used_parameters,
+            );
         }
         for root in roots {
             used_parameters.extend(realize_expression_dag(

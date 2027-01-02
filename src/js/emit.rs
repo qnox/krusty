@@ -243,6 +243,7 @@ fn indent(n: usize, out: &mut String) {
 /// `inst` = inside an instance method (value 0 renders as `this`).
 fn emit_stmt(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
     match ir.expr(e) {
+        IrExpr::LocalClassDeclaration(_) => {}
         IrExpr::Block { stmts, value } => {
             for &s in stmts {
                 emit_stmt(ir, s, depth, inst, out);
@@ -376,6 +377,9 @@ fn emit_stmt(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
                 first = false;
             }
         }
+        // `Unit` is `undefined` here: as a statement it computes nothing, as the arm of a statement
+        // `when` whose value is converted to the join type but never read.
+        IrExpr::UnitInstance => {}
         other => {
             indent(depth, out);
             out.push_str(&emit_expr_node(ir, other, inst));
@@ -883,7 +887,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                         emit_expr(ir, args[0], inst)
                     )
                 }
-                crate::ir::IrIntrinsic::ArraySet => format!(
+                crate::ir::IrIntrinsic::ArraySet { .. } => format!(
                     "({}[{}] = {})",
                     emit_expr(ir, dispatch_receiver.unwrap(), inst),
                     emit_expr(ir, args[0], inst),
@@ -907,7 +911,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                     "String({})",
                     emit_expr(ir, dispatch_receiver.unwrap(), inst)
                 ),
-                crate::ir::IrIntrinsic::EnumValues { classifier } => {
+                crate::ir::IrIntrinsic::EnumValues { classifier, .. } => {
                     let classifier = classifier
                         .non_null()
                         .obj_internal()
@@ -923,7 +927,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                         .unwrap_or_else(|| "undefined".to_string());
                     format!("{classifier}.getEntries()")
                 }
-                crate::ir::IrIntrinsic::EnumValueOf { classifier } => {
+                crate::ir::IrIntrinsic::EnumValueOf { classifier, .. } => {
                     let classifier = classifier
                         .non_null()
                         .obj_internal()
@@ -1395,6 +1399,7 @@ mod tests {
             has_primary_ctor: true,
             applied_annotations: crate::ir::DeclarationAnnotations::default(),
             primary_ctor_annotations: crate::ir::DeclarationAnnotations::default(),
+            primary_ctor_spellings: None,
             annotation_retention: None,
         }
     }

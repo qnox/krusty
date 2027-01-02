@@ -269,6 +269,16 @@ pub(super) trait CallLinker {
         Ok(false)
     }
 
+    /// The enum reflection operation this linker's selected declaration of `callee` is:
+    /// `enumValueOf` or `enumValues`, which a body realizes as the common operation
+    /// on its type argument.
+    fn enum_reflection(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<Option<super::enum_reflection::EnumReflectionCall>> {
+        Ok(None)
+    }
+
     /// What decides whether a call of an inline function never returns. A linker that expands
     /// no dependency inline function proves none.
     fn inline_completion(&self) -> &dyn termination::InlineCompletion {
@@ -399,6 +409,14 @@ pub(super) trait CallLinker {
         callee: &KlibAccessorIdSignature,
     ) -> Lowered<LinkedAccessorCall> {
         self.link_accessor(ir, callee)
+    }
+
+    /// Whether `callee`, a member no library serializes, is the invocation at `arity` of a
+    /// builtin function classifier its class inherits: `ComposableLambda.invoke` inherits the
+    /// invocation of the `Function2` its class declares. Common lowering realizes it as a
+    /// function-value invocation.
+    fn inherits_function_invocation(&self, _callee: &KlibPublicIdSignature, _arity: usize) -> bool {
+        false
     }
 
     fn link_reference(
@@ -675,17 +693,30 @@ pub(super) trait CallLinker {
     ///
     /// Each record is a shared override: the declaring classifier, and the declared and applied
     /// signatures. A symbol naming a fake override yields one record for each declaration it
-    /// inherits. `supertypes` are the object's, `declared_supertypes` its serialized ones. `property` selects getter edges rather than
-    /// function edges. No record leaves the member without an edge.
+    /// inherits. `supertypes` are the object's, `declared_supertypes` its serialized ones. `accessor` selects the
+    /// edges of that accessor role rather than function edges. No record leaves the member without an edge.
     fn dependency_overrides(
         &self,
         symbol: &KlibIrSymbol,
         supertypes: &[Ty],
         declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
-        property: bool,
+        accessor: Option<crate::libraries::KlibAccessorRole>,
     ) -> Lowered<Vec<super::same_library_class::MemberOverride>> {
-        let _ = (symbol, supertypes, declared_supertypes, property);
+        let _ = (symbol, supertypes, declared_supertypes, accessor);
         Ok(Vec::new())
+    }
+
+    /// Publish the edge by which a member overrides the `invoke` of the function type `symbol`
+    /// names, when it names one. A linker with no declaration source cannot realize that
+    /// declaration.
+    fn publish_function_type_invoke(
+        &self,
+        ir: &mut IrFile,
+        symbol: &KlibIrSymbol,
+        member: super::function_type_invoke::InvokeImplementation<'_>,
+    ) -> Lowered<()> {
+        let _ = (ir, symbol, member);
+        Ok(())
     }
 
     /// The provider callable `identity` publishes an override edge as.
@@ -924,6 +955,9 @@ pub(super) struct BodyLowering<'a> {
     /// The coercions of an erased body's values to their erasure, which a conversion back to the
     /// declared type cancels.
     erasure_coercions: HashSet<ExprId>,
+    /// The precise result type of a lowered call whose serialized type approximates an
+    /// intersection of bounds, which the call is typed by instead.
+    approximated_calls: HashMap<ExprId, Ty>,
     instance_storage: Option<instance_storage::InstanceStorageFrame<'a>>,
     /// Enclosing values a member of an object literal reads through its constructor fields.
     captures: HashMap<KlibIrSymbol, object_literals::CaptureField>,
@@ -956,6 +990,11 @@ pub(super) struct BodyLowering<'a> {
     frame_values_recorded: bool,
     /// Whether this body is a closure's own, lowered inside the body that declares it.
     nested_closure: bool,
+    /// The values this body and the declarations nested in it assign.
+    assigned: HashSet<&'a KlibIrSymbol>,
+    /// The closure parameters its function type proves non-null, which hold that proof while
+    /// the body assigns none of them.
+    proven_parameters: Vec<KlibIrSymbol>,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -985,6 +1024,7 @@ impl<'a> BodyLowering<'a> {
             loops: Vec::new(),
             breakable_loops: HashSet::default(),
             erasure_coercions: HashSet::default(),
+            approximated_calls: HashMap::default(),
             instance_storage: None,
             captures: HashMap::default(),
             member_return: None,
@@ -1000,6 +1040,8 @@ impl<'a> BodyLowering<'a> {
             lowered_stores: HashSet::default(),
             frame_values_recorded: false,
             nested_closure: false,
+            assigned: HashSet::default(),
+            proven_parameters: Vec::new(),
         })
     }
 
@@ -1094,7 +1136,7 @@ impl<'a> BodyLowering<'a> {
                     .ty
                     .ok_or(KlibBodyDeclineReason::UntypedExpression("call"))?;
                 let ty = self.call_result_semantic(arena, ty, access)?;
-                if let Some(qualifier) = super_qualifier {
+                let (lowered, ty) = if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
                     let call = self.call(access, ty)?;
@@ -1109,7 +1151,9 @@ impl<'a> BodyLowering<'a> {
                         _ => ty,
                     };
                     (call, ty)
-                }
+                };
+                let ty = self.approximated_calls.remove(&lowered).unwrap_or(ty);
+                (lowered, ty)
             }
             KlibIrExprKind::Return { target, value } => {
                 let ty = self.ty(expression, "`return`")?;
@@ -1856,6 +1900,16 @@ impl<'a> BodyLowering<'a> {
             return self.deferred_variable(id, ty);
         };
         let init = self.operand(initializer, ty)?;
+        // A `var` that copies a read the body proves non-null, and no code assigns, keeps that
+        // proof: nothing can make it `null`.
+        let copies_proven_read = ty.is_nullable()
+            && !self.assigned.contains(&variable.base.symbol)
+            && NullProvenRead::from_read(self.arena, initializer)
+                .is_some_and(|proof| self.null_proven.contains(&proof));
+        if copies_proven_read {
+            self.null_proven
+                .insert(NullProvenRead::Value(variable.base.symbol.clone()));
+        }
         // Initializers can declare locals of their own. Allocate the enclosing declaration only
         // after those locals, as checked FIR does, and keep its symbol invisible until then.
         let local = self.shared_if_captured(variable, self.locals.slot(variable, ty)?);

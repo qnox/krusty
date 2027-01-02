@@ -466,7 +466,11 @@ impl FileAnalysis {
                             );
                         }
                     }
-                    for function in class.enum_entries.iter().flat_map(|entry| &entry.methods) {
+                    for function in class
+                        .enum_entries
+                        .iter()
+                        .flat_map(|entry| self.file.enum_entry_methods(entry))
+                    {
                         add_function_scope(
                             &mut result,
                             function,
@@ -693,7 +697,7 @@ impl FileAnalysis {
                                 class
                                     .enum_entries
                                     .iter()
-                                    .flat_map(|entry| entry.methods.iter()),
+                                    .flat_map(|entry| self.file.enum_entry_methods(entry).iter()),
                             )
                             .flat_map(|function| &function.params)
                             .any(|parameter| parameter.name == *name)
@@ -702,10 +706,9 @@ impl FileAnalysis {
                             .iter()
                             .chain(companion.into_iter().flat_map(|class| &class.body_props))
                             .chain(
-                                class
-                                    .enum_entries
-                                    .iter()
-                                    .flat_map(|entry| entry.props.iter()),
+                                class.enum_entries.iter().flat_map(|entry| {
+                                    self.file.enum_entry_properties(entry).iter()
+                                }),
                             )
                             .any(|property| {
                                 property.name == *name
@@ -758,12 +761,9 @@ impl FileAnalysis {
                                 .body_props
                                 .iter()
                                 .chain(companion.into_iter().flat_map(|class| &class.body_props))
-                                .chain(
-                                    class
-                                        .enum_entries
-                                        .iter()
-                                        .flat_map(|entry| entry.props.iter()),
-                                )
+                                .chain(class.enum_entries.iter().flat_map(|entry| {
+                                    self.file.enum_entry_properties(entry).iter()
+                                }))
                                 .any(|property| {
                                     property.name == *name
                                         || property
@@ -777,10 +777,9 @@ impl FileAnalysis {
                                 .iter()
                                 .chain(companion.into_iter().flat_map(|class| &class.methods))
                                 .chain(
-                                    class
-                                        .enum_entries
-                                        .iter()
-                                        .flat_map(|entry| entry.methods.iter()),
+                                    class.enum_entries.iter().flat_map(|entry| {
+                                        self.file.enum_entry_methods(entry).iter()
+                                    }),
                                 )
                                 .flat_map(|function| &function.params)
                                 .any(|parameter| parameter.name == *name)

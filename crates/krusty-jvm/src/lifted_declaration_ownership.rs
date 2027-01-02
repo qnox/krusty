@@ -23,6 +23,11 @@ pub(super) fn move_lifted_declarations_to_class(
         ir.classes[class as usize].methods.push(function);
         ir.note_class_method(class, function);
         ir.class_static_local_functions.insert(function, owner);
+        let mut pending = Vec::from_iter(ir.functions[function as usize].body);
+        while let Some(expression) = pending.pop() {
+            ir.expression_owners.insert(expression, owner);
+            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
     }
     for expression in &mut ir.exprs {
         let IrExpr::Call {

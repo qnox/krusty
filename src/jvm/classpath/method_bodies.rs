@@ -246,7 +246,7 @@ impl crate::jvm::inline::MethodBodies for Classpath {
         Some(crate::jvm::inline::PropertyAccess::Field {
             owner: callable.owner,
             name: callable.physical_name().to_string(),
-            descriptor: callable.descriptor,
+            descriptor: callable.descriptor.to_string(),
             is_static,
         })
     }

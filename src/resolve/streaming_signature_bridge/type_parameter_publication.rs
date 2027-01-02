@@ -1,5 +1,6 @@
 //! Selection of stable type-parameter identities and bounds during signature publication.
 
+use super::super::resolved_bound_view as bound_view;
 use crate::ast::TypeRef;
 use crate::libraries::GenericSig;
 use crate::types::Ty;
@@ -142,13 +143,16 @@ pub(super) fn symbolic(
                 semantics.table.compilation_target,
             ),
             &mut |kind, span, message| {
+                let span = kind.anchor(span, |bound| {
+                    semantics.headers.syntax.written_type_span(source, bound)
+                });
                 semantics.record_unconditional_diagnostic_at(
                     declaration,
                     source,
                     span,
                     kind.identity(span),
                     crate::diag::Finding {
-                        name: kind.array_name(),
+                        name: kind.factory_name(),
                         message,
                     },
                 );
@@ -220,8 +224,9 @@ pub(super) fn symbolic(
         }
         return first_failure.map_or(Ok(provisional), Err);
     }
+    let unbounded = bound_view::unbounded_parameters(declared_names, &provisional);
     let resolved_bounds =
-        with_classifier_bound_scope(semantics, scope, &provisional, declared_names, |lexical| {
+        with_classifier_bound_scope(semantics, scope, &unbounded, declared_names, |lexical| {
             let mut first_failure = None;
             let mut resolved = Vec::with_capacity(declared_bounds.len());
             for (owner, syntax, bound, _) in declared_bounds {
@@ -243,19 +248,17 @@ pub(super) fn symbolic(
         .iter()
         .filter_map(|name| provisional.bound(name).ty_param_name())
         .collect::<Vec<_>>();
-    let implicit = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
-    let resolved_bounds = resolved_bounds
-        .into_iter()
-        .zip(report_cyclic(&types, &identities))
-        .map(|((owner, bound), cyclic)| (owner, if cyclic { implicit } else { bound }))
-        .collect::<Vec<_>>();
-    Ok(
-        super::super::resolved_bound_view::symbolic_from_resolved_bounds(
-            declared_names,
-            &provisional,
-            &resolved_bounds,
-        ),
-    )
+    let resolved_bounds = bound_view::unfold_resolved_bounds(
+        declared_names,
+        &identities,
+        resolved_bounds,
+        report_cyclic(&types, &identities),
+    );
+    Ok(bound_view::symbolic_from_resolved_bounds(
+        declared_names,
+        &provisional,
+        &resolved_bounds,
+    ))
 }
 
 pub(super) fn semantic_name<'a>(
@@ -704,7 +707,7 @@ mod tests {
             assert_eq!(signature.result.get(), Ty::Unit);
         }
 
-        let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        let census = crate::frontend::check_frontend_only(analysis, &mut diagnostics);
         assert!(census.failures.is_empty(), "{:?}", census.failures);
         assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     }

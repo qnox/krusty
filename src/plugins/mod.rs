@@ -225,6 +225,10 @@ pub struct FrontendCallable {
     /// The declaration overrides a member of a supertype, as one written with `override` does:
     /// Parcelize's `writeToParcel` implements `Parcelable.writeToParcel`.
     pub is_override: bool,
+    /// The `vararg` parameter, whose type in `params` is its runtime array.
+    pub vararg_index: Option<usize>,
+    /// A supertype the owner gets so that this member implements the interface's.
+    pub implements: Option<TypeName>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,6 +244,8 @@ pub enum FrontendCallableOwner {
 pub struct FrontendClassifierHeader<'a> {
     pub classifier: TypeName,
     pub companion: Option<TypeName>,
+    /// The annotations of the class's declared companion object, bound like [`Self::annotations`].
+    pub companion_annotations: &'a [TypeName],
     pub kind: crate::libraries::TypeKind,
     pub is_sealed: bool,
     pub is_abstract: bool,
@@ -279,6 +285,41 @@ pub struct FrontendClassCheckContext<'a> {
     /// The class's properties in declaration order: primary-constructor properties first, then
     /// the properties declared in its body.
     pub properties: &'a [FrontendPropertyFacts],
+    /// The checked applications of the file's annotations.
+    pub file_annotations: &'a [crate::types::ResolvedAnnotation],
+    /// The classifiers the file's [`FrontendFileTypeClass`] applications serve.
+    pub file_served_classifiers: &'a [TypeName],
+}
+
+/// One node of a property's type as a checker sees it: the type, where the source writes it, and
+/// the classifier facts of its declaration.
+#[derive(Clone, Debug)]
+pub struct FrontendTypeUse {
+    pub ty: Ty,
+    /// The type as a diagnostic quotes it.
+    pub rendered: String,
+    /// The source that writes this type: its reference, or the initializer an inferred type comes
+    /// from. `None` for an argument no source writes, such as one a type alias supplies.
+    pub span: Option<crate::diag::Span>,
+    /// Resolved identities of the type-use annotations on this node itself: written on it, or by
+    /// the type alias it names.
+    pub annotations: Vec<TypeName>,
+    /// Written `*`; `ty` is then the parameter's upper bound.
+    pub star: bool,
+    /// `None` for a type parameter or a function type.
+    pub classifier: Option<FrontendClassifierUse>,
+    pub arguments: Vec<FrontendTypeUse>,
+}
+
+/// The declaration facts of the classifier a [`FrontendTypeUse`] names.
+#[derive(Clone, Debug)]
+pub struct FrontendClassifierUse {
+    pub name: TypeName,
+    pub kind: crate::libraries::TypeKind,
+    pub is_abstract: bool,
+    pub annotations: Vec<TypeName>,
+    /// The annotations on the classes of those annotations.
+    pub meta_annotations: Vec<TypeName>,
 }
 
 /// One property of a [`FrontendClassCheckContext`].
@@ -296,6 +337,8 @@ pub struct FrontendPropertyFacts {
     pub is_lateinit: bool,
     /// The whole declaration, modifiers and annotations included.
     pub declaration_span: crate::diag::Span,
+    /// The property's checked type; `None` when the checker has none.
+    pub type_use: Option<FrontendTypeUse>,
 }
 
 /// A source class as the module's checked declarations describe it once Pass 1 has finished:
@@ -307,6 +350,9 @@ pub struct FrontendDeclaredClass<'a> {
     pub is_value: bool,
     /// The checked applications of the class's annotations, with their folded named arguments.
     pub applied_annotations: &'a [crate::types::ResolvedAnnotation],
+    /// The identities the class's own type parameters have in its property and superclass types,
+    /// in declaration order.
+    pub type_parameters: &'a [Box<str>],
     /// The superclass as the class declares it, type arguments included; `None` for `Any`.
     pub superclass: Option<Ty>,
     /// The class's own properties in declaration order: primary-constructor properties first, then
@@ -387,6 +433,19 @@ pub struct FrontendNamedClass {
     /// own formals named by their owner (`T (of class X<T>)`).
     pub supertype_arguments: Vec<(TypeName, Vec<String>)>,
 }
+
+/// A serializer-like class a file annotation applies to every property type it serves. The served
+/// type is the argument of the class's applied `served_through` supertype, and `application` is the
+/// annotation a type use of that type would write to name the class.
+pub struct FrontendFileTypeClass {
+    pub classifier: TypeName,
+    pub served_through: TypeName,
+    pub application: crate::types::ResolvedAnnotation,
+}
+
+/// The checked [`FrontendFileTypeClass`] applications of one file, in the order listed: each class
+/// and the type it serves. The class may be declared in any file or dependency.
+pub struct FileServedClasses(pub Vec<(TypeName, Ty)>);
 
 /// The constructor a plugin selected for a named class: the class, and the operand ordinal of the
 /// generated caller passed to each primary-constructor parameter, in parameter order.
@@ -856,6 +915,15 @@ pub trait IrPlugin: Send + Sync {
         None
     }
 
+    /// The classes a file's checked annotations apply to the types they serve, in source order. The
+    /// frontend selects each one's constructor as it does for a class a type use names.
+    fn file_type_classes(
+        &self,
+        _applications: &[crate::types::ResolvedAnnotation],
+    ) -> Vec<FrontendFileTypeClass> {
+        Vec::new()
+    }
+
     /// Annotations that make `open` the default modality of the classes they match and of the
     /// members those classes declare, as kotlinc's FIR status transformer for all-open does. A class
     /// matches when it, a meta-annotation of one of its annotations at any depth, or one of its
@@ -1213,6 +1281,22 @@ fn complete_in(
     ctx: PluginContext,
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
+    generate_in(ir, plugins, module_name, ctx, classifiers);
+    // The plugins have now added every consumer they synthesize, so the capture storage their
+    // files still leave unread can go. A plugin-less file retired it at the handoff.
+    if !plugins.is_empty() {
+        let captures = std::mem::take(&mut ir.deferred_capture_storage);
+        ir.retire_unread_capture_storage(&captures);
+    }
+}
+
+fn generate_in(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    ctx: PluginContext,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
     if !triggered(ir, plugins, &ctx) {
         return;
     }
@@ -1312,6 +1396,7 @@ fn declared_serializer_objects(
         .chain(property_annotations)
         .chain(type_annotations)
         .chain(inherited)
+        .chain(serialization::used_serializer_classes(ir))
         .filter(|serializer| !declared.contains(serializer))
         .filter_map(|serializer| Some((serializer, classifiers.classifier_is_object(serializer)?)))
         .collect()
@@ -1793,6 +1878,16 @@ impl PluginHost {
             selected = selected.or(selection);
         }
         (selected, diagnostics)
+    }
+
+    pub fn file_type_classes(
+        &self,
+        applications: &[crate::types::ResolvedAnnotation],
+    ) -> Vec<FrontendFileTypeClass> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| plugin.file_type_classes(applications))
+            .collect()
     }
 
     pub fn check_frontend_class(

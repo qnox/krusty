@@ -5,6 +5,7 @@
 //! projects the declaration interval without lookup or overload reselection.
 
 use super::ProductionSignatureSemantics;
+use crate::resolve::result_settling::Settling;
 use crate::resolve::selected_result_aliases::{rebind_to_published, SelectionInputs};
 use crate::resolve::selected_result_publication::{
     whole_array_arguments, CompactSelectedResultPublication, SelectedMember,
@@ -212,6 +213,26 @@ impl ProductionSignatureSemantics<'_> {
 }
 
 impl crate::fir::SelectedResultPublicationSemantics for ProductionSignatureSemantics<'_> {
+    fn call_is_open(&self, origin: crate::fir::OriginId, arguments: &[Settling]) -> bool {
+        let publication = self.selected_calls.publication(origin);
+        publication.is_some_and(|publication| publication.is_open(arguments))
+    }
+
+    fn declared_parameter_abbreviations(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        index: u32,
+    ) -> Option<crate::fir::ResolvedTypeAbbreviations> {
+        let (spelled, vararg) =
+            super::declaration_spellings::declared_parameter_spelling(self, declaration, index)?;
+        let ty = self
+            .parameters
+            .get(&declaration)?
+            .get(index as usize)?
+            .get();
+        crate::resolve::declared_abbreviations::of_parameter(&spelled, vararg, ty)
+    }
+
     fn call_result_abbreviations(
         &self,
         origin: crate::fir::OriginId,

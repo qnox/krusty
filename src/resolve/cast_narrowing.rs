@@ -239,7 +239,7 @@ impl Checker<'_> {
         let Some(stable_ty) = self.stable_path_ty(scope, &path, self.span(expression)) else {
             return;
         };
-        if let Some(narrowed) = self.proven_narrowed_ty(scope, Some(stable_ty), ty) {
+        if let Some(narrowed) = self.proven_narrowed_ty(scope, &path.root, stable_ty, ty) {
             out.push((path, narrowed));
         }
     }

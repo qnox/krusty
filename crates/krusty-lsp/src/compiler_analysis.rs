@@ -82,6 +82,8 @@ pub struct FileAnalysis {
 pub struct SourceSetAnalysis {
     pub files: Vec<FileAnalysis>,
     pub symbols: FrontendSymbols,
+    /// Time the frontend spent parsing the sources; the rest of the analysis is type information.
+    pub parse_time: std::time::Duration,
 }
 
 fn companion_class<'a>(file: &'a File, class: &ClassDecl) -> Option<&'a ClassDecl> {
@@ -228,6 +230,7 @@ where
             file_diagnostics.push(diagnostic);
         }
     }
+    let parse_time = analysis.parse_time;
     let files = analysis
         .files
         .into_iter()
@@ -245,6 +248,7 @@ where
     SourceSetAnalysis {
         files,
         symbols: analysis.symbols,
+        parse_time,
     }
 }
 
@@ -315,10 +319,10 @@ fn add_unused_extension_receiver_inspections(
                     add_unused_extension_receiver_inspection(types, function, &mut inspections);
                 }
                 for entry in &class.enum_entries {
-                    for function in &entry.methods {
+                    for function in file.enum_entry_methods(entry) {
                         add_unused_extension_receiver_inspection(types, function, &mut inspections);
                     }
-                    for property in &entry.props {
+                    for property in file.enum_entry_properties(entry) {
                         add_unused_extension_property_inspection(types, property, &mut inspections);
                     }
                 }

@@ -15,6 +15,9 @@ pub(crate) use override_inputs::inherited_override_inputs;
 use override_inputs::with_plain_vararg_array;
 pub(crate) use receiver_parameter_overrides::extension_overrides_receiver_parameter;
 mod result_enhancement;
+mod result_refinement;
+use result_refinement::side_by_side_result_order;
+pub(crate) use result_refinement::{checked_function_result_refines, function_result_refines};
 
 pub(crate) use bound_inner_aliases::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
@@ -24,7 +27,9 @@ pub(crate) use bound_inner_constructors::bound_inner_constructor_candidates;
 pub(crate) use bound_inner_constructors::BoundInnerConstructorContext;
 
 use super::{
-    classifier_bindings, projected_supertypes,
+    classifier_bindings,
+    member_specialization::override_types_equivalent,
+    projected_supertypes,
     qualified_classifiers::{direct_nested_classifier_suffix, UnresolvedSegment},
     resolution_subtype, specialize_call_sig, specialize_callable, specialize_member_type,
     ty_subst_keep_unbound, PropertyAccess, TypePosition,
@@ -33,6 +38,8 @@ use crate::libraries::{Callables, FnKind, FunctionInfo, FunctionSet, PropKind, P
 use crate::symbol_source::{HierarchyMemberView, SymbolNamespace, SymbolSource};
 use crate::types::{Ty, TyKind, TypeName};
 use std::sync::Arc;
+
+mod overridden_declarations;
 
 /// Whether a declaration participates in a subtype's member family. Accessibility is checked at
 /// the use site; private declarations are different because they are not inherited at all.
@@ -79,9 +86,7 @@ pub(crate) fn override_parameter_types_match(
                     inherited_formals,
                 );
                 inherited == implementation
-                    || resolution_subtype(source, inherited, implementation)
-                        && resolution_subtype(source, implementation, inherited)
-                        && crate::assignable::parameter_faces_agree(inherited, implementation)
+                    || override_types_equivalent(source, inherited, implementation)
             })
 }
 
@@ -506,14 +511,8 @@ pub(crate) fn specialize_member_function(
         }
         FnKind::TopLevel => {}
     }
-    let declared_result = function
-        .generic_sig
-        .as_ref()
-        .map_or(function.callable.ret, |signature| signature.ret);
-    function
-        .callable
-        .enhanced_result
-        .specialize(receiver.kotlin_class_internal(), declared_result);
+    let declared_result =
+        super::member_specialization::specialize_declared_result(function, receiver);
     if let TyKind::PlatformNullable(rigid) = declared_result.kind() {
         result_enhancement::publish_flexible_result(
             &mut function.call_sig.result_enhancement,
@@ -1030,7 +1029,7 @@ fn normalize_inherited_member_functions_with_family(
     // the role and identity passes read the same edges instead of asking each pair again.
     let edges = OverrideEdges::of_family(source, &functions.overloads, intersection_parts);
     inherit_overridden_semantic_roles(functions, &edges);
-    record_overridden_declarations(functions, &edges);
+    overridden_declarations::record(source, functions, &edges);
     result_enhancement::enhance_overriding_flexible_results(source, functions);
     parameter_enhancement::enhance_overriding_flexible_parameters(source, functions);
     // The default and result passes read one relation of the enhanced family: the declarations
@@ -1124,102 +1123,6 @@ fn overrides_in_family(
         })
         && function_override_input_slots_match(source, inherited, implementation)
         && function_result_refines(source, implementation, inherited)
-}
-
-/// Whether `implementation` has a result that may override `inherited`'s result. Input-slot
-/// equivalence and result covariance are separate semantic facts: a provider-normalized input key
-/// must never by itself discharge a declaration with a narrower result.
-pub(crate) fn function_result_refines(
-    source: &dyn SymbolSource,
-    implementation: &FunctionInfo,
-    inherited: &FunctionInfo,
-) -> bool {
-    checked_function_result_refines(
-        source,
-        (
-            implementation,
-            implementation.ret.apply(implementation.callable.ret),
-        ),
-        (inherited, inherited.ret.apply(inherited.callable.ret)),
-    )
-}
-
-/// [`function_result_refines`] over the results each side supplies: a checked body's result
-/// rather than its published header, and an inherited result as its call site publishes it.
-pub(crate) fn checked_function_result_refines(
-    source: &dyn SymbolSource,
-    (implementation, result): (&FunctionInfo, Ty),
-    (inherited, inherited_result): (&FunctionInfo, Ty),
-) -> bool {
-    let result = if source.precise_flexible_lower_constraint() {
-        result.platform_lower_bound()
-    } else {
-        result
-    };
-    resolution_subtype(
-        source,
-        normalized_function_result(implementation, result),
-        normalized_function_result(inherited, inherited_result),
-    )
-}
-
-/// A result under alpha-normalized declaration variables and their complete declared bounds.
-/// Override input matching has already established that the declarations have the same generic
-/// shape; result covariance must therefore compare their variables by ordinal, not by source or
-/// metadata spelling (`fun <T> f(): T` and `fun <U> f(): U` are the same contract).
-fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
-    let Some(signature) = function.generic_sig.as_ref() else {
-        return result;
-    };
-    let default_bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
-    let bounds = signature
-        .formals
-        .iter()
-        .enumerate()
-        .map(|(index, formal)| {
-            let declared = signature
-                .formal_bounds
-                .get(index)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let bound = match declared {
-                [] => default_bound,
-                [bound] => *bound,
-                bounds => Ty::intersection(bounds),
-            };
-            (*formal, bound)
-        })
-        .collect::<crate::fx_hash::HashMap<_, _>>();
-    crate::types::ty_canonicalize_params(
-        crate::types::ty_with_transitive_param_bounds(result, &bounds),
-        &signature.formals,
-    )
-}
-
-/// Freeze on each declaration the exact identities of the declarations it overrides.
-///
-/// The override edges are the ones this hierarchy proves (see [`overrides_in_family`]); providers
-/// still publish only direct declarations. A target that implements a language declaration
-/// specially (`kotlin/Any.toString(): String`) asks whether the selected declaration is that one
-/// or overrides it, rather than classifying a member by its spelling or shape.
-fn record_overridden_declarations(functions: &mut FunctionSet, edges: &OverrideEdges) {
-    let recorded = edges
-        .overridden_by
-        .iter()
-        .map(|inherited| {
-            let mut overridden = Vec::<crate::types::OverriddenDeclaration>::new();
-            for inherited in inherited {
-                let identity = function_declaration_identity(&functions.overloads[*inherited]);
-                if !overridden.contains(&identity) {
-                    overridden.push(identity);
-                }
-            }
-            overridden.into_boxed_slice()
-        })
-        .collect::<Vec<_>>();
-    for (implementation, overridden) in functions.overloads.iter_mut().zip(recorded) {
-        implementation.callable.overridden_declarations = overridden;
-    }
 }
 
 /// The identity override edges record for `declaration`: the one a specialized view retained from
@@ -1930,6 +1833,17 @@ fn retain_covariant_inherited_overrides(
                 std::cell::LazyCell::new(|| function_result_refines(source, &candidate, existing));
             let existing_result_refines_candidate =
                 std::cell::LazyCell::new(|| function_result_refines(source, existing, &candidate));
+            match side_by_side_result_order(source, &candidate, existing) {
+                Some(std::cmp::Ordering::Less) => {
+                    shadowed.push(index);
+                    continue;
+                }
+                Some(std::cmp::Ordering::Greater) => {
+                    candidate_is_shadowed = true;
+                    break;
+                }
+                _ => {}
+            }
             // A concrete class member implements a matching abstract interface member even when
             // the interface is reached at a shallower receiver depth, provided the interface does
             // not itself override that class (e.g., an interface declaring a `kotlin/Any` member).
@@ -2284,7 +2198,11 @@ mod tests {
             &functions.overloads,
             None,
         );
-        record_overridden_declarations(&mut functions, &edges);
+        overridden_declarations::record(
+            &crate::libraries::EmptySymbolSource,
+            &mut functions,
+            &edges,
+        );
 
         let identity = |owner: &str| crate::types::OverriddenDeclaration {
             owner: crate::types::type_name(owner),
@@ -2323,7 +2241,11 @@ mod tests {
             &functions.overloads,
             None,
         );
-        record_overridden_declarations(&mut functions, &edges);
+        overridden_declarations::record(
+            &crate::libraries::EmptySymbolSource,
+            &mut functions,
+            &edges,
+        );
 
         assert!(functions.overloads[0]
             .callable
@@ -2663,7 +2585,7 @@ mod tests {
         non_suspend.default_values = vec![Some(crate::libraries::DefaultValue::Int(1))];
         let mut suspend_override =
             suspend_candidate("dep/Derived", 0, false, Some(1), Some(Ty::String));
-        suspend_override.callable.params = vec![Ty::Int];
+        suspend_override.callable.params = vec![Ty::Int].into();
         suspend_override.callable.declared_ret = Some(Ty::String);
 
         let mut functions = FunctionSet {

@@ -4,6 +4,7 @@
 
 pub mod address_carriers;
 pub mod annotation_members;
+pub mod associated_objects;
 pub mod class_names;
 pub mod class_statics;
 pub mod class_tables;
@@ -21,6 +22,7 @@ mod dependency_facts;
 mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
+pub mod index_bounds;
 pub mod kotlinc_crashes;
 pub mod number_reads;
 pub(crate) use constructor_initializers::initializer_declarations;
@@ -49,6 +51,7 @@ pub use source_class_members::SourceMemberAnnotations;
 pub mod value_classes;
 
 pub use crate::fir::{BuiltinImplementation, BuiltinOverrideDeclaration};
+pub use crate::libraries::FloatingPointText;
 pub use constructor_selection::selected_constructor;
 pub use dependency_call_shape::{DeclaredOperandRoles, DependencyCallShape, DependencyExportCall};
 #[cfg(any(test, feature = "test-support"))]
@@ -79,11 +82,11 @@ pub use crate::ir::MainEntryParameters;
 pub use entry::ProgramEntry;
 pub use entry::{Entry, BOX_RESULT_FRAME};
 
-pub use module_facts::{
+pub use crate::classifier_facts::{
     AnnotationConstructorFact, BackendClassifierFact, BackendClassifierSource, BackendFactError,
-    BackendModuleFacts, CStructValueLayout, CheckedBackendClassifiers, DependencyImplementor,
-    EnumEntriesAccessor, UndeterminedType,
+    CStructValueLayout, EnumEntriesAccessor, UndeterminedType,
 };
+pub use module_facts::{BackendModuleFacts, CheckedBackendClassifiers, DependencyImplementor};
 pub use source_class_members::{
     SourceClassMembers, SourceFunctionSignature, SourceMemberFunction, SourceMemberProperty,
     SourcePropertyReceivers,
@@ -221,13 +224,6 @@ pub struct TestSupportUnit<'a> {
 
 /// One emitted artifact: a target-relative path and its bytes (e.g. `Foo.class`, a `.wasm` module).
 pub type Artifact = (String, Vec<u8>);
-
-/// Exact declarations the selected standard library uses to format floating-point values.
-pub struct FloatingPointText {
-    pub companion: DependencyClassifier,
-    pub float: KlibDependencyCallable,
-    pub double: KlibDependencyCallable,
-}
 
 /// Target-owned policy for common IR lowerings which run before emission closure.
 #[derive(Clone, Copy)]
@@ -450,6 +446,14 @@ pub trait Backend: Sync {
     ) {
     }
 
+    /// Whether the handoff declares a local of an expanded inline body at the one exact type it
+    /// holds and calls a class's own member on a receiver of exactly that class, in place of the
+    /// supertype's member. A target that boxes a value for a supertype gains from it; one that
+    /// must emit kotlinc's own code (the JVM) keeps the calls as checked.
+    fn calls_members_of_exact_receivers(&self) -> bool {
+        false
+    }
+
     /// How common lowering realizes calls to same-module inline functions for this backend. A
     /// backend that compiles each inline function's body and inlines it at the call keeps the calls
     /// it can inline that way; every other backend has them expanded in IR.
@@ -479,6 +483,18 @@ pub trait Backend: Sync {
         diags: &mut DiagSink,
     ) -> Vec<Artifact>;
 
+    /// Plan a dependency support unit's classes (layouts, slots, interface numbers) before the
+    /// support units its bodies select are lowered, so those units read the plan instead of
+    /// waiting for this unit's object. The plan is made once: [`Backend::lower_ir_file`] of the
+    /// same unit consumes it. A backend whose units do not read each other's layouts plans nothing.
+    fn plan_dependency_unit(
+        &self,
+        _file: &mut CheckedIrFile<'_>,
+        _state: &mut Self::State,
+        _diags: &mut DiagSink,
+    ) {
+    }
+
     /// The state one source file lowers against on its own, for a backend whose files are
     /// independent: lowering a file reads what the module fixed before its first file and never
     /// what lowering another file recorded. `None` when every file lowers into one shared program.
@@ -507,3 +523,14 @@ pub trait Backend: Sync {
     /// Emit any whole-module artifacts from the accumulated `state` (e.g. `META-INF/<m>.kotlin_module`).
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact>;
 }
+
+#[cfg(test)]
+mod coroutine_runtime_tests;
+#[cfg(test)]
+mod declaration_name_tests;
+#[cfg(test)]
+mod local_property_accessor_tests;
+#[cfg(test)]
+mod plugin_class_name_tests;
+#[cfg(test)]
+mod property_layout_tests;

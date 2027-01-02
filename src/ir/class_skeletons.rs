@@ -82,6 +82,7 @@ impl IrClass {
             field_annotations: Vec::new(),
             property_annotations: Vec::new(),
             primary_ctor_annotations: DeclarationAnnotations::default(),
+            primary_ctor_spellings: None,
             annotation_retention: None,
         }
     }
@@ -134,7 +135,9 @@ impl IrClass {
         Self {
             declaration_context: (!flags.has(crate::fir::DeclarationFlags::COMPILER_GENERATED))
                 .then_some(
-                    if flags.has(crate::fir::DeclarationFlags::CLASSIFIER_MEMBER) {
+                    if flags.has(crate::fir::DeclarationFlags::CLASSIFIER_MEMBER)
+                        || flags.has(crate::fir::DeclarationFlags::ENUM_ENTRY_CLASS)
+                    {
                         super::IrClassDeclarationContext::Member
                     } else if flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
                         || flags.has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
@@ -216,6 +219,7 @@ impl IrClass {
             field_annotations: Vec::new(),
             property_annotations: Vec::new(),
             primary_ctor_annotations: DeclarationAnnotations::default(),
+            primary_ctor_spellings: None,
             annotation_retention: None,
         }
     }

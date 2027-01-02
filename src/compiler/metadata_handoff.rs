@@ -643,12 +643,15 @@ pub(super) fn attach_checked_declaration_metadata(
     file: &File,
     active: &ActiveSourceDeclarations,
     info: &crate::resolve::TypeInfo,
-    _source: SourceFileId,
+    source: SourceFileId,
     selected_root: DeclarationId,
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
 ) {
     if !ir.file_annotations_attached {
+        ir.plugin_facts.record(crate::plugins::FileServedClasses(
+            index.file_served_classes(source).to_vec(),
+        ));
         let annotations = file
             .file_annotations
             .iter()
@@ -716,6 +719,9 @@ pub(super) fn attach_checked_declaration_metadata(
             info,
             ir_class.constructor_prefix_count as usize,
         );
+    ir_class.primary_ctor_spellings = index
+        .owned_declaration(stable_class, DeclarationKind::Constructor, 0)
+        .and_then(|constructor| published_declaration_spellings(constructor, info, index));
 
     for (ordinal, constructor) in class.secondary_ctors.iter().enumerate() {
         let Some(declaration) = index.owned_declaration(
@@ -754,10 +760,11 @@ pub(super) fn attach_checked_declaration_metadata(
         }
     }
 
-    // The superclass's slot among the declared supertypes, as resolution recorded it.
+    // The written superclass's slot among the declared supertypes, as resolution recorded it. A
+    // class has an entry exactly when its source names a superclass, `kotlin.Any` included.
     if let Some(header) = index.classifier_header(stable_class) {
         let position = header.interfaces_written_before_superclass().len();
-        if header.superclass.is_some() && position > 0 {
+        if position > 0 || header.writes_superclass() {
             ir.class_superclass_positions.insert(
                 classifier,
                 u32::try_from(position).expect("too many source supertypes"),

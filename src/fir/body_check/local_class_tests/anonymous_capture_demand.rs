@@ -773,8 +773,8 @@ fn a_local_constructor_in_a_lambda_captures_the_method_parameter_beside_outer_st
     );
 }
 
-// Common FIR source/lifetime contracts. The whole official range/map input already has runtime
-// coverage under extensionFunctions/kt23675.kt in the shared versioned corpus inventory.
+// Common FIR source/lifetime contracts. The upstream corpus runs a construction that reads a
+// lambda's receiver on every backend, as extensionFunctions/kt23675.kt.
 fn checked_receiver_constructor_bodies(source: &str) -> (ResolvedModuleIndex, Vec<FirBody>) {
     let inputs =
         [crate::source::SourceInput::kotlin(source).with_file_stem("ReceiverConstruction")];
@@ -884,18 +884,30 @@ fn a_constructor_inside_an_initializer_lambda_reads_its_class_captured_receiver(
         .and_then(|anchor| anchor.owner)
         .expect("constructed classifier");
     assert_ne!(owner, child);
-    // The lambda runs in the owner's initializer, so like kotlinc it is handed the field's value
-    // where it is created instead of reading the field through the class instance.
-    let FirExprKind::ClassStorageCaptureRead {
+    // The lambda runs in the owner's initializer, so like kotlinc it takes the receiver from the
+    // constructor parameter: a capture the constructor hands it, never a field of the owner.
+    let FirExprKind::ConstructorCaptureRead {
         owner: selected,
         field,
         shared_cell,
-        enclosing_depth: 0,
+        site,
     } = body.expr(argument.value).expect("receiver operand").kind
     else {
-        panic!("captured class-storage value operand")
+        panic!("captured constructor-parameter operand")
     };
     assert_eq!((selected, field, shared_cell), (owner, 0, false));
+    assert_eq!(
+        site,
+        crate::fir::FirConstructorCaptureSite::Captured { enclosing_depth: 0 }
+    );
+    let [capture] = body.captures() else {
+        panic!("one lambda capture: {:?}", body.captures())
+    };
+    assert_eq!(
+        capture.source,
+        crate::fir::FirCaptureSource::ConstructorPrefix { owner, field: 0 }
+    );
+    assert_eq!((capture.enclosing_depth, capture.shared_cell), (0, false));
     assert_eq!(
         receiver_capture_identity(&bodies, owner),
         receiver_capture_identity(&bodies, child)
@@ -967,7 +979,7 @@ fn an_inner_same_typed_receiver_keeps_its_own_constructor_source() {
 
 #[test]
 fn a_local_superclass_closure_keeps_its_selected_outer_class_role() {
-    // The complete official corpus case retains its runtime coverage under
+    // The upstream corpus runs this shape on every backend, as
     // closures/captureInSuperConstructorCall/kt4174.kt.
     let source = include_str!("fixtures/localSuperclassOuterCapture.kt");
     let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("LocalOuterCapture")];
@@ -1008,12 +1020,12 @@ fn a_local_superclass_closure_keeps_its_selected_outer_class_role() {
                 .classifier_identity(**local)
                 .expect("local classifier")
         ),
-        Some(vec![crate::types::type_name("C")])
+        Some(vec![crate::types::type_name("Step")])
     );
     let [capture] = captures.as_ref() else {
         panic!("one enclosing-class capture: {captures:?}")
     };
-    let outer = crate::types::type_name("B");
+    let outer = crate::types::type_name("Pipeline");
     let (transient, _) = prepared
         .active
         .class(&prepared.file, **local)
@@ -1050,12 +1062,11 @@ fn a_local_superclass_closure_keeps_its_selected_outer_class_role() {
         capture.receiver,
         Some(crate::fir::FirCapturedReceiver::Enclosing {
             classifier: outer,
-            owner: Some(crate::fir::EnclosingInstanceOwner {
-                declaration: index
+            owner: Some(
+                index
                     .classifier_declaration(outer)
-                    .expect("selected outer declaration"),
-                kind: crate::fir::EnclosingInstanceKind::Classifier,
-            }),
+                    .expect("selected outer declaration")
+            ),
         })
     );
 }
