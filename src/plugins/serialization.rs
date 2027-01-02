@@ -964,6 +964,7 @@ impl SerializationPlugin {
     /// `new X(Reflection.getOrCreateKotlinClass(C.class))`.
     fn add_custom_serializer_accessor(
         ir: &mut IrFile,
+        ctx: &PluginContext,
         class_id: u32,
         class_name: TypeName,
         custom: TypeName,
@@ -994,6 +995,11 @@ impl SerializationPlugin {
             .any(|c| c.fq_name_id() == custom && c.is_object)
         {
             ir.add_expr(IrExpr::SingletonValue { classifier: custom })
+        } else if ir.class_id_by_name(custom).is_none()
+            && ctx.external_serializer_is_object(custom) == Some(true)
+        {
+            // Another file's or a dependency's `object` serializer, confirmed by its declaration.
+            external_singleton_of(ir, custom)
         } else if ir.class_id_by_name(custom).is_some() {
             panic!(
                 "the source custom serializer class {} for {} has no frontend-selected construction",
@@ -1285,7 +1291,7 @@ impl IrPlugin for SerializationPlugin {
             // `@Serializable(with = X::class)`: no generated `$serializer` — `serializer()` returns an
             // instance of the explicit serializer `X` (`new X(C::class)`), the way kotlinc compiles it.
             if let Some(custom) = custom_serializer_of(ctx, ir, class_id) {
-                Self::add_custom_serializer_accessor(ir, class_id, class_name, custom);
+                Self::add_custom_serializer_accessor(ir, ctx, class_id, class_name, custom);
                 continue;
             }
             // A `@Serializable enum`: no generated `$serializer` — `serializer()` lives on a nested
@@ -1844,6 +1850,7 @@ mod tests {
         let (mut ir, id) = recorded_construction_without_accessor("demo/TaggedSerializer");
         SerializationPlugin::add_custom_serializer_accessor(
             &mut ir,
+            &PluginContext::default(),
             id,
             type_name("demo/Tagged"),
             type_name("demo/TaggedSerializer"),
@@ -1856,6 +1863,7 @@ mod tests {
         let (mut ir, id) = recorded_construction_without_accessor("demo/OtherSerializer");
         SerializationPlugin::add_custom_serializer_accessor(
             &mut ir,
+            &PluginContext::default(),
             id,
             type_name("demo/Tagged"),
             type_name("demo/TaggedSerializer"),
@@ -1876,6 +1884,7 @@ mod tests {
         ir.add_class(synthetic_class("demo/TaggedSerializer"));
         SerializationPlugin::add_custom_serializer_accessor(
             &mut ir,
+            &PluginContext::default(),
             id,
             type_name("demo/Tagged"),
             type_name("demo/TaggedSerializer"),
