@@ -455,6 +455,12 @@ pub(super) trait CallLinker {
         false
     }
 
+    /// Whether `callee` is the getter of a shared storage cell's element holding a captured local
+    /// variable.
+    fn reads_shared_storage(&self, _callee: &crate::metadata::klib_ir::KlibIrSignature) -> bool {
+        false
+    }
+
     /// The classifier of the object a non-public object read names, installed in the unit with
     /// its one instance. Template linkers keep the refusal.
     fn link_local_object(
@@ -1900,7 +1906,8 @@ impl<'a> BodyLowering<'a> {
         // proof: nothing can make it `null`.
         let copies_proven_read = ty.is_nullable()
             && !self.assigned.contains(&variable.base.symbol)
-            && NullProvenRead::from_read(self.arena, initializer)
+            && self
+                .read_null_proof(initializer)
                 .is_some_and(|proof| self.null_proven.contains(&proof));
         if copies_proven_read {
             self.null_proven

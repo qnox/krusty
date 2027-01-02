@@ -61,6 +61,9 @@ pub enum SemanticCallRole {
     /// coroutine intrinsic: the lambda passed to its `crossinline` block stays in the caller's
     /// scope, so that lambda's body reaches the caller's declarations as the caller does.
     KotlinSuspendCoroutine,
+    /// The `element` getter of `kotlin.internal.SharedVariableBox<T>`, the shared storage cell
+    /// holding a captured variable in serialized Kotlin IR.
+    KotlinSharedVariableBoxElement,
 }
 
 /// The numeric operation of an [`SemanticCallRole::IntrinsicConstNumeric`] declaration. Operands

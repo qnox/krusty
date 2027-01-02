@@ -1076,6 +1076,23 @@ impl CallLinker for TemplateCalls<'_, '_> {
         Ok(LinkedAccessorCall::Property(linked))
     }
 
+    fn reads_shared_storage(&self, callee: &crate::metadata::klib_ir::KlibIrSignature) -> bool {
+        let crate::metadata::klib_ir::KlibIrSignature::Accessor(accessor) = callee else {
+            return false;
+        };
+        let signature = KlibDeclarationSignature::Accessor(accessor.clone());
+        let Ok(identity) = self.origin(&signature, accessor.property()) else {
+            return false;
+        };
+        self.callees
+            .source
+            .external_callable_by_dependency(&identity)
+            .is_some_and(|(_, realization)| {
+                realization.callable.semantic_role
+                    == Some(crate::types::SemanticCallRole::KotlinSharedVariableBoxElement)
+            })
+    }
+
     fn requires_declaration(
         &self,
         _callee: &KlibPublicIdSignature,

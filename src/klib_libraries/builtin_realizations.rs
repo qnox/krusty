@@ -70,7 +70,11 @@ pub(super) fn realize_member(
 
 /// Attach the operation and role the member property `property` of `owner` has, if it is a
 /// builtin one.
-pub(super) fn realize_member_property(owner: TypeName, property: &mut PropertyInfo) {
+pub(super) fn realize_member_property(
+    owner: TypeName,
+    compiler_builtin_owner: bool,
+    property: &mut PropertyInfo,
+) {
     let params = property.getter.params.clone();
     let facts = || BuiltinMemberDeclaration {
         owner,
@@ -95,6 +99,30 @@ pub(super) fn realize_member_property(owner: TypeName, property: &mut PropertyIn
             MemberRealization::Intrinsic(crate::libraries::CompilerIntrinsic::StringLength);
     }
     property.getter.semantic_role = semantic_call_role(facts());
+    if property.getter.semantic_role.is_none()
+        && compiler_builtin_owner
+        && owner == crate::types::type_name("kotlin/internal/SharedVariableBox")
+        && property.owner == owner
+        && property.name == "element"
+        && property.kind == crate::libraries::PropKind::Member
+        && property.receiver.is_none()
+        && property.formals.is_empty()
+        && property.associated_classifier.is_none()
+        && property.context_count == 0
+        && property.setter.is_some()
+        && !property.is_const
+        && matches!(property.ty.kind(), crate::types::TyKind::TyParam(..))
+        && params.is_empty()
+        && property.getter.context_count == 0
+        && property.getter.source_receiver.is_none()
+        && !property.getter.owner_is_interface
+        && !property.getter.is_abstract
+        && property.getter.ret == property.ty
+        && !property.getter.suspend
+    {
+        property.getter.semantic_role =
+            Some(crate::types::SemanticCallRole::KotlinSharedVariableBoxElement);
+    }
 }
 
 /// Attach the operation the package function `function` denotes, if it is a builtin one.

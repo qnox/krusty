@@ -169,8 +169,10 @@ impl BodyLowering<'_> {
             failed.extend(self.enter_null_proofs(proofs));
         }
         if let Some(otherwise) = otherwise {
-            let proof = match conditions {
-                [only] if generated => self.generated_null_test(only.condition, only.result),
+            let proof = match (conditions, lowered.as_slice()) {
+                ([only], [(_, result)]) if generated => {
+                    self.generated_null_test(only.condition, *result)
+                }
                 _ => None,
             }
             .filter(|proof| !self.null_proven.contains(proof));
