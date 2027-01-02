@@ -306,10 +306,10 @@ impl Emitter<'_> {
             self.emit_implicit_coercion(arg, type_operand, physical_arg, code);
             return;
         }
-        // kotlinc marks a written cast's operand once it is evaluated, ahead of its conversion.
-        if matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull)
-            && self.ir.written_casts.contains(&expression)
-        {
+        // kotlinc lowers a non-null cast (`TypeOperatorLowering`) with a temporary variable and
+        // check ahead of its conversion, marking the evaluated operand's line before boxing and the
+        // cast's own line at the check; a nullable `as T?` stays unlowered and marks neither.
+        if op == IrTypeOp::CastNonNull && self.ir.written_casts.contains(&expression) {
             self.mark_initializer_start(arg, code);
         }
         match op {
@@ -363,7 +363,6 @@ impl Emitter<'_> {
                         semantic_scalar_adapter(semantic_arg, physical_arg),
                     );
                 }
-                self.mark_written_cast_check(expression, code);
                 // Only a written `as` asks `TypeIntrinsics`; a compiler-inserted narrowing (an
                 // `as?` after its `is`) is kotlinc's implicit cast, a plain `checkcast`.
                 if let Some(intrinsic) = self.written_cast_intrinsic(expression, type_operand) {
