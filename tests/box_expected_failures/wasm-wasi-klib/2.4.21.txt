@@ -30,7 +30,6 @@ constants/kt9532.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
-coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/longRangeInSuspendCall.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
@@ -90,7 +89,6 @@ sam/samWithAbstractToString3.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/innerClasses.kt
 secondaryConstructors/innerClassesInheritance.kt
-secondaryConstructors/localClasses.kt
 specialBuiltins/enumAsOrdinaled.kt
 stringTrim/stringTrim.kt
 syntheticAccessors/accessorForProtectedInvokeVirtual.kt
