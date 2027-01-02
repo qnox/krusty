@@ -32618,9 +32618,19 @@ impl<'a> Checker<'a> {
         // bound before applying that result constraint loses the concrete Owner permanently.
         let mut expected_bindings = crate::symbol_resolver::GSigBinds::default();
         self.constrain_source_constructor_result(class, expected_result, &mut expected_bindings);
+        let shape_parameters = parameter_shapes
+            .iter()
+            .map(|(shape, _)| *shape)
+            .collect::<Vec<_>>();
+        let bounded_above = self.bounded_source_constructor_lambda_formals(
+            class,
+            &shape_parameters,
+            expected_result,
+            &explicitly_bound,
+        );
         crate::trace_compiler!(
             "expected_call",
-            "source constructor={} expected_result={expected_result:?} result_bindings={expected_bindings:?}",
+            "source constructor={} expected_result={expected_result:?} result_bindings={expected_bindings:?} bounded_above={bounded_above:?}",
             class.internal_name(),
         );
         for (index, (name, binding)) in class
@@ -32629,7 +32639,9 @@ impl<'a> Checker<'a> {
             .zip(bindings.iter_mut())
             .enumerate()
         {
-            if explicitly_bound.get(index).copied().unwrap_or(false) {
+            if explicitly_bound.get(index).copied().unwrap_or(false)
+                || bounded_above.contains(name.as_str())
+            {
                 continue;
             }
             if let Some(expected) = expected_bindings.get(name.as_str()).copied() {
@@ -32647,11 +32659,19 @@ impl<'a> Checker<'a> {
             .zip(bindings.iter().copied())
             .filter(|(_, binding)| *binding != Ty::Error)
             .collect::<crate::types::TyParamBindings>();
+        for formal in &bounded_above {
+            if let Some(expected) = expected_bindings.get(formal.as_str()).copied() {
+                seeded
+                    .entry(*formal)
+                    .or_insert_with(|| expected.projection_inner().unwrap_or(expected));
+            }
+        }
         let captured_bindings =
             self.source_constructor_captured_bindings(scope, class, bound_outer);
         seeded.extend(captured_bindings.iter().map(|(name, ty)| (*name, *ty)));
         let mut contextual_actuals = HashMap::default();
         let mut probed_callable_references = HashMap::default();
+        let bounded_names = bounded_above.iter().copied().collect::<Vec<_>>();
         for (slot, &(shape, definitely_non_null)) in parameter_shapes.iter().enumerate() {
             let Some((argument, probed_actual)) =
                 self.source_constructor_argument(slot, slots, args, arg_tys)
@@ -32686,9 +32706,14 @@ impl<'a> Checker<'a> {
                 );
                 continue;
             }
-            if let Some(actual) =
-                self.check_seeded_source_constructor_argument(scope, argument, expected)
-            {
+            if let Some(actual) = self.check_seeded_source_constructor_argument(
+                scope,
+                call,
+                argument,
+                shape,
+                expected,
+                &bounded_names,
+            ) {
                 contextual_actuals.insert(argument, actual);
             }
         }
@@ -32833,6 +32858,19 @@ impl<'a> Checker<'a> {
             {
                 bindings[type_parameter] =
                     crate::symbol_resolver::ty_subst_keep_unbound(bound, &known);
+            }
+        }
+        for (index, formal) in class.type_params.iter().enumerate() {
+            if bounded_above.contains(formal.as_str())
+                && !explicitly_bound[index]
+                && bindings[index] == Ty::Null
+            {
+                if let Some(&upper) = expected_bindings.get(formal.as_str()) {
+                    let upper = upper.projection_inner().unwrap_or(upper);
+                    if upper.admits_null() {
+                        bindings[index] = upper;
+                    }
+                }
             }
         }
         let formal_bounds = class
@@ -33144,7 +33182,10 @@ impl<'a> Checker<'a> {
             } else if self.call_result_can_bind_expected(argument, substituted) {
                 self.expr_expected(scope, argument, substituted)
             } else {
-                probed_actual
+                contextual_actuals
+                    .get(&argument)
+                    .copied()
+                    .unwrap_or(probed_actual)
             };
             if whole_array_varargs
                 .and_then(|arguments| arguments.get(index))
@@ -33220,133 +33261,6 @@ impl<'a> Checker<'a> {
                     .map(|binding| (crate::types::TyParamName::from(captured), binding))
             })
             .collect()
-    }
-
-    /// Constrain a source classifier's own type parameters from an expected application of any
-    /// semantic supertype. The hierarchy is already normalized in the stable class model, so this
-    /// is the same inference operation for a direct expected `Box<T>` and an expected `Base<T>`
-    /// reached through one or more declared supertypes.
-    fn constrain_source_constructor_result(
-        &self,
-        class: &ClassSig,
-        expected: Option<Ty>,
-        bindings: &mut crate::symbol_resolver::GSigBinds,
-    ) {
-        let Some(classifier) = self.resolved_type_name(class.internal_name()) else {
-            return;
-        };
-        self.constrain_provider_constructor_result(
-            class.internal_name(),
-            &classifier,
-            expected,
-            bindings,
-        );
-    }
-
-    /// Constrain a classifier's own parameters from an expected application of any of its
-    /// semantic supertypes. The operation is provider-neutral and therefore remains available after
-    /// the temporary Pass-1 graph has been destroyed.
-    fn constrain_provider_constructor_result(
-        &self,
-        owner: TypeName,
-        classifier: &crate::libraries::LibraryType,
-        expected: Option<Ty>,
-        bindings: &mut crate::symbol_resolver::GSigBinds,
-    ) {
-        fn collect_exact_expected_bindings(
-            declared: Ty,
-            expected: Ty,
-            bindings: &mut crate::symbol_resolver::GSigBinds,
-        ) {
-            // A use-site projection is a directional bound, not an equality. Constructor value
-            // arguments remain free to infer a more precise classifier argument beneath it.
-            if matches!(
-                expected.kind(),
-                TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_)
-            ) || matches!(
-                declared.kind(),
-                TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_)
-            ) {
-                return;
-            }
-            match declared.kind() {
-                TyKind::TyParam(name, _) | TyKind::Var(name, _) => {
-                    bindings
-                        .entry(crate::types::TyParamName::new(&name))
-                        .or_insert(expected);
-                }
-                TyKind::Nullable(inner)
-                | TyKind::PlatformNullable(inner)
-                | TyKind::MutabilityFlexible(inner) => {
-                    collect_exact_expected_bindings(inner, expected.non_null(), bindings);
-                }
-                TyKind::Obj(owner, arguments) => {
-                    let TyKind::Obj(expected_owner, expected_arguments) =
-                        expected.non_null().kind()
-                    else {
-                        return;
-                    };
-                    if owner != expected_owner {
-                        return;
-                    }
-                    for (&declared, &expected) in arguments.iter().zip(expected_arguments) {
-                        collect_exact_expected_bindings(declared, expected, bindings);
-                    }
-                }
-                TyKind::Fun(declared) => {
-                    let TyKind::Fun(expected) = expected.non_null().kind() else {
-                        return;
-                    };
-                    if declared.params.len() != expected.params.len() {
-                        return;
-                    }
-                    for (&declared, &expected) in declared.params.iter().zip(&expected.params) {
-                        collect_exact_expected_bindings(declared, expected, bindings);
-                    }
-                    collect_exact_expected_bindings(declared.ret, expected.ret, bindings);
-                }
-                _ => {}
-            }
-        }
-
-        let Some(expected) = expected
-            .filter(|expected| *expected != Ty::Error)
-            .map(Ty::non_null)
-        else {
-            return;
-        };
-        let Some(expected_owner) = expected.obj_internal() else {
-            return;
-        };
-        let symbolic_arguments = classifier
-            .type_params()
-            .iter()
-            .enumerate()
-            .map(|(index, name)| {
-                Ty::ty_param(
-                    name,
-                    classifier
-                        .type_param_bounds()
-                        .get(index)
-                        .and_then(|bounds| bounds.first())
-                        .copied()
-                        .filter(|bound| *bound != Ty::Error)
-                        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any"))),
-                )
-            })
-            .collect::<Vec<_>>();
-        let symbolic = Ty::obj_args_name(owner, &symbolic_arguments);
-        let source = self.fed_source();
-        let applied = crate::symbol_resolver::applied_hierarchy(&source, symbolic)
-            .into_iter()
-            .find_map(|(candidate, applied, _)| (candidate == expected_owner).then_some(applied));
-        let Some(applied) = applied else {
-            return;
-        };
-        collect_exact_expected_bindings(applied, expected, bindings);
-        bindings.retain(|name, ty| {
-            classifier.type_params().iter().any(|formal| formal == name) && *ty != Ty::Error
-        });
     }
 
     /// Match a bare `T`, `T?`, or `T & Any` constructor parameter.
@@ -40913,6 +40827,7 @@ impl<'a> Checker<'a> {
         // through the module's semantic SymbolSource projection. Parser identities disappear
         // before Pass 2, so the latter path is normal for a reparsed local class. Bind its captured
         // declaration parameters from the current lexical scope before checked FIR sees the type.
+        self.record_lambda_solved_constructor_type_arguments(call, internal, instance);
         self.attach_captured_classifier_arguments(scope, call, internal, instance, None)
     }
 

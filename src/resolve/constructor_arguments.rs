@@ -121,24 +121,44 @@ impl Checker<'_> {
     pub(super) fn check_seeded_source_constructor_argument(
         &mut self,
         scope: &CheckerScope<'_>,
+        call: ExprId,
         argument: ExprId,
+        shape: Ty,
         expected: Ty,
+        bounded_above: &[crate::types::TyParamName],
     ) -> Option<Ty> {
         let semantic_expected = self.declared_function_semantic_type(expected);
         match (
             self.file.expr(argument),
             semantic_expected.non_null().kind(),
         ) {
-            (Expr::Lambda { .. }, TyKind::Fun(signature)) => Some(
-                self.check_lambda_with_fixed_function_type_and_params_labeled(
-                    scope,
-                    argument,
-                    signature,
-                    &signature.params,
-                    signature.has_receiver,
-                    None,
-                ),
-            ),
+            (Expr::Lambda { .. }, TyKind::Fun(signature)) => {
+                let lambda_bounded = matches!(
+                    self.declared_function_semantic_type(shape).non_null().kind(),
+                    TyKind::Fun(declared_fn)
+                        if ty_mentions_param(declared_fn.ret, bounded_above)
+                );
+                let label = super::lambda_returns::call_implicit_lambda_label(self.file, call);
+                Some(if lambda_bounded {
+                    self.check_lambda_with_bounded_function_type_and_params_labeled(
+                        scope,
+                        argument,
+                        signature,
+                        &signature.params,
+                        signature.has_receiver,
+                        label,
+                    )
+                } else {
+                    self.check_lambda_with_fixed_function_type_and_params_labeled(
+                        scope,
+                        argument,
+                        signature,
+                        &signature.params,
+                        signature.has_receiver,
+                        label,
+                    )
+                })
+            }
             (Expr::CallableRef { .. }, _) => Some(self.expr_expected(scope, argument, expected)),
             _ if self.call_result_can_bind_expected(argument, expected) => {
                 Some(self.expr_expected(scope, argument, expected))

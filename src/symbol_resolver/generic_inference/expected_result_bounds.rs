@@ -131,3 +131,88 @@ fn formal_has_nested_flexible_expected_occurrence(
 
     visit(declared, expected, formal, false)
 }
+
+/// The parts of a callable or constructor that decide which of its variables only a lambda's
+/// result evidences.
+pub(crate) struct LambdaResultShape<'a> {
+    pub(crate) formals: &'a [crate::types::TyParamName],
+    pub(crate) receiver: Option<Ty>,
+    pub(crate) params: &'a [Ty],
+    pub(crate) ret: Ty,
+}
+
+/// Type variables whose only evidence is a lambda argument's result, and that the expected result
+/// bounds only from above (a covariant position of the result).
+///
+/// The expected type is an upper constraint there, not the variable's value: the lambda's own
+/// result is the lower constraint that solves it (`Res.Available { Sub() }` expected as
+/// `Res<Base>` is `Res<Sub>`). A variable a lambda reads as an input, or that another parameter
+/// mentions, still takes the expected type, which nothing else can supply first.
+pub(crate) fn lambda_result_formals_of(
+    source: &dyn SymbolSource,
+    shape: LambdaResultShape<'_>,
+    expected: Ty,
+) -> crate::fx_hash::HashSet<crate::types::TyParamName> {
+    // The expectation constrains the result at the expected owner: a constructed `Available<T>`
+    // is invariant in `T`, but its supertype `Res<out T>` is what the context asks for.
+    let Some((declared, _)) = matched_result_shapes(source, shape.ret, expected.written_face())
+    else {
+        return crate::fx_hash::HashSet::default();
+    };
+    shape
+        .formals
+        .iter()
+        .filter(|formal| {
+            let formal = formal.as_str();
+            let names = [formal.to_string()];
+            formal_variance_in_type(source, declared, formal)
+                == Some(crate::types::TypeVariance::Out)
+                && shape
+                    .receiver
+                    .is_none_or(|receiver| !crate::types::ty_mentions_param(receiver, &names))
+                && shape
+                    .params
+                    .iter()
+                    .all(|parameter| match parameter.non_null().kind() {
+                        TyKind::Fun(function) => !function
+                            .params
+                            .iter()
+                            .any(|input| crate::types::ty_mentions_param(*input, &names)),
+                        _ => !crate::types::ty_mentions_param(*parameter, &names),
+                    })
+                && shape.params.iter().any(|parameter| {
+                    matches!(
+                        parameter.non_null().kind(),
+                        TyKind::Fun(function)
+                            if crate::types::ty_mentions_param(function.ret, &names)
+                    )
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+/// Fill unbound or null-only formal bindings (`Nothing?`) from expected upper bounds when the
+/// null-only value is assignable to `upper`. Non-null `Nothing` and proper lower bounds remain.
+pub(crate) fn apply_expected_result_upper_bounds(
+    formals: &[crate::types::TyParamName],
+    explicit_fixes: impl Fn(usize) -> bool,
+    bindings: &mut GSigBinds,
+    upper_bounds: &GSigBinds,
+    mut admits: impl FnMut(Ty, Ty) -> bool,
+) {
+    for (&formal, &upper) in upper_bounds {
+        let Some(index) = formals.iter().position(|declared| *declared == formal) else {
+            continue;
+        };
+        if explicit_fixes(index) || upper.mentions_error() || upper.mentions_pending() {
+            continue;
+        }
+        let replace = bindings.get(&formal).copied().is_none_or(|current| {
+            super::null_only(current) && admits(super::inference_actual(current), upper)
+        });
+        if replace {
+            bindings.insert(formal, upper);
+        }
+    }
+}

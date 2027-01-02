@@ -36,7 +36,6 @@ class Fac {
 class ListFac {
     fun <T> o(f: () -> T): List<T> = listOf(f())
 }
-
 val fc = Fac()
 
 fun <T> mk(): T = TODO()
@@ -122,7 +121,6 @@ fun instanceLong(): Out<Long> = fc.o { 1 }
 fun instanceNull(): Out<Any?> = fc.o { null }
 
 fun instanceList(): List<Any> = ListFac().o { "OK" }
-
 fun box(): String {
     if (covariant().get().name() != "cat") return "covariant"
     if (Factory.implicitCovariant().get().name() != "cat") return "implicitCovariant"
