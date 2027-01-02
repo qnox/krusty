@@ -30,7 +30,9 @@ impl<'a> Checker<'a> {
                 result,
             );
             self.expected_provenance.inferred_body = true;
-            self.expr_expected(scope, body, expected)
+            let checked = self.expr_expected(scope, body, expected);
+            self.expected_provenance.inferred_body = false;
+            checked
         };
         self.expect_assignable(result, actual, self.span(body), "getter body");
         self.finish_executable_root(body);

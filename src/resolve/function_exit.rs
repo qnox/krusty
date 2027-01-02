@@ -22,17 +22,16 @@ impl Checker<'_> {
     ) {
         match &function.body {
             FunBody::Expr(expression) => {
-                let checked = if function.ret.is_some() {
-                    self.expr_declared(scope, *expression, self.ret_ty)
-                } else {
-                    let expected = super::expected_expression::declaration_body_type(
-                        self.resolved_index,
-                        declaration,
-                        self.ret_ty,
-                    );
+                let expected = super::expected_expression::declaration_body_type(
+                    self.resolved_index,
+                    declaration.filter(|_| function.ret.is_none()),
+                    self.ret_ty,
+                );
+                if function.ret.is_none() {
                     self.expected_provenance.inferred_body = true;
-                    self.expr_expected(scope, *expression, expected)
-                };
+                }
+                let checked = self.expr_declared(scope, *expression, expected);
+                self.expected_provenance.inferred_body = false;
                 if self.selects_contract_intrinsic(*expression) {
                     self.check_contract_expression_body(*expression);
                 }
