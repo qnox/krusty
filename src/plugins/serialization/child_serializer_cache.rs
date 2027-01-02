@@ -17,8 +17,8 @@ use super::{
         child_cache_element_plan, contextual_property_plan, emit_cached_element_serializer,
         ElementSerializerPlan, UnderivableChildCacheElement,
     },
-    kserializer_of, type_name, Callee, ClassId, ExprId, IrConst, IrExpr, IrFile, IrFunction,
-    IrTypeOp, PluginContext, Ty, TypeName,
+    kserializer_of, Callee, ClassId, ExprId, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp,
+    PluginContext, Ty, TypeName,
 };
 
 /// One slot of the `Lazy[]` cache: a `Lazy<KSerializer<Any>>`, nullable because a property whose
@@ -136,16 +136,7 @@ fn read_cached_slot(ir: &mut IrFile, cache_local: u32, k: usize) -> ExprId {
         args: vec![index],
     });
     ir.set_logical_type(slot, lazy_cache_element_ty());
-    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
-    let value = super::runtime_bindings::SerializationRuntime::call(
-        ir,
-        &runtime.lazy_value,
-        Some(slot),
-        Vec::new(),
-    );
-    ir.dispatch_classes
-        .insert(value, type_name(super::runtime_bindings::LAZY));
-    value
+    super::cached_serializer::read_lazy_value(ir, slot)
 }
 
 /// What one class's `$childSerializers` cache IS, published by the pass that builds it.
@@ -220,28 +211,25 @@ pub(super) fn add_child_serializer_cache(
     // Which properties need a cached serializer, decided ONCE, before anything is built.
     //
     // A property needs one when its serializer must be ALLOCATED rather than read as a singleton —
-    // a collection, an enum. A property that NAMES its serializer with `@Serializable(with =
-    // X::class)` answers `false` whatever its type: it is built from the DECLARATION, so there is
-    // nothing about the type to defer and the cache has no slot for it. A contextual property is
-    // cached as its constructed `ContextualSerializer`, as kotlinc does.
+    // a collection, an enum, a serializer class the property names. An object the property names is
+    // read where it is used. A contextual property is cached as its constructed
+    // `ContextualSerializer`, as kotlinc does.
     //
-    // Classifying one of those as cacheable asks the type for a serializer it cannot supply, which
-    // now REFUSES the file rather than quietly dropping the cache. The classification has to be
-    // right, not merely recoverable — and computing it up front is also what lets the build loop
-    // below take `ir` mutably.
+    // Classifying a property as cacheable when its serializer cannot be built REFUSES the file
+    // rather than quietly dropping the cache. The classification has to be right, not merely
+    // recoverable — and computing it up front is also what lets the build loop below take `ir`
+    // mutably.
     let cached_plans: Result<Vec<Option<ElementSerializerPlan>>, UnderivableChildCacheElement> =
         elements
             .iter()
             .map(|element| {
                 let ty = &element.ty;
-                if element.declared_serializer(ctx, ir).is_some() {
-                    return Ok(None);
-                }
+                let declared = element.declared_serializer(ctx, ir);
                 let annotated = element.type_spelling(ctx, ir);
                 if element.is_contextual(ctx, ir) {
                     return contextual_property_plan(ir, ctx, ty, &annotated);
                 }
-                child_cache_element_plan(ir, ctx, ty, &annotated)
+                child_cache_element_plan(ir, ctx, ty, declared, &annotated)
             })
             .collect();
 
@@ -503,7 +491,7 @@ impl ChildSerializersBody<'_> {
                     // An uncached contextual property mentions a class type parameter, so build
                     // it where the generated `$serializer` can read that parameter's serializer.
                     let annotated = element.type_spelling(ctx, ir);
-                    super::element_serializer::contextual_property_serializer(
+                    let base = super::element_serializer::contextual_property_serializer(
                         ir,
                         ctx,
                         &element.serializer_ty,
@@ -515,7 +503,12 @@ impl ChildSerializersBody<'_> {
                             ir,
                             element.serializer_ty,
                         )
-                    })
+                    });
+                    if super::is_nullable(&element.serializer_ty) {
+                        super::wrap_nullable_serializer(ir, base, element.serializer_ty)
+                    } else {
+                        base
+                    }
                 } else if let Some(internal) = element.declared_serializer(ctx, ir) {
                     // Explicit per-property serializer: the selected constructor (or
                     // `X.INSTANCE`), wrapped `.nullable` for a nullable property.

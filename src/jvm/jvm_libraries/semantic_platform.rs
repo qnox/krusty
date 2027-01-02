@@ -49,8 +49,8 @@ impl SemanticPlatform for JvmLibraries {
         }
         let accessor = (
             property.owner,
-            property.getter.name.clone(),
-            property.getter.descriptor.clone(),
+            property.getter.name.to_string(),
+            property.getter.descriptor.to_string(),
         );
         let Some(stability) = stability.get(&accessor) else {
             return property.read_stability;

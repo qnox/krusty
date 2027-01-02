@@ -7,6 +7,7 @@
 //! the implementation does not, such as the result of the frame a local `return` leaves; a store
 //! into one is a representation boundary like any other.
 
+use crate::shared_captures::holder_class;
 use krusty::fx_hash::{HashMap, HashSet};
 
 use krusty::ir::{ExprId, IrExpr, IrFile};
@@ -114,9 +115,55 @@ pub(super) fn erased_type_parameter_slot_ty(
     }
 }
 
+/// Pre-erasure slot adjustments collected before step-3 erasure mutates `ir.exprs`: the
+/// boxed slot types for inline type-parameter variables and the constructed results of inline
+/// type-parameter frames.
+pub(super) struct PreparedSlots {
+    frame_results: HashMap<ExprId, Vec<ExprId>>,
+    boxed_vars: HashMap<ExprId, Ty>,
+}
+
+/// Prepares inline type-parameter slot and frame-result facts before step-3 erasure mutates
+/// `ir.exprs`, and erases side-table slot declarations.
+pub(super) fn prepare(ir: &mut IrFile, under: &super::Under) -> PreparedSlots {
+    let frame_results = type_parameter_frame_results(ir, under);
+    let boxed_vars = erased_type_parameter_boxes(ir, under);
+    erase_side_table_slots(ir, under);
+    PreparedSlots {
+        frame_results,
+        boxed_vars,
+    }
+}
+
+impl PreparedSlots {
+    /// Returns the erased slot type for variable expression `id`, keeping boxed inline
+    /// type-parameter variables boxed when their nullable form is boxed.
+    pub(super) fn erased_variable_ty(&self, id: ExprId, ty: &Ty, under: &super::Under) -> Ty {
+        self.boxed_vars
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| super::erase(ty, under))
+    }
+
+    /// Boxes the constructed value-class results of an expanded inline type-parameter frame `id`
+    /// where each producer is still unboxed.
+    pub(super) fn record_frame_result_box(
+        &self,
+        ops: &mut Vec<(ExprId, super::BoxOp)>,
+        repr_ctx: &super::ReprCtx<'_>,
+        id: ExprId,
+    ) {
+        for &made in self.frame_results.get(&id).into_iter().flatten() {
+            if let super::Repr::Unboxed(x) = repr_ctx.repr(made) {
+                ops.push((made, repr_ctx.box_op(made, x)));
+            }
+        }
+    }
+}
+
 /// Pre-erasure boxed slot types for inline type-parameter variables before step-3 erasure mutates
 /// `ir.exprs`.
-pub(super) fn erased_type_parameter_boxes(
+fn erased_type_parameter_boxes(
     ir: &IrFile,
     under: &super::Under,
 ) -> HashMap<krusty::ir::ExprId, Ty> {
@@ -139,7 +186,7 @@ pub(super) fn erased_type_parameter_boxes(
 /// boxes each where it is made: this records on the body that its result is the box, so whoever
 /// takes it unboxes, and returns the constructions to box. Any other producer may hold the box
 /// already, so a body with one is left as it is.
-pub(super) fn type_parameter_frame_results(
+fn type_parameter_frame_results(
     ir: &mut IrFile,
     under: &super::Under,
 ) -> HashMap<ExprId, Vec<ExprId>> {
@@ -244,4 +291,27 @@ fn constructed_results(
         } if type_operand.non_null().is_ty_param() => constructed_results(ir, under, *arg, made)?,
         _ => false,
     })
+}
+
+/// A local declared without an initializer keeps its declaration's type beside the type of the
+/// variable node, and a value class there erases as it does on the node, or the slot would hold the
+/// box of a value that is stored as its carrier. A class capturing a `var` keeps the holder's
+/// element type beside its field: it erases where that changes the holder, or the class would
+/// expect another one than its caller makes. An `ObjectRef` keeps the declared element, which its
+/// generic signature names.
+fn erase_side_table_slots(ir: &mut IrFile, under: &super::Under) {
+    for declared in ir.deferred_local_types.values_mut() {
+        *declared = super::erase(declared, under);
+    }
+    let captured = ir
+        .shared_class_capture_fields
+        .values_mut()
+        .chain(ir.shared_super_capture_parameters.values_mut())
+        .chain(ir.shared_secondary_super_capture_parameters.values_mut());
+    for element in captured {
+        let carrier = super::erase(element, under);
+        if holder_class(&carrier).0 != holder_class(element).0 {
+            *element = carrier;
+        }
+    }
 }

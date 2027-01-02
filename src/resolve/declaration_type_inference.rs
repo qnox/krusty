@@ -2236,11 +2236,8 @@ fn infer_class_member_ty(
     scope.declare_tparams(&class.type_params, &class_tparams, |_| false);
     checker
         .this_labels
-        .extend(class_receiver_labels(class, file, table, Some(dispatch)));
-    let mut properties = checker.scoped_properties(scope, internal);
-    let entry_properties = checker.enclosing_enum_entry_properties(scope, class, &properties);
-    properties.extend(entry_properties);
-    checker.declare_enclosing_enum_entry_methods(scope, class);
+        .extend(class_receiver_labels(class, table, Some(dispatch)));
+    let properties = checker.scoped_properties(scope, internal);
     for property in &properties {
         checker.declare_scoped_property(scope, property, true);
     }
@@ -2336,7 +2333,7 @@ fn infer_member_ext_property_ty(
     scope.declare_tparams(&class.type_params, &class_tparams, |_| false);
     checker
         .this_labels
-        .extend(class_receiver_labels(class, file, table, Some(dispatch)));
+        .extend(class_receiver_labels(class, table, Some(dispatch)));
     for declared in &checker.scoped_properties(scope, internal) {
         checker.declare_scoped_property(scope, declared, true);
     }
@@ -2452,11 +2449,8 @@ fn infer_method_return_ty(
     scope.declare_tparams(&class.type_params, &class_tparams, |_| false);
     checker
         .this_labels
-        .extend(class_receiver_labels(class, file, table, Some(dispatch)));
-    let mut properties = checker.scoped_properties(scope, internal);
-    let entry_properties = checker.enclosing_enum_entry_properties(scope, class, &properties);
-    properties.extend(entry_properties);
-    checker.declare_enclosing_enum_entry_methods(scope, class);
+        .extend(class_receiver_labels(class, table, Some(dispatch)));
+    let properties = checker.scoped_properties(scope, internal);
     for property in &properties {
         checker.declare_scoped_property(scope, property, true);
     }
