@@ -125,9 +125,10 @@ pub fn build(lambda: &LambdaFunction<'_>) -> Result<(Vec<u8>, Vec<String>), Stri
             .map(|parameter| parameter.semantic_name.clone()),
     );
     for parameter in &own {
-        parameters.insert(
+        parameters.insert_with_nullability(
             parameter.semantic_name.clone(),
             TypeParameterRef::Named(parameter.name.clone()),
+            crate::metadata::type_encoder::ir_declared_nullability(&parameter.bounds),
         );
     }
     let encode = |strings: &mut StringTable<'_>, ty| {
