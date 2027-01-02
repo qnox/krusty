@@ -427,7 +427,15 @@ impl Checker<'_> {
                 .filter(|(_, body)| self.should_check_selected_fun_body(body))
             {
                 let field_ty = has_backing_field.then_some(storage_ty);
+                let private_inline = self.enter_private_inline_body(
+                    stable_property,
+                    super::private_inline_exposure::InlinedBody::Setter,
+                    setter.is_inline
+                        && setter.visibility.unwrap_or(p.visibility) == Visibility::Private,
+                    p.span,
+                );
                 self.check_setter_body(scope, p, setter, body, prop_ty, field_ty);
+                self.leave_private_inline_body(private_inline);
             }
             if value_receiver.is_some() {
                 self.extension_receiver_labels.pop();
@@ -1249,58 +1257,27 @@ impl Checker<'_> {
                     current_owner.expect("a checked member property has an owning class"),
                     dispatch_arguments,
                 );
-                // kotlinc gives a script's properties no dispatch receiver: their delegates
-                // see `null` and a reference without the script, like a top-level property.
-                let dispatch = (!checker.is_script_receiver(owner)).then_some(owner);
-                let owner_ref = dispatch.unwrap_or(Ty::Null);
-                let this_ref = extension_receiver.unwrap_or(owner_ref);
-                let expected_property = checked_declared_property
-                    .filter(|ty| !ty.mentions_error() && !ty.mentions_pending());
-                let mut site = DelegateConventionSite::of(
-                    bp,
-                    dispatch,
-                    extension_receiver,
-                    checker.file.language.reference,
-                );
-                site.dispatch_diagnostic_name = Some(if is_anonymous_object {
-                    crate::fir::ResolvedDelegateDispatchName::Anonymous
-                } else {
-                    crate::fir::ResolvedDelegateDispatchName::Source(
-                        class_declaration_label(&cl.name).into(),
-                    )
-                });
-                let (dt, delegate_ret) = checker.check_delegate_getvalue(
+                let inferred = checker.check_member_property_delegate(
                     &initializer_scope,
+                    bp,
                     de,
-                    owner_ref,
-                    this_ref,
-                    expected_property,
-                    &mut site,
+                    delegated_properties::MemberDelegate {
+                        owner,
+                        dispatch_name: if is_anonymous_object {
+                            crate::fir::ResolvedDelegateDispatchName::Anonymous
+                        } else {
+                            crate::fir::ResolvedDelegateDispatchName::Source(
+                                class_declaration_label(&cl.name).into(),
+                            )
+                        },
+                        extension_receiver,
+                        expected: checked_declared_property,
+                        signature: declared_property.map(|(property_ty, _)| property_ty),
+                    },
                 );
-                if expected_property.is_none() {
-                    body_inferred_property_type = delegate_ret
-                        .filter(|ty| *ty != Ty::Error)
-                        .map(inferred_declaration_ty);
+                if inferred.is_some() {
+                    body_inferred_property_type = inferred;
                 }
-                if bp.is_var {
-                    let property_ty = expected_property
-                        .or(delegate_ret)
-                        .or_else(|| {
-                            declared_property
-                                .map(|(property_ty, _)| property_ty)
-                                .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
-                        })
-                        .unwrap_or(Ty::Error);
-                    checker.record_delegate_setvalue(
-                        &initializer_scope,
-                        de,
-                        dt,
-                        this_ref,
-                        property_ty,
-                        site,
-                    );
-                }
-                checker.finish_executable_root(de);
             }
             // A property's accessor bodies are checked like methods, with `field` bound to
             // the backing-field type (the implicit-`this` scope of props is already active).
@@ -1336,6 +1313,13 @@ impl Checker<'_> {
                 })
                 .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
                 .unwrap_or(Ty::Error);
+            checker.record_body_property_declaration(
+                d,
+                bp,
+                prop_ty,
+                checker.is_deprecated_hidden_declaration(stable_property),
+                body_diag_mark,
+            );
             if !prop_ty.mentions_error() && !prop_ty.mentions_pending() {
                 checker
                     .property_decl_types
@@ -1404,7 +1388,16 @@ impl Checker<'_> {
                     if let Some(body) = setter.body.as_ref().filter(|body| {
                         checker.class_property_accessor_is_selected(body, setter.is_inline)
                     }) {
+                        let private_inline = checker.enter_private_inline_body(
+                            stable_property,
+                            super::private_inline_exposure::InlinedBody::Setter,
+                            setter.is_inline
+                                && setter.visibility.unwrap_or(bp.visibility)
+                                    == Visibility::Private,
+                            bp.span,
+                        );
                         checker.check_setter_body(scope, bp, setter, body, prop_ty, field_ty);
+                        checker.leave_private_inline_body(private_inline);
                     }
                 }
             }

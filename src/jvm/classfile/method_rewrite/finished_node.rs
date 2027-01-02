@@ -79,6 +79,7 @@ impl ClassWriter {
             lines: &lines,
             locals: &locals,
             jumps_after_line: &[],
+            inline_local_ranges: &[],
             dead_lines: &[],
         };
         let mut node =

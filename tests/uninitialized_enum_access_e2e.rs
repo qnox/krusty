@@ -357,3 +357,21 @@ fn a_static_member_and_a_property_call_do_not_read_the_companion() {
 "#,
     )]);
 }
+
+#[test]
+fn a_member_extension_increment_reads_the_companion_it_extends() {
+    common::assert_named_error_blocks_match_kotlinc(&[(
+        "MemberExtensionWrite.kt",
+        r#"enum class M(val x: Int) {
+    A(1);
+    var Companion.tag: Int
+        get() = 0
+        set(value) {}
+    init {
+        tag++
+    }
+    companion object
+}
+"#,
+    )]);
+}

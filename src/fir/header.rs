@@ -36,7 +36,7 @@ use executable_owners::local_executable_owner;
 pub use flags::{HeaderParameterFlags, HeaderTypeFlags, HeaderTypeParameterFlags};
 use inventory_args::{header_arenas, stub_build, ClassStubKind, HeaderArenas, StubBuild};
 use nested_classifiers::{
-    bind_parser_identity, classifier_identity, companion_declarations, nested_classifier_owners,
+    bind_parser_identity, companion_declarations, companion_identity, nested_classifier_owners,
 };
 use type_use_annotations::HeaderTypeUseAnnotationArena;
 pub(crate) use visibility_suppressions::HeaderVisibilitySuppressionApplication;
@@ -126,6 +126,9 @@ pub struct HeaderParameter {
     pub context_kind: crate::types::ContextParameterKind,
     pub flags: HeaderParameterFlags,
     pub span: Span,
+    /// The whole parameter as written (annotations, modifiers, name, type and default), which is
+    /// the range kotlinc gives the parameter's IR.
+    pub declaration_span: Span,
     /// Declaration annotations attached to the value parameter.
     pub annotations: HeaderTypeRange,
     /// Annotations written on the parameter's declared type.
@@ -1191,19 +1194,9 @@ fn extract_file_stub_inventory(
         // constructor properties and does not generate the trio, so a regular subclass keeps
         // `Any`'s identity members. A target realizes the trio of an unboxed class over its carrier.
         if class.is_data || (class.is_value && class.is_final()) {
-            for (ordinal, (name, parameter_count)) in
-                [("toString", 0), ("hashCode", 0), ("equals", 1)]
-                    .into_iter()
-                    .enumerate()
-            {
-                if class.methods.iter().any(|method| {
-                    method.receiver.is_none()
-                        && method.name == name
-                        && method.params.len() == parameter_count
-                        && method.is_override()
-                }) {
-                    continue;
-                }
+            // Syntax cannot tell whether a written member has `Any`'s signature, so every stub
+            // is recorded and signature finalization drops the ones the class replaces.
+            for (ordinal, name) in ["toString", "hashCode", "equals"].into_iter().enumerate() {
                 out.push(generated_function_stub(
                     &mut stub_build(source, ids, names),
                     class_id,
@@ -1345,67 +1338,6 @@ fn extract_file_stub_inventory(
                 visibility: Visibility::Public,
                 flags: DeclarationFlags::default(),
             });
-            for (method_index, method) in file.enum_entry_methods(entry).iter().enumerate() {
-                out.push(function_stub(
-                    file,
-                    source,
-                    ids,
-                    names,
-                    method,
-                    Some(entry_id),
-                    u32::try_from(method_index).expect("too many enum-entry methods"),
-                ));
-            }
-            for (property_index, property) in file.enum_entry_properties(entry).iter().enumerate() {
-                property_stubs(
-                    file,
-                    &mut stub_build(source, ids, names),
-                    property,
-                    Some(entry_id),
-                    u32::try_from(property_index).expect("too many enum-entry properties"),
-                    file.enum_entry_init_order(entry)
-                        .iter()
-                        .position(|step| {
-                            matches!(step, ClassInit::PropInit(property) if *property == property_index)
-                        })
-                        .map(|order| {
-                            u32::try_from(order).expect("too many enum-entry initializers")
-                        }),
-                    out,
-                );
-            }
-            for (initializer_index, initializer) in
-                file.enum_entry_init_order(entry).iter().enumerate()
-            {
-                let ClassInit::Block(expression) = initializer else {
-                    continue;
-                };
-                let range = file
-                    .expr_span(*expression)
-                    .expect("an enum-entry init body must have a source span");
-                let id = ids.intern(DeclarationAnchor {
-                    source,
-                    range,
-                    owner: Some(entry_id),
-                    kind: DeclarationKind::Initializer,
-                    sibling: u32::try_from(initializer_index)
-                        .expect("too many enum-entry initializers"),
-                });
-                out.push(DeclarationStub {
-                    id,
-                    source,
-                    range,
-                    lookup_name: None,
-                    body: Some(BodyKind::Initializer),
-                    signature_inference: None,
-                    initialization_order: Some(
-                        u32::try_from(initializer_index).expect("too many enum-entry initializers"),
-                    ),
-                    kind: DeclarationKind::Initializer,
-                    visibility: Visibility::Private,
-                    flags: DeclarationFlags::default(),
-                });
-            }
         }
     }
 
@@ -1449,7 +1381,9 @@ fn extract_file_stub_inventory(
                     .local_class_decls
                     .values()
                     .any(|candidate| candidate == declaration);
+                let entry_body = file.enum_entry_classes.contains(declaration);
                 let classifier_member = !executable_root
+                    && !entry_body
                     && !file.is_anonymous_object_class(*declaration)
                     && (file
                         .hoisted_classifier_source_names
@@ -1468,6 +1402,10 @@ fn extract_file_stub_inventory(
                     u32::try_from(index).expect("too many file declarations"),
                     &mut stubs,
                 );
+                if entry_body {
+                    let flags = &mut stubs[class_stub].flags;
+                    *flags = flags.with(DeclarationFlags::ENUM_ENTRY_CLASS, true);
+                }
                 if file.script_class == Some(*declaration) {
                     let flags = &mut stubs[class_stub].flags;
                     *flags = flags.with(DeclarationFlags::SCRIPT, true);
@@ -1511,7 +1449,8 @@ fn extract_file_stub_inventory(
     // slot, so later signature publication does not need to rediscover it from names or ranges.
     for (index, declaration) in file.decls.iter().copied().enumerate() {
         if companion_declarations.contains(&declaration) {
-            source_declarations[index] = classifier_identity(file, source, ids, declaration);
+            source_declarations[index] =
+                companion_identity(file, source, ids, declaration, &nested_owners);
             if let Some(stable) = source_declarations[index] {
                 bind_parser_identity(&mut stable_by_transient, declaration, stable);
             }
@@ -1823,6 +1762,7 @@ pub fn extract_file_header_syntax(
                 context_kind: parameter.context_kind,
                 flags: HeaderParameterFlags::of_value_parameter(parameter),
                 span: parameter.ty.span,
+                declaration_span: parameter.span,
                 annotations,
                 type_annotations,
                 annotation_class_literals,
@@ -1865,6 +1805,7 @@ pub fn extract_file_header_syntax(
                 } else {
                     parameter.span
                 },
+                declaration_span: parameter.span,
                 annotations,
                 type_annotations,
                 annotation_class_literals: HeaderParameterAnnotationClassLiteralRange::default(),
@@ -2386,36 +2327,6 @@ pub fn extract_file_header_syntax(
                 names,
                 headers,
             );
-        }
-        for (entry_index, entry) in class.enum_entries.iter().enumerate() {
-            let entry_id = id_for(
-                ids,
-                source,
-                entry.span,
-                Some(declaration),
-                DeclarationKind::EnumEntry,
-                u32::try_from(entry_index).expect("too many enum entries"),
-            );
-            for (index, method) in file.enum_entry_methods(entry).iter().enumerate() {
-                function(
-                    file,
-                    source,
-                    Some(entry_id),
-                    u32::try_from(index).expect("too many enum-entry methods"),
-                    method,
-                    &mut header_arenas(ids, names, headers),
-                );
-            }
-            for (index, value) in file.enum_entry_properties(entry).iter().enumerate() {
-                property(
-                    file,
-                    source,
-                    Some(entry_id),
-                    u32::try_from(index).expect("too many enum-entry properties"),
-                    value,
-                    &mut header_arenas(ids, names, headers),
-                );
-            }
         }
     }
 

@@ -26,7 +26,7 @@ use crate::symbol_source::SymbolSource as _;
 use crate::types::{Ty, TyKind, TypeName};
 
 mod annotation_aliases;
-mod typealias_exposure;
+pub(super) mod typealias_exposure;
 
 #[cfg(test)]
 mod tests;
@@ -107,6 +107,7 @@ pub(crate) fn check_finalized_top_level_type_alias_bounds(
                 &syntax.annotations,
                 &syntax.annotation_args,
             );
+            checker.check_type_alias_annotation_applications(&CheckerScope::root(), syntax);
             let directly_names_target = header.expansion_spelling.alias.is_none();
             let actual_alias = !header.expansion.get().mentions_error()
                 && index

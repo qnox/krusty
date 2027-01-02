@@ -4,7 +4,7 @@ use super::ReceiverFunctionPropertyCallee;
 use super::*;
 use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind};
 
-fn resolved_call_declaration(call: &ResolvedCall) -> Option<DeclarationId> {
+pub(super) fn resolved_call_declaration(call: &ResolvedCall) -> Option<DeclarationId> {
     match call {
         ResolvedCall::Member(resolved) => resolved.member.stable_declaration,
         ResolvedCall::TopLevel(call) => call.stable_declaration,
@@ -72,7 +72,7 @@ fn record_callable_ref_target_declarations(
     }
 }
 
-fn record_expr_lowering_declarations(
+pub(super) fn record_expr_lowering_declarations(
     lowering: &ExprLowering,
     record: &mut impl FnMut(DeclarationId),
 ) {
@@ -127,6 +127,11 @@ fn record_expr_lowering_declarations(
             ImplicitPropertyWriteTarget::Extension { access, .. } => {
                 record_property_access_declarations(access, record);
             }
+            ImplicitPropertyWriteTarget::MemberExtension { property, .. } => {
+                if let Some(declaration) = property.stable_declaration {
+                    record(declaration);
+                }
+            }
         },
         ExprLowering::Invoke {
             kind: InvokeKind::Operator { target, .. },
@@ -155,8 +160,6 @@ fn record_expr_lowering_declarations(
         | ExprLowering::ExtensionFunctionBinding { .. }
         | ExprLowering::PluginExpression(_)
         | ExprLowering::ClassStorageRead(_)
-        | ExprLowering::EnumEntryStorageRead { .. }
-        | ExprLowering::EnumEntryPropertyRead { .. }
         | ExprLowering::BackingFieldRead { .. }
         | ExprLowering::LocalFunction { .. }
         | ExprLowering::AdaptedLocalFunctionRef { .. }
@@ -184,7 +187,7 @@ fn record_expr_lowering_declarations(
     }
 }
 
-fn record_stmt_lowering_declarations(
+pub(super) fn record_stmt_lowering_declarations(
     lowering: &StmtLowering,
     record: &mut impl FnMut(DeclarationId),
 ) {
@@ -204,6 +207,11 @@ fn record_stmt_lowering_declarations(
             }
             ImplicitPropertyWriteTarget::Extension { access, .. } => {
                 record_property_access_declarations(access, record);
+            }
+            ImplicitPropertyWriteTarget::MemberExtension { property, .. } => {
+                if let Some(declaration) = property.stable_declaration {
+                    record(declaration);
+                }
             }
         },
         StmtLowering::MemberPropertyWrite {

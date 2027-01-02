@@ -125,6 +125,10 @@ impl<K: std::hash::Hash + Eq, V: SelectsExternalMembers> SelectionTable<K, V> {
         self.entries.get_mut(key)
     }
 
+    pub(super) fn iter(&self) -> std::collections::hash_map::Iter<'_, K, V> {
+        self.entries.iter()
+    }
+
     pub(super) fn values_mut(&mut self) -> std::collections::hash_map::ValuesMut<'_, K, V> {
         self.entries.values_mut()
     }
@@ -358,6 +362,10 @@ impl SelectsExternalMembers for ImplicitPropertyWriteTarget {
                 setter.selected_external_members(record);
             }
             Self::Extension { access, .. } => access.selected_external_members(record),
+            Self::MemberExtension { property, .. } => {
+                property.getter.selected_external_members(record);
+                property.setter.selected_external_members(record);
+            }
         }
     }
 }
@@ -438,8 +446,6 @@ impl SelectsExternalMembers for ExprLowering {
             | Self::RuntimeCast { .. }
             | Self::ExtensionFunctionBinding { .. }
             | Self::ClassStorageRead(_)
-            | Self::EnumEntryStorageRead { .. }
-            | Self::EnumEntryPropertyRead { .. }
             | Self::BackingFieldRead { .. }
             | Self::LateinitInitialized { .. }
             | Self::LocalFunction { .. }
@@ -561,6 +567,20 @@ impl SelectsExternalMembers for crate::fir::ResolvedDelegateMemberCalls {
                 getter.selected_external_members(record);
                 setter.selected_external_members(record);
             }
+        }
+    }
+}
+
+impl SelectsExternalMembers for super::interface_delegate_calls::CheckedInterfaceDelegate {
+    fn selected_external_members(&self, record: &mut dyn FnMut(SelectedExternal)) {
+        match self {
+            Self::Selected(calls) => {
+                for call in calls {
+                    call.selected_external_members(record);
+                }
+            }
+            // Its calls are selected, and their declarations recorded, once its signatures are.
+            Self::AwaitsLocalSignatures { .. } => {}
         }
     }
 }

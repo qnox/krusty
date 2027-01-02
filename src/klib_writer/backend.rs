@@ -526,11 +526,47 @@ impl KlibBackend {
             _ => None,
         };
         if self.requires_executable_ir && state.ordinary.is_none() {
+            // Name the first declaration the writer declines, so the construct is the diagnostic's
+            // subject. Functions come first because a function the writer declines is also among
+            // the ones a class or property body calls.
+            let declined = ir
+                .package_functions
+                .iter()
+                .find(|function| {
+                    // A prepared function is the same declaration by its place in the file,
+                    // never by name: an overload the writer serializes must not hide one it
+                    // declines.
+                    let order = ir.facts(function.function).source_order.as_ref().copied();
+                    !inline_functions
+                        .iter()
+                        .any(|prepared| order.is_some() && prepared.source_order == order)
+                })
+                .map(|function| format!("the function `{}`", function.name))
+                .or_else(|| {
+                    super::property_ir::declined_package_property(
+                        ir,
+                        &file_name,
+                        &package_exports.declarations,
+                        &facts,
+                    )
+                    .map(|name| format!("the property `{name}`"))
+                })
+                .or_else(|| {
+                    super::class_ir::declined_class(
+                        ir,
+                        &file_name,
+                        &classes,
+                        &package_exports.declarations,
+                        &facts,
+                    )
+                    .map(|name| format!("the class `{name}`"))
+                })
+                .unwrap_or_else(|| "its top-level functions, properties and classes".to_owned());
             diags.error(
                 crate::diag::Span::new(0, 0),
                 format!(
                     "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
-                     top-level functions, properties and classes"
+                     {declined}"
                 ),
             );
             return DependencyExportSignatures::default();
@@ -1077,7 +1113,10 @@ fn record_class_function_exports(
         }
         let origins = record.function_origins_in_metadata_order();
         for (declaration, origin) in class.functions.iter().zip(&origins) {
-            if declaration.visibility == crate::types::Visibility::Private {
+            let private = declaration.visibility == crate::types::Visibility::Private;
+            // A private member is declared and called by this file's own IR alone: no other
+            // module names it, so it is signed for the file's bodies but never exported.
+            if private && !matches!(origin, FunctionOrigin::Declared(_)) {
                 continue;
             }
             let function = match origin {
@@ -1175,6 +1214,9 @@ fn record_class_function_exports(
                         .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;
                     declarations.record_prepared(function, prepared);
                 }
+            }
+            if private {
+                continue;
             }
             if !declaration.is_static {
                 let identity = crate::libraries::KlibDependencyCallable {

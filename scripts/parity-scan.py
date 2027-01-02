@@ -397,10 +397,11 @@ def summarize(
         "total_errors": sum(report.get("error_count", 0) for report in reports),
         "open_complete_modules": flagged("open_complete"),
         "missing_classpath_entries": counted("missing_classpath_entries"),
-        # Parsing and type checking are one analysis. `elapsed_ms` is that combined time.
-        # It is not a parse time, a type-check time, or a navigation query.
-        "parse_ms": None,
-        "type_info_ms": None,
+        # Microseconds the frontend spent parsing, and the rest of the same analysis (header
+        # collection, signature solving, body checking), summed over modules that timed them.
+        # `elapsed_ms` also covers planning and Java stubs, so it is neither figure.
+        "parse_us": summed_optional("parse_us"),
+        "type_info_us": summed_optional("type_info_us"),
         # Definition and references lookups, in microseconds, summed over modules that issued
         # them. A missing key means an older record that did not measure the query. JSON null
         # means this module did not issue one (it never finished analysis). Neither is elapsed_ms.
@@ -428,6 +429,10 @@ def summarize(
         ],
         "cluster_total": len(clusters),
     }
+
+
+def phase_text(value) -> str:
+    return "not measured" if value is None else f"{value / 1000:.1f} ms"
 
 
 def navigation_text(summary: dict) -> str:
@@ -463,8 +468,8 @@ def render_text(summary: dict) -> str:
             else f"{missing} declared entries missing from disk"
         )
     )
-    lines.append("parse        not measured")
-    lines.append("type info    not measured")
+    lines.append("parse        " + phase_text(summary.get("parse_us")))
+    lines.append("type info    " + phase_text(summary.get("type_info_us")))
     lines.append("navigation   " + navigation_text(summary))
     lines.append(
         f"  of which   {summary['unseen_declaration_errors']} name a declaration the scan could "
@@ -569,12 +574,13 @@ def render_markdown(summary: dict, root: Path, jsonl: Path) -> str:
         f"| modules whose Java stub overlay failed | {summary['java_stub_failed_modules']} |",
         f"| modules that opened completely | {summary['open_complete_modules'] if summary['open_complete_modules'] is not None else 'not measured'} |",
         f"| classpath entries missing from disk | {summary['missing_classpath_entries'] if summary['missing_classpath_entries'] is not None else 'not measured'} |",
-        "| parse time | not measured |",
-        "| type-information latency | not measured |",
+        f"| parse time (summed over modules) | {phase_text(summary.get('parse_us'))} |",
+        f"| type-information latency (summed over modules) | {phase_text(summary.get('type_info_us'))} |",
         f"| go-to-definition and find-references | {navigation_text(summary)} |",
         "",
-        "Parse time and type-information latency are not measured: one module analysis is timed",
-        "as a whole (`elapsed_ms`), and that figure is not copied into either of them. Go-to-definition",
+        "Parse time is the frontend's first parse of the module's sources. Type-information latency",
+        "is the rest of the same analysis call: header collection, signature solving and body",
+        "checking. Neither is `elapsed_ms`, which also covers planning and Java stubs. Go-to-definition",
         "and find-references are the server's index lookups after that analysis, in microseconds,",
         "and only for modules that issued the query. Find-references reads the open documents'",
         "definition indexes. The closed-file index keeps diagnostics and parse-only symbols, not",

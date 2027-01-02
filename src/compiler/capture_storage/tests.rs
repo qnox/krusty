@@ -1,5 +1,5 @@
 use super::*;
-use crate::fir::{DeclarationId, EnclosingInstanceKind, EnclosingInstanceOwner};
+use crate::fir::DeclarationId;
 use crate::ir::{IrCapturedReceiver, IrConstructorCapture, IrCtorArg, IrField, IrFunction};
 use crate::types::Ty;
 
@@ -35,10 +35,7 @@ fn captured_class() -> IrFile {
             source_name: "receiver".into(),
             receiver: Some(IrCapturedReceiver::Enclosing {
                 classifier: "p/Outer".into(),
-                owner: Some(EnclosingInstanceOwner {
-                    declaration: DeclarationId::from_raw(2),
-                    kind: EnclosingInstanceKind::Classifier,
-                }),
+                owner: Some(DeclarationId::from_raw(2)),
             }),
             crossinline_parameter: None,
             inlined: false,
@@ -368,7 +365,7 @@ fn legacy_implicit_field_mapping_keeps_the_entire_owner_layout() {
 
 #[test]
 fn receiver_owner_must_be_the_exact_declared_classifier() {
-    for kind in 0..3 {
+    for kind in 0..2 {
         let mut ir = captured_class();
         let capture = ir.classes[0].ctor_args[0].capture.as_mut().unwrap();
         let Some(IrCapturedReceiver::Enclosing { owner, .. }) = capture.receiver.as_mut() else {
@@ -376,8 +373,7 @@ fn receiver_owner_must_be_the_exact_declared_classifier() {
         };
         match kind {
             0 => *owner = None,
-            1 => owner.as_mut().unwrap().declaration = DeclarationId::from_raw(1),
-            _ => owner.as_mut().unwrap().kind = EnclosingInstanceKind::EnumEntry,
+            _ => *owner = Some(DeclarationId::from_raw(1)),
         }
         retire_fixture(&mut ir);
         assert_eq!(ir.classes[0].fields.len(), 1);
@@ -401,6 +397,99 @@ fn deferred_plugin_and_opaque_consumers_keep_storage() {
     });
     retire_fixture(&mut ir);
     assert_eq!(ir.classes[0].fields.len(), 1);
+}
+
+#[test]
+fn atomic_field_operations_keep_used_storage_and_remap_compacted_indices() {
+    for kind in 0..2 {
+        let mut ir = captured_class();
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        let delta = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(1)));
+        ir.add_expr(IrExpr::Checked(Box::new(if kind == 0 {
+            crate::ir::IrCheckedOperation::AtomicField {
+                operation: crate::libraries::AtomicOperation::FetchAndAdd,
+                storage: crate::ir::IrAtomicFieldStorage::Instance {
+                    receiver,
+                    class: 0,
+                    index: 0,
+                },
+                operands: vec![delta],
+            }
+        } else {
+            crate::ir::IrCheckedOperation::FieldDesignation {
+                receiver,
+                class: 0,
+                index: 0,
+                ty: Ty::Int,
+                final_: false,
+            }
+        })));
+        retire_fixture(&mut ir);
+        assert_eq!(ir.classes[0].fields.len(), 1);
+        assert_eq!(ir.classes[0].ctor_args[0].field_index, Some(0));
+    }
+
+    let mut ir = captured_class();
+    ir.classes[0]
+        .fields
+        .push(IrField::new("atomic".into(), Ty::Int));
+    let mut declared = ir.classes[0].ctor_args[0].clone();
+    declared.provenance = IrCtorParameterProvenance::Value;
+    declared.ty = Ty::Int;
+    declared.capture = None;
+    declared.capture_identity = None;
+    declared.field_index = Some(1);
+    ir.classes[0].ctor_args.push(declared);
+    ir.classes[0].pre_super_param_fields.push((1, 1));
+    ir.classes[0].ctor_param_count = 2;
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    let delta = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Int(1)));
+    let atomic = ir.add_expr(IrExpr::Checked(Box::new(
+        crate::ir::IrCheckedOperation::AtomicField {
+            operation: crate::libraries::AtomicOperation::FetchAndAdd,
+            storage: crate::ir::IrAtomicFieldStorage::Instance {
+                receiver,
+                class: 0,
+                index: 1,
+            },
+            operands: vec![delta],
+        },
+    )));
+    let designation = ir.add_expr(IrExpr::Checked(Box::new(
+        crate::ir::IrCheckedOperation::FieldDesignation {
+            receiver,
+            class: 0,
+            index: 1,
+            ty: Ty::Int,
+            final_: false,
+        },
+    )));
+    retire_fixture(&mut ir);
+    assert_eq!(ir.classes[0].fields.len(), 1);
+    assert_eq!(ir.classes[0].fields[0].name, "atomic");
+    assert!(matches!(
+        ir.expr(atomic),
+        IrExpr::Checked(op)
+            if matches!(
+                op.as_ref(),
+                crate::ir::IrCheckedOperation::AtomicField {
+                    storage: crate::ir::IrAtomicFieldStorage::Instance { class: 0, index: 0, .. },
+                    ..
+                }
+            )
+    ));
+    assert!(matches!(
+        ir.expr(designation),
+        IrExpr::Checked(op)
+            if matches!(
+                op.as_ref(),
+                crate::ir::IrCheckedOperation::FieldDesignation {
+                    class: 0,
+                    index: 0,
+                    ..
+                }
+            )
+    ));
 }
 
 #[test]

@@ -44,6 +44,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         plugin_source_type_universe(files, &*libraries, diags, pass_one, frontend_plugins);
     let SourceTypeUniverse {
         file_type_aliases,
+        aliases,
         source_packages,
         source_package_ids,
         source_imports,
@@ -202,32 +203,14 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
         );
             common || !optional
         });
-    type_use_binding::bind(&mut file_class_names, &table, files, compact_headers);
-    // Register every source annotation class with the default retention. A declared `@Retention`
-    // replaces it once the classifier-annotation pass has checked the application and selected its
-    // enum entry; the header never reads the argument's spelling.
-    if let Some(headers) = compact_headers {
-        collect_compact_annotation_policies(headers, &mut table);
-    } else {
-        for (file_index, file) in files.iter().enumerate() {
-            for &declaration in &file.decls {
-                let Decl::Class(class) = file.decl(declaration) else {
-                    continue;
-                };
-                if class.kind != crate::ast::ClassKind::Annotation {
-                    continue;
-                }
-                let Some(annotation_identity) = file_class_names[file_index].get_class(&class.name)
-                else {
-                    continue;
-                };
-                table.annotation_retentions.insert(
-                    annotation_identity,
-                    crate::types::AnnotationRetention::Default,
-                );
-            }
-        }
-    }
+    type_use_binding::bind(
+        &mut file_class_names,
+        &table,
+        files,
+        compact_headers,
+        aliases,
+    );
+    register_source_annotation_policies(files, compact_headers, &file_class_names, &mut table);
     // Providers normalize compiled declarations into `LibraryType`; retain only the semantic policy
     // for annotation identities actually referenced by this source set.
     normalize_referenced_library_annotations(&mut table, &*libraries);
@@ -2862,33 +2845,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         type_parameters: &class_type_parameters,
                         declared_functions: &frontend_declared_functions(&methods),
                     };
-                    let mut contributed_members = Vec::new();
-                    frontend_plugins.generate_frontend_declarations(
+                    let (implemented, contributed_companion) = contributed_members(
+                        frontend_plugins,
                         &frontend_plugin_context,
-                        &mut contributed_members,
+                        &mut methods,
+                        &mut declared_callable_order,
                     );
-                    let mut contributed_companion_methods = MethodMap::default();
-                    let mut contributed_companion_order = Vec::new();
-                    for member in contributed_members {
-                        let (name, owner, signature) = frontend_plugin_member_signature(member);
-                        match owner {
-                            crate::plugins::FrontendCallableOwner::Classifier => {
-                                if !declared_callable_order.contains(&name) {
-                                    declared_callable_order.push(name.clone());
-                                }
-                                methods.entry(name).or_default().push(signature)
-                            }
-                            crate::plugins::FrontendCallableOwner::Companion => {
-                                if !contributed_companion_order.contains(&name) {
-                                    contributed_companion_order.push(name.clone());
-                                }
-                                contributed_companion_methods
-                                    .entry(name)
-                                    .or_default()
-                                    .push(signature)
-                            }
-                        }
-                    }
                     let constants = c
                         .body_props
                         .iter()
@@ -3118,67 +3080,21 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         .into_iter()
                         .map(|(_, _, call_sig)| call_sig)
                         .collect();
-                    let primary_constructor_declaration = compact_headers.and_then(|headers| {
-                        streamed_constructor_declaration(headers, compact_classifier?.id, 0)
-                    });
-                    let secondary_constructor_declarations: Vec<Option<crate::fir::DeclarationId>> =
-                        c.secondary_ctors
-                            .iter()
-                            .enumerate()
-                            .map(|(index, _)| {
-                                compact_headers.and_then(|headers| {
-                                    streamed_constructor_declaration(
-                                        headers,
-                                        compact_classifier?.id,
-                                        u32::try_from(index + 1)
-                                            .expect("too many secondary constructors"),
-                                    )
-                                })
-                            })
-                            .collect();
-                    let primary_constructor_annotations =
-                        match (compact_headers, primary_constructor_declaration) {
-                            (Some(headers), Some(declaration)) => {
-                                streamed_resolved_declaration_annotations(
-                                    headers,
-                                    declaration,
-                                    &table.resolved_annotations,
-                                )
-                            }
-                            _ => c
-                                .primary_ctor_annotations
-                                .iter()
-                                .flatten()
-                                .filter_map(|annotation| {
-                                    table.resolved_annotation(i as u32, annotation)
-                                })
-                                .collect(),
-                        };
-                    let secondary_constructor_annotations = match compact_headers {
-                        Some(headers) => secondary_constructor_declarations
-                            .iter()
-                            .map(|declaration| {
-                                compact_declaration_annotation_identities(
-                                    headers,
-                                    *declaration,
-                                    &table.resolved_annotations,
-                                )
-                            })
-                            .collect(),
-                        None => c
-                            .secondary_ctors
-                            .iter()
-                            .map(|constructor| {
-                                constructor
-                                    .annotations
-                                    .iter()
-                                    .filter_map(|annotation| {
-                                        table.resolved_annotation(i as u32, annotation)
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
-                            .collect(),
-                    };
+                    let ClassConstructorMetadata {
+                        primary_declaration: primary_constructor_declaration,
+                        secondary_declarations: secondary_constructor_declarations,
+                        primary_annotations: primary_constructor_annotations,
+                        secondary_annotations: secondary_constructor_annotations,
+                        primary_implicit: primary_constructor_implicit,
+                        primary_visibility: primary_constructor_visibility,
+                        secondary_visibilities: secondary_constructor_visibilities,
+                    } = collect_class_constructor_metadata(
+                        c,
+                        i as u32,
+                        compact_headers,
+                        compact_classifier.map(|declaration| declaration.id),
+                        &table,
+                    );
                     // `inner_of` is the semantic enclosing receiver, not necessarily the lexical name
                     // prefix. They differ for an inner class declared in an enum-entry body:
                     // `E.ENTRY.Inner` is named `E$ENTRY$Inner` but captures an `E` value.
@@ -3200,10 +3116,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                     let internal_ref = internal;
                     let explicit_companion = c.companion.and_then(projected_parser_classifier);
                     let companion_internal_ref = explicit_companion.or_else(|| {
-                        (!contributed_companion_methods.is_empty())
+                        (!contributed_companion.methods.is_empty())
                             .then(|| type_name_nested_child(internal_ref, "Companion"))
                     });
-                    let interfaces_ref: crate::types::TypeNameList = interfaces.into();
+                    let mut interfaces_ref: crate::types::TypeNameList = interfaces.into();
+                    table
+                        .plugin_supertypes
+                        .add(internal_ref, implemented, &mut interfaces_ref);
                     let callable_signatures = classifier_header
                         .supertypes
                         .iter()
@@ -3243,6 +3162,8 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             // explicit secondary constructors has no additional source-level
                             // primary candidate for its entries to select.
                             has_primary_ctor: c.primary_ctor_annotations.is_some(),
+                            primary_constructor_implicit,
+                            primary_constructor_visibility,
                             primary_constructor_declaration,
                             primary_constructor_annotations,
                             ctor_params,
@@ -3319,6 +3240,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             secondary_ctor_call_sigs,
                             secondary_constructor_declarations,
                             secondary_constructor_annotations,
+                            secondary_constructor_visibilities,
                             type_parameters: class_type_parameters,
                             type_parameter_extra_bounds: classifier_header
                                 .type_parameters
@@ -3336,14 +3258,13 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                         },
                     );
                     if let Some(internal) =
-                        companion_internal_ref.filter(|_| !contributed_companion_methods.is_empty())
+                        companion_internal_ref.filter(|_| !contributed_companion.methods.is_empty())
                     {
                         contributed_companions.push(ContributedCompanion {
                             owner: internal_ref,
                             internal,
                             source_file: i as u32,
-                            order: contributed_companion_order,
-                            methods: contributed_companion_methods,
+                            members: contributed_companion,
                         });
                     }
                 }
@@ -4200,7 +4121,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
     table.class_names = class_names;
     if let Some(headers) = compact_headers {
         break_supertype_cycles(&mut table, diags, |internal, signature, components| {
-            compact_cycle_span(internal, signature, headers, components)
+            compact_cycle_span(internal, signature, headers, files, components)
         });
     } else {
         break_supertype_cycles(&mut table, diags, |internal, signature, components| {

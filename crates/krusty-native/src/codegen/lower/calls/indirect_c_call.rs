@@ -55,7 +55,7 @@ impl BodyLowering<'_, '_, '_> {
             values.push(value);
         }
         let signature = self.file.signature_of(parameters, *result)?;
-        self.foreign_call(&mut |body| {
+        self.foreign_call(true, &mut |body| {
             let signature = body.builder.import_signature(signature.clone());
             Ok(body
                 .builder

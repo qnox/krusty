@@ -24,8 +24,8 @@
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{
-    ClassDecl, ClassInit, CtorDelegation, Decl, Expr, ExprId, File, FunBody, FunDecl, LiftingSite,
-    LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
+    ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, File, FunBody, FunDecl,
+    LiftingSite, LiftingStep, LocalDelegateProvenance, PropDecl, Stmt, StmtId,
 };
 use crate::lifting_provenance::LiftingCallableKind;
 
@@ -41,7 +41,8 @@ pub(super) struct LiftingCounters {
 /// The sites one walk records for a file's lambdas and local functions.
 #[derive(Default)]
 pub(super) struct LiftingSites {
-    pub lambdas: HashMap<u32, LiftingSite>,
+    /// Keyed by the lambda or `::` reference expression.
+    pub expressions: HashMap<u32, LiftingSite>,
     pub local_functions: HashMap<StmtId, LiftingSite>,
     pub local_delegates: HashMap<StmtId, LocalDelegateProvenance>,
 }
@@ -50,20 +51,28 @@ pub(super) struct LiftingSites {
 #[derive(Clone)]
 struct Scope {
     owner: String,
+    owner_is_local: bool,
     container: String,
     path: Vec<LiftingStep>,
     in_parameter_default: bool,
 }
 
 impl Scope {
-    fn new(owner: &str, container: impl Into<String>) -> Self {
+    fn new(owner: Owner<'_>, container: impl Into<String>) -> Self {
         Self {
-            owner: owner.to_string(),
+            owner: owner.label.to_string(),
+            owner_is_local: owner.is_local,
             container: container.into(),
             path: Vec::new(),
             in_parameter_default: false,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Owner<'a> {
+    label: &'a str,
+    is_local: bool,
 }
 
 enum Child {
@@ -76,17 +85,19 @@ struct Walker<'a> {
     counters: &'a mut LiftingCounters,
     sites: LiftingSites,
     visited_exprs: HashSet<ExprId>,
+    visited_nested_classifiers: HashSet<DeclId>,
     /// Each local delegated property walked, with its lexical owner.
     local_delegate_owners: Vec<(StmtId, String)>,
 }
 
-/// Record the lifting site of every lambda and local function `file` declares.
+/// Record the lifting site of every lambda, `::` reference and local function `file` declares.
 pub(super) fn record(file: &File, counters: &mut LiftingCounters) -> LiftingSites {
     let mut walker = Walker {
         file,
         counters,
         sites: LiftingSites::default(),
         visited_exprs: HashSet::default(),
+        visited_nested_classifiers: HashSet::default(),
         local_delegate_owners: Vec::new(),
     };
     let anonymous = file
@@ -99,9 +110,31 @@ pub(super) fn record(file: &File, counters: &mut LiftingCounters) -> LiftingSite
             continue;
         }
         match file.decl(declaration) {
-            Decl::Fun(function) => walker.function(function, "file"),
-            Decl::Property(property) => walker.property(property, "file"),
-            Decl::Class(class) => walker.class_body(class, &format!("class:{}", class.name), false),
+            Decl::Fun(function) => walker.function(
+                function,
+                Owner {
+                    label: "file",
+                    is_local: false,
+                },
+            ),
+            Decl::Property(property) => walker.property(
+                property,
+                Owner {
+                    label: "file",
+                    is_local: false,
+                },
+            ),
+            Decl::Class(class) => {
+                let label = format!("class:{}", class.name);
+                walker.class_body(
+                    class,
+                    Owner {
+                        label: &label,
+                        is_local: false,
+                    },
+                    false,
+                );
+            }
         }
     }
     walker.number_local_delegates();
@@ -125,15 +158,29 @@ impl Walker<'_> {
         }
     }
 
-    /// `scope` extended by the next position of its sequence.
-    fn next(&mut self, scope: &Scope, kind: LiftingCallableKind, name: Option<&str>) -> Scope {
-        let counter = self
-            .counters
-            .sequences
-            .entry((scope.owner.clone(), scope.container.clone()))
-            .or_insert(0);
-        let position = *counter;
-        *counter += 1;
+    /// `scope` extended by the next position of its sequence, for the callable written at source
+    /// offset `written`.
+    fn next(
+        &mut self,
+        scope: &Scope,
+        kind: LiftingCallableKind,
+        name: Option<&str>,
+        written: u32,
+    ) -> Scope {
+        // A local class numbers across its sequences in source order, so its positions are source
+        // offsets, which compare between sequences.
+        let position = if scope.owner_is_local {
+            written
+        } else {
+            let counter = self
+                .counters
+                .sequences
+                .entry((scope.owner.clone(), scope.container.clone()))
+                .or_insert(0);
+            let position = *counter;
+            *counter += 1;
+            position
+        };
         let mut path = scope.path.clone();
         path.push(LiftingStep {
             kind,
@@ -142,6 +189,7 @@ impl Walker<'_> {
         });
         Scope {
             owner: scope.owner.clone(),
+            owner_is_local: scope.owner_is_local,
             container: scope.container.clone(),
             path,
             in_parameter_default: scope.in_parameter_default,
@@ -151,13 +199,14 @@ impl Walker<'_> {
     fn site(scope: &Scope) -> LiftingSite {
         LiftingSite {
             owner: scope.owner.clone(),
+            owner_is_local: scope.owner_is_local,
             container: scope.container.clone(),
             path: scope.path.clone(),
             in_parameter_default: scope.in_parameter_default,
         }
     }
 
-    fn function(&mut self, function: &FunDecl, owner: &str) {
+    fn function(&mut self, function: &FunDecl, owner: Owner<'_>) {
         let scope = Scope::new(owner, function.name.as_str());
         self.function_body(function, &scope);
     }
@@ -184,7 +233,7 @@ impl Walker<'_> {
         }
     }
 
-    fn property(&mut self, property: &PropDecl, owner: &str) {
+    fn property(&mut self, property: &PropDecl, owner: Owner<'_>) {
         if let Some(initializer) = property.init {
             self.expr(initializer, &Scope::new(owner, property.name.as_str()));
         }
@@ -211,7 +260,7 @@ impl Walker<'_> {
 
     /// Walk a classifier's members under `owner`. `anonymous` is set for an anonymous object, whose
     /// super-constructor arguments its construction site has already walked.
-    fn class_body(&mut self, class: &ClassDecl, owner: &str, anonymous: bool) {
+    fn class_body(&mut self, class: &ClassDecl, owner: Owner<'_>, anonymous: bool) {
         let initializer = Scope::new(owner, "<init>");
         for default in class.props.iter().filter_map(|parameter| parameter.default) {
             self.expr(default, &initializer);
@@ -234,18 +283,22 @@ impl Walker<'_> {
             // An entry with a body is its own class, whose constructor evaluates the entry's
             // arguments, so kotlinc numbers them there, ahead of the entry's initializers.
             if has_body {
-                let entry_owner = format!("{owner}.{}", entry.name);
-                let entry_initializer = Scope::new(&entry_owner, "<init>");
+                let entry_label = format!("{}.{}", owner.label, entry.name);
+                let entry_owner = Owner {
+                    label: &entry_label,
+                    is_local: owner.is_local,
+                };
+                let entry_initializer = Scope::new(entry_owner, "<init>");
                 for argument in &entry.args {
                     self.expr(*argument, &entry_initializer);
                 }
                 self.initializers(
                     self.file.enum_entry_init_order(entry),
                     self.file.enum_entry_properties(entry),
-                    &entry_owner,
+                    entry_owner,
                 );
                 for method in self.file.enum_entry_methods(entry) {
-                    self.function(method, &entry_owner);
+                    self.function(method, entry_owner);
                 }
             } else {
                 for argument in &entry.args {
@@ -280,7 +333,7 @@ impl Walker<'_> {
         }
     }
 
-    fn initializers(&mut self, order: &[ClassInit], properties: &[PropDecl], owner: &str) {
+    fn initializers(&mut self, order: &[ClassInit], properties: &[PropDecl], owner: Owner<'_>) {
         let initializer = Scope::new(owner, "<init>");
         for step in order {
             match step {
@@ -297,7 +350,7 @@ impl Walker<'_> {
         &mut self,
         order: &[ClassInit],
         properties: &[PropDecl],
-        owner: &str,
+        owner: Owner<'_>,
     ) {
         for (index, property) in properties.iter().enumerate() {
             let initialized = order.iter().any(
@@ -337,9 +390,22 @@ impl Walker<'_> {
         let file = self.file;
         match file.expr(expression) {
             Expr::Lambda { body, .. } => {
-                let own = self.next(scope, LiftingCallableKind::Lambda, None);
-                self.sites.lambdas.insert(expression.0, Self::site(&own));
+                let written = file.expr_spans[expression.0 as usize].lo;
+                let own = self.next(scope, LiftingCallableKind::Lambda, None, written);
+                self.sites
+                    .expressions
+                    .insert(expression.0, Self::site(&own));
                 self.expr(*body, &own);
+            }
+            Expr::CallableRef { receiver, .. } => {
+                if let Some(receiver) = *receiver {
+                    self.expr(receiver, scope);
+                }
+                let written = file.expr_spans[expression.0 as usize].lo;
+                let own = self.next(scope, LiftingCallableKind::CallableReference, None, written);
+                self.sites
+                    .expressions
+                    .insert(expression.0, Self::site(&own));
             }
             Expr::Call { .. } if file.anonymous_object_classes.contains_key(&expression) => {
                 let declaration = file.anonymous_object_classes[&expression];
@@ -350,7 +416,14 @@ impl Walker<'_> {
                     self.expr(*argument, scope);
                 }
                 let owner = Self::local_owner("anonymous", file.expr_spans[expression.0 as usize]);
-                self.class_body(class, &owner, true);
+                self.class_body(
+                    class,
+                    Owner {
+                        label: &owner,
+                        is_local: true,
+                    },
+                    true,
+                );
             }
             _ => {
                 let children = std::cell::RefCell::new(Vec::new());
@@ -382,6 +455,39 @@ impl Walker<'_> {
         format!("{kind}@{}", written.lo)
     }
 
+    /// Walk the classifiers nested in the local class `statement` declares. They are hoisted out
+    /// of its body, and the file walk skips every declaration of a local class, so nothing else
+    /// reaches their members. A hoisted anonymous object is walked where it is constructed.
+    fn local_class_members(&mut self, statement: StmtId) {
+        let file = self.file;
+        let Some(nested) = file.local_class_nested.get(&statement) else {
+            return;
+        };
+        for &declaration in nested {
+            // A local class declared inside a member lists its own nested classifiers too, so
+            // the outer class's list repeats them.
+            if file
+                .anonymous_object_classes
+                .values()
+                .any(|&object| object == declaration)
+                || !self.visited_nested_classifiers.insert(declaration)
+            {
+                continue;
+            }
+            if let Decl::Class(class) = file.decl(declaration) {
+                let owner = Self::local_owner("local", class.name_span);
+                self.class_body(
+                    class,
+                    Owner {
+                        label: &owner,
+                        is_local: true,
+                    },
+                    false,
+                );
+            }
+        }
+    }
+
     fn stmt(&mut self, statement: StmtId, scope: &Scope) {
         let file = self.file;
         match file.stmt(statement) {
@@ -390,6 +496,7 @@ impl Walker<'_> {
                     scope,
                     LiftingCallableKind::LocalFunction,
                     Some(&function.name),
+                    file.stmt_spans[statement.0 as usize].lo,
                 );
                 self.sites
                     .local_functions
@@ -403,11 +510,13 @@ impl Walker<'_> {
                 // Its accessors are local functions without a source name.
                 let accessors = if *is_var { 2 } else { 1 };
                 let accessors = (0..accessors)
-                    .map(|_| {
+                    .map(|accessor| {
                         Self::site(&self.next(
                             scope,
                             LiftingCallableKind::LocalDelegatedPropertyAccessor,
                             None,
+                            // The accessors follow their delegate expression, the getter first.
+                            file.expr_spans[delegate.0 as usize].hi + accessor,
                         ))
                     })
                     .collect();
@@ -425,9 +534,17 @@ impl Walker<'_> {
                     if let Decl::Class(hoisted) = file.decl(declaration) {
                         let owner =
                             Self::local_owner("local", file.stmt_spans[statement.0 as usize]);
-                        self.class_body(hoisted, &owner, false);
+                        self.class_body(
+                            hoisted,
+                            Owner {
+                                label: &owner,
+                                is_local: true,
+                            },
+                            false,
+                        );
                     }
                 }
+                self.local_class_members(statement);
             }
             _ => {
                 let mut children = Vec::new();
@@ -469,7 +586,7 @@ interface Api {
 
         let sites = record(&file, &mut LiftingCounters::default());
         let getter_lambda = sites
-            .lambdas
+            .expressions
             .values()
             .find(|site| site.owner == "class:Api" && site.container == "<get-action>")
             .expect("interface property getter lambda must receive a lifting site");
@@ -483,7 +600,7 @@ interface Api {
         assert_eq!(setter_local.path[0].name.as_deref(), Some("format"));
 
         let setter_lambda = sites
-            .lambdas
+            .expressions
             .values()
             .find(|site| site.owner == "class:Api" && site.container == "<set-sink>")
             .expect("interface property setter lambda must receive a lifting site");
@@ -512,7 +629,7 @@ fun compoundIndex(arr: IntArray) {
 
         let sites = record(&file, &mut LiftingCounters::default());
         let mut match_lambdas: Vec<_> = sites
-            .lambdas
+            .expressions
             .iter()
             .filter(|(_, site)| site.container == "matchSubject")
             .map(|(expr, site)| (file.expr_spans[*expr as usize].lo, site.path[0].position))
@@ -523,7 +640,7 @@ fun compoundIndex(arr: IntArray) {
         assert_eq!(match_lambdas[1].1, 1);
 
         let mut compound_lambdas: Vec<_> = sites
-            .lambdas
+            .expressions
             .iter()
             .filter(|(_, site)| site.container == "compoundIndex")
             .map(|(expr, site)| (file.expr_spans[*expr as usize].lo, site.path[0].position))
@@ -532,5 +649,56 @@ fun compoundIndex(arr: IntArray) {
         assert_eq!(compound_lambdas.len(), 2);
         assert_eq!(compound_lambdas[0].1, 0);
         assert_eq!(compound_lambdas[1].1, 1);
+    }
+
+    #[test]
+    fn backticked_top_level_class_is_not_treated_as_local_owner() {
+        let source = r#"
+inline fun <T> r(noinline f: () -> T): T = f()
+class `a@b`(val p: Int) {
+    fun a() = r { p }
+    fun b() = r { p + 1 }
+    val c = r { p }
+}
+fun outer(p: Int) {
+    class Local {
+        fun a() = r { p }
+        fun b() = r { p + 1 }
+    }
+    val obj = object {
+        fun a() = r { p }
+    }
+}
+"#;
+        let mut diags = crate::diag::DiagSink::new();
+        let tokens = crate::lexer::lex(source, &mut diags);
+        let file = crate::parser::parse(source, &tokens, &mut diags);
+        assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+
+        let sites = record(&file, &mut LiftingCounters::default());
+        for container in ["a", "b", "c"] {
+            let site = sites
+                .expressions
+                .values()
+                .find(|site| site.owner == "class:a@b" && site.container == container)
+                .unwrap_or_else(|| panic!("missing lambda site for `a@b`.{container}"));
+            assert!(!site.owner_is_local);
+            assert_eq!(site.path[0].position, 0);
+        }
+
+        let local_sites: Vec<_> = sites
+            .expressions
+            .values()
+            .filter(|site| site.owner.starts_with("local@"))
+            .collect();
+        assert_eq!(local_sites.len(), 2);
+        assert!(local_sites.iter().all(|site| site.owner_is_local));
+
+        let anon_site = sites
+            .expressions
+            .values()
+            .find(|site| site.owner.starts_with("anonymous@"))
+            .expect("missing anonymous object lambda site");
+        assert!(anon_site.owner_is_local);
     }
 }
