@@ -82,6 +82,9 @@ pub(crate) struct ModuleForwarder {
     /// The `kotlin.Any` member it realizes: an interface's redeclared `equals`, `hashCode` or
     /// `toString` keeps `kotlin.Any`'s, so its forwarder answers at that fixed slot.
     pub(crate) any_member: Option<AnyMember>,
+    /// Whether it realizes a function type's `invoke`, which a call through the function type
+    /// reaches by its operand count.
+    pub(crate) invoke: bool,
 }
 
 /// A declaration a forwarder realizes.
@@ -922,6 +925,7 @@ fn forwarders(
                             .map(|&p| ForwardedMember::Getter(p))
                             .collect(),
                         any_member: None,
+                        invoke: false,
                     });
                     if property.setter.is_some() {
                         parameters.push(ty);
@@ -935,6 +939,7 @@ fn forwarders(
                                 .map(|&p| ForwardedMember::Setter(p))
                                 .collect(),
                             any_member: None,
+                            invoke: false,
                         });
                     }
                 }
@@ -965,6 +970,13 @@ fn function_forwarder(
             .iter()
             .map(|declaration| ForwardedMember::Function(declaration.target))
             .collect(),
+        invoke: function.overridden.iter().any(|declaration| {
+            declaration.semantic_role == Some(SemanticCallRole::KotlinFunctionInvoke)
+                && matches!(
+                    declaration.target,
+                    ResolvedFunctionOverrideTarget::External(_)
+                )
+        }),
         any_member: function.overridden.iter().find_map(|declaration| {
             AnyMember::declared_by_any(
                 &function.name,

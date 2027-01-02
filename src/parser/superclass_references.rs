@@ -160,6 +160,28 @@ impl Parser<'_> {
                     }
                     continue;
                 }
+                // A nominal supertype may be written in grouping parentheses (`: (Base)`).
+                let mut groups = 0;
+                let mut inner_annotations = Vec::new();
+                while self.eat(TokenKind::LParen) {
+                    groups += 1;
+                    if self.at(TokenKind::At) {
+                        inner_annotations.push(self.parse_leading_type_annotations().lo);
+                    }
+                }
+                // Inside parentheses the entry is anchored at its name, and written from them.
+                let written_start = sup_span.lo;
+                let sup_span = if groups > 0 {
+                    let name = self.tok().span;
+                    // Innermost first, so the outer annotations end up ahead of the inner ones.
+                    for &annotated in inner_annotations.iter().rev() {
+                        self.move_leading_type_annotations(annotated, name.lo);
+                    }
+                    self.move_leading_type_annotations(written_start, name.lo);
+                    name
+                } else {
+                    sup_span
+                };
                 let segments = self.parse_qualified_name_segments();
                 let callee_span = segments.last().map(|(_, span)| *span);
                 self.file
@@ -190,7 +212,10 @@ impl Parser<'_> {
                 } else {
                     Vec::new()
                 };
-                self.record_written_type_span(sup_span, sup_span.lo);
+                for _ in 0..groups {
+                    self.expect(TokenKind::RParen, "')'");
+                }
+                self.record_written_type_span(sup_span, written_start);
                 let has_primitive_targ = targs.iter().any(|ta| {
                     !ta.nullable()
                         && matches!(
@@ -210,7 +235,7 @@ impl Parser<'_> {
                 if self.eat(TokenKind::LParen) {
                     // constructor call → base class. Arguments may be NAMED (`Base(name = …, addr = …)`);
                     // the per-arg name is recorded so the checker/lowerer reorder to the base ctor order.
-                    let (args, arg_names, _) = self.parse_call_argument_list();
+                    let (args, arg_names, name_spans) = self.parse_call_argument_list();
                     self.expect(TokenKind::RParen, "')'");
                     let closing = self.t[self.i - 1].span;
                     self.file
@@ -236,6 +261,7 @@ impl Parser<'_> {
                         if arg_names.iter().any(|n| n.is_some()) {
                             if let Some(first) = args.first() {
                                 self.file.base_arg_names.insert(first.0, arg_names);
+                                self.file.base_arg_name_spans.insert(first.0, name_spans);
                             }
                         }
                         base_args = args;
