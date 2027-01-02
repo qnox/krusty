@@ -165,7 +165,7 @@ static const KType *const kt_mutable_iterator_interfaces[] = {&kt_type_mutable_i
                                                               &kt_type_iterator_interface};
 
 /* The classes a set and the views extend, beside the two every collection shares. */
-static KT_ABSTRACT(kt_type_abstract_mutable_set, "kotlin.collections.", "AbstractMutableSet",
+KT_ABSTRACT(kt_type_abstract_mutable_set, "kotlin.collections.", "AbstractMutableSet",
             &kt_type_abstract_mutable_collection)
 static KT_ABSTRACT(kt_type_hash_map_entry_set_base, "kotlin.collections.", "HashMapEntrySetBase",
             &kt_type_abstract_mutable_set)

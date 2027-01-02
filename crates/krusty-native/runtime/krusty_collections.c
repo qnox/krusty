@@ -184,12 +184,12 @@ static KRef kt_list_to_string(KRef self);
 static const kt_fn kt_mutable_list_vtable[] = {(kt_fn)kt_list_equals, (kt_fn)kt_list_hash_code,
                                                (kt_fn)kt_list_to_string};
 
-static KT_ABSTRACT(kt_type_abstract_collection, "kotlin.collections.", "AbstractCollection",
-                   &kt_type_any)
+KT_ABSTRACT(kt_type_abstract_collection, "kotlin.collections.", "AbstractCollection",
+            &kt_type_any)
 KT_ABSTRACT(kt_type_abstract_mutable_collection, "kotlin.collections.",
             "AbstractMutableCollection", &kt_type_abstract_collection)
-static KT_ABSTRACT(kt_type_abstract_mutable_list, "kotlin.collections.", "AbstractMutableList",
-                   &kt_type_abstract_mutable_collection)
+KT_ABSTRACT(kt_type_abstract_mutable_list, "kotlin.collections.", "AbstractMutableList",
+            &kt_type_abstract_mutable_collection)
 
 const KType kt_type_mutable_list = {
     KT_NAMED("kotlin.collections.", "ArrayList"),

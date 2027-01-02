@@ -137,11 +137,6 @@ typedef struct KType {
        0, for a reference binding none. */
     const uint32_t *reference_context_offsets;
     uint32_t reference_context_count;
-    /* Nonzero on a descriptor the compiler emits for a dependency class it names by identity alone
-       (no layout of its own, or one a runtime type subclasses without the compiler's help). A
-       check against it also accepts any type on an object's chain that publishes the same
-       qualified name. */
-    uint32_t nominal;
     /* On a class of the PROGRAM that implements `Map.Entry`: its `key` and `value`, through typed
        virtual thunks, for a map of this runtime's to read an entry it did not make. */
     const struct KEntryMembers *entry_members;
@@ -197,7 +192,6 @@ _Static_assert(offsetof(KType, itable) == 160, "KType.itable moved");
 _Static_assert(offsetof(KType, map_members) == 168, "KType.map_members moved");
 _Static_assert(offsetof(KType, reference_context_offsets) == 176, "KType.reference_context_offsets moved");
 _Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference_context_count moved");
-_Static_assert(offsetof(KType, nominal) == 188, "KType.nominal moved");
 _Static_assert(offsetof(KType, entry_members) == 192, "KType.entry_members moved");
 _Static_assert(offsetof(KType, order_kind) == 200, "KType.order_kind moved");
 _Static_assert(sizeof(KType) == 208, "KType changed size");
@@ -559,6 +553,10 @@ extern const KType kt_type_set_interface;
 extern const KType kt_type_mutable_set_interface;
 extern const KType kt_type_map_interface;
 extern const KType kt_type_mutable_map_interface;
+extern const KType kt_type_abstract_collection;
+extern const KType kt_type_abstract_mutable_collection;
+extern const KType kt_type_abstract_mutable_list;
+extern const KType kt_type_abstract_mutable_set;
 
 /* `listOf(...)` as a value: an immutable list over the `Array<T>` a vararg call already built,
    which is what Kotlin's own `listOf(vararg)` wraps too. Being immutable is what makes sharing

@@ -147,10 +147,46 @@ pub(super) fn is_number(internal: TypeName) -> bool {
 /// authenticates every row against the runtime's own definition of its descriptor.
 const RUNTIME_PROVIDED: &[(&str, &str)] = &[
     ("kotlin/Comparable", "kt_type_comparable"),
+    ("kotlin/Enum", "kt_type_enum"),
+    (
+        "kotlin/collections/BooleanIterator",
+        "kt_type_boolean_iterator",
+    ),
+    ("kotlin/collections/ByteIterator", "kt_type_byte_iterator"),
+    ("kotlin/collections/IntIterator", "kt_type_int_iterator"),
+    ("kotlin/collections/LongIterator", "kt_type_long_iterator"),
+    ("kotlin/collections/CharIterator", "kt_type_char_iterator"),
+    ("kotlin/ranges/LongRange", "kt_type_long_range"),
+    ("kotlin/ranges/CharRange", "kt_type_char_range"),
+    ("kotlin/ranges/UIntRange", "kt_type_uint_range"),
+    ("kotlin/ranges/ULongRange", "kt_type_ulong_range"),
+    ("kotlin/collections/ShortIterator", "kt_type_short_iterator"),
+    ("kotlin/collections/FloatIterator", "kt_type_float_iterator"),
+    (
+        "kotlin/collections/DoubleIterator",
+        "kt_type_double_iterator",
+    ),
     ("kotlin/CharSequence", "kt_type_char_sequence"),
+    ("kotlin/text/Appendable", "kt_type_appendable"),
     ("kotlin/text/StringBuilder", "kt_type_string_builder"),
     ("kotlin/collections/ArrayList", "kt_type_mutable_list"),
     ("kotlin/collections/HashMap", "kt_type_hash_map"),
+    (
+        "kotlin/collections/AbstractCollection",
+        "kt_type_abstract_collection",
+    ),
+    (
+        "kotlin/collections/AbstractMutableCollection",
+        "kt_type_abstract_mutable_collection",
+    ),
+    (
+        "kotlin/collections/AbstractMutableList",
+        "kt_type_abstract_mutable_list",
+    ),
+    (
+        "kotlin/collections/AbstractMutableSet",
+        "kt_type_abstract_mutable_set",
+    ),
     (
         "kotlin/collections/RandomAccess",
         "kt_type_random_access_interface",
@@ -256,6 +292,29 @@ const RUNTIME_ONLY: &[(&str, &str)] = &[
 /// classifier, and the runtime would have to join the two by comparing their names.
 pub(super) fn runtime_provided_descriptor(internal: TypeName) -> Option<&'static str> {
     RUNTIME_PROVIDED
+        .iter()
+        .find_map(|(name, symbol)| is_identity(internal, &[name]).then_some(*symbol))
+}
+
+/// The runtime's descriptor of a scalar or `String` classifier named as a class, as a type
+/// parameter's bound or a library signature names it: the boxed value carries the same one.
+pub(super) fn runtime_scalar_descriptor(internal: TypeName) -> Option<&'static str> {
+    const SCALARS: &[(&str, &str)] = &[
+        ("kotlin/String", "kt_type_string"),
+        ("kotlin/Boolean", "kt_type_boolean"),
+        ("kotlin/Byte", "kt_type_byte"),
+        ("kotlin/Short", "kt_type_short"),
+        ("kotlin/Int", "kt_type_int"),
+        ("kotlin/Long", "kt_type_long"),
+        ("kotlin/Char", "kt_type_char"),
+        ("kotlin/Float", "kt_type_float"),
+        ("kotlin/Double", "kt_type_double"),
+        ("kotlin/UByte", "kt_type_ubyte"),
+        ("kotlin/UShort", "kt_type_ushort"),
+        ("kotlin/UInt", "kt_type_uint"),
+        ("kotlin/ULong", "kt_type_ulong"),
+    ];
+    SCALARS
         .iter()
         .find_map(|(name, symbol)| is_identity(internal, &[name]).then_some(*symbol))
 }
@@ -1141,7 +1200,8 @@ mod tests {
                 let before = source[..start].chars().last();
                 let after = source[from..].chars().next();
                 let token = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-                if token(before) || token(after) {
+                // A use takes the descriptor's address; only its definition names it.
+                if token(before) || token(after) || before == Some('&') {
                     continue;
                 }
                 let window = &source[from..(from + 200).min(source.len())];
@@ -1160,6 +1220,119 @@ mod tests {
         None
     }
 
+    /// Why each marker without a [`RUNTIME_PROVIDED`] row, an interface route or a reflection route
+    /// still has one descriptor address.
+    const MARKER_REASONS: &[(&str, &str)] = &[(
+        "kotlin.Number",
+        "`is_number` names it ahead of the published layout of `kotlin.Number`",
+    )];
+
+    type ArityRoute = fn(u8) -> Option<String>;
+
+    /// The arity families `KT_MARKER_TYPE` writes through a macro: the qualified name without the
+    /// arity, and the descriptor a check of one arity is routed to.
+    const MARKER_FAMILIES: &[(&str, ArityRoute)] = &[
+        ("kotlin.Function", |arity| {
+            function_check_descriptor(TypeCheckRole::FunctionOfArity(arity)).map(str::to_owned)
+        }),
+        ("kotlin.coroutines.SuspendFunction", |arity| {
+            function_check_descriptor(TypeCheckRole::SuspendFunctionOfArity(arity))
+                .map(str::to_owned)
+        }),
+        ("kotlin.reflect.KFunction", |arity| {
+            reflective_function_symbol(usize::from(arity), false)
+        }),
+        ("kotlin.reflect.KSuspendFunction", |arity| {
+            reflective_function_symbol(usize::from(arity), true)
+        }),
+    ];
+
+    /// The descriptor symbol a check against the marker classifier `qualified` names, when that
+    /// classifier is not looked up in [`RUNTIME_PROVIDED`].
+    fn marker_route(qualified: &str) -> Option<&'static str> {
+        let internal = type_name(&qualified.replace('.', "/"));
+        standard_interface_descriptor(internal)
+            .or_else(|| crate::intrinsics::reflection_types::reflection_type_descriptor(internal))
+    }
+
+    /// Every descriptor `KT_MARKER_TYPE` or `KT_REFLECT_TYPE` defines in `source` that neither a
+    /// row nor a route nor a stated reason accounts for.
+    fn unaccounted_markers(source: &str) -> Vec<String> {
+        let mut unaccounted = Vec::new();
+        for (marker, implied_package) in [
+            ("KT_MARKER_TYPE(", None),
+            ("KT_REFLECT_TYPE(", Some("kotlin.reflect.")),
+        ] {
+            for (at, _) in source.match_indices(marker) {
+                let Some((symbol, rest)) = source[at + marker.len()..].split_once(',') else {
+                    continue;
+                };
+                let rest = rest.trim_start();
+                let (package, rest) = match implied_package {
+                    Some(package) => (package, rest),
+                    None => {
+                        // A macro's own parameter list writes no literal.
+                        let Some((package, rest)) =
+                            rest.strip_prefix('"').and_then(|text| text.split_once('"'))
+                        else {
+                            continue;
+                        };
+                        let Some(rest) = rest.trim_start().strip_prefix(',') else {
+                            continue;
+                        };
+                        (package, rest.trim_start())
+                    }
+                };
+                let Some((name, rest)) =
+                    rest.strip_prefix('"').and_then(|text| text.split_once('"'))
+                else {
+                    continue;
+                };
+                let qualified = format!("{package}{name}");
+                let symbol = symbol.trim();
+                let accounted = if rest.trim_start().starts_with('#') {
+                    let prefix = symbol.strip_suffix("##arity");
+                    MARKER_FAMILIES.iter().any(|(family, route)| {
+                        *family == qualified
+                            && (0..=22).all(|arity| {
+                                route(arity) == prefix.map(|prefix| format!("{prefix}{arity}"))
+                            })
+                    })
+                } else {
+                    RUNTIME_PROVIDED.iter().any(|(identity, row)| {
+                        identity.replace('/', ".") == qualified && *row == symbol
+                    }) || marker_route(&qualified) == Some(symbol)
+                        || MARKER_REASONS
+                            .iter()
+                            .any(|(identity, _)| *identity == qualified)
+                };
+                if !accounted {
+                    unaccounted.push(format!("{qualified} ({symbol})"));
+                }
+            }
+        }
+        unaccounted
+    }
+
+    #[test]
+    fn a_marker_without_a_row_is_reported() {
+        let source = r#"
+#define KT_MARKER_TYPE(identifier, package, simple)
+KT_MARKER_TYPE(kt_type_appendable, "kotlin.text.", "Appendable")
+KT_MARKER_TYPE(kt_type_unlisted, "kotlin.", "Unlisted")
+KT_REFLECT_TYPE(kt_type_kunlisted, "KUnlisted")
+    KT_MARKER_TYPE(kt_type_unlisted##arity, "kotlin.", "Unlisted" #arity)
+"#;
+        assert_eq!(
+            unaccounted_markers(source),
+            [
+                "kotlin.Unlisted (kt_type_unlisted)",
+                "kotlin.Unlisted (kt_type_unlisted##arity)",
+                "kotlin.reflect.KUnlisted (kt_type_kunlisted)",
+            ]
+        );
+    }
+
     #[test]
     fn every_named_runtime_descriptor_is_accounted_for() {
         let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
@@ -1170,6 +1343,7 @@ mod tests {
                 continue;
             }
             let source = std::fs::read_to_string(&path).expect("read a runtime source");
+            unaccounted.extend(unaccounted_markers(&source));
             for marker in ["KT_NAMED(", "KT_RANGE_TYPE("] {
                 for (at, _) in source.match_indices(marker) {
                     let mut rest = &source[at + marker.len()..];

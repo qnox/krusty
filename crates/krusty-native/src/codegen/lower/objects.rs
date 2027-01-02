@@ -63,9 +63,6 @@ pub(super) mod ktype {
     /// the note on `KType`. Absent when it binds none.
     pub const REFERENCE_CONTEXT_OFFSETS: u32 = 176;
     pub const REFERENCE_CONTEXT_COUNT: u32 = 184;
-    /// Nonzero on a descriptor that names a dependency class by identity alone; see the note on
-    /// `KType`.
-    pub const NOMINAL: u32 = 188;
     /// A `Map.Entry` implementor's member table; see the note on `KType`.
     pub const ENTRY_MEMBERS: u32 = 192;
     /// The `order_kind` word at 200 is the runtime's own to set and stays zero in every descriptor

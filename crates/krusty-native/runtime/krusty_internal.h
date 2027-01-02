@@ -250,17 +250,13 @@ const KType *kt_unsigned_array_carrier(const KType *type);
 /* `kotlin.Any`'s three members, the table of every runtime type that overrides none of them. */
 extern const kt_fn kt_any_vtable[3];
 
-/* A library class the runtime's own classes extend, which a program sees only as a superclass. A
-   program that extends the class too has a descriptor of its own for it, so this one is found by
-   the name both publish. */
+/* A library class the runtime's own classes extend, which a program sees as a superclass. */
 #define KT_ABSTRACT(identifier, package, simple, parent)                                           \
     const KType identifier = {KT_NAMED(package, simple),                                           \
                               .instance_size = sizeof(KObjectHeader),                              \
                               .super = parent,                                                     \
                               .vtable = kt_any_vtable,                                             \
-                              .vtable_length = 3,                                                  \
-                              .nominal = 1};
-extern const KType kt_type_abstract_mutable_collection;
+                              .vtable_length = 3};
 
 /* A UTF-16 walk over UTF-8 storage, which is what every question Kotlin asks about a string's
    CONTENT needs: the unit is the unit Kotlin counts, and a character above U+FFFF is two of them.
