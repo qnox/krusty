@@ -26,7 +26,7 @@ use crate::symbol_source::SymbolSource as _;
 use crate::types::{Ty, TyKind, TypeName};
 
 mod annotation_aliases;
-mod typealias_exposure;
+pub(super) mod typealias_exposure;
 
 #[cfg(test)]
 mod tests;

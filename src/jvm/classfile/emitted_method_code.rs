@@ -100,6 +100,21 @@ impl ClassWriter {
             jumps_after_line: builder
                 .map(|builder| builder.jumps_after_line())
                 .unwrap_or_default(),
+            inline_local_ranges: builder
+                .map(|builder| {
+                    builder
+                        .inline_local_ranges()
+                        .iter()
+                        .filter_map(|(range, first_local)| {
+                            Some((
+                                u16::try_from(range.start).ok()?,
+                                u16::try_from(range.end).ok()?,
+                                *first_local,
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             dead_lines,
         };
         Some(EmittedMethod {
@@ -225,6 +240,17 @@ impl ClassWriter {
         let (lines, dead_lines) = split_dead_lines(&assembled.line_numbers, |index| {
             resumes.get(index).copied().flatten()
         });
+        let inline_local_ranges = node
+            .inline_local_ranges
+            .iter()
+            .filter_map(|range| {
+                Some((
+                    assembled.offset_of(range.start)?,
+                    assembled.offset_of(range.end)?,
+                    range.first_local,
+                ))
+            })
+            .collect();
         Some(MethodCode {
             max_stack: assembled.max_stack,
             max_locals: assembled.max_locals,
@@ -258,6 +284,7 @@ impl ClassWriter {
             dependency_source_map: origin.dependency_source_map.clone(),
             bootstrap_methods: self.bootstrap_methods.clone(),
             jumps_after_line,
+            inline_local_ranges,
             dead_lines,
         })
     }

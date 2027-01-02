@@ -7,12 +7,110 @@
 //! which part's body a facade method has: another part may declare a file-private function with
 //! the same JVM name and descriptor.
 
-use super::Classpath;
-use crate::jvm::classreader::MethodCode;
+use super::{descriptor_parts, ClassFacade, Classpath, ExtCandidate};
+use crate::jvm::classreader::{ClassInfo, MethodCode};
 use crate::jvm::inline::{disassemble, invoked_method};
+use crate::types::Visibility;
 use crate::types::{type_name, TypeName};
 
 impl Classpath {
+    /// Collects static candidates exposed through a multifile facade, its inherited parts, and
+    /// any non-private part declarations the facade does not forward directly.
+    pub(super) fn build_facade_statics(&self, root: TypeName) -> Vec<ExtCandidate> {
+        let mut out = Vec::new();
+        let Some(root_ci) = self.find_name(root) else {
+            return out;
+        };
+        let root_public = root_ci.is_public();
+        let mut cur = Some(root);
+        let mut visited = crate::fx_hash::HashSet::default();
+        while let Some(cn) = cur {
+            if !visited.insert(cn) {
+                break;
+            }
+            let Some(ci) = self.find_name(cn) else { break };
+            let compiler_stdlib = self.compiler_stdlib_owns(cn);
+            let mut class_facade = ClassFacade::named(ci.meta.multifile_facade.as_deref());
+            for m in &ci.methods {
+                if !m.is_static() || m.name.starts_with('<') {
+                    continue;
+                }
+                if !root_public && m.is_public() {
+                    continue;
+                }
+                let Some((_, ret_desc)) = descriptor_parts(&m.descriptor) else {
+                    continue;
+                };
+                let public = root_public && m.is_public();
+                out.push(ExtCandidate {
+                    // A public inherited static is callable through the public multifile facade. A
+                    // non-public inline implementation can only be spliced from the class that actually
+                    // declares its bytecode, so retain the current superclass/part as its owner.
+                    owner: if public { root } else { cn },
+                    name: m.name.clone(),
+                    descriptor: m.descriptor.clone(),
+                    ret_desc,
+                    signature: m.signature.clone(),
+                    public,
+                    compiler_stdlib,
+                    facade: class_facade.of_static(public, type_name),
+                });
+            }
+            cur = ci.super_class;
+        }
+        self.add_unforwarded_part_statics(root, &root_ci, &mut out);
+        out
+    }
+
+    /// The public declarations a multifile facade forwards no method to: an `@InlineOnly`
+    /// function is a private static of its part alone, spliced from there. A part's file-private
+    /// functions are not the facade's, so only a declaration visible outside its file is added.
+    fn add_unforwarded_part_statics(
+        &self,
+        facade: TypeName,
+        class: &ClassInfo,
+        statics: &mut Vec<ExtCandidate>,
+    ) {
+        for part in &class.meta.multifile_parts {
+            let part = type_name(part);
+            let Some(info) = self.find_name(part) else {
+                continue;
+            };
+            let functions = self.meta_functions_name(part);
+            for method in &info.methods {
+                if !method.is_static()
+                    || method.is_public()
+                    || method.name.starts_with('<')
+                    || statics.iter().any(|existing| {
+                        existing.name == method.name && existing.descriptor == method.descriptor
+                    })
+                    || !functions.iter().any(|function| {
+                        function.jvm_name == method.name
+                            && function.visibility != Visibility::Private
+                            && function
+                                .jvm_desc
+                                .is_none_or(|descriptor| descriptor == method.descriptor)
+                    })
+                {
+                    continue;
+                }
+                let Some((_, ret_desc)) = descriptor_parts(&method.descriptor) else {
+                    continue;
+                };
+                statics.push(ExtCandidate {
+                    owner: part,
+                    name: method.name.clone(),
+                    descriptor: method.descriptor.clone(),
+                    ret_desc,
+                    signature: method.signature.clone(),
+                    public: false,
+                    compiler_stdlib: self.compiler_stdlib_owns(part),
+                    facade: Some(facade),
+                });
+            }
+        }
+    }
+
     /// The body of `internal`'s method `name descriptor`: the part's when `internal` is a facade
     /// that forwards to or extends a part, otherwise its own. `None` when no class in the chain
     /// declares one, or when the part a forwarder names has no readable body.

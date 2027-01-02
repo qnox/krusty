@@ -360,6 +360,7 @@ mod local_call_arguments;
 mod local_callable_reference_selection;
 mod local_capture_dependencies;
 mod local_class_scope;
+pub(crate) mod result_settling;
 use local_call_arguments::LocalArguments;
 mod local_extension_applicability;
 mod local_initialization;
@@ -623,6 +624,7 @@ use postponed_constraints::{PostponedCallConstraints, PostponedLambdaTypes};
 use postponed_diagnostics::PostponedDiagnostics;
 use property_read_selection::{PropertyReadAmbiguity, PropertyReadMemberSelection};
 use property_write_selection::PropertyWriteSelection;
+pub use property_write_selection::{ImplicitMemberExtensionWrite, ImplicitPropertyWriteTarget};
 use qualifiers::*;
 use sam_constructors::select_sam_constructor;
 use sam_conversion_recording::ConstructedSam;
@@ -3145,26 +3147,6 @@ pub enum StmtLowering {
     /// A `kotlin.contracts.contract { … }` statement: erased metadata, never executed and emits no
     /// bytecode (kotlinc drops it at codegen). The lowerer skips it entirely.
     Erased,
-}
-
-/// A bare property write selected through Kotlin's ordered implicit-receiver tower.
-///
-/// The receiver identity and declaration are one semantic result. Keeping them together prevents
-/// lowering from searching the physical scope by type or re-running member/extension selection.
-#[derive(Clone, Debug)]
-pub enum ImplicitPropertyWriteTarget {
-    Member {
-        receiver: ImplicitReceiverSelection,
-        stable_declaration: Option<crate::fir::DeclarationId>,
-        property_ty: Ty,
-        context_args: Vec<ResolvedContextArgument>,
-        getter: Option<Box<crate::symbol_resolver::ResolvedMember>>,
-        setter: Option<Box<crate::symbol_resolver::ResolvedPropertySetter>>,
-    },
-    Extension {
-        receiver: ImplicitReceiverSelection,
-        access: Box<ResolvedPropertyAccess>,
-    },
 }
 
 impl TypeInfo {
@@ -6496,6 +6478,7 @@ impl<'a> Checker<'a> {
             ResolvedConstructor::Source {
                 owner: class.internal_name(),
                 stable_declaration,
+                access: self.source_constructor_access(class, &selected.target, stable_declaration),
                 outer: None,
                 primary,
                 context_args: selected.context_args,
@@ -13127,7 +13110,7 @@ impl<'a> Checker<'a> {
             }
         }
         if property.storage().is_some() {
-            self.record_implicit_property_write(s, &property);
+            self.record_implicit_property_write(scope, s, &property);
         }
         let found = local
             .or(backing_field)
@@ -13371,6 +13354,7 @@ impl<'a> Checker<'a> {
                                 "assignment",
                             );
                             self.record_implicit_property_write(
+                                scope,
                                 s,
                                 &PropertyWriteSelection::Implicit(resolution),
                             );
@@ -22149,34 +22133,13 @@ fn member_extension_function_with(
         candidates.push(member_extension_selection::candidate(&shape, instantiated));
     }
     member_extension_selection::retain_selected(&mut candidates, selection);
-    let maximal =
-        member_extension_selection::maximal_member_extensions(oracle, &candidates, |candidate| {
-            candidate.priority
-        });
-    if maximal.is_empty() {
-        return MemberExtensionFunctionSelection::None(Box::new(
-            member_extension_selection::MemberExtensionRejections {
-                convention_candidates,
-                call_candidates: member_extension_selection::finish_rejected_candidates(
-                    oracle,
-                    rejected_candidates,
-                ),
-            },
-        ));
-    }
-    let maximal =
-        member_extension_selection::retain_ranked(source, &candidates, maximal, |candidate| {
-            &candidate.ranked
-        });
-    match maximal.as_slice() {
-        [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
-        _ => MemberExtensionFunctionSelection::Ambiguous(
-            maximal
-                .into_iter()
-                .map(|index| candidates[index].clone())
-                .collect(),
-        ),
-    }
+    member_extension_selection::finish_member_extension_selection(
+        source,
+        oracle,
+        candidates,
+        convention_candidates,
+        rejected_candidates,
+    )
 }
 
 pub(crate) fn function_import_scope(
@@ -27052,14 +27015,7 @@ impl<'a> Checker<'a> {
             mut intersection_bindings,
             ..
         } = selected;
-        self.reject_non_public_api_from_public_inline(
-            call,
-            Self::is_public_api_for_inline_access(
-                selected.visibility,
-                &selected.callable.annotations,
-            ),
-            selected.flags.inline,
-        );
+        self.check_top_level_call_inline_access(call, &selected);
         self.note_private_inline_call(call, selected.stable_declaration, &selected.callable.params);
         let mut ret = selected.callable.ret;
         let expectations = self.source_generic_argument_expectations(
@@ -29136,7 +29092,8 @@ impl<'a> Checker<'a> {
     fn proven_narrowed_ty(
         &self,
         scope: &CheckerScope<'_>,
-        declared: Option<Ty>,
+        root: &scope::PathRoot,
+        declared: Ty,
         ty: &TypeRef,
     ) -> Option<Ty> {
         let target = self.type_ref_ty_silent(scope, ty);
@@ -29147,16 +29104,15 @@ impl<'a> Checker<'a> {
         // declared supertype. An explicit application (`this as Buildee<T>` on `Buildee<out T>`)
         // is the proven type itself; re-deriving its arguments from the declaration restored the
         // projection the cast removed.
-        let runtime_target = declared
-            .filter(|_| ty.targs.is_empty())
-            .map(|declared| {
-                crate::symbol_resolver::apply_subtype_arguments_from_supertype(
-                    &self.fed_source(),
-                    runtime_target,
-                    declared,
-                )
-            })
-            .unwrap_or(runtime_target);
+        let runtime_target = if ty.targs.is_empty() {
+            crate::symbol_resolver::apply_subtype_arguments_from_supertype(
+                &self.fed_source(),
+                runtime_target,
+                declared,
+            )
+        } else {
+            runtime_target
+        };
         let narrowed = if ty.nullable() {
             (runtime_target != Ty::Error).then_some(Ty::nullable(runtime_target.non_null()))
         } else if runtime_target.is_reference() {
@@ -29173,11 +29129,11 @@ impl<'a> Checker<'a> {
         // keeps the incomparable suspend constituent beside it. The binding's declared semantic
         // type remains a separate proof for later type tests, and a non-null cast still drops
         // nullability from the read projection.
-        Some(
+        Some(if self.proof_covers(root.clone(), declared, narrowed) {
             declared
-                .filter(|declared| self.receiver_is_assignable(*declared, narrowed))
-                .unwrap_or(narrowed),
-        )
+        } else {
+            narrowed
+        })
     }
 
     /// The DECLARED type of a stable access path — `None` when any step can change between a
@@ -29327,8 +29283,7 @@ impl<'a> Checker<'a> {
             {
                 scope.narrow_intersection(path.clone(), kept);
             }
-            scope.narrow_intersection(path.clone(), *ty);
-            self.apply_narrowing_unchecked(scope, path, *ty);
+            self.apply_proof_beside_earlier(scope, path, declared, *ty);
         }
         scope.decline_casts(declined);
     }
@@ -29473,13 +29428,8 @@ impl<'a> Checker<'a> {
             return;
         }
         let is_anonymous_object = self.anonymous_lexical_scope.declarations.contains(&d);
-        self.check_member_declaration_rules(
-            scope,
-            cl,
-            current_owner,
-            is_anonymous_object,
-            self.file.is_local_declaration(d),
-        );
+        self.report_local_object_or_interface(cl, d, is_anonymous_object);
+        self.check_member_declaration_rules(scope, cl, current_owner, is_anonymous_object);
         // `@JvmField` changes only a target backend's physical property realization, but its Kotlin
         // declaration restrictions are frontend semantics. Validate them from resolved annotation
         // identities and finalized declaration types; the JVM pass may then assume a valid shape.
@@ -35912,7 +35862,7 @@ impl<'a> Checker<'a> {
                     PropertyWriteSelection::None
                 };
                 if property.storage().is_some() {
-                    self.record_implicit_property_incdec(e, &property);
+                    self.record_implicit_property_incdec(scope, e, &property);
                 }
                 match local_binding
                     .or(backing_field)
@@ -37921,18 +37871,11 @@ impl<'a> Checker<'a> {
                 Some(te) => {
                     let trailing_ty = if suppressed_continuation && !diverged {
                         self.unreachable_statement_depth += 1;
-                        let ty = self
-                            .type_open_lambda_unit_tail(scope, e, te)
-                            .unwrap_or_else(|| {
-                                self.expr_result(scope, te, expected, value_required)
-                            });
+                        let ty = self.expr_result(scope, te, expected, value_required);
                         self.unreachable_statement_depth -= 1;
                         ty
                     } else {
-                        self.type_open_lambda_unit_tail(scope, e, te)
-                            .unwrap_or_else(|| {
-                                self.expr_result(scope, te, expected, value_required)
-                            })
+                        self.expr_result(scope, te, expected, value_required)
                     };
                     // Only where the block's VALUE is used. A statement block after a diverging
                     // statement transfers control and produces nothing — `fun f() { return "OK"; …
