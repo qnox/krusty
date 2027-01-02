@@ -92,15 +92,41 @@ pub(crate) const CLASS_SCOPES_REASON: &str = "some 'expect' members have no 'act
 /// The name and the reason text of a pair that differs only in a way kotlinc checks after pairing.
 pub(crate) fn weak_incompatibility(
     reason: crate::fir::WeakIncompatibility,
-) -> (crate::diag::DiagnosticName, &'static str) {
+) -> (crate::diag::DiagnosticName, String) {
+    use crate::fir::WeakIncompatibility::{
+        Modality, ParameterNames, PropertyKind, ReturnType, Visibility,
+    };
     match reason {
-        crate::fir::WeakIncompatibility::ParameterNames => (
+        Modality { expect, actual } => {
+            let word = |modality| match modality {
+                crate::fir::CallableModality::Final => "final",
+                crate::fir::CallableModality::Open => "open",
+                crate::fir::CallableModality::Abstract => "abstract",
+            };
+            (
+                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_MODALITY,
+                format!(
+                    "the modalities are different ('{}' vs '{}')",
+                    word(expect),
+                    word(actual)
+                ),
+            )
+        }
+        ParameterNames => (
             crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_PARAMETER_NAMES,
-            "the parameter names are different",
+            "the parameter names are different".to_string(),
         ),
-        crate::fir::WeakIncompatibility::ReturnType => (
+        PropertyKind => (
+            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_PROPERTY_KIND,
+            "the property kinds are different (val vs var)".to_string(),
+        ),
+        ReturnType => (
             crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
-            "the return types are different",
+            "the return types are different".to_string(),
+        ),
+        Visibility => (
+            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_VISIBILITY,
+            "the visibilities are different".to_string(),
         ),
     }
 }
@@ -287,6 +313,14 @@ pub(crate) fn local_function_in_inline() -> NamedMessage {
     }
 }
 
+/// `NOT_YET_SUPPORTED_IN_INLINE` for a class declared inside an `inline` body.
+pub(crate) fn local_class_in_inline() -> NamedMessage {
+    NamedMessage {
+        name: names::NOT_YET_SUPPORTED_IN_INLINE,
+        message: "Local classes are not yet supported in inline functions.".to_owned(),
+    }
+}
+
 /// `INAPPLICABLE_JVM_FIELD`. Kotlin 2.5 quotes annotation names and rewords some reasons.
 pub(crate) fn inapplicable_jvm_field(
     reference: ReferenceProfile,
@@ -407,6 +441,14 @@ pub fn unresolved_reference(name: &str) -> NamedMessage {
     }
 }
 
+/// The name an `UNRESOLVED_REFERENCE` message reports, the inverse of [`unresolved_reference`] and
+/// [`unresolved_reference_on`], which format it. kotlinc's rendering of the error type such a
+/// reference leaves behind (`??? (Unresolved name: x)`) names it.
+pub(crate) fn unresolved_reference_subject(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("Unresolved reference '")?;
+    rest.split_once('\'').map(|(name, _)| name)
+}
+
 /// The report for a type reference whose `segment` bound to no classifier: the `_` placeholder is
 /// `PLACEHOLDER_PROJECTION_IN_TYPEREF` (inference has no meaning in a type reference), any other
 /// spelling is `UNRESOLVED_REFERENCE`.
@@ -456,6 +498,16 @@ pub fn abstract_super_call() -> NamedMessage {
     NamedMessage {
         name: names::ABSTRACT_SUPER_CALL,
         message: "Abstract member cannot be accessed directly.".to_string(),
+    }
+}
+
+/// `INTERFACE_CANT_CALL_DEFAULT_METHOD_VIA_SUPER`: a Kotlin interface's `super.f()` that selects a
+/// JVM default member of a Java interface, with the language feature and `-jvm-default` mode that
+/// would allow it both off.
+pub(crate) fn interface_cant_call_default_method_via_super() -> NamedMessage {
+    NamedMessage {
+        name: names::INTERFACE_CANT_CALL_DEFAULT_METHOD_VIA_SUPER,
+        message: "Calling JVM-default members via super is supported only in Kotlin 2.1 and later, or with -jvm-default=enable/no-compatibility.".to_string(),
     }
 }
 
@@ -519,6 +571,29 @@ pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
     NamedMessage {
         name: names::RETURN_FOR_BUILT_IN_SUSPEND,
         message: "Using implicit label for this lambda is prohibited.".to_string(),
+    }
+}
+
+/// `MODIFIER_FORM_FOR_NON_BUILT_IN_SUSPEND`: a call named `suspend` that is not the built-in one,
+/// written as `suspend { … }`, which the modifier form takes over.
+pub(crate) fn modifier_form_for_non_built_in_suspend() -> NamedMessage {
+    NamedMessage {
+        name: names::MODIFIER_FORM_FOR_NON_BUILT_IN_SUSPEND,
+        message: "Calls in the form of 'suspend {}' are deprecated because 'suspend' in this \
+                  context will have the meaning of a modifier. Surround the lambda with \
+                  parentheses: 'suspend({ ... })'."
+            .to_string(),
+    }
+}
+
+/// `NON_MODIFIER_FORM_FOR_BUILT_IN_SUSPEND`: the built-in `suspend` written in any form but the
+/// bare `suspend { … }`.
+pub(crate) fn non_modifier_form_for_built_in_suspend() -> NamedMessage {
+    NamedMessage {
+        name: names::NON_MODIFIER_FORM_FOR_BUILT_IN_SUSPEND,
+        message: "'suspend' function can only be called in the form of a modifier of a lambda: \
+                  suspend { ... }."
+            .to_string(),
     }
 }
 

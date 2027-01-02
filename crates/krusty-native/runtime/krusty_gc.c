@@ -13,6 +13,8 @@
 static const uint32_t kt_size_classes[] = {16,  32,  48,  64,   96,   128,  192,
                                            256, 384, 512, 768, 1024, 1536, 2048};
 #define KT_CLASS_COUNT ((uint32_t)(sizeof kt_size_classes / sizeof kt_size_classes[0]))
+_Static_assert(sizeof kt_size_classes / sizeof kt_size_classes[0] == KT_ALLOC_CLASSES,
+               "the thread record holds one lease per size class");
 
 typedef struct KChunk {
     struct KChunk *next_in_class;
@@ -36,6 +38,8 @@ typedef struct KChunk {
     uint32_t bitmap_words;
     /* A chunk holding one large object. Unmapped, not kept, once that object dies. */
     bool large;
+    /* The thread allocating from it, in a program with several threads. */
+    KThread *lessee;
 } KChunk;
 
 static KChunk *kt_class_chunks[KT_CLASS_COUNT];
@@ -600,6 +604,7 @@ void kt_gc_collect(void) {
     if (kt_collecting) {
         KT_SYS_FAIL("krusty: a collection started during a collection\n");
     }
+    kt_world_stop();
     kt_collecting = true;
     int64_t started = kt_monotonic_ns();
     size_t objects_before = 0;
@@ -617,6 +622,11 @@ void kt_gc_collect(void) {
         }
     }
     kt_scan_registers_and_stack(stack_bottom);
+    /* The running thread's exception in flight: in a parallel program it is in its thread block, which
+       no root covers, and the other threads' were saved into their records when they released. */
+    if (KT_PENDING != NULL) {
+        kt_mark_candidate((uintptr_t)KT_PENDING);
+    }
     /* Every other attached thread is released, since this one holds the lock: its frames, its
        registers as it left them, and its exception in flight. */
     kt_threads_scan_released();
@@ -635,6 +645,10 @@ void kt_gc_collect(void) {
     for (uint32_t i = 0; i < KT_CLASS_COUNT; i++) {
         kt_class_cursor[i] = kt_class_chunks[i];
     }
+    for (KChunk *chunk = kt_all_chunks; chunk != NULL; chunk = chunk->next_in_heap) {
+        chunk->lessee = NULL;
+    }
+    kt_threads_forget_leases();
     /* The next collection comes after 1.5 times the surviving bytes have been allocated (at least
        the minimum). A collection's cost grows with the live set, not with what it frees, so
        collecting after every live-set's worth of allocation spends most of a large steady heap's
@@ -643,6 +657,7 @@ void kt_gc_collect(void) {
     size_t next = live_bytes + live_bytes / 2;
     kt_next_collect_at = next > KT_MIN_COLLECT_BYTES ? next : KT_MIN_COLLECT_BYTES;
     kt_collecting = false;
+    kt_world_resume();
 }
 
 /* ---- allocation ------------------------------------------------------------------------------ */
@@ -673,8 +688,7 @@ static void *kt_take_from(KChunk *chunk) {
 
 /* A taken slot, cleared and stamped with its type. Every slot size is a multiple of 16, so
    clearing by words covers it exactly. */
-static void *kt_initialize(uint8_t *object, uint32_t object_size, const KType *type) {
-    kt_allocated_since_collect += object_size;
+static void *kt_stamp(uint8_t *object, uint32_t object_size, const KType *type) {
     typedef long long KZeroGranule __attribute__((vector_size(16), aligned(16), may_alias));
     KZeroGranule *granules = (KZeroGranule *)object;
     /* Objects are mostly two to four granules, so a plain loop beats an unrolled one with a remainder. */
@@ -684,6 +698,59 @@ static void *kt_initialize(uint8_t *object, uint32_t object_size, const KType *t
     }
     ((KObjectHeader *)object)->type = type;
     return object;
+}
+
+static void *kt_initialize(uint8_t *object, uint32_t object_size, const KType *type) {
+    kt_allocated_since_collect += object_size;
+    return kt_stamp(object, object_size, type);
+}
+
+void kt_gc_count_allocated(uint64_t bytes) { kt_allocated_since_collect += (size_t)bytes; }
+
+/* An allocation from the thread's own lease without the lock (see "unlocked windows" in
+   krusty_internal.h). The chunk is the thread's alone until a collection, so taking a slot touches
+   nothing another thread reads; the bytes are counted on the thread and added to the heap's count
+   when the window closes. */
+void *kt_gc_allocate_in_window(KThread *thread, const KType *type, uint32_t size) {
+    if (__atomic_load_n(&kt_collecting, __ATOMIC_RELAXED)) {
+        KT_SYS_FAIL("krusty: a thread allocated in a window during a collection\n");
+    }
+    if (size > kt_size_classes[KT_CLASS_COUNT - 1]) {
+        return NULL;
+    }
+    uint32_t class_index =
+        kt_class_for(size < sizeof(KObjectHeader) ? (uint32_t)sizeof(KObjectHeader) : size);
+    KChunk *chunk = thread->alloc_lease[class_index];
+    if (chunk == NULL) {
+        return NULL;
+    }
+    uint8_t *object = (uint8_t *)kt_take_from(chunk);
+    if (object == NULL) {
+        return NULL;
+    }
+    thread->window_bytes += chunk->object_size;
+    return kt_stamp(object, chunk->object_size, type);
+}
+
+/* `chunk` becomes the one `thread` allocates `class_index` from, and the one it had is let go. */
+static void kt_lease(KThread *thread, uint32_t class_index, KChunk *chunk) {
+    KChunk *held = thread->alloc_lease[class_index];
+    if (held != NULL && held != chunk) {
+        held->lessee = NULL;
+    }
+    chunk->lessee = thread;
+    thread->alloc_lease[class_index] = chunk;
+}
+
+void kt_gc_release_leases(KThread *thread) {
+    for (uint32_t i = 0; i < KT_ALLOC_CLASSES; i++) {
+        if (thread->alloc_lease[i] != NULL) {
+            thread->alloc_lease[i]->lessee = NULL;
+            thread->alloc_lease[i] = NULL;
+            /* The chunk may have room, and the cursor may have passed it while it was leased. */
+            kt_class_cursor[i] = kt_class_chunks[i];
+        }
+    }
 }
 
 /* Every allocation the fast path in kt_gc_allocate does not take: a collection is due, the
@@ -704,6 +771,36 @@ __attribute__((noinline)) static void *kt_gc_allocate_slow(const KType *type, ui
     uint32_t class_index = kt_class_for(size);
     if (class_index < KT_CLASS_COUNT) {
         object_size = kt_size_classes[class_index];
+        if (kt_multi) {
+            /* A thread takes a whole chunk, which no other thread takes from until a collection:
+               a chunk another thread leases, full or not, is passed over. The cursor moves on past
+               the chunks passed, as for one thread, and goes back to the head when a lease ends. */
+            KThread *thread = kt_running;
+            for (KChunk *chunk = kt_class_cursor[class_index]; chunk != NULL;
+                 chunk = chunk->next_in_class) {
+                if (chunk->lessee != NULL && chunk->lessee != thread) {
+                    continue;
+                }
+                object = (uint8_t *)kt_take_from(chunk);
+                if (object != NULL) {
+                    kt_class_cursor[class_index] = chunk;
+                    kt_lease(thread, class_index, chunk);
+                    break;
+                }
+            }
+            if (object == NULL) {
+                KChunk *chunk = kt_new_chunk(object_size, KT_CHUNK_BYTES / object_size, false);
+                chunk->next_in_class = kt_class_chunks[class_index];
+                kt_class_chunks[class_index] = chunk;
+                kt_class_cursor[class_index] = chunk;
+                kt_lease(thread, class_index, chunk);
+                object = (uint8_t *)kt_take_from(chunk);
+            }
+            if (object == NULL) {
+                kt_fail_oom();
+            }
+            return kt_initialize(object, object_size, type);
+        }
         for (KChunk *chunk = kt_class_cursor[class_index]; chunk != NULL;
              chunk = chunk->next_in_class) {
             object = (uint8_t *)kt_take_from(chunk);
@@ -746,7 +843,8 @@ void *kt_gc_allocate(const KType *type, uint32_t size) {
         kt_allocated_since_collect < kt_next_collect_at) {
         uint32_t class_index =
             kt_class_for(size < sizeof(KObjectHeader) ? (uint32_t)sizeof(KObjectHeader) : size);
-        KChunk *chunk = kt_class_cursor[class_index];
+        KChunk *chunk = kt_multi ? kt_running->alloc_lease[class_index]
+                                 : kt_class_cursor[class_index];
         if (chunk != NULL) {
             uint8_t *object = (uint8_t *)kt_take_from(chunk);
             if (object != NULL) {
